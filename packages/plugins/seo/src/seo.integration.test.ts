@@ -173,11 +173,13 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
     const siteReads: string[] = [];
     let sitePageReads = 0;
     const triggers = new Map<string, JsonValue>();
+    const daemonValues = new Map<string, JsonValue>();
     const fail = { search: false, dailyTrigger: false, rebindMachine: false, removeMachine: false };
     const siteStore = {
         putError: undefined as Error | undefined,
         refuseExpectedRevision: undefined as number | undefined,
         commitBeforeError: false,
+        afterScheduleEnrollment: undefined as (() => Promise<void>) | undefined,
         refuseReadback: false,
     };
     const cleanupWarnings = vi.fn();
@@ -259,16 +261,31 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                 },
                 async delete(id: string) { sites.delete(id); },
             }); } },
-            daemon: { async database(_name: string, options: { migrations: readonly { id: string; up(db: typeof sqlite.db): Promise<void> }[] }) {
-                migration ??= sqlite.db.transaction(async () => {
-                    for (const step of options.migrations) {
-                        if (step.id === 'seo-search-sources') await beforeSearchMigration?.(sqlite.db);
-                        await step.up(sqlite.db);
-                    }
-                });
-                await migration;
-                return db;
-            } },
+            daemon: {
+                async transaction<T>(operation: (tx: {
+                    get(key: string): Promise<JsonValue | null>;
+                    set(key: string, value: JsonValue): Promise<void>;
+                }) => Promise<T>) {
+                    const values = new Map(daemonValues);
+                    const result = await operation({
+                        async get(key) { return values.get(key) ?? null; },
+                        async set(key, value) { values.set(key, value); },
+                    });
+                    for (const [key, value] of values) daemonValues.set(key, value);
+                    return result;
+                },
+                async delete(key: string) { daemonValues.delete(key); },
+                async database(_name: string, options: { migrations: readonly { id: string; up(db: typeof sqlite.db): Promise<void> }[] }) {
+                    migration ??= sqlite.db.transaction(async () => {
+                        for (const step of options.migrations) {
+                            if (step.id === 'seo-search-sources') await beforeSearchMigration?.(sqlite.db);
+                            await step.up(sqlite.db);
+                        }
+                    });
+                    await migration;
+                    return db;
+                },
+            },
         },
         targetedContributions: { observeForSelf() {
             return { async readCurrent() {
@@ -311,6 +328,11 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                     if (fail.dailyTrigger && trigger.kind === 'schedule') throw new PluginError({ code: 'fixture_daily_enrolment_unavailable' });
                     const automationId = 'automation-' + ++nextTrigger;
                     triggers.set(automationId, input);
+                    if (trigger.kind === 'schedule' && siteStore.afterScheduleEnrollment) {
+                        const afterEnrollment = siteStore.afterScheduleEnrollment;
+                        siteStore.afterScheduleEnrollment = undefined;
+                        await afterEnrollment();
+                    }
                     return { set: { automationId }, triggerId: 'trigger-' + nextTrigger };
                 }
                 if (ref === 'workflow.trigger.remove') {
@@ -747,6 +769,102 @@ function movableHistoryFixture() {
     };
     return { machine, cloud, rows, reads, placementService };
 }
+
+it('preserves completed Machine history when a concurrent return stops before its first page', async () => {
+    const baseUrl = 'https://return.example/';
+    const { machine, cloud, rows, placementService } = movableHistoryFixture();
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const request: HttpService['request'] = async ({ url }) => url === baseUrl
+        ? webResponse(url, '<title>Retained history</title><h1>Retained history</h1>')
+        : webResponse(url, '', 404);
+    const { site, action, sqlite } = await hostFixture(baseUrl, { growthPlacementService: placementService, request });
+    const first = await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id }) as { crawlId: string; state: string };
+    expect(first.state).toBe('succeeded');
+    await sqlite.db.execute("INSERT INTO search_daily VALUES (?,'gsc',?,'2026-12-05',4,10,0.4,2,125)", [site.id, baseUrl]);
+    await sqlite.db.execute("INSERT INTO cwv_crux_weekly VALUES (?,'origin',?,'PHONE','2026-11-08','2026-12-05',1,2,3,4)", [site.id, baseUrl]);
+    await expect(action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
+        .resolves.toMatchObject({ placement: cloud, revision: 3 });
+    expect(rows.map(row => row.kind === 'seoHistory' && row.value.table))
+        .toEqual(['crawls', 'crawl_pages', 'cwv_crux_weekly', 'search_daily']);
+    const transferred = [...rows];
+
+    const retry = new AsyncLocalStorage<boolean>();
+    let interruptFirst = true;
+    const list = placementService.listSiteRows.bind(placementService);
+    vi.spyOn(placementService, 'listSiteRows').mockImplementation((siteId, kind, page, options) => {
+        if ((interruptFirst || retry.getStore()) && !('ids' in page) && page.idPrefix === undefined) {
+            interruptFirst = false;
+            throw new PluginError({ code: 'fixture_transfer_interrupted' });
+        }
+        return list(siteId, kind, page, options);
+    });
+    const commit = placementService.move.bind(placementService);
+    const returnToMachine = () => action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: machine });
+    vi.spyOn(placementService, 'move').mockImplementation(async (siteId, revision, to, ack, options) => {
+        if (ack?.kind === 'machine') {
+            await expect(retry.run(true, returnToMachine)).rejects.toMatchObject({ code: 'fixture_transfer_interrupted' });
+        }
+        const result = await commit(siteId, revision, to, ack, options);
+        if (result.ok && ack?.kind === 'machine') rows.length = 0;
+        return result;
+    });
+
+    await expect(returnToMachine()).rejects.toMatchObject({ code: 'fixture_transfer_interrupted' });
+    expect(await placementService.read(site.id)).toMatchObject({ revision: 4, placement: { kind: 'moving' } });
+    expect(rows).toEqual(transferred);
+    await expect(returnToMachine()).resolves.toMatchObject({ placement: machine, revision: 5 });
+    await expect(returnToMachine()).resolves.toMatchObject({ placement: machine, revision: 5 });
+    expect(rows).toEqual([]);
+    await expect(action(SEO_ACTION_IDS.searchReport, { siteId: site.id, source: 'gsc' }))
+        .resolves.toMatchObject({ daily: [{ date: '2026-12-05', impressions: 10 }] });
+    await expect(sqlite.db.query('SELECT period_end FROM cwv_crux_weekly WHERE site_id=?', [site.id]))
+        .resolves.toEqual([{ period_end: '2026-12-05' }]);
+    await expect(sqlite.db.query('SELECT synced_at FROM search_daily WHERE site_id=?', [site.id]))
+        .resolves.toEqual([{ synced_at: 125 }]);
+
+    const second = await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id }) as { crawlId: string; state: string };
+    expect(second.state).toBe('succeeded');
+    const replay = { siteId: site.id, expectedMachineId: machine.machineId, revision: 4 };
+    await action(SEO_ACTION_IDS.historyImportBegin, replay);
+    await action(SEO_ACTION_IDS.historyImport, { ...replay, rows: transferred });
+    await expect(sqlite.db.query('SELECT id FROM crawls WHERE site_id=? ORDER BY id', [site.id]))
+        .resolves.toEqual([first.crawlId, second.crawlId].sort().map(id => ({ id })));
+    await expect(sqlite.db.query('SELECT COUNT(*) AS pages FROM crawl_pages WHERE crawl_id IN (?,?)',
+        [first.crawlId, second.crawlId])).resolves.toEqual([{ pages: 2 }]);
+});
+
+it('recovers a refused schedule reference on Move and turns the recovered schedule off', async () => {
+    const baseUrl = 'https://schedule.example/';
+    const { cloud, placementService } = movableHistoryFixture();
+    const { site, mountedAction, siteStore, triggers, services } = await hostFixture(baseUrl, {
+        growthPlacementService: placementService, mountedActions: true,
+        siteOptions: { syncGscDaily: true, cloudGscSecret: { resourceId: 'consented-secret', revision: 1 } },
+    });
+    const original = [...triggers.keys()][0];
+    const move = (destination: typeof cloud | null) => mountedAction(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination });
+    const sites = services.storage.account.collection({ id: 'sites' });
+    siteStore.afterScheduleEnrollment = async () => {
+        const winner = (await sites.get(site.id))!;
+        await sites.put({ ...winner.value, keywordAttachments: [{ listId: 'independent-list', targets: [] }] },
+            { expectedRevision: winner.revision });
+    };
+    await expect(move(cloud)).rejects.toMatchObject({ code: 'plugin_collection_conflict' });
+    expect(triggers.has(original)).toBe(false);
+    await expect(Promise.all([move(null), move(cloud)]))
+        .resolves.toEqual([expect.objectContaining({ placement: cloud }), expect.objectContaining({ placement: cloud })]);
+    expect(await sites.get(site.id)).toMatchObject({
+        value: { keywordAttachments: [{ listId: 'independent-list' }] },
+    });
+    expect([...triggers.values()]).toEqual([expect.objectContaining({
+        trigger: expect.objectContaining({ kind: 'schedule', enabled: true }),
+        cloudGrowth: expect.objectContaining({ jobKind: 'gsc_sync', siteId: site.id }),
+    })]);
+    await mountedAction(SEO_ACTION_IDS.siteSave, {
+        id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+        gscProperty: baseUrl, gscConnectedAccountId: 'search', syncGscDaily: false,
+    });
+    expect(triggers.size).toBe(0);
+});
 
 it('keeps history and daily sync on the Machine when a Cloud move lacks its Saved Secret', async () => {
     const { machine, cloud, placementService } = movableHistoryFixture();

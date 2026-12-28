@@ -28,7 +28,7 @@ import { keywordLists } from './keywords.js';
 import { sites } from './sites.js';
 import { CRAWL_AFTER_DEPLOY, SEO_DEPLOY_IMPACT_LEARNING, crawlAfterDeploy, deployImpactLearning } from './workflow.js';
 import { beginHistoryImport, exportHistory, finishHistoryImport, historyExportInput, historyImportInput,
-    historyLocalInput, importHistory } from './siteHistoryActions.js';
+    historyImportLocalInput, historyLocalInput, importHistory } from './siteHistoryActions.js';
 
 // Site IDs are required strings, so unattended work proceeds unless a saved Ask policy applies.
 const writesLocal = { ...global, dangerLevel: 'writesLocal' as const, confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null } };
@@ -113,11 +113,11 @@ const actions = {
     [ids.historyExport]: { ...safe, returnsContent: 'download' as const, surfaces: ['plugin'] as const, title: 'Export local SEO history page',
         inputSchema: historyExportInput, run: exportHistory },
     [ids.historyImportBegin]: { ...writesLocal, surfaces: ['plugin'] as const, title: 'Begin local SEO history import',
-        inputSchema: historyLocalInput, run: beginHistoryImport },
+        inputSchema: historyImportLocalInput, run: beginHistoryImport },
     [ids.historyImport]: { ...writesLocal, surfaces: ['plugin'] as const, title: 'Import local SEO history page',
         inputSchema: historyImportInput, run: importHistory },
     [ids.historyImportFinish]: { ...writesLocal, surfaces: ['plugin'] as const, title: 'Finish local SEO history import',
-        inputSchema: historyLocalInput, run: finishHistoryImport },
+        inputSchema: historyImportLocalInput, run: finishHistoryImport },
     [ids.siteRemove]: accountDefinition.actions[ids.siteRemove],
     [ids.siteRemoveLocal]: { ...writesLocal, surfaces: ['plugin'] as const, title: 'Remove the site from its history Machine',
         inputSchema: siteInput,

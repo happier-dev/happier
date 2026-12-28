@@ -7,7 +7,7 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { deleteSiteHistory } from './database.js';
+import { deleteSiteHistory, historyImportProgressKey } from './database.js';
 import { matchesSiteTriggerPlacement } from './siteTriggerPlacement.js';
 export { matchesSiteTriggerPlacement, wantsTrigger } from './siteTriggerPlacement.js';
 import { defineProtocolArray } from '@happier-dev/plugin-sdk/protocol';
@@ -262,13 +262,71 @@ export async function retireSiteTriggers(refs: SiteTriggers, context: SiteAction
     }
 }
 
+function siteWriteWasRefused(error: unknown): boolean {
+    // These are pre-write validation or acknowledged Home refusals. Unrecognized errors,
+    // including malformed acknowledgements, cannot establish that the write was refused.
+    return isPluginError(error) && (error.code === 'plugin_collection_conflict'
+        || error.code === 'plugin_collection_invalid_value' || error.code === 'collection_mutation_invalid'
+        || error.code === 'collection_quota_exceeded' || error.code === 'collection_quota_incompatible');
+}
+
+export function unreferencedTriggers(candidates: SiteTriggers, saved: SiteTriggers | undefined): SiteTriggers {
+    const unused: SiteTriggers = {};
+    for (const kind of triggerKinds) {
+        const ref = candidates[kind];
+        const retained = saved?.[kind];
+        if (ref && (ref.automationId !== retained?.automationId || ref.triggerId !== retained.triggerId)) unused[kind] = ref;
+    }
+    return unused;
+}
+
+export async function cleanUpSiteTriggers(refs: SiteTriggers, context: SiteActionContext) {
+    try {
+        await retireSiteTriggers(refs, context);
+    } catch (error) {
+        // These are ordinary Account Triggers and remain removable there if cleanup is refused.
+        const details = {
+            code: isPluginError(error) ? error.code : 'unknown',
+            triggers: Object.values(refs).map(({ automationId, triggerId }) => ({ automationId, triggerId })),
+        };
+        if ('logger' in context.services) context.services.logger.warn('SEO site trigger cleanup failed', details);
+        else console.warn('SEO site trigger cleanup failed', details);
+    }
+}
+
+export async function putSiteWithTriggerCleanup(desired: Site, previous: Awaited<ReturnType<typeof readSite>> | null,
+    superseded: SiteTriggers, context: SiteActionContext) {
+    const store = siteCollection(context);
+    const old = previous?.value;
+    try {
+        return await store.put(desired,
+            { expectedRevision: previous?.revision ?? 'absent', signal: context.signal });
+    } catch (error) {
+        const added = unreferencedTriggers(desired.workflowTriggers ?? {}, old?.workflowTriggers);
+        if (siteWriteWasRefused(error)) {
+            if (Object.keys(added).length) await cleanUpSiteTriggers(added, context);
+        } else if (Object.keys(added).length || Object.keys(superseded).length) {
+            const saved = await store.get(desired.id, { signal: context.signal }).catch(() => null);
+            // An absent or unchanged row can race a write still in flight. A newer
+            // revision consumed the expected revision and establishes which refs survived.
+            if (saved && (!previous || saved.revision > previous.revision)) {
+                const retained = saved.value.workflowTriggers;
+                await Promise.all([
+                    cleanUpSiteTriggers(unreferencedTriggers(added, retained), context),
+                    cleanUpSiteTriggers(unreferencedTriggers(superseded, retained), context),
+                ]);
+            }
+        }
+        throw error;
+    }
+}
+
 export async function updateSavedSiteTriggers(row: Awaited<ReturnType<typeof readSite>>, context: PluginAccountActionContext,
     update: (refs: SiteTriggers) => Promise<void>) {
-    const { value, revision } = row;
+    const { value } = row;
     const refs = { ...value.workflowTriggers };
     const persist = () => triggerKinds.some(kind => refs[kind] !== value.workflowTriggers?.[kind])
-        ? siteCollection(context).put({ ...value, workflowTriggers: refs, updatedAt: Date.now() },
-            { expectedRevision: revision, signal: context.signal })
+        ? putSiteWithTriggerCleanup({ ...value, workflowTriggers: refs, updatedAt: Date.now() }, row, {}, context)
         : Promise.resolve(row);
     try {
         await update(refs);
@@ -317,6 +375,11 @@ export function removeMachineSite(siteId: string, context: PluginInvocationConte
         const erased = await service.eraseSite(siteId, { signal: context.signal });
         if (!erased.ok) throw new PluginError({ code: erased.error });
         await deleteSiteHistory(siteId, context);
+        await context.services.storage.daemon.delete(historyImportProgressKey(siteId), { signal: context.signal }).catch(error => {
+            context.services.logger.warn('SEO import progress cleanup failed', {
+                siteId, code: isPluginError(error) ? error.code : 'unknown',
+            });
+        });
         for (const work of admittedHistoryWork.get(siteId)?.values() ?? []) work.removed = true;
         return { removed: true as const };
     });

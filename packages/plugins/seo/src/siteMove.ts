@@ -111,8 +111,8 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
     }
     if (destination.kind === 'machine' && !current.placement.imported) {
         const keep = await cloudSearchTransferFilter(placement, site, context.signal);
-        await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImportBegin,
-            { siteId: site.id, expectedMachineId: site.homeMachineId });
+        const importInput = { siteId: site.id, expectedMachineId: site.homeMachineId, revision: current.revision };
+        await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImportBegin, importInput);
         for (const kind of growthRowKindSchema.options) {
             let afterId: string | undefined;
             const take = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
@@ -122,16 +122,15 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
                 if (!page.length) break;
                 const rows: GrowthRow[] = page.map(row => growthRowSchema.parse(row)).filter(keep);
                 if (rows.length) await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImport,
-                    { siteId: site.id, expectedMachineId: site.homeMachineId, rows });
+                    { ...importInput, rows });
                 if (page.length < take) break;
                 afterId = page.at(-1)!.id;
             }
         }
-        await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImportFinish,
-            { siteId: site.id, expectedMachineId: site.homeMachineId });
+        await localAction(context, site.homeMachineId, SEO_ACTION_IDS.historyImportFinish, importInput);
     }
     const moved = admitted(await placement.move(site.id, originalRevision, destination,
-        destination.kind === 'machine' ? { kind: 'machine', revision: originalRevision + 1 } : undefined,
+        destination.kind === 'machine' ? { kind: 'machine', revision: current.revision } : undefined,
         { signal: context.signal }));
     await reconcileTriggers(destination.kind);
     return moved;

@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { GROWTH_INDEXNOW_KEY_PATTERN } from '@happier-dev/plugin-sdk/protocol';
-import { cloudCrawlLimits, hasSiteTriggerWork, httpUrl, matchesSiteTriggerPlacement, mutateHistory, readHistoryPlacement, readSite,
-    retireSiteTriggers, saveSiteInput, siteCollection, SITE_PAGE_LIMIT, triggerKinds, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
+import { cleanUpSiteTriggers, cloudCrawlLimits, hasSiteTriggerWork, httpUrl, matchesSiteTriggerPlacement, mutateHistory, readHistoryPlacement, readSite,
+    putSiteWithTriggerCleanup, retireSiteTriggers, saveSiteInput, siteCollection, SITE_PAGE_LIMIT, triggerKinds, unreferencedTriggers, type Site, type SiteTriggers, type TriggerKind } from './sites.js';
 import { enrollMissingSiteTriggers, prepareDeployWatcher, triggerProject } from './siteTriggerEnrollment.js';
 
 function triggerScope(site: Site, kind: TriggerKind, cloud: boolean) {
@@ -77,36 +77,6 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     return reconcileSiteSettings(site, previous, context, placementKind, now);
 }
 
-function siteWriteWasRefused(error: unknown): boolean {
-    // These are pre-write validation or acknowledged Home refusals. Unrecognized errors,
-    // including malformed acknowledgements, cannot establish that the write was refused.
-    return isPluginError(error) && (error.code === 'plugin_collection_conflict'
-        || error.code === 'plugin_collection_invalid_value' || error.code === 'collection_mutation_invalid'
-        || error.code === 'collection_quota_exceeded' || error.code === 'collection_quota_incompatible');
-}
-
-function unreferencedTriggers(candidates: SiteTriggers, saved: SiteTriggers | undefined): SiteTriggers {
-    const unused: SiteTriggers = {};
-    for (const kind of triggerKinds) {
-        const ref = candidates[kind];
-        const retained = saved?.[kind];
-        if (ref && (ref.automationId !== retained?.automationId || ref.triggerId !== retained.triggerId)) unused[kind] = ref;
-    }
-    return unused;
-}
-
-async function cleanUpSiteTriggers(refs: SiteTriggers, context: PluginInvocationContext) {
-    try {
-        await retireSiteTriggers(refs, context);
-    } catch (error) {
-        // These are ordinary Account Triggers and remain removable there if cleanup is refused.
-        context.services.logger.warn('SEO site trigger cleanup failed', {
-            code: isPluginError(error) ? error.code : 'unknown',
-            triggers: Object.values(refs).map(({ automationId, triggerId }) => ({ automationId, triggerId })),
-        });
-    }
-}
-
 async function reconcileSiteSettings(site: Site, previous: Awaited<ReturnType<typeof readSite>> | null,
     context: PluginInvocationContext, placementKind: 'cloud' | 'machine', now: number) {
     const old = previous?.value;
@@ -114,7 +84,6 @@ async function reconcileSiteSettings(site: Site, previous: Awaited<ReturnType<ty
     const refs: SiteTriggers = { ...old?.workflowTriggers };
     const superseded: SiteTriggers = {};
     const cloud = placementKind === 'cloud';
-    const store = siteCollection(context);
     for (const kind of triggerKinds) {
         const ref = refs[kind];
         if (ref && (!matchesSiteTriggerPlacement(site, kind, ref, placementKind)
@@ -128,28 +97,7 @@ async function reconcileSiteSettings(site: Site, previous: Awaited<ReturnType<ty
     async function save() {
         const desired = { ...site, ...(Object.keys(refs).length || old?.workflowTriggers ? { workflowTriggers: refs } : {}) };
         if (old && isDeepStrictEqual(desired, old)) return { site: old };
-        let row: Awaited<ReturnType<typeof store.put>>;
-        try {
-            row = await store.put({ ...desired, updatedAt: now },
-                { expectedRevision: previous?.revision ?? 'absent', signal: context.signal });
-        } catch (error) {
-            const added = unreferencedTriggers(refs, old?.workflowTriggers);
-            if (siteWriteWasRefused(error)) {
-                if (Object.keys(added).length) await cleanUpSiteTriggers(added, context);
-            } else if (Object.keys(added).length || Object.keys(superseded).length) {
-                const saved = await store.get(site.id, { signal: context.signal }).catch(() => null);
-                // An absent or unchanged row can race a write still in flight. A newer
-                // revision consumed the expected revision and establishes which refs survived.
-                if (saved && (!previous || saved.revision > previous.revision)) {
-                    const retained = saved.value.workflowTriggers;
-                    await Promise.all([
-                        cleanUpSiteTriggers(unreferencedTriggers(added, retained), context),
-                        cleanUpSiteTriggers(unreferencedTriggers(superseded, retained), context),
-                    ]);
-                }
-            }
-            throw error;
-        }
+        const row = await putSiteWithTriggerCleanup({ ...desired, updatedAt: now }, previous, superseded, context);
         if (old?.workflowTriggers && Object.keys(superseded).length) {
             const surviving = { ...old.workflowTriggers };
             try {
@@ -157,7 +105,7 @@ async function reconcileSiteSettings(site: Site, previous: Awaited<ReturnType<ty
             } catch (error) {
                 await cleanUpSiteTriggers(unreferencedTriggers(refs, old.workflowTriggers), context);
                 try {
-                    await store.put({ ...old, workflowTriggers: surviving },
+                    await siteCollection(context).put({ ...old, workflowTriggers: surviving },
                         { expectedRevision: row.revision, signal: context.signal });
                 } catch (restoreError) {
                     context.services.logger.warn('SEO site settings restore failed', {

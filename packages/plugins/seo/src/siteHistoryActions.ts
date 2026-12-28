@@ -1,15 +1,17 @@
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject,
-    defineProtocolUnion, growthRowSchema } from '@happier-dev/plugin-sdk/protocol';
-import { deleteSiteHistory, openSeoDatabase, SEO_HISTORY_ORDER, type SeoHistoryTable } from './database.js';
+    defineProtocolNumber, defineProtocolUnion, growthRowSchema } from '@happier-dev/plugin-sdk/protocol';
+import { deleteSiteHistory, historyImportProgressKey, openSeoDatabase, SEO_HISTORY_ORDER, type SeoHistoryTable } from './database.js';
 import { exportSiteHistoryPage, finalizeGrowthHistoryImport, importGrowthHistoryPage } from './growthHistoryTransfer.js';
 import { mutateHistory, readSite, settleAdmittedHistoryWork, text } from './sites.js';
 
 const localInput = { siteId: text, expectedMachineId: text };
 export const historyExportInput = defineProtocolObject({ ...localInput, table: text,
     after: defineProtocolUnion([text, defineProtocolLiteral(null)]) }, { policy: 'closed' });
-export const historyImportInput = defineProtocolObject({ ...localInput,
+const importInput = { ...localInput, revision: defineProtocolNumber({ integer: true, minimum: 1 }) };
+export const historyImportInput = defineProtocolObject({ ...importInput,
     rows: defineProtocolArray(defineProtocolJsonValue()) }, { policy: 'closed' });
+export const historyImportLocalInput = defineProtocolObject(importInput, { policy: 'closed' });
 export const historyLocalInput = defineProtocolObject(localInput, { policy: 'closed' });
 
 export async function exportHistory(input: ReturnType<typeof historyExportInput.parse>, context: PluginInvocationContext) {
@@ -22,21 +24,43 @@ export async function exportHistory(input: ReturnType<typeof historyExportInput.
     });
 }
 
-export async function beginHistoryImport(input: ReturnType<typeof historyLocalInput.parse>, context: PluginInvocationContext) {
-    await readSite(input.siteId, context, input.expectedMachineId);
-    await deleteSiteHistory(input.siteId, context);
-    return { ok: true };
+type HistoryImport = ReturnType<typeof historyImportLocalInput.parse>;
+type ImportProgress = { revision: number; finished: boolean };
+
+function updateHistoryImport(input: HistoryImport, context: PluginInvocationContext, phase: 'begin' | 'page' | 'finish',
+    apply: () => Promise<void>) {
+    return mutateHistory(input.siteId, context, async () => {
+        await readSite(input.siteId, context, input.expectedMachineId);
+        const key = historyImportProgressKey(input.siteId);
+        return context.services.storage.daemon.transaction(async tx => {
+            const progress = await tx.get<ImportProgress>(key);
+            if (progress?.revision === input.revision) {
+                if (progress.finished || phase === 'begin') return { ok: true };
+            } else if (phase !== 'begin' || (progress && progress.revision > input.revision)) {
+                throw new PluginError({ code: 'placement_conflict' });
+            }
+            // Record the revision only after the SQLite effect succeeds. An interrupted begin
+            // can clear again before any page is admitted, and a replay cannot clear a started revision.
+            await apply();
+            if (phase !== 'page') await tx.set(key, { revision: input.revision, finished: phase === 'finish' });
+            return { ok: true };
+        }, { signal: context.signal });
+    });
 }
 
-export async function importHistory(input: ReturnType<typeof historyImportInput.parse>, context: PluginInvocationContext) {
-    await readSite(input.siteId, context, input.expectedMachineId);
-    await importGrowthHistoryPage(await openSeoDatabase(context), input.siteId,
-        input.rows.map(row => growthRowSchema.parse(row)), context.signal);
-    return { ok: true };
+export function beginHistoryImport(input: HistoryImport, context: PluginInvocationContext) {
+    return updateHistoryImport(input, context, 'begin', () => deleteSiteHistory(input.siteId, context));
 }
 
-export async function finishHistoryImport(input: ReturnType<typeof historyLocalInput.parse>, context: PluginInvocationContext) {
-    await readSite(input.siteId, context, input.expectedMachineId);
-    await finalizeGrowthHistoryImport(await openSeoDatabase(context), input.siteId, context.signal);
-    return { ok: true };
+export function importHistory(input: ReturnType<typeof historyImportInput.parse>, context: PluginInvocationContext) {
+    return updateHistoryImport(input, context, 'page', async () => {
+        await importGrowthHistoryPage(await openSeoDatabase(context), input.siteId,
+            input.rows.map(row => growthRowSchema.parse(row)), context.signal);
+    });
+}
+
+export function finishHistoryImport(input: HistoryImport, context: PluginInvocationContext) {
+    return updateHistoryImport(input, context, 'finish', async () => {
+        await finalizeGrowthHistoryImport(await openSeoDatabase(context), input.siteId, context.signal);
+    });
 }
