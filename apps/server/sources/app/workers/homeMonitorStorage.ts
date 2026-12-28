@@ -17,6 +17,13 @@ export const configuredHomeMonitorWhere = {
     watcherMachineId: null,
 } as const satisfies Readonly<Record<string, string | boolean | null>>;
 
+type ConfiguredHomeMonitorField = keyof typeof configuredHomeMonitorWhere;
+const configuredHomeMonitorFields = Object.keys(configuredHomeMonitorWhere) as ConfiguredHomeMonitorField[];
+
+export function isConfiguredHomeMonitor(row: Readonly<Partial<Record<ConfiguredHomeMonitorField, unknown>>>): boolean {
+    return configuredHomeMonitorFields.every(field => row[field] === configuredHomeMonitorWhere[field]);
+}
+
 /** SQL projection of the same flat storage criteria for grouped Home Monitor reads. */
 export function configuredHomeMonitorSqlPredicate() {
     const { sql, identifier, dialect } = storageSql();

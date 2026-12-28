@@ -13,7 +13,7 @@ import { log, warn } from '@/utils/logging/log';
 import { storageSql } from '@/storage/storageSql';
 import { configuredHomeMonitorSqlPredicate } from '@/app/workers/homeMonitorStorage';
 
-import { isSandboxPlanSource, markAccountsChangedForPlanInTx, SANDBOX_PLAN_SOURCES, writeAccountPlanStatesInTx, type AccountPlanStateWriteEntry } from './accountPlanState';
+import { isSandboxPlanSource, markAccountChangedForPlanInTx, markAccountsChangedForPlanInTx, SANDBOX_PLAN_SOURCES, writeAccountPlanStatesInTx, type AccountPlanStateWriteEntry } from './accountPlanState';
 
 import {
     resolveAccountAllowances,
@@ -592,9 +592,12 @@ export async function setManagedServerEnrollmentInTx(
     const keys = machineIds.map(machineId => managedServerEnrollmentPrefix(accountId) + machineId);
     if (!input.enabled) {
         await lockAlwaysOnCapacityInTx(tx, [accountId]);
+        let removed = 0;
         for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
-            await tx.simpleCache.deleteMany({ where: { key: { in: [...chunk] } } });
+            const result = await tx.simpleCache.deleteMany({ where: { key: { in: [...chunk] } } });
+            removed += result.count;
         }
+        if (removed > 0) await markAccountChangedForPlanInTx(tx, accountId);
         return null;
     }
     const table = resolveLimitTable(await readHomeEffectiveEnv({ tx }));
@@ -621,6 +624,7 @@ export async function setManagedServerEnrollmentInTx(
     for (const chunk of portableQueryChunks({ values: missingKeys, bindingsPerValue: 2 })) {
         await tx.simpleCache.createMany({ data: chunk.map(key => ({ key, value: 'alwaysOn' })) });
     }
+    if (missingKeys.length > 0) await markAccountChangedForPlanInTx(tx, accountId);
     return null;
 }
 
