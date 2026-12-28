@@ -1988,7 +1988,9 @@ Selecting an existing recipient-visible resource
 does not acquire deletion ownership. An unknown binding-write outcome retains the
 resource until the outcome is resolved. Account retirement withdraws cleanup
 authority without changing an acknowledged binding result; the resource remains
-with its owner. Retained Settings-based SavedSecrets stay
+with its owner. A failed cleanup is logged locally and keeps the saved, changed
+or refused result. An explicit delete reports `plugin_secret_cleanup_failed`
+while the entered value may still be stored. Retained Settings-based SavedSecrets stay
 readable through the existing source importer.
 Standalone plugin `secrets.saveShared` resources store optional `createdByPlugin`
 identity inside their canonical plain or sealed resource content, independently
