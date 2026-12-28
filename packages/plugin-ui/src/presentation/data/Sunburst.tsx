@@ -673,8 +673,11 @@ export function placeHappierSunburstLeaders(
   frame: Readonly<{ cx: number; cy: number; radius: number; height: number }>,
 ): readonly HappierSunburstLeader[] {
   const out: HappierSunburstLeader[] = [];
+  const top = Math.min(6, frame.height / 2);
+  const bottom = frame.height - top;
+  const slots = Math.floor((bottom - top) / LABEL_SPACING_PX) + 1;
   for (const right of [true, false]) {
-    const side = labels
+    const candidates = labels
       .filter((label) => Math.sin(label.a) >= 0 === right)
       .map((label) => {
         const [x, y] = point(frame.cx, frame.cy, frame.radius, label.a);
@@ -692,6 +695,11 @@ export function placeHappierSunburstLeaders(
         };
       })
       .sort((a, b) => a.y - b.y);
+    // Keep leaders distributed along the arc when a side cannot fit all the names at the existing pitch.
+    const side = candidates.length > slots
+      ? Array.from({ length: slots }, (_, index) => candidates[Math.floor((index + 0.5) * candidates.length / slots)]!)
+      : candidates;
+    if (side.length > 0) side[0]!.y = Math.max(top, side[0]!.y);
     for (let index = 1; index < side.length; index++) {
       if (side[index]!.y - side[index - 1]!.y < LABEL_SPACING_PX)
         side[index]!.y = side[index - 1]!.y + LABEL_SPACING_PX;
@@ -700,7 +708,7 @@ export function placeHappierSunburstLeaders(
     for (let index = side.length - 1; index >= 0; index--) {
       const limit =
         index === side.length - 1
-          ? frame.height - 6
+          ? bottom
           : side[index + 1]!.y - LABEL_SPACING_PX;
       if (side[index]!.y > limit) side[index]!.y = limit;
     }
