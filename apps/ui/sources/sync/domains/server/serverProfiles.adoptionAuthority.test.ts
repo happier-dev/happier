@@ -40,6 +40,23 @@ describe('serverProfiles adoption authority', () => {
         })?.runtimeOrigin).toBe('https://edge-a.example.test');
     });
 
+    it('keeps the saved HTTPS address when the same Home is scanned a second time', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const reached = 'https://edge-a.example.test';
+        const saved = await profiles.upsertServerProfile({ serverUrl: reached, source: 'manual' });
+        for (const revision of [1, 2]) {
+            await profiles.adoptHomeProfile({
+                descriptor: { ...privateHome, revision }, source: 'qr', reachedApplicationOrigin: reached,
+            });
+            profiles.resetServerProfilesRuntimeForTests();
+            expect(profiles.listServerProfiles().filter(profile => profile.serverIdentityId === privateHome.homeServerIdentityId))
+                .toMatchObject([{ id: saved.id, homeConnectionDescriptor: { revision } }]);
+            expect(profiles.getSavedHomeConnectionAddress({
+                canonicalServerUrl: privateHome.canonicalServerUrl, serverIdentityId: privateHome.homeServerIdentityId,
+            })).toBe(reached);
+        }
+    });
+
     it('uses the declared application address to sign in again to a Home saved by QR', async () => {
         const scope = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;

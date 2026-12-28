@@ -497,6 +497,56 @@ describe('RestoreScanComputerQrView (web phone)', () => {
             observeHomeRequests = null;
         }
     });
+    it.each(['identified', 'address only', 'with a descriptor'] as const)('enrolls a signed-out saved HTTPS Home (%s)', async savedAs => {
+        await profiles.removeServerProfile(targetHomeId);
+        const saved = savedAs === 'with a descriptor'
+            ? await profiles.adoptHomeProfile({ descriptor: home, source: 'manual' })
+            : savedAs === 'identified'
+            ? await profiles.adoptHomeProfile({
+                descriptor: { serverUrl: home.canonicalServerUrl, homeServerIdentityId: home.homeServerIdentityId },
+                source: 'manual',
+            })
+            : await profiles.upsertServerProfile({ serverUrl: home.canonicalServerUrl, source: 'manual' });
+        await profiles.setActiveServerId(saved.id);
+        const descriptor = HomeConnectionDescriptorV1Schema.parse({
+            ...home,
+            revision: home.revision + 1,
+            canonicalServerUrl: 'http://127.0.0.1:3005',
+            endpoints: [...home.endpoints, { kind: 'iroh', endpointId: 'a'.repeat(64) }],
+        });
+        expect(profiles.getServerProfileById(saved.id)?.homeConnectionDescriptor)
+            .toEqual(savedAs === 'with a descriptor' ? home : undefined);
+        features.capabilities.server.canonicalServerUrl = descriptor.canonicalServerUrl;
+
+        const screen = await mount({ entryIntent: 'enter_home' });
+        await vi.waitFor(() => expect(screen.findAllByType('CameraView').length).toBeGreaterThan(0));
+        await scan(screen, HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: descriptor }));
+
+        expect(http.poll).toHaveBeenCalled();
+        expect(boundary.replace).toHaveBeenCalledWith('/');
+        expect(profiles.getServerProfileById(saved.id)).toMatchObject({
+            homeConnectionDescriptor: descriptor,
+            addressSelection: { enteredUrl: home.canonicalServerUrl, useCanonical: false },
+        });
+        expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: saved.id }))
+            .toEqual({ token: enrolledToken });
+        expect(requests.every(request => request.url.origin === home.canonicalServerUrl)).toBe(true);
+    });
+    it('leaves the enrollment code usable when the saved Home rejects the descriptor', async () => {
+        const conflictingDescriptor = HomeConnectionDescriptorV1Schema.parse({
+            ...home,
+            endpoints: [...home.endpoints, { kind: 'iroh', endpointId: 'b'.repeat(64) }],
+        });
+        const screen = await mount();
+        await scan(screen, HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: conflictingDescriptor }));
+
+        expect(screen.getTextContent()).toContain('terminal.invalidConnectionLinkDescription');
+        expect(http.start).not.toHaveBeenCalled();
+        expect(http.request).not.toHaveBeenCalled();
+        expect(http.poll).not.toHaveBeenCalled();
+        expect(profiles.getServerProfileById(targetHomeId)?.homeConnectionDescriptor).toEqual(home);
+    });
+
     it('ignores an advisory descriptor retarget and persists the exact V2 invite Home', async () => {
         http.features.mockImplementation(() => Response.json({ ...features, homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({
             ...home, canonicalServerUrl: 'https://retarget.test', endpoints: [{ kind: 'https', url: 'https://retarget.test' }], revision: 2,

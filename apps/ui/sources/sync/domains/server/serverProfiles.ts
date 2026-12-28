@@ -2546,6 +2546,7 @@ type ResolvedHomeProfileAdoption = Readonly<{
     serverIdentityId: string | null;
     state: Required<PersistedServerState>;
     existing: ServerProfile | null;
+    reachedAddressSelection?: HomeAddressSelection;
     descriptorAdjudication: DescriptorRevisionAdjudication | null;
 }>;
 
@@ -2586,6 +2587,16 @@ function resolveHomeProfileAdoption(
     const byUrlProfiles = findProfilesByEquivalentUrl(state.servers, url).filter(
         (profile) => !isOtherIdentifiedHomeAtLoopbackUrl(url, identity, profile),
     );
+    const reached = params.reachedApplicationOrigin ? normalizeUrl(params.reachedApplicationOrigin) : '';
+    const reachedHttps = identity && strictDescriptor && params.descriptorAuthority !== 'advisory'
+        && isHomeApplicationTransportDowngrade(reached, url) ? reached : undefined;
+    if (reachedHttps) {
+        const savedAtReached = findProfilesByEquivalentUrl(state.servers, reachedHttps);
+        byUrlProfiles.push(...savedAtReached);
+        if (savedAtReached.length && byUrlProfiles.length > 1) {
+            throw new HomeProfileAdoptionConflictError('identity_mismatch');
+        }
+    }
     const byUrl = byUrlProfiles[0] ?? null;
     if (identity && byIdentity.length > 1) throw new Error('Ambiguous Home identity');
     const conflictingProfile = identity ? byUrlProfiles.find((profile) => (
@@ -2608,15 +2619,21 @@ function resolveHomeProfileAdoption(
     ) {
         throw new Error('Exact Home descriptor is required to change this Home connection');
     }
+    // Keep an already-saved HTTPS route when this enrollment reached that same Home there.
+    const reachedAddressSelection = !params.addressSelection && identity && reachedHttps && existing
+        && comparableUrlKey(resolveHomeConnectionAddress(existing)) === comparableUrlKey(reachedHttps)
+        ? { serverIdentityId: identity, canonicalServerUrl: url, enteredUrl: reachedHttps, useCanonical: false }
+        : undefined;
+    const addressSelection = params.addressSelection ?? reachedAddressSelection;
     let descriptorAdjudication: DescriptorRevisionAdjudication | null;
     const selectedUrl = resolveHomeConnectionAddress({
         serverUrl: url,
         serverIdentityId: identity,
-        addressSelection: params.addressSelection ?? existing?.addressSelection,
+        addressSelection: addressSelection ?? existing?.addressSelection,
     });
     // An address passed with the adoption is the person's choice; only an offered one may not lower the transport.
     if (existing && ((!params.addressSelection && isHomeApplicationTransportDowngrade(resolveHomeConnectionAddress(existing), selectedUrl))
-        || (existing.homeConnectionDescriptor
+        || (!reachedAddressSelection && existing.homeConnectionDescriptor
             && isHomeApplicationTransportDowngrade(existing.homeConnectionDescriptor.canonicalServerUrl, url)))) {
         descriptorAdjudication = 'unchanged';
     } else if (parsedCanonicalDescriptor.success && existing) {
@@ -2646,10 +2663,10 @@ function resolveHomeProfileAdoption(
     const retainedCanonicalUrl = existing && (descriptorAdjudication === 'unchanged' || descriptorAdjudication === 'stale')
         ? existing.canonicalServerUrl ?? existing.serverUrl
         : url;
-    if (params.addressSelection && !readHomeAddressSelection({
+    if (addressSelection && !readHomeAddressSelection({
         serverUrl: retainedCanonicalUrl,
         serverIdentityId: identity,
-        addressSelection: params.addressSelection,
+        addressSelection,
     })) {
         throw new HomeProfileAdoptionConflictError('address_selection_mismatch');
     }
@@ -2659,6 +2676,7 @@ function resolveHomeProfileAdoption(
         serverIdentityId: identity,
         state,
         existing,
+        reachedAddressSelection,
         descriptorAdjudication,
     };
 }
@@ -2736,6 +2754,7 @@ function adoptHomeProfileWithOptionsUnlocked(
         serverIdentityId: identity,
         state,
         existing,
+        reachedAddressSelection,
         descriptorAdjudication,
     } = resolveHomeProfileAdoption(params);
     // A refresh of an established address only advances observed transport facts.
@@ -2840,7 +2859,8 @@ function adoptHomeProfileWithOptionsUnlocked(
             : {}),
         ...publicEndpointFacts,
         ...transportFacts,
-        ...(!params.addressSelection && !readHomeAddressSelection(profile) && !profile.homeConnectionDescriptor
+        ...(reachedAddressSelection && acceptsDescriptorSnapshot ? { addressSelection: reachedAddressSelection } : {}),
+        ...(!reachedAddressSelection && !params.addressSelection && !readHomeAddressSelection(profile) && !profile.homeConnectionDescriptor
             && identity && acceptsDescriptorSnapshot && descriptorEndpoints
             && params.descriptorAuthority !== 'advisory' && !options.completePersonalHomeBootstrap
             ? retainFirstHomeApplicationAddress({

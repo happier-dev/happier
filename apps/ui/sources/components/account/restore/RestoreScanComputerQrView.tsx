@@ -91,6 +91,8 @@ import { enrollmentPollingBackoffMs } from '@/auth/enrollment/enrollmentPollingB
 import { createTrustedHomeQrCompletionAdapters } from '@/auth/pairing/trustedHomeQrCompletionAdapters';
 import {
     buildHomeConnectionDescriptorForProfile,
+    HomeProfileAdoptionConflictError,
+    preflightHomeProfileAdoption,
     resolveLinkOnlyHomeDescriptor,
     resolveServerProfileForPortableIdentity,
     type ServerProfile,
@@ -1060,6 +1062,15 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     break;
                 }
 
+                const destination = target.authenticatedCredentialDestination;
+                const reachedApplicationOrigin = destination?.kind === 'https' ? destination.applicationUrl : undefined;
+                if (!acceptedWait && !props.onCredentials && observedHomeDescriptor) {
+                    preflightHomeProfileAdoption({
+                        descriptor: observedHomeDescriptor,
+                        source: 'qr',
+                        reachedApplicationOrigin,
+                    });
+                }
                 if (!await saveSelectedCertificate(target)) return;
                 if (!acceptedWait) {
                     const keypair = await generateAuthKeyPair();
@@ -1205,8 +1216,6 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     }
                     // The exact Home's adoption can remount the workflow inside the signed-in pane.
                     if (holdWebArrival) releaseArrival = holdFirstArrivalStep();
-                    const destination = target.authenticatedCredentialDestination;
-                    const reachedApplicationOrigin = destination?.kind === 'https' ? destination.applicationUrl : undefined;
                     const stored = await completeEnrollment(
                         result.credentials,
                         result.homeServerIdentityId,
@@ -1274,9 +1283,13 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         publishTerminalResult('invalid_request');
                     }
                 }
-            } catch {
+            } catch (error) {
                 if (isCurrentAttempt(attempt.id)) {
-                    publishTerminalResult('retryable_error');
+                    if (error instanceof HomeProfileAdoptionConflictError) {
+                        publishTerminalResult(error.code === 'identity_mismatch' ? 'wrong_target' : 'invalid_request');
+                    } else {
+                        publishTerminalResult('retryable_error');
+                    }
                 }
             } finally {
                 releaseArrival?.();

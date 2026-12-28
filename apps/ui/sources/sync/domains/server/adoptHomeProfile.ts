@@ -291,6 +291,7 @@ async function adoptHomeProfileWithCredentialsUnderAuthority(
     const adoption = {
         descriptor: input.descriptor,
         ...(input.addressSelection ? { addressSelection: input.addressSelection } : {}),
+        ...(input.reachedApplicationOrigin ? { reachedApplicationOrigin: input.reachedApplicationOrigin } : {}),
         source: input.source,
         ...(input.preserveUserLabel !== undefined
             ? { preserveUserLabel: input.preserveUserLabel }
