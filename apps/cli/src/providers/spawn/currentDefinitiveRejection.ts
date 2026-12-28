@@ -52,10 +52,11 @@ export async function prepareContinuationProviderCatalog(input: Readonly<{
 
   if (!operation.readSnapshot()) await operation.prepareSettings?.(input.signal);
   const snapshot = operation.readSnapshot();
-  if (!snapshot || snapshot.providerConnectionsCatalog?.status === 'ready') return;
+  const scopeKey = snapshot?.scopeKey;
+  if (!scopeKey || snapshot?.providerConnectionsCatalog?.status === 'ready') return;
   await runWithServerHttpBaseUrl(operation.serverHttpBaseUrl, () => prepareProviderConnectionsCatalogForCli({
     operationContext: operation,
-    expectedScopeKey: snapshot.scopeKey,
+    expectedScopeKey: scopeKey,
     ...(input.signal ? { signal: input.signal } : {}),
   }));
 }
