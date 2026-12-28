@@ -1030,6 +1030,7 @@ export function defineMachineProvisionerReconciliationSchemas<LI, LO, RI, RO, NI
   return Object.freeze({
     input: defineProtocolUnion([pending, defineProtocolObject({ correlation: defineProtocolObject({
       managedId: defineProtocolString({ minLength: 1 }), requestId: defineProtocolString({ minLength: 1 }), launch: schemas.launch,
+      deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(),
     }, closed) }, closed)]),
     destroyInput: defineProtocolUnion([defineProtocolObject({ resource: schemas.resource }, closed), pending]),
     destroyResult: defineDestroyResult(schemas.nativeOperation),
@@ -1114,7 +1115,8 @@ export function defineMachineProvisionerSchemas<TLaunchInput, TLaunch, TResource
   return Object.freeze({
     checkInput: MachineProvisionerCheckInputV1Schema,
     nativeCredentialApplyInput: defineNativeCredentialApplyInput(schemas.resource),
-    acquireInput: defineProtocolObject({ launch: schemas.launch, managedId: defineProtocolString({ minLength: 1 }).optional(), finiteRun: defineProtocolLiteral(true).optional(), bootstrapPublicKey: defineProtocolString({ minLength: 1 }).optional(), guestHostPublicKey, guestHome,
+    acquireInput: defineProtocolObject({ launch: schemas.launch, managedId: defineProtocolString({ minLength: 1 }).optional(), finiteRun: defineProtocolLiteral(true).optional(),
+      deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(), bootstrapPublicKey: defineProtocolString({ minLength: 1 }).optional(), guestHostPublicKey, guestHome,
       reviewedEffectDigest: defineProtocolString({ minLength: 1 }).optional(),
       ...(schemas.continueAcquire ? { resource: schemas.resource.optional() } : {}) }, closed),
     acquireResult: defineAcquireResult(schemas.resource),
@@ -1129,7 +1131,8 @@ export function defineMachineProvisionerSchemas<TLaunchInput, TLaunch, TResource
     // `allowWake: false`: nobody wants to work there now. One that sleeps, or is about to, stays asleep: `unnecessary`.
     renewInput: defineProtocolObject({ resource: schemas.resource, deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(), fromGuest: defineProtocolLiteral(true).optional(),
       allowWake: defineProtocolLiteral(false).optional() }, closed),
-    powerInput: defineProtocolObject({ resource: schemas.resource, intent: defineProtocolUnion([
+    powerInput: defineProtocolObject({ resource: schemas.resource,
+      deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(), intent: defineProtocolUnion([
       defineProtocolLiteral('start'), defineProtocolLiteral('stop'), defineProtocolLiteral('suspend'),
       defineProtocolLiteral('resume'), defineProtocolLiteral('delete'), defineProtocolLiteral('rebuild'),
     ]) }, closed),

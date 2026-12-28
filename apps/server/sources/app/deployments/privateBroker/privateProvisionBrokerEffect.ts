@@ -167,6 +167,7 @@ export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
         guest: describeGuest(arm, launch),
         managedId: derivePrivateProvisionBrokerIdsV1(arm, scheduledFor).managedId,
         retention: { kind: 'deadline', at: expiresAt, effect: 'delete' },
+        brokerDeadlineAt: expiresAt,
         signal: input.signal,
         fetch: input.fetchProvider,
         requestId: operationId,
@@ -325,7 +326,7 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
         const stop = resolveMachineRetentionNativeIntentV1('stop', supportedIntents);
         const intent = stopping ? stop : resolveMachineWakeNativeIntentV1(stop === 'suspend' ? 'suspended' : 'stopped', supportedIntents);
         if (!intent) return null;
-        const result = MachineProvisionerPowerResultV1Schema.parse(await invoke(power, { resource, intent }));
+        const result = MachineProvisionerPowerResultV1Schema.parse(await invoke(power, { resource, intent, ...(stopping ? {} : { deadlineAt: receipt.expiresAt }) }));
         if (result.kind === 'confirmed') {
             return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: stopping ? 'stopped' : 'started' });
         }
@@ -339,7 +340,7 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
         if (!reconcile) return null;
         native = AcquireResultV1Schema.parse(await invoke(reconcile, native?.kind === 'pending'
             ? { nativeOperation: native.nativeOperationRef.value }
-            : { correlation: { managedId: derivePrivateProvisionBrokerIdsV1(arm, scheduledFor).managedId, requestId: operationId, launch: launch.choices } }));
+            : { correlation: { managedId: derivePrivateProvisionBrokerIdsV1(arm, scheduledFor).managedId, requestId: operationId, launch: launch.choices, deadlineAt: input.operation.expiresAt } }));
         if (native.kind === 'bound') await input.store.recordNativeProvisionResult(operationId, provider, native);
     }
     // Nothing is made for this operation after its admitted expiry, so only then does an empty, successful

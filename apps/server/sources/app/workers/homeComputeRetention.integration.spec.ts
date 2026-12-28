@@ -40,7 +40,7 @@ async function openHome(entries: readonly HomeComputeProviderV1[], access?: obje
 }
 async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(entries: readonly HomeComputeProviderV1[],
     openWeb: (now: () => number) => Web, access?: object,
-    /** 'all' also looks by itself, as a Home does. */ serverRole?: 'all') {
+    /** 'all' also looks by itself, as a Home does. */ serverRole?: 'all', withPresetRetention = true) {
     const configure = (next: readonly HomeComputeProviderV1[]) => { process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify(next); };
     configure(entries);
     process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify(Object.fromEntries(entries.map(({ id }) => [id, `key-of-${id}`])));
@@ -58,7 +58,8 @@ async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(ent
     };
     const presetId = randomUUID();
     const saved = await post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
-        contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
+        contentEncryptionMode: 'plain', wakeOnAcceptedMessage: true,
+        ...(withPresetRetention ? { retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' } } : {}),
         content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small' } } }, recipients: [] });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
@@ -73,9 +74,9 @@ async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(ent
         const answer = await web.request(url, init);
         return net.answer?.(path, init) ?? answer;
     }, onError, now: () => new Date(Date.now() + clock.ahead) });
-    const press = async () => {
+    const press = async (retention?: { kind: 'deadline'; at: number; effect: 'delete' }) => {
         const requestId = randomUUID();
-        const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
+        const input = { selection: { kind: 'preset', homeId, id: presetId, revision }, ...(retention ? { retention } : {}) };
         const originalActionEnvelope = { v: 1 as const, requestId, input };
         return await post('/v1/machines/managed/controller/admit', { input, requestId, continuationPresent: false,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope });
@@ -97,6 +98,31 @@ async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(ent
 }
 
 const day = 24 * 60 * 60_000;
+
+it('can Keep a Home-provided computer made with a personal delete deadline', async () => {
+    const { net, press, post, row, signedIn } = await openHomeWith([entry('first')], () => createE2bWeb(homeId),
+        undefined, undefined, false);
+    let createBody: unknown;
+    net.before = async (path, init) => {
+        if (path === '/v2/sandboxes' && init?.method === 'POST') createBody = await new Response(init.body).json();
+    };
+    const deadline = { kind: 'deadline', at: Date.now() + day, effect: 'delete' } as const;
+    const created = await press(deadline);
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    const id = created.body.machine.id;
+    await signedIn(id);
+    await worker.settled();
+    expect(await row(id)).toMatchObject({ retention: deadline });
+    expect(createBody).toMatchObject({ autoPause: true, timeout: 3600 });
+
+    const keep = { kind: 'until-delete' } as const;
+    const updated = await post('/v1/machines/managed/controller/admit-control', {
+        action: MANAGED_RETENTION_UPDATE_ACTION_ID_V1, requestId: randomUUID(), input: { homeId, managedId: id,
+            expectedIntentRevision: (await row(id)).intentRevision, retention: keep, wakeOnAcceptedMessage: false },
+    });
+    expect(updated.status, JSON.stringify(updated.body)).toBe(200);
+    expect(await row(id)).toMatchObject({ retention: keep });
+}, 60_000);
 
 it.each(['before', 'after'] as const)('starts a Home-provided computer %s its fixed suspend time', async when => {
     const { web, press, lease, signedIn, look, power, post, row } = await openHome([entry('first')]);

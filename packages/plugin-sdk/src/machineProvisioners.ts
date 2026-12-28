@@ -219,8 +219,9 @@ export type MachineProvisionerGuestHomeV1 = canonical.MachineProvisionerGuestHom
 export const defineMachineProvisionerSchemas: <LI, LO, RI, RO, C extends true | undefined = undefined>(schemas: Readonly<{ launch: ProtocolComposableSchema<LI, LO>; resource: ProtocolComposableSchema<RI, RO>; continueAcquire?: C }>) => Readonly<{
   checkInput: typeof MachineProvisionerCheckInputV1Schema;
   nativeCredentialApplyInput: ProtocolComposableSchema<MachineProvisionerNativeCredentialApplyInputV1<RI>, MachineProvisionerNativeCredentialApplyInputV1<RO>>;
-  acquireInput: ProtocolComposableSchema<Readonly<{ launch: LI; managedId?: string; finiteRun?: true; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }> & (C extends true ? Readonly<{ resource?: RI }> : {}),
-    Readonly<{ launch: LO; managedId?: string; finiteRun?: true; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }> & (C extends true ? Readonly<{ resource?: RO }> : {})>;
+  /** Absolute delete deadline from the admitted retention rule, when present. */
+  acquireInput: ProtocolComposableSchema<Readonly<{ launch: LI; managedId?: string; finiteRun?: true; deadlineAt?: number; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }> & (C extends true ? Readonly<{ resource?: RI }> : {}),
+    Readonly<{ launch: LO; managedId?: string; finiteRun?: true; deadlineAt?: number; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }> & (C extends true ? Readonly<{ resource?: RO }> : {})>;
   acquireResult: ProtocolComposableSchema<Exclude<MachineProvisionerAcquireResultV1<RI>, { kind: 'pending' }>, Exclude<MachineProvisionerAcquireResultV1<RO>, { kind: 'pending' }>>;
   rebuildInput: ProtocolComposableSchema<Readonly<{ resource: RI; reviewedEffectDigest: string; guestHome?: MachineProvisionerGuestHomeV1 }>, Readonly<{ resource: RO; reviewedEffectDigest: string; guestHome?: MachineProvisionerGuestHomeV1 }>>;
   rebuildResult: ProtocolComposableSchema<MachineProvisionerRebuildResultV1<RI>, MachineProvisionerRebuildResultV1<RO>>;
@@ -231,7 +232,7 @@ export const defineMachineProvisionerSchemas: <LI, LO, RI, RO, C extends true | 
   /** `fromGuest`: the computer asks for itself. Never stop it then, not even briefly: it could not start again.
    * `allowWake: false`: nobody wants to work there now. Leave a sleeping one asleep and answer `unnecessary`. */
   renewInput: ProtocolComposableSchema<Readonly<{ resource: RI; deadlineAt?: number; fromGuest?: true; allowWake?: false }>, Readonly<{ resource: RO; deadlineAt?: number; fromGuest?: true; allowWake?: false }>>;
-  powerInput: ProtocolComposableSchema<Readonly<{ resource: RI; intent: MachineProvisionerNativeIntentV1 }>, Readonly<{ resource: RO; intent: MachineProvisionerNativeIntentV1 }>>;
+  powerInput: ProtocolComposableSchema<Readonly<{ resource: RI; deadlineAt?: number; intent: MachineProvisionerNativeIntentV1 }>, Readonly<{ resource: RO; deadlineAt?: number; intent: MachineProvisionerNativeIntentV1 }>>;
   execInput: ProtocolComposableSchema<Readonly<{ resource: RI; argv: readonly string[]; allowWake?: false; inputBase64?: string; timeoutMs?: number | null; processConfig?: MachineProvisionerProcessConfigV1 }>, Readonly<{ resource: RO; argv: readonly string[]; allowWake?: false; inputBase64?: string; timeoutMs?: number | null; processConfig?: MachineProvisionerProcessConfigV1 }>>;
   /** One bounded fragment at a host-selected private path. Host assembly owns
    * atomic publication of the complete archive; confirmed means all bytes of
@@ -251,8 +252,8 @@ export const defineMachineProvisionerReconciliationSchemas: <LI, LO, RI, RO, NI,
   launch: ProtocolComposableSchema<LI, LO>; resource: ProtocolComposableSchema<RI, RO>; nativeOperation: ProtocolComposableSchema<NI, NO>;
 }>) => Readonly<{
   input: ProtocolComposableSchema<
-    Readonly<{ nativeOperation: NI }> | Readonly<{ correlation: Readonly<{ managedId: string; requestId: string; launch: LI }> }>,
-    Readonly<{ nativeOperation: NO }> | Readonly<{ correlation: Readonly<{ managedId: string; requestId: string; launch: LO }> }>>;
+    Readonly<{ nativeOperation: NI }> | Readonly<{ correlation: Readonly<{ managedId: string; requestId: string; launch: LI; deadlineAt?: number }> }>,
+    Readonly<{ nativeOperation: NO }> | Readonly<{ correlation: Readonly<{ managedId: string; requestId: string; launch: LO; deadlineAt?: number }> }>>;
   destroyInput: ProtocolComposableSchema<Readonly<{ resource: RI }> | Readonly<{ nativeOperation: NI }>,
     Readonly<{ resource: RO }> | Readonly<{ nativeOperation: NO }>>;
   destroyResult: ProtocolComposableSchema<MachineProvisionerDestroyResultV1<NI>, MachineProvisionerDestroyResultV1<NO>>;

@@ -1059,8 +1059,10 @@ describe('private provision broker arm route', () => {
                 }
                 return;
             }
+            const beforeSubmission = Date.now();
             const provisioned = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload: request });
+            const afterSubmission = Date.now();
             if (missingAllocation) {
                 expect(provisioned.statusCode).not.toBe(200);
                 const persisted = await store.readOperation(operationId);
@@ -1095,7 +1097,14 @@ describe('private provision broker arm route', () => {
                 expect(requests.some(candidate => candidate.method === 'GET'
                     && new URL(candidate.url).pathname === '/v2/sandboxes')).toBe(true);
                 expect(sandboxAbsent).toBe(true);
-                expect(requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes')).toHaveLength(1);
+                const creates = requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes');
+                expect(creates).toHaveLength(1);
+                if (scenario === 'lost create response') {
+                    const { timeout, autoPause } = await creates[0].json();
+                    expect(autoPause).toBe(false);
+                    expect(timeout).toBeLessThan(3600);
+                    expect(cleaned.json()).toMatchObject({ providerResource: { sandboxId: native.sandboxID, timeoutSeconds: timeout } });
+                }
                 return;
             }
             expect(provisioned.statusCode, requests.map(request => `${request.method} ${new URL(request.url).pathname}`).join(', '))
@@ -1117,7 +1126,14 @@ describe('private provision broker arm route', () => {
             const create = requests.find(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes');
             expect(create).toBeDefined();
             const createBody = await create!.json() as Record<string, unknown>;
-            expect(createBody).toMatchObject({ templateID: expect.stringMatching(/^happier-base-/) });
+            expect(createBody).toMatchObject({
+                templateID: expect.stringMatching(/^happier-base-/),
+                autoPause: false,
+                timeout: expect.any(Number),
+            });
+            expect(createBody.timeout).toBeGreaterThanOrEqual(Math.ceil((receipt.expiresAt - afterSubmission) / 1000));
+            expect(createBody.timeout).toBeLessThanOrEqual(Math.ceil((receipt.expiresAt - beforeSubmission) / 1000));
+            expect(createBody).not.toHaveProperty('autoPauseMemory');
             expect(create!.headers.get('x-api-key')).toBe('key-of-first');
             expect(JSON.stringify(receipt)).not.toContain('key-of-first');
             const replay = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
@@ -1126,14 +1142,17 @@ describe('private provision broker arm route', () => {
             expect(replay.json()).toEqual(receipt);
 
             sandboxState = 'paused';
-            const woken = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
-                headers: { 'x-private-home': homeId }, payload: { ...lifecycle, intent: 'start' } });
-            expect(woken.statusCode).toBe(200);
-            expect(woken.json()).toEqual({ state: 'started' });
-            const connect = requests.find(candidate => candidate.method === 'POST'
-                && new URL(candidate.url).pathname === `/v2/sandboxes/${native.sandboxID}/connect`);
-            expect(connect).toBeDefined();
-            expect(await connect!.json()).toEqual({ timeout: expect.any(Number) });
+            const wakeClock = vi.spyOn(Date, 'now').mockReturnValue(receipt.expiresAt - 22_500);
+            try {
+                const woken = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+                    headers: { 'x-private-home': homeId }, payload: { ...lifecycle, intent: 'start' } });
+                expect(woken.statusCode).toBe(200);
+                expect(woken.json()).toEqual({ state: 'started' });
+                const connect = requests.find(candidate => candidate.method === 'POST'
+                    && new URL(candidate.url).pathname === `/v2/sandboxes/${native.sandboxID}/connect`);
+                expect(connect).toBeDefined();
+                expect(await connect!.json()).toEqual({ timeout: 23 });
+            } finally { wakeClock.mockRestore(); }
 
             const completed = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload: {

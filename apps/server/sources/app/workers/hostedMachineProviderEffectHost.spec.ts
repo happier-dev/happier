@@ -7,7 +7,9 @@ import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features/payload/
 import type { AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import * as hostedEffects from './hostedMachineProviderEffectHost';
-import { createManagedMachineProviderEffectContext, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+import { allocateHostedSandbox, createManagedMachineProviderEffectContext, openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+
+import { hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy } from './hostedMachineProvisionerTargets';
 
 const signal = new AbortController().signal;
 const policy = { pluginId: 'test.machine', localId: 'sandbox', signal,
@@ -495,5 +497,67 @@ describe('managed provider effect host', () => {
         expect(successful).toMatchObject({ status: 'fulfilled', value: { nativeResource: { sandboxId: 'one' } } });
         expect(failed).toMatchObject({ status: 'rejected', reason: { code: 'provider_unavailable' } });
         expect(destroy).not.toHaveBeenCalled();
+    });
+});
+
+describe('E2B retention through the hosted provisioner', () => {
+    const now = 1_800_000_000_000;
+    it.each([
+        { retention: { kind: 'until-delete' } },
+        { retention: { kind: 'unused', afterMs: 120_000, effect: 'stop' } },
+        { retention: { kind: 'deadline', at: now + 22_500, effect: 'delete' } },
+    ] as const)('preserves the provider pause policy for $retention.kind', async ({ retention }) => {
+        const target = hostedMachineProvisionerTargets['happier.machine.e2b/e2b'];
+        const { PLUGIN: plugin } = await target.load();
+        const managedId = 'retained-e2b';
+        const renewalDeadline = now + 35_500;
+        const native = { sandboxID: 'sandbox-1', metadata: { 'happier-managed-id': managedId } };
+        const creates: unknown[] = [];
+        const renewals: unknown[] = [];
+        const connections: unknown[] = [];
+        let power = 'running';
+        const fetchProvider: typeof fetch = async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v2/sandboxes' && init?.method === 'POST') {
+                creates.push(await new Response(init.body).json());
+                return Response.json(native);
+            }
+            if (url.pathname === '/v2/sandboxes') return Response.json([native]);
+            if (url.pathname === '/sandboxes/sandbox-1/timeout') {
+                renewals.push(await new Response(init?.body).json());
+                return new Response(null, { status: 204 });
+            }
+            if (url.pathname === '/v2/sandboxes/sandbox-1/connect') {
+                connections.push(await new Response(init?.body).json());
+                power = 'running';
+                return Response.json(native);
+            }
+            if (url.pathname === '/sandboxes/sandbox-1') return Response.json({
+                ...native, state: power, endAt: new Date(renewalDeadline + 500).toISOString(),
+            });
+            throw new Error('Unexpected simulated provider request: ' + url.pathname);
+        };
+        const input = {
+            ...target, ...readHostedMachineNetworkPolicy(target, plugin), plugin, signal, fetch: fetchProvider, managedId, retention,
+            choices: { templateId: 'custom-template' }, requestId: 'hosted-e2b-test', reportResult,
+            bindMaterializer: () => async () => ({ kind: 'httpHeaders' as const, headers: { 'x-api-key': 'key' } }),
+        };
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            const acquired = await allocateHostedSandbox(input);
+            expect(creates).toEqual([expect.objectContaining({ timeout: 3600, autoPause: true, autoPauseMemory: true })]);
+            const recovered = await allocateHostedSandbox({ ...input, recoverUnreportedSubmission: true });
+            expect(recovered).toEqual(acquired);
+            expect(recovered.resource.value).not.toHaveProperty('timeoutSeconds');
+
+            if (retention.kind === 'deadline') {
+                power = 'paused';
+                const { invoke, provisioner } = openManagedMachineProviderEffectHost(input);
+                expect(await invoke(provisioner.actions.renew!, { resource: recovered.resource.value, deadlineAt: renewalDeadline }))
+                    .toMatchObject({ kind: 'renewed', nativeExpiry: renewalDeadline + 500 });
+                expect(connections).toEqual([{ timeout: 3600 }]);
+                expect(renewals).toEqual([{ timeout: 36 }]);
+            }
+        } finally { clock.mockRestore(); }
     });
 });

@@ -140,12 +140,17 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     } while (next);
     return matches;
   }
-  async function recover(operation: E2bOperation): Promise<Acquisition> {
+  const timeoutForDeadline = (deadlineAt?: number) => deadlineAt === undefined ? RUN_SECONDS
+    : Math.max(1, Math.min(RUN_SECONDS, Math.ceil((deadlineAt - observedAt) / 1000)));
+  const launchWithDeadline = (launch: E2bLaunch, deadlineAt?: number): E2bLaunch => deadlineAt === undefined ? launch
+    : { ...launch, onTimeout: 'kill', timeoutSeconds: timeoutForDeadline(deadlineAt) };
+
+  async function recover(operation: E2bOperation, deadlineAt?: number): Promise<Acquisition> {
     try {
       const matches = await listManagedSandboxes(operation.managedId);
       if (matches.size === 0) return unknown(operation, MANAGED_NATIVE_NO_MATCH_V1);
       if (matches.size !== 1) return unknown(operation);
-      return { kind: 'bound', resource: { ...reference(resourceOf([...matches][0]!, operation.managedId, operation.launch)), origin: 'created' as const } };
+      return { kind: 'bound', resource: { ...reference(resourceOf([...matches][0]!, operation.managedId, launchWithDeadline(operation.launch, deadlineAt))), origin: 'created' as const } };
     } catch (error) { return projectE2bNativeFailure(error, () => unknown(operation)); }
   }
   async function inspect(resource: E2bResource): Promise<MachineProvisionerObservationV1> {
@@ -196,7 +201,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
         stdoutTruncated: false, stderrTruncated: false };
     });
   }
-  async function power(resource: E2bResource, intent: string): Promise<MachineProvisionerPowerResultV1> {
+  async function power(resource: E2bResource, intent: string, deadlineAt?: number): Promise<MachineProvisionerPowerResultV1> {
     if (intent !== 'suspend' && intent !== 'resume') return { kind: 'refused', code: 'e2b_intent_unsupported' };
     evictGuest(resource.sandboxId);
     const current = await read(resource);
@@ -217,7 +222,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
         const extended = await http(pathOf(resource) + '/timeout', 'POST', { timeout: RUN_SECONDS });
         if (extended.status !== 409) { requireSuccess(extended); return { kind: 'confirmed' }; }
       }
-      const response = await http('/v2' + pathOf(resource) + '/connect', 'POST', { timeout: resource.timeoutSeconds ?? RUN_SECONDS });
+      const response = await http('/v2' + pathOf(resource) + '/connect', 'POST', { timeout: deadlineAt === undefined ? resource.timeoutSeconds ?? RUN_SECONDS : timeoutForDeadline(deadlineAt) });
       const decoded = identitySchema.safeParse(await json(response));
       if (decoded.success && decoded.data.sandboxID === resource.sandboxId) {
         seedGuest(decoded.data.sandboxID, decoded.data.envdAccessToken);
@@ -229,8 +234,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
   /** The Home or a device wants this computer on, so one that E2B paused is connected again. With `allowWake: false`
    *  its unused time is over, or its guest has not said that it is in use: only one that still runs is extended. */
   async function renew(resource: E2bResource, deadlineAt?: number, fromGuest?: true, allowWake?: false): Promise<MachineProvisionerRenewResultV1> {
-    const timeout = deadlineAt === undefined ? RUN_SECONDS
-      : Math.max(1, Math.min(RUN_SECONDS, Math.ceil((deadlineAt - observedAt) / 1000)));
+    const timeout = timeoutForDeadline(deadlineAt);
     async function turn(intent: 'suspend' | 'resume') {
       const result = await power(resource, intent);
       if (result.kind !== 'confirmed') throw new E2bNativeError({ code: result.code ?? 'e2b_power_unconfirmed' });
@@ -297,11 +301,12 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       } catch (error) { signal.throwIfAborted(); return projectE2bNativeFailure(error, () => ({ available: false, code: safeCode(error), status: 'E2B unavailable' })); }
     },
     /** `templateId` is the template that has the launch's size. */
-    async acquire(launch: E2bLaunch, managedId: string, templateId = launch.templateId): Promise<Acquisition> {
+    async acquire(choices: E2bLaunch, managedId: string, templateId = choices.templateId, deadlineAt?: number): Promise<Acquisition> {
       // Vendor Idempotency-Key: lowercase letters/digits/hyphens, 1–255.
       if (!/^[a-z0-9-]{1,255}$/u.test(managedId)) return { kind: 'rejected', code: 'invalid_request' };
-        const operation: E2bOperation = { kind: 'acquire', managedId, launch };
-        const pauseAtTimeout = launch.onTimeout !== 'kill';
+      const launch = launchWithDeadline(choices, deadlineAt);
+      const operation: E2bOperation = { kind: 'acquire', managedId, launch };
+      const pauseAtTimeout = launch.onTimeout !== 'kill';
       try {
             const response = await http('/v2/sandboxes', 'POST', {
                 templateID: templateId,

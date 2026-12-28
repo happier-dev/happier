@@ -272,6 +272,7 @@ type HostedGuest = Readonly<{
 type SandboxProvisionInput = Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
     choices: Record<string, unknown>; managedId: string; retention: RetentionV1; signal: AbortSignal; fetch: typeof fetch;
+    brokerDeadlineAt?: number;
     retainedResult?: AcquireResultV1;
     recoverUnreportedSubmission?: boolean; requestId?: string;
     /** Absent when the chosen image is known to hold Happier already. */
@@ -490,6 +491,7 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
 async function acquireHostedSandbox(input: SandboxProvisionInput, { context, provisioner, invoke }: OpenedProvisioner,
     choices: SandboxProvisionInput['choices'] | ManagedMachinePresetPreparationExecutionV1['launch']['choices'], allowContinuation: boolean, execution?: ManagedMachinePresetPreparationExecutionV1) {
     const server = input.guest?.server;
+    const deadline = input.brokerDeadlineAt === undefined ? {} : { deadlineAt: input.brokerDeadlineAt };
     const report = async (value: unknown, recovery?: { previous?: AcquireResultV1 }) => {
         const result = AcquireResultV1Schema.parse(value);
         if (recovery && result.kind === 'rejected' && result.code !== 'managed_not_found') {
@@ -503,13 +505,13 @@ async function acquireHostedSandbox(input: SandboxProvisionInput, { context, pro
     const recoverByCorrelation = async (previous: AcquireResultV1 | undefined) => {
         if (!provisioner.reconciliation?.action || !input.requestId) throw new PluginError({ code: 'provider_unavailable' });
         return await report(await invoke(provisioner.reconciliation.action, { correlation: {
-            managedId: input.managedId, requestId: input.requestId, launch: choices,
+            managedId: input.managedId, requestId: input.requestId, launch: choices, ...deadline,
         } }), { previous });
     };
     const acquireAction = provisioner.actions?.acquire;
     if (!acquireAction) throw new PluginError({ code: 'provider_unavailable' });
     const acquire = async () => await report(await invoke(acquireAction,
-        { managedId: input.managedId, launch: choices, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }),
+        { managedId: input.managedId, launch: choices, ...deadline, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }),
             ...(server ? { bootstrapPublicKey: server.keys.active.login.publicKey, guestHostPublicKey: server.keys.active.host.publicKey } : {}) }));
     let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
         ? await recoverByCorrelation(input.retainedResult)
@@ -534,7 +536,7 @@ async function acquireHostedSandbox(input: SandboxProvisionInput, { context, pro
 }
 
 /** Allocate from public launch choices without opening an executor or entering the guest. */
-export async function allocateHostedSandbox(input: Omit<SandboxProvisionInput, 'guest'>) {
+export async function allocateHostedSandbox(input: Omit<SandboxProvisionInput, 'guest' | 'brokerDeadlineAt'>) {
     return await acquireHostedSandbox(input, openManagedMachineProviderEffectHost(input), input.choices, false);
 }
 
