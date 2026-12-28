@@ -4741,6 +4741,63 @@ describe('reachable preset detail', () => {
     await screen.unmount();
   });
 
+  it.each([
+    { before: 2, after: 3, projectFiles: true, broker: false, pooled: false },
+    { before: undefined, after: 3, projectFiles: false, broker: true, pooled: false },
+    { before: 2, after: undefined, projectFiles: true, broker: true, pooled: true },
+  ])('keeps a saved running limit ($before → $after) across queued private edits', async ({ before, after, projectFiles, broker, pooled }) => {
+    const serverId = await seed(pooled);
+    await seedConfiguration(serverId);
+    const { applyManagedMachinePresetUpdateFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const initial = { ...preset, simultaneousLimit: before === undefined ? undefined : { maximum: before },
+      ...(pooled ? { controller: undefined, controllerPoolId: '6be84651-2df7-4125-aac4-0d093217b198' } : {}),
+    };
+    let stored = createPlainManagedMachinePresetFixture(initial);
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+    let release!: () => void;
+    const respondAfter = new Promise<void>(resolve => { release = resolve; });
+    harness.answer(serverId, '/v1/machines/presets/update', { select: async input => {
+      const request = ManagedMachinePresetUpdateInputV1Schema.parse(input);
+      if (request.expectedRevision !== stored.revision) return { body: { kind: 'conflict', preset: stored } };
+      if (stored.revision === initial.revision) await respondAfter;
+      stored = applyManagedMachinePresetUpdateFixture(stored, request);
+      return { body: { kind: 'saved', preset: stored } };
+    } });
+    const updated = () => harness.requestsFor('/v1/machines/presets/update')
+      .map(row => ManagedMachinePresetUpdateInputV1Schema.parse(row.input));
+    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={preset.id} />);
+    const limitRow = (mounted: typeof screen) =>
+      (mounted.tree.findByType(MachinePresetDetail).props.model as MachinePresetDetailModel).limit!.row;
+    const filesChoice = (mounted: typeof screen) => mounted.findAllByType(DropdownMenu)
+      .find(node => node.props.itemTrigger?.itemProps?.testID === 'machine-preset.project-files.how');
+    const brokerSwitch = (mounted: typeof screen) => mounted.tree.findByProps({ testID: 'machine-preset.broker.switch' }).props as {
+      onValueChange: (value: boolean) => void; value: boolean;
+    };
+    try {
+      await waitForHomeGovernance(() => expect(filesChoice(screen)?.props.itemTrigger?.itemProps?.disabled).toBe(false));
+      const next = after?.toString() ?? 'none';
+      await act(async () => limitRow(screen).onChange!(next));
+      await waitForHomeGovernance(() => expect(updated()).toHaveLength(1));
+      if (projectFiles) await act(async () => filesChoice(screen)!.props.onSelect('git_clone'));
+      if (broker) await act(async () => brokerSwitch(screen).onValueChange(true));
+      expect(updated()).toHaveLength(1);
+      await act(async () => release());
+      await waitForHomeGovernance(() => expect(stored.revision).toBe(initial.revision + 2));
+      expect(stored.simultaneousLimit).toEqual(after === undefined ? undefined : { maximum: after });
+      expect(updated()[1]).toMatchObject({ expectedRevision: initial.revision + 1 });
+      expect(updated()[1]!.patch).not.toHaveProperty('simultaneousLimit');
+      expect(updated()[1]!.patch).not.toHaveProperty('controllerPoolId');
+      expect(stored.controllerPoolId).toBe(initial.controllerPoolId);
+      const reopened = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={preset.id} />);
+      try {
+        await waitForHomeGovernance(() => expect(filesChoice(reopened)).toBeDefined());
+        expect(limitRow(reopened).value).toBe(next);
+        expect(filesChoice(reopened)?.props.selectedId).toBe(projectFiles ? 'git_clone' : 'copy_once');
+        expect(brokerSwitch(reopened).value).toBe(broker);
+      } finally { await reopened.unmount(); }
+    } finally { release(); await screen.unmount(); }
+  });
+
   it('rolls back queued optimistic choices when the in-flight preset save is refused', async () => {
     const serverId = await seed();
     const initial = { ...preset, owner: { kind: 'team', teamId: 'team-1' }, teamAcquireDelegated: true } as const;

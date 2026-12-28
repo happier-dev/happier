@@ -19,7 +19,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonItem } from '@/components/ui/lists/SkeletonRows';
 import { Switch } from '@/components/ui/forms/Switch';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
-import { machinePresetEditDraftUpdatePatch } from '@/sync/domains/machines/presets/machinePresetEditDraft';
+import { machinePresetEditDraftContent } from '@/sync/domains/machines/presets/machinePresetEditDraft';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -316,11 +316,11 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         provisioner?.descriptor.preparation) ?? { enabled: false };
     // Project files is private content too: every in-place edit carries both, so one never drops the other.
     const desiredProjectFiles = desiredEdit.privateContent ? desiredEdit.privateContent.projectFiles : preset?.projectFiles;
-    // The Credential broker opt-in is private content as well, carried by the same full edit.
+    // The Credential broker opt-in is private content as well.
     const desiredBroker = (desiredEdit.privateContent ? desiredEdit.privateContent.credentialBroker : preset?.credentialBroker) === true;
     // So is which saved permission lets the Home use the preset's own provider account; null removes it.
     const desiredCloudRuns = (desiredEdit.privateContent ?? preset)?.hostedProviderSecretRef ?? null;
-    // No controller is the Home's own; a change still being saved counts, so the next edit never puts the old one back.
+    // Show the controller being saved so the controller row and Project files use the same choice.
     const desiredController = desiredEdit.controller === undefined ? creation?.controller : desiredEdit.controller ?? undefined;
     const editContent = (next: Readonly<{ preparation?: PresetPreparation; projectFiles?: SessionProjectFilesV1; credentialBroker?: boolean;
         hostedProviderSecretRef?: HostedWorkerSecretPinV1 | null }>) => {
@@ -329,16 +329,13 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         const projectFiles = next.projectFiles ?? desiredProjectFiles;
         const credentialBroker = next.credentialBroker ?? desiredBroker;
         const preparation = next.preparation ?? (desiredEdit.privateContent ? desiredEdit.privateContent.preparation : preset?.preparation);
-        edit(machinePresetEditDraftUpdatePatch({ name: creation.name, setup: creation.setup,
+        const { privateContent } = machinePresetEditDraftContent({ name: creation.name, setup: creation.setup,
             ...(preparation ? { preparation } : {}), ...(projectFiles ? { projectFiles } : {}),
             ...(credentialBroker ? { credentialBroker: true } : {}),
             ...(hostedProviderSecretRef ? { hostedProviderSecretRef } : {}),
-            creation: { launch: creation.launch,
-                ...(creation.controllerPoolId && desiredEdit.controllerPoolId === undefined ? { controllerPoolId: creation.controllerPoolId }
-                    : desiredController ? { controller: desiredController } : {}),
-                ...(creation.retention ? { retention: creation.retention } : {}),
-                ...(creation.wakeOnAcceptedMessage !== undefined ? { wakeOnAcceptedMessage: creation.wakeOnAcceptedMessage } : {}),
-                ...(creation.simultaneousLimit ? { simultaneousLimit: creation.simultaneousLimit } : {}) } }));
+            ...(creation.funding ? { funding: creation.funding } : {}),
+            creation: { launch: creation.launch } });
+        edit({ privateContent });
     };
     const openApproval = () => navigate(buildApprovalHref(approval.approvalId!, props.serverId));
     useCurrentUiContextLocalCommands(approval.approvalId ? [{
