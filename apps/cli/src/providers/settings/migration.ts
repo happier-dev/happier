@@ -35,7 +35,7 @@ import {
 } from '@/settings/profiles/readAuthoringMemoryLastUsedProfile';
 
 /** Nothing is written here, so an unreachable Home means Retry and never an uncertain outcome. */
-async function readActiveMigrationSource(credentials: StoredCredentials) {
+export async function readActiveMigrationSource(credentials: StoredCredentials) {
   return await captureActiveMigrationSource(credentials).catch((error: unknown) => {
     if (error instanceof ProfileAccountTransportError && error.code === 'unreachable') {
       throw createProviderErrorV1('provider_catalog_unavailable', {
@@ -258,6 +258,7 @@ export async function migrateProviderSettings(params: Readonly<{
     latestRawSettings: Readonly<Record<string, unknown>>,
     acceptedRegistry: unknown,
     providerSettings: ProviderSettingsV1,
+    authoringMemory: Readonly<{ lastUsedProfile: string | null }>,
   ) => ProviderAccountSettingsMigrationContextV1 | Promise<ProviderAccountSettingsMigrationContextV1>;
   deps?: AccountSettingsUpdateV2Deps;
 }>): Promise<Readonly<{
@@ -269,7 +270,7 @@ export async function migrateProviderSettings(params: Readonly<{
   try {
     const authoringMemory = { lastUsedProfile: await readAuthoringMemoryLastUsedProfile(params.credentials) };
     const captured = await readActiveMigrationSource(params.credentials);
-    const context = await params.deriveContext(captured.raw, lease.registry, captured.providerSettings);
+    const context = await params.deriveContext(captured.raw, lease.registry, captured.providerSettings, authoringMemory);
     const migrated = migrateLegacyAiLaunchProfilesV1(captured.raw, captured.providerSettings, context, authoringMemory, captured.recordContext);
     if (!migrated.ok) throw new ProviderSettingsMigrationError(migrated.reason);
     const result = await commitActiveMigrationSource({ ...params, captured, settings: migrated.settings, providerSettings: migrated.providerSettings });

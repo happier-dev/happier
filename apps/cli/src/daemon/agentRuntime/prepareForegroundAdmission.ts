@@ -55,6 +55,8 @@ import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrat
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { loadAccountLaunchProfileArtifacts, ProfileCatalogUnavailableError, readProfilesFromAccountSettings, readProfileSettingsFromAccountSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { resolveCanonicalSpawnProfile } from '@/settings/profiles/validateSpawnProfile';
+import { isLegacyProviderMigrationSourceProfileId } from '@/settings/profiles/resolveProfileForAgent';
+import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { AdmittedPresetSecretBindingsV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
@@ -234,7 +236,9 @@ function readExactForegroundProfileSnapshot(
     const source = readProfileSettingsFromAccountSnapshot(settingsSnapshot);
     const resolved = resolveCanonicalSpawnProfile({ rawSettings: source,
       profileId: request.profileId, artifactsById, profileCatalog: settingsSnapshot.profileCatalog,
-      expectedProfileRecordRevision: request.profileRecordRevision });
+      expectedProfileRecordRevision: request.profileRecordRevision,
+      explicitLegacyProviderSettings: settingsSnapshot.providerConnectionsCatalog?.status === 'ready'
+        ? settingsSnapshot.providerConnectionsCatalog.catalog : undefined });
     if (!resolved.ok) return null;
     profile = resolved.kind === 'none' ? undefined : resolved.profile
       ?? readProfilesFromAccountSettings(source, artifactsById, undefined, settingsSnapshot.profileCatalog)
@@ -674,7 +678,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
   const profileCredentials = request.profileId ? (requester ? requester.credentials : await readStoredCredentials()) : null;
   if (request.profileId) {
     const credentials = profileCredentials;
-    if (credentials && await withAccountHome(async () => resolveAccountSettingsScopeKey(credentials)) === request.accountSettingsScopeKey) {
+    const scopeKey = request.accountSettingsScopeKey;
+    if (credentials && scopeKey && await withAccountHome(async () => resolveAccountSettingsScopeKey(credentials)) === scopeKey) {
       // A cold requester bootstrap has Settings, not a demanded Profile catalog.
       // Hydrate through its existing private Account owner before exact selection.
       if (requester && !readAccountSettingsSnapshot()?.profileCatalog) {
@@ -682,6 +687,14 @@ export async function prepareForegroundAgentRuntimeAdmission(
         await reobserveActiveProfileCatalog({ credentials, operationContext: requester.savedSecretOperationContext });
       }
       const accountSnapshot = readAccountSettingsSnapshot();
+      if (request.profileRecordRevision === undefined && isLegacyProviderMigrationSourceProfileId(request.profileId)
+        && accountSnapshot?.scopeKey === scopeKey && accountSnapshot.settingsVersion === request.accountSettingsVersion
+        && accountSnapshot.providerConnectionsCatalog?.status !== 'ready') {
+        await withAccountHome(() => prepareProviderConnectionsCatalogForCli({
+          credentials, expectedScopeKey: scopeKey, signal: dependencies.signal,
+          operationContext: requester?.savedSecretOperationContext,
+        }));
+      }
       if (!accountSnapshot?.profileCatalog || accountSnapshot.profileCatalog.status === 'ready') {
         launchProfileArtifacts = await withAccountHome(() => loadAccountLaunchProfileArtifacts(readProfileSettingsFromAccountSnapshot(accountSnapshot), credentials, undefined, accountSnapshot?.profileCatalog));
       }

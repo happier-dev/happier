@@ -328,7 +328,7 @@ describe('machine provider RPC registration', () => {
     const preview = { machineId: 'machine-a', sourceProfileId: 'company', reviewedMapping } as const;
     await expect(h.handlers.get(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW)!(preview))
       .resolves.toMatchObject({ status: 'success', sourceFingerprint: 'legacy-profile-migration-source:v1:abc' });
-    expect(h.services.previewProfileMigration).toHaveBeenCalledWith(preview);
+    expect(h.services.previewProfileMigration).toHaveBeenCalledWith(preview, undefined);
 
     const confirm = {
       ...preview, expectedSourceFingerprint: 'legacy-profile-migration-source:v1:abc',

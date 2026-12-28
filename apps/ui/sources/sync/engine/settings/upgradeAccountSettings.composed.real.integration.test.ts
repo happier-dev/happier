@@ -18,6 +18,7 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 import { deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, openMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { openConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
@@ -1157,6 +1158,46 @@ describe('an Account that already has something in 0.3', () => {
     const createSecret = (owner: TestAccount, resourceId: string) => post(owner, SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'], {
         resourceId, displayName: 'Shared', kind: 'apiKey', encryptionMode: 'plain', accountGrants: [], teamGrants: [], groupGrants: [],
         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content: { v: 1, name: 'Shared', kind: 'apiKey', value: 'their-key' } }) });
+
+    it('opens other presets while recording a conflicting Provider takeover for review', async () => {
+        const account = await createAccount('plain');
+        const legacyKey = 'legacy-openai';
+        const incumbentKey = 'incumbent-openai';
+        await createSecret(account, incumbentKey);
+        const incumbentRef = formatSharedSavedSecretRefV1(incumbentKey);
+        const readHeaders = { authorization: `Bearer ${account.credentials.token}`,
+            ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
+        const openAi = { id: 'openai', name: 'OpenAI', isBuiltIn: true, createdAt: 1, updatedAt: 1,
+            environmentVariables: [{ name: 'OPENAI_BASE_URL', value: 'https://api.openai.com/v1' }, { name: 'OPENAI_MODEL', value: 'gpt-5-codex-high' }],
+            envVarRequirements: [{ name: 'OPENAI_API_KEY', kind: 'secret', required: true }] };
+        await writeVersions(account, [{
+            profiles: [openAi, { id: 'personal', name: 'Personal', createdAt: 1, updatedAt: 1 }],
+            secrets: [{ id: legacyKey, name: 'Legacy', kind: 'apiKey', createdAt: 1, updatedAt: 1, encryptedValue: storedSecret(account, 'legacy-key') }],
+            secretBindingsByProfileId: { openai: { OPENAI_API_KEY: legacyKey } },
+            favoriteProfiles: ['openai'],
+        }]);
+        const existing = { v: 1, id: 'pc-existing', source: { kind: 'contribution', contributionKey: 'happier.provider.openai/openai' },
+            role: 'default', displayName: 'OpenAI', displayNameMode: 'automatic', deployment: { kind: 'external' }, revision: 0, createdAt: 1, updatedAt: 1 };
+        const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [existing],
+            secretBindingsByConnectionId: { 'pc-existing': { account: { apiKey: incumbentRef } } } };
+        const resource = await db.savedSecretResource.findUniqueOrThrow({ where: { id: incumbentKey } });
+        const installed = await app.inject({ method: 'POST', url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, headers: readHeaders,
+            payload: { expectedRevision: 'absent', sourceSettingsVersion: 1, referencedSavedSecretIds: [incumbentRef],
+                savedSecretRevisions: [{ resourceId: incumbentKey, expectedRevision: resource.revision }], content: { t: 'plain', v: catalog } } });
+        expect(installed.json()).toMatchObject({ status: 'updated' });
+
+        await openApp(account);
+        expect(await read(account)).toMatchObject({ failure: null, rows: { profiles: expect.arrayContaining([
+            expect.objectContaining({ id: 'openai', definition: expect.objectContaining({ kind: 'legacy' }) }),
+            expect.objectContaining({ id: 'personal' }),
+        ]) } });
+        const reopened = await app.inject({ method: 'GET', url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, headers: readHeaders });
+        expect(reopened.json()).toMatchObject({ status: 'present', content: { t: 'plain', v: {
+            connections: [existing],
+            secretBindingsByConnectionId: catalog.secretBindingsByConnectionId,
+            migration: { pendingConflicts: [{ sourceProfileId: 'openai', existingConnectionId: 'pc-existing', kinds: ['credential_binding'] }] },
+        } } });
+    }, timeout);
 
     it('keeps the own Voice key when another person shared a secret under its id', async () => {
         const account = await createAccount('plain');

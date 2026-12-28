@@ -95,9 +95,7 @@ export const MINIMAX_PROVIDER_CONTRIBUTION = {
   legacyProfileMigrations: [{
     sourceProfileId: 'minimax',
     descriptorRevision: 1,
-    // The legacy profile pins the extended-context id directly in ANTHROPIC_MODEL.
-    // Migrate it onto the canonical catalog model, which carries the same variant
-    // as a declared capability rather than a magic string.
+    // Recognize the extended-context alias without changing an explicit selection.
     implicitModelAliasReplacements: [
       { legacyModelId: 'MiniMax-M3[1m]', replacementModelId: 'MiniMax-M3' },
     ],
@@ -109,7 +107,7 @@ export const MINIMAX_PROVIDER_CONTRIBUTION = {
     migratedEnvironmentVariables: [
       { name: 'ANTHROPIC_BASE_URL', value: '${MINIMAX_BASE_URL:-https://api.minimax.io/anthropic}' },
       { name: 'ANTHROPIC_AUTH_TOKEN', value: '${MINIMAX_AUTH_TOKEN}' },
-      { name: 'ANTHROPIC_MODEL', value: '${MINIMAX_MODEL:-MiniMax-M3[1m]}' },
+      { name: 'ANTHROPIC_MODEL', value: '${MINIMAX_MODEL:-MiniMax-M3.1-Flash}' },
     ],
     retainedEnvironmentVariables: [
       { name: 'API_TIMEOUT_MS', value: '${MINIMAX_API_TIMEOUT_MS:-600000}' },
@@ -183,7 +181,7 @@ export const MINIMAX_CN_PROVIDER_CONTRIBUTION = {
     migratedEnvironmentVariables: [
       { name: 'ANTHROPIC_BASE_URL', value: '${MINIMAX_CN_BASE_URL:-https://api.minimaxi.com/anthropic}' },
       { name: 'ANTHROPIC_AUTH_TOKEN', value: '${MINIMAX_CN_AUTH_TOKEN}' },
-      { name: 'ANTHROPIC_MODEL', value: '${MINIMAX_CN_MODEL:-MiniMax-M3[1m]}' },
+      { name: 'ANTHROPIC_MODEL', value: '${MINIMAX_CN_MODEL:-MiniMax-M3.1-Flash}' },
     ],
     retainedEnvironmentVariables: [
       { name: 'API_TIMEOUT_MS', value: '${MINIMAX_CN_API_TIMEOUT_MS:-600000}' },

@@ -30,6 +30,10 @@ function isRecord(value: unknown): value is RecordValue {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+export function isLegacyAiLaunchReferencedModelV1({ name, value }: Readonly<{ name: string; value: string }>): boolean {
+  return /(?:^|_)MODEL(?:_|$)/u.test(name) && value.includes('${');
+}
+
 export function isLegacyAiLaunchEndpointLikeEnvironmentNameV1(name: string): boolean {
   return /(?:^|_)(?:BASE_URL|ENDPOINT|API_URL)$/u.test(name);
 }
@@ -189,10 +193,10 @@ function legacySourceDisposition(
 export function slimLegacyProfile(
   profile: AIBackendProfile,
   preferredModelSelection: SessionModelSelectionV1 | null,
-  additionallyRemovedEnvironmentVariableNames: readonly string[] = [],
+  movedEnvironmentVariableNames: readonly string[],
   preserveIdentity = false,
 ): LaunchProfileV2 | AIBackendProfile | null {
-  const removed = new Set([...LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1, ...additionallyRemovedEnvironmentVariableNames]);
+  const removed = new Set(movedEnvironmentVariableNames);
   const extraEnvironmentVariables = profile.environmentVariables.filter(
     (entry) => !removed.has(entry.name),
   );
@@ -204,11 +208,12 @@ export function slimLegacyProfile(
     || profile.compatibilityByTargetKey['agent:custom-acp'] !== undefined
     || profile.compatibilityByTargetKey['agent:customAcp'] !== undefined
     || profile.compatibility.customAcp !== undefined || profile.compatibility['custom-acp'] !== undefined) {
-    // V2 has no machine-login prerequisite or legacy container-wildcard representation. A successful
-    // Provider move updates this existing compatibility definition in place.
-    return AIBackendProfileSchema.parse({ ...profile, environmentVariables: extraEnvironmentVariables, envVarRequirements });
+    return profile;
   }
   const preferredTarget = getProfileDefaultBackendTarget(profile);
+  // A retained row can still depend on a value that the Provider would take out of the launch environment.
+  if (extraEnvironmentVariables.some(({ value }) => Array.from(value.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?=[:}])/gu))
+    .some(([, name]) => removed.has(name!)))) return profile;
   const hasPreferences = preferredTarget !== null || extraEnvironmentVariables.length > 0
     || envVarRequirements.length > 0
     || Object.keys(profile.defaultPermissionModeByTargetKey).length > 0
@@ -218,7 +223,7 @@ export function slimLegacyProfile(
     || profile.placement !== undefined || profile.checkout !== undefined
     || Boolean(profile.description);
   if (!hasPreferences && !preserveIdentity) return null;
-  return StoredLaunchProfileV2Schema.parse({
+  const projected = StoredLaunchProfileV2Schema.safeParse({
     v: SESSION_PRESET_BODY_VERSION,
     id: profile.id,
     name: profile.name,
@@ -236,6 +241,7 @@ export function slimLegacyProfile(
     createdAt: profile.createdAt,
     updatedAt: profile.updatedAt,
   });
+  return projected.success ? projected.data : profile;
 }
 
 export type LegacyProfileAuthoringMemoryV1 = Readonly<{ lastUsedProfile: string | null }>;
@@ -274,27 +280,30 @@ export function migrateLegacyAiLaunchProfilesV1(
 ): LegacyAiLaunchProfilesMigrationResultV1 {
   const profileRecordIds = new Set(recordContext?.profileRecordIds ?? []);
   if (!isRecord(raw)) return { ok: false, changed: false, settings: raw, providerSettings, reason: 'account_settings_invalid' };
-  if (hasConflictingConnectionCandidates(context.candidates)) {
+  const rawProfiles = Array.isArray(raw.profiles) ? raw.profiles : [];
+  const projections = new Map<string, LaunchProfileV2 | null>();
+  const candidates = context.candidates.filter((candidate) => {
+    if (candidate.kind !== 'connection' || legacySourceDisposition(providerSettings, candidate) === 'repair_provider_outputs_only') return true;
+    const source = rawProfiles.find(entry => isRecord(entry) && entry.id === candidate.sourceProfileId);
+    if (source === undefined || createStoredReadSchema(StoredLaunchProfileV2Schema).safeParse(source).success) return true;
+    const legacy = AIBackendProfileSchema.safeParse(source);
+    if (!legacy.success) return false;
+    const projected = slimLegacyProfile(legacy.data, toSelection(candidate, candidate.connection.id, context.migratedAt),
+      candidate.removedEnvironmentVariableNames ?? [],
+      profileRecordIds.has(candidate.sourceProfileId) || (candidate.connection.source.kind === 'custom' && Boolean(candidate.selectedModel)));
+    if (projected && !('v' in projected)) return false;
+    projections.set(candidate.sourceProfileId, projected);
+    return true;
+  });
+  if (hasConflictingConnectionCandidates(candidates)) {
     return { ok: false, changed: false, settings: raw, providerSettings, reason: 'migration_conflict' };
   }
-  // A Provider mapping cannot silently replace a person-authored Agent choice.
-  // The existing guided migration can submit a coherent mapping on retry.
-  const rawProfilesForPreference = Array.isArray(raw.profiles) ? raw.profiles : [];
-  for (const candidate of context.candidates) {
-    if (candidate.kind !== 'connection' || !candidate.selectedModel) continue;
-    const source = rawProfilesForPreference.find(entry => isRecord(entry) && entry.id === candidate.sourceProfileId);
-    if (!isRecord(source) || source.v !== undefined || typeof source.defaultBackendTargetKey !== 'string') continue;
-    const preferredTarget = getProfileDefaultBackendTarget({ defaultBackendTargetKey: source.defaultBackendTargetKey });
-    if (preferredTarget && !hasSameAgentTargetIdentity(buildBackendTargetKeyV2(preferredTarget), candidate.selectedModel.agentTargetKey)) {
-      return { ok: false, changed: false, settings: raw, providerSettings, reason: 'migration_conflict' };
-    }
-  }
-  const migrated = migrateProviderAccountSettingsV1(providerSettings, context);
+  const migrated = migrateProviderAccountSettingsV1(providerSettings, { ...context, candidates });
   if (!migrated.ok) return { ...migrated, settings: raw };
 
   const outcomeBySource = new Map(migrated.outcomes.map((outcome) => [outcome.sourceProfileId, outcome]));
-  const candidateBySource = new Map(context.candidates.map((candidate) => [candidate.sourceProfileId, candidate]));
-  const dispositionBySource = new Map(context.candidates.map((candidate) => [
+  const candidateBySource = new Map(candidates.map((candidate) => [candidate.sourceProfileId, candidate]));
+  const dispositionBySource = new Map(candidates.map((candidate) => [
     candidate.sourceProfileId,
     legacySourceDisposition(providerSettings, candidate),
   ] as const));
@@ -306,7 +315,6 @@ export function migrateLegacyAiLaunchProfilesV1(
     if (selection) selectionsBySource.set(outcome.sourceProfileId, selection);
   }
 
-  const rawProfiles = Array.isArray(raw.profiles) ? raw.profiles : [];
   const retainedProfiles: unknown[] = [];
   const retainedProfileIds = new Set<string>();
   for (const entry of rawProfiles) {
@@ -346,15 +354,10 @@ export function migrateLegacyAiLaunchProfilesV1(
       continue;
     }
     if (outcome.kind === 'connection') {
-      const candidate = candidateBySource.get(id);
-      const slim = slimLegacyProfile(
-        parsedLegacy.data,
-        selectionsBySource.get(id) ?? null,
-        candidate?.kind === 'connection' ? candidate.removedEnvironmentVariableNames ?? [] : [],
-        profileRecordIds.has(id),
-      );
+      const slim = projections.get(id);
       if (slim) {
-        retainedProfiles.push(slim);
+        const preferredModelSelection = selectionsBySource.get(id);
+        retainedProfiles.push(preferredModelSelection ? { ...slim, preferredModelSelection } : slim);
         retainedProfileIds.add(id);
       }
     } else if (profileRecordIds.has(id)) {
@@ -612,9 +615,12 @@ export function confirmLegacyAiLaunchProfileMigrationV1(input: Readonly<{
 }> {
   let fingerprint: string;
   let mapping: LegacyProfileReviewedMappingV1;
+  let referencedModels: Set<string>;
   try {
     mapping = LegacyProfileReviewedMappingV1Schema.parse(input.reviewedMapping);
     fingerprint = createLegacyProfileMigrationSourceFingerprintV1(input);
+    const source = AIBackendProfileSchema.parse(findRawProfile(input.rawSettings, input.sourceProfileId));
+    referencedModels = new Set(source.environmentVariables.filter(isLegacyAiLaunchReferencedModelV1).map(({ name }) => name));
   } catch {
     return { ok: false, changed: false, settings: input.rawSettings, reason: 'legacy_profile_source_changed' };
   }
@@ -630,7 +636,11 @@ export function confirmLegacyAiLaunchProfileMigrationV1(input: Readonly<{
     }
     accountBindings[move.credentialSlotId] = savedSecretId;
   }
-  return migrateLegacyAiLaunchProfilesV1(input.rawSettings, input.providerSettings, {
+  // The chosen model is what routes the next launch through the named connection.
+  if (!mapping.selectedModel) {
+    return { ok: false, changed: false, settings: input.rawSettings, providerSettings: input.providerSettings, reason: 'migration_conflict' };
+  }
+  const migrated = migrateLegacyAiLaunchProfilesV1(input.rawSettings, input.providerSettings, {
     migratedAt: input.migratedAt,
     pendingCustomProfileIds: [],
     candidates: [{
@@ -639,12 +649,16 @@ export function confirmLegacyAiLaunchProfileMigrationV1(input: Readonly<{
       connection: mapping.connection,
       ...(Object.keys(accountBindings).length > 0 ? { secretBindings: { account: accountBindings } } : {}),
       manualModels: mapping.manualModelIds.map((id) => ({ id, addedAt: input.migratedAt })),
-      ...(mapping.selectedModel ? { selectedModel: mapping.selectedModel } : {}),
+      selectedModel: mapping.selectedModel,
       removedEnvironmentVariableNames: [
-        ...mapping.routingEnvironmentVariableNames,
+        ...mapping.routingEnvironmentVariableNames.filter((name) => !referencedModels.has(name)),
         ...mapping.credentialMoves.map((move) => move.legacyEnvVarName),
       ],
       movedSecretBindingEnvironmentVariableNames: mapping.credentialMoves.map((move) => move.legacyEnvVarName),
     }],
   }, input.authoringMemory, input.recordContext);
+  if (migrated.ok && !migrated.outcomes.some(({ sourceProfileId }) => sourceProfileId === input.sourceProfileId)) {
+    return { ok: false, changed: false, settings: input.rawSettings, providerSettings: input.providerSettings, reason: 'migration_conflict' };
+  }
+  return migrated;
 }

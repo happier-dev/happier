@@ -33,11 +33,13 @@ type LegacyProfileMigrationAuthorizationInput = Readonly<{
  * accepted registry generation. This function resolves DNS only; it never
  * resolves a SavedSecret or performs an HTTP request.
  */
-export async function authorizeLegacyProfileMigrationContext(
+export async function classifyLegacyProfileMigrationContextForMachine(
   input: LegacyProfileMigrationAuthorizationInput,
+  reviewedSourceProfileId?: string,
 ): Promise<ProviderAccountSettingsMigrationContextV1> {
   const securityComparisons = new Map<string, LegacyProfileMigrationConnectionSecurityComparisonV1>();
   for (const candidate of input.context.candidates) {
+    if (reviewedSourceProfileId !== undefined && candidate.sourceProfileId !== reviewedSourceProfileId) continue;
     if (candidate.kind !== 'connection' || candidate.connection.role !== 'default'
       || candidate.connection.source.kind !== 'contribution') continue;
     const contributionKey = candidate.connection.source.contributionKey;
@@ -60,10 +62,13 @@ export async function authorizeLegacyProfileMigrationContext(
       winnerEndpointSetFingerprint: winnerRecord?.endpointSetFingerprint ?? null,
     });
   }
-  return authorizeClassifiedLegacyProfileMigrationContext(
-    input,
-    classifyLegacyProfileMigrationConflictsV1(input.providerSettings, input.context, securityComparisons),
-  );
+  return classifyLegacyProfileMigrationConflictsV1(input.providerSettings, input.context, securityComparisons);
+}
+
+export async function authorizeLegacyProfileMigrationContext(
+  input: LegacyProfileMigrationAuthorizationInput,
+): Promise<ProviderAccountSettingsMigrationContextV1> {
+  return authorizeClassifiedLegacyProfileMigrationContext(input, await classifyLegacyProfileMigrationContextForMachine(input));
 }
 
 /** Exact current review admits intent, not an Account grant or a DNS decision. */
@@ -72,7 +77,7 @@ export async function authorizeReviewedLegacyProfileMigrationContext(
     resolution: LegacyProfileMigrationConflictResolutionV1;
   }>,
 ): Promise<ResolveLegacyProfileMigrationConflictResultV1> {
-  const authoritativeContext = await authorizeLegacyProfileMigrationContext(input);
+  const authoritativeContext = await classifyLegacyProfileMigrationContextForMachine(input, input.resolution.sourceProfileId);
   const resolved = applyReviewedLegacyProfileMigrationConflictV1(
     input.providerSettings,
     input.context,

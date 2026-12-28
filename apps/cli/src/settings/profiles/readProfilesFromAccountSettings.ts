@@ -85,6 +85,10 @@ export function readProfileCollectionFromAccountSnapshot(settings: unknown,
   return readAiLaunchProfileCollection(record.profiles, artifactsById ? { artifactsById, includeShared: true } : undefined);
 }
 
+export function readTerminalMigratedProfileIds(providerSettings?: Pick<ProviderSettingsV1, 'migration'>): ReadonlySet<string> | undefined {
+  return providerSettings && new Set(providerSettings.migration?.completedSources.map(outcome => outcome.sourceProfileId) ?? []);
+}
+
 export function readProfilesFromAccountSettings(settings: unknown, artifactsById?: ReadonlyMap<string, ArtifactSharingResourceV1>, authoringMemory: Readonly<{ lastUsedProfile: string | null }> = { lastUsedProfile: null }, profileCatalog?: ProfileCatalogSnapshotV1, providerSettings?: ProviderSettingsV1): AccountSettingsProfilesSnapshot {
   const record = isPlainRecord(settings) ? settings : {};
   const customProfiles: AIBackendProfile[] = [];
@@ -148,11 +152,10 @@ export function readProfilesFromAccountSettings(settings: unknown, artifactsById
     profiles.push(historical);
   }
 
-  const terminalMigratedProfileIds = providerSettings === undefined ? undefined : new Set(
-    providerSettings.migration?.completedSources.map(outcome => outcome.sourceProfileId) ?? [],
-  );
+  const terminalMigratedProfileIds = readTerminalMigratedProfileIds(providerSettings);
   const visibleById = new Map<string, CliAiLaunchProfile>(listBuiltInSessionPresets().map(preset => [preset.id, preset]));
   for (const builtIn of resolveVisibleBuiltInAiLaunchProfilesV1({
+    migration: providerSettings?.migration,
     evidence: {
       lastUsedProfile: authoringMemory.lastUsedProfile,
       favoriteProfileIds: favoriteProfiles,

@@ -37,6 +37,7 @@ import {
     removeTransferredProfileSourcesV1,
 } from '@happier-dev/protocol/profiles/read';
 import { listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1, migrateLegacyAiLaunchProfilesV1 } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
+import { classifyLegacyProfileMigrationConflictsV1 } from '@happier-dev/protocol/providers/migrations/conflictsV1';
 import { buildLegacyProfileMigrationContext } from '@happier-dev/protocol/providers/migrations/buildLegacyProfileMigrationContext';
 import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { prepareProviderConnectionImportV1, listProviderConnectionsCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
@@ -552,7 +553,8 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
                     providerBindings.map(([slot, ref]) => [slot, resourceRef(ref)])) } } : {}) }];
             });
             if (candidates.length || pendingCustomProfileIds.length) {
-                const migrated = migrateLegacyAiLaunchProfilesV1(raw, settings, { ...classified, candidates, pendingCustomProfileIds }, authoringMemory);
+                const context = classifyLegacyProfileMigrationConflictsV1(settings, { ...classified, candidates, pendingCustomProfileIds });
+                const migrated = migrateLegacyAiLaunchProfilesV1(raw, settings, context, authoringMemory);
                 if (migrated.ok) {
                     for (const outcome of migrated.outcomes) if (outcome.kind === 'connection') providerProfileIds.add(outcome.sourceProfileId);
                     const destination = splitProviderSettingsV1(migrated.providerSettings);

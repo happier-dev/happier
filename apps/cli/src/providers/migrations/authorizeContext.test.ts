@@ -66,7 +66,7 @@ describe('authorizeLegacyProfileMigrationContext', () => {
   const lifetime = { wallDeadlineAtMs: Date.now() + 60_000 };
 
   it('adds a fingerprint-bound account grant only after canonical public DNS resolution', async () => {
-    const rawSettings = { favoriteProfiles: ['deepseek'] };
+    const rawSettings = { favoriteProfiles: ['deepseek'], secretBindingsByProfileId: { deepseek: { DEEPSEEK_AUTH_TOKEN: 'saved_secret_fixture' } } };
     const resolveAddresses = vi.fn(async () => ['8.8.8.8']);
     const context = await authorizeLegacyProfileMigrationContext({
       rawSettings,
@@ -97,7 +97,7 @@ describe('authorizeLegacyProfileMigrationContext', () => {
     ['split horizon', ['8.8.8.8', '10.0.0.4']],
     ['unresolved', []],
   ])('does not auto-grant a %s endpoint', async (_label, addresses) => {
-    const rawSettings = { favoriteProfiles: ['deepseek'] };
+    const rawSettings = { favoriteProfiles: ['deepseek'], secretBindingsByProfileId: { deepseek: { DEEPSEEK_AUTH_TOKEN: 'saved_secret_fixture' } } };
     const context = await authorizeLegacyProfileMigrationContext({
       rawSettings,
       providerSettings: DEFAULT_PROVIDER_SETTINGS_V1,
@@ -208,6 +208,7 @@ describe('authorizeLegacyProfileMigrationContext', () => {
     });
     const rawSettings = {
       favoriteProfiles: ['deepseek'],
+      secretBindingsByProfileId: { deepseek: { DEEPSEEK_AUTH_TOKEN: 'saved_secret_fixture' } },
     };
     const context = await authorizeLegacyProfileMigrationContext({
       rawSettings,

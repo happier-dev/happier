@@ -3,10 +3,14 @@ import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendPr
 
 import { readProfilesFromAccountSettings } from './readProfilesFromAccountSettings';
 import { normalizeCliActionThrownError } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
-import { MigratedLegacyProfileError, ProviderProfileSetupRequiredError, RemovedLegacyProfileError, resolveProfileForAgent } from './resolveProfileForAgent';
+import { MigratedLegacyProfileError, ProviderProfileMigrationFactsUnavailableError, RemovedLegacyProfileError, resolveProfileForAgent } from './resolveProfileForAgent';
 
 describe('resolveProfileForAgent', () => {
-  it.each(['11111111-2222-4333-8444-555555555555', 'Twice', 'Resting', 'codex', 'deepseek'])(
+  it.each(['deepseek', 'zai', 'minimax', 'minimax-cn', 'openai'])('resolves an explicit %s preset with no account binding', (query) => {
+    expect(resolveProfileForAgent({ query, customProfiles: [], terminalMigratedProfileIds: new Set() }))
+      .toMatchObject({ id: query, envVarRequirements: [expect.objectContaining({ kind: 'secret', required: true })] });
+  });
+  it.each(['11111111-2222-4333-8444-555555555555', 'Twice', 'Resting', 'codex'])(
     'names the preset %s that a command could not start', (query) => {
       const preset = (id: string, name: string, enabled: boolean) => ({ v: 3 as const, id, name, enabled, extraEnvironmentVariables: [],
         defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
@@ -100,9 +104,9 @@ describe('resolveProfileForAgent', () => {
     })).toThrow(/provider connection/i);
   });
 
-  it('rejects fresh provider migration source ids without requiring generated legacy profile definitions', () => {
+  it('holds historical provider launch until migration facts are available', () => {
     expect(() => resolveProfileForAgent({ agentId: 'claude', query: 'deepseek', customProfiles: [] }))
-      .toThrow(ProviderProfileSetupRequiredError);
+      .toThrow(ProviderProfileMigrationFactsUnavailableError);
   });
 
   it('allows an evidence-authorized legacy compatibility profile supplied by the visible-profile owner', () => {

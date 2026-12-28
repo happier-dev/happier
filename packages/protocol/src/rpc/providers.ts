@@ -65,7 +65,7 @@ import { ProviderHttpsUrlSchema } from '../providers/httpsUrlSchema.js';
 import { ProviderManagedConnectedAccountPurposeBindingPolicyV1Schema } from '../providers/contributions/v1.js';
 import { LegacyProfileReviewedMappingV1Schema } from '../providers/migrations/legacyProfilesV1.js';
 import { LegacyProfileMigrationConflictResolutionV1Schema } from '../providers/migrations/conflictsV1.js';
-import { ProviderMigrationSourceProfileIdSchema } from '../providers/settings/v1.js';
+import { ProviderMigrationSourceProfileIdSchema, ProviderSettingsMigrationPendingConflictV1Schema } from '../providers/settings/v1.js';
 import { ConnectedAccountServiceKeyIngressSchema, ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import {
   ConnectedAccountPurposeIdSchema,
@@ -1403,16 +1403,24 @@ const DaemonProviderProfileMigrationRequestBaseV1Schema = lazyZodSchema(() => z.
 }));
 
 export const DaemonProviderProfileMigrationPreviewRequestV1Schema =
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(DaemonProviderProfileMigrationRequestBaseV1Schema));
+  lazyZodSchema(() => z.strictObject({
+    ...DaemonProviderProfileMigrationRequestBaseV1Schema.shape,
+    reviewedMapping: z.optional(LegacyProfileReviewedMappingV1Schema),
+  }));
 export type DaemonProviderProfileMigrationPreviewRequestV1 = z.infer<
   typeof DaemonProviderProfileMigrationPreviewRequestV1Schema
 >;
 
-export const DaemonProviderProfileMigrationPreviewResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const DaemonProviderProfileMigrationPreviewResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     status: z.literal('success'),
     sourceProfileId: ProviderMigrationSourceProfileIdSchema,
     sourceFingerprint: ProviderProfileMigrationSourceFingerprintV1Schema,
+  }),
+  z.strictObject({
+    status: z.literal('success'),
+    sourceProfileId: ProviderMigrationSourceProfileIdSchema,
+    conflict: ProviderSettingsMigrationPendingConflictV1Schema,
   }),
   z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
 ]));

@@ -6,8 +6,7 @@ import {
 
 const HISTORICAL_GEMINI_PROFILE_IDS = new Set(['gemini-api-key', 'gemini-vertex']);
 
-// Moving 0.2 predecessor, clean inspected producers at
-// 37a6541578749067b49d4579be8c752c9591b8c8:
+// Released cli-v0.2.28 Claude and Codex producers and the retained 0.2 Gemini definitions:
 // providers/{claude,codex,gemini}/builtInBackendProfiles.ts and profiles/builtInProfileVersion.ts.
 // Only reconstruct definitions for retained private bindings/stacks. This is not a
 // current preset catalog or a source of new-profile creation choices.
@@ -31,7 +30,7 @@ const historicalGeminiPresetBase = {
 const historicalBuiltInProfiles: readonly AIBackendProfile[] = [
   { ...historicalClaudePresetBase, id: 'anthropic', name: 'Anthropic (Default)',
     authMode: 'machineLogin', requiresMachineLoginTargetKey: 'agent:claude', environmentVariables: [], envVarRequirements: [] },
-  { ...historicalClaudePresetBase, id: 'deepseek', name: 'DeepSeek (Reasoner)',
+  { ...historicalClaudePresetBase, id: 'deepseek', defaultBackendTargetKey: 'agent:claude', name: 'DeepSeek (Reasoner)',
     envVarRequirements: [{ name: 'DEEPSEEK_AUTH_TOKEN', kind: 'secret', required: true }],
     environmentVariables: [
       { name: 'ANTHROPIC_BASE_URL', value: '${DEEPSEEK_BASE_URL:-https://api.deepseek.com/anthropic}' },
@@ -41,7 +40,7 @@ const historicalBuiltInProfiles: readonly AIBackendProfile[] = [
       { name: 'ANTHROPIC_SMALL_FAST_MODEL', value: '${DEEPSEEK_SMALL_FAST_MODEL:-deepseek-chat}' },
       { name: 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', value: '${DEEPSEEK_CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-1}' },
     ] },
-  { ...historicalClaudePresetBase, id: 'zai', name: 'Z.AI (GLM-4.6)',
+  { ...historicalClaudePresetBase, id: 'zai', defaultBackendTargetKey: 'agent:claude', name: 'Z.AI (GLM-4.6)',
     envVarRequirements: [{ name: 'Z_AI_AUTH_TOKEN', kind: 'secret', required: true }],
     environmentVariables: [
       { name: 'ANTHROPIC_BASE_URL', value: '${Z_AI_BASE_URL:-https://api.z.ai/api/anthropic}' },
@@ -52,35 +51,35 @@ const historicalBuiltInProfiles: readonly AIBackendProfile[] = [
       { name: 'ANTHROPIC_DEFAULT_SONNET_MODEL', value: '${Z_AI_SONNET_MODEL:-GLM-4.6}' },
       { name: 'ANTHROPIC_DEFAULT_HAIKU_MODEL', value: '${Z_AI_HAIKU_MODEL:-GLM-4.5-Air}' },
     ] },
-  { ...historicalClaudePresetBase, id: 'minimax', name: 'MiniMax (M3)',
+  { ...historicalClaudePresetBase, id: 'minimax', defaultBackendTargetKey: 'agent:claude', name: 'MiniMax (M3.1 Flash)',
     envVarRequirements: [{ name: 'MINIMAX_AUTH_TOKEN', kind: 'secret', required: true }],
     environmentVariables: [
       { name: 'ANTHROPIC_BASE_URL', value: '${MINIMAX_BASE_URL:-https://api.minimax.io/anthropic}' },
       { name: 'ANTHROPIC_AUTH_TOKEN', value: '${MINIMAX_AUTH_TOKEN}' },
       { name: 'API_TIMEOUT_MS', value: '${MINIMAX_API_TIMEOUT_MS:-600000}' },
       { name: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', value: '${MINIMAX_AUTO_COMPACT_WINDOW:-1000000}' },
-      { name: 'ANTHROPIC_MODEL', value: '${MINIMAX_MODEL:-MiniMax-M3}' },
-      { name: 'ANTHROPIC_DEFAULT_OPUS_MODEL', value: '${MINIMAX_OPUS_MODEL:-MiniMax-M3}' },
-      { name: 'ANTHROPIC_DEFAULT_SONNET_MODEL', value: '${MINIMAX_SONNET_MODEL:-MiniMax-M3}' },
-      { name: 'ANTHROPIC_DEFAULT_HAIKU_MODEL', value: '${MINIMAX_HAIKU_MODEL:-MiniMax-M2.7}' },
+      { name: 'ANTHROPIC_MODEL', value: '${MINIMAX_MODEL:-MiniMax-M3.1-Flash}' },
+      { name: 'ANTHROPIC_DEFAULT_OPUS_MODEL', value: '${MINIMAX_OPUS_MODEL:-MiniMax-M3.1-Flash}' },
+      { name: 'ANTHROPIC_DEFAULT_SONNET_MODEL', value: '${MINIMAX_SONNET_MODEL:-MiniMax-M3.1-Flash}' },
+      { name: 'ANTHROPIC_DEFAULT_HAIKU_MODEL', value: '${MINIMAX_HAIKU_MODEL:-MiniMax-M3.1-Flash}' },
       { name: 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', value: '${MINIMAX_CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-1}' },
     ] },
-  { ...historicalClaudePresetBase, id: 'minimax-cn', name: 'MiniMax (M3, CN)',
+  { ...historicalClaudePresetBase, id: 'minimax-cn', defaultBackendTargetKey: 'agent:claude', name: 'MiniMax (M3.1 Flash, CN)',
     envVarRequirements: [{ name: 'MINIMAX_CN_AUTH_TOKEN', kind: 'secret', required: true }],
     environmentVariables: [
       { name: 'ANTHROPIC_BASE_URL', value: '${MINIMAX_CN_BASE_URL:-https://api.minimaxi.com/anthropic}' },
       { name: 'ANTHROPIC_AUTH_TOKEN', value: '${MINIMAX_CN_AUTH_TOKEN}' },
       { name: 'API_TIMEOUT_MS', value: '${MINIMAX_CN_API_TIMEOUT_MS:-600000}' },
       { name: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', value: '${MINIMAX_CN_AUTO_COMPACT_WINDOW:-1000000}' },
-      { name: 'ANTHROPIC_MODEL', value: '${MINIMAX_CN_MODEL:-MiniMax-M3}' },
-      { name: 'ANTHROPIC_DEFAULT_OPUS_MODEL', value: '${MINIMAX_CN_OPUS_MODEL:-MiniMax-M3}' },
-      { name: 'ANTHROPIC_DEFAULT_SONNET_MODEL', value: '${MINIMAX_CN_SONNET_MODEL:-MiniMax-M3}' },
-      { name: 'ANTHROPIC_DEFAULT_HAIKU_MODEL', value: '${MINIMAX_CN_HAIKU_MODEL:-MiniMax-M2.7}' },
+      { name: 'ANTHROPIC_MODEL', value: '${MINIMAX_CN_MODEL:-MiniMax-M3.1-Flash}' },
+      { name: 'ANTHROPIC_DEFAULT_OPUS_MODEL', value: '${MINIMAX_CN_OPUS_MODEL:-MiniMax-M3.1-Flash}' },
+      { name: 'ANTHROPIC_DEFAULT_SONNET_MODEL', value: '${MINIMAX_CN_SONNET_MODEL:-MiniMax-M3.1-Flash}' },
+      { name: 'ANTHROPIC_DEFAULT_HAIKU_MODEL', value: '${MINIMAX_CN_HAIKU_MODEL:-MiniMax-M3.1-Flash}' },
       { name: 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', value: '${MINIMAX_CN_CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-1}' },
     ] },
   { ...historicalCodexPresetBase, id: 'codex', name: 'Codex (Default)', authMode: 'machineLogin',
     requiresMachineLoginTargetKey: 'agent:codex', environmentVariables: [], envVarRequirements: [] },
-  { ...historicalCodexPresetBase, id: 'openai', name: 'OpenAI (GPT-5)',
+  { ...historicalCodexPresetBase, id: 'openai', defaultBackendTargetKey: 'agent:codex', name: 'OpenAI (GPT-5)',
     envVarRequirements: [{ name: 'OPENAI_API_KEY', kind: 'secret', required: true }],
     environmentVariables: [
       { name: 'OPENAI_BASE_URL', value: 'https://api.openai.com/v1' },

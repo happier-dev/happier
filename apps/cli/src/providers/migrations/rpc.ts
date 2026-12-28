@@ -7,7 +7,7 @@ import type { ProviderErrorV1 } from '@happier-dev/protocol';
 import type { DaemonProviderProfileMigrationConfirmRequestV1, DaemonProviderProfileMigrationConfirmResponseV1, DaemonProviderProfileMigrationPreviewRequestV1, DaemonProviderProfileMigrationPreviewResponseV1, DaemonProviderProfileMigrationConflictConfirmRequestV1, DaemonProviderProfileMigrationConflictConfirmResponseV1 } from '@happier-dev/protocol/rpc/providers';
 
 import { ProviderSettingsMigrationError } from '../settings/migration';
-import { confirmLegacyProfileMigration, confirmLegacyProfileMigrationConflict, previewLegacyProfileMigration } from './runtime';
+import { confirmLegacyProfileMigration, confirmLegacyProfileMigrationConflict, previewLegacyProfileMigration, previewLegacyProfileMigrationConflict } from './runtime';
 
 export function mapLegacyProfileMigrationFailure(error: unknown, sourceProfileId?: string): ProviderErrorV1 {
   if (error instanceof ProfileAccountTransportError) {
@@ -62,6 +62,7 @@ export function createLegacyProfileMigrationRpcServices(input: Readonly<{
 }>): Readonly<{
   previewProfileMigration(
     request: DaemonProviderProfileMigrationPreviewRequestV1,
+    signal?: AbortSignal,
   ): Promise<DaemonProviderProfileMigrationPreviewResponseV1>;
   confirmProfileMigration(
     request: DaemonProviderProfileMigrationConfirmRequestV1,
@@ -71,8 +72,18 @@ export function createLegacyProfileMigrationRpcServices(input: Readonly<{
   ): Promise<DaemonProviderProfileMigrationConflictConfirmResponseV1>;
 }> {
   return Object.freeze({
-    previewProfileMigration: async (request) => {
+    previewProfileMigration: async (request, signal) => {
       try {
+        if (!request.reviewedMapping) {
+          const conflict = await previewLegacyProfileMigrationConflict({
+            credentials: input.credentials,
+            machineId: request.machineId,
+            sourceProfileId: request.sourceProfileId,
+            migratedAt: (input.now ?? Date.now)(),
+            signal,
+          });
+          return { status: 'success', sourceProfileId: request.sourceProfileId, conflict };
+        }
         const result = await previewLegacyProfileMigration({
           credentials: input.credentials,
           sourceProfileId: request.sourceProfileId,

@@ -1,10 +1,11 @@
 import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
-import { ProfileCatalogUnavailableError, readProfileCollectionFromAccountSnapshot,
+import { ProfileCatalogUnavailableError, readProfileCollectionFromAccountSnapshot, readTerminalMigratedProfileIds,
   type AccountSettingsProfilesSnapshot } from './readProfilesFromAccountSettings';
 import { readLaunchProfileRevisionV1, type LaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { LaunchProfileV2, AiLaunchProfileSourceV1, ArtifactSharingResourceV1 } from '@happier-dev/protocol';
+import type { LaunchProfileV2, AiLaunchProfileSourceV1, ArtifactSharingResourceV1, ProviderSettingsV1 } from '@happier-dev/protocol';
+import { isLegacyProviderMigrationSourceProfileId, MigratedLegacyProfileError, resolveProfileForAgent } from './resolveProfileForAgent';
 import { validateLaunchProfileV2ReservedEnvironment } from '@happier-dev/protocol/profiles/v2/schema';
 
 export type SpawnProfileEnvironment =
@@ -54,6 +55,8 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
   profileCatalog?: ProfileCatalogSnapshotV1;
   /** The same scoped, lifetime-admitted async read used to select the Profile. */
   profilesSnapshot?: AccountSettingsProfilesSnapshot;
+  /** Provider facts from the same Account snapshot as an explicit foreground CLI selection. */
+  explicitLegacyProviderSettings?: Pick<ProviderSettingsV1, 'migration'>;
   /** Present-but-undefined pins a predecessor or grant-only Profile, with no private membership row. */
   expectedProfileRecordRevision?: number;
   /** The version an approval showed; any other saved version is refused. */
@@ -91,6 +94,17 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
   );
   const matchingCount = rawMatches.length + parsedMatches.filter((entry) => rawProfileId(entry.raw) !== profileId).length;
   if (matchingCount === 0) {
+    if (input.explicitLegacyProviderSettings && input.expectedProfileRecordRevision === undefined
+      && isLegacyProviderMigrationSourceProfileId(profileId)) {
+      try {
+        const profile = resolveProfileForAgent({ query: profileId, customProfiles: [],
+          terminalMigratedProfileIds: readTerminalMigratedProfileIds(input.explicitLegacyProviderSettings) });
+        return changedSinceSelection(profile) ? refuseChanged() : { ok: true, kind: 'legacy', profile };
+      } catch (error) {
+        if (!(error instanceof MigratedLegacyProfileError)) throw error;
+        return { ok: false, reason: 'profile_resume_unavailable', message: error.message };
+      }
+    }
     const destinationAuthority = input.profileCatalog?.status === 'ready' && input.profileCatalog.source === 'destination';
     if (destinationAuthority && input.expectedProfileRecordRevision === undefined && input.profilesSnapshot) {
       const visible = input.profilesSnapshot.visibleProfiles.filter(profile => profile.id === profileId);

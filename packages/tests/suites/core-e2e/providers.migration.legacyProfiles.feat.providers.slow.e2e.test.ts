@@ -545,7 +545,7 @@ describe('core e2e: encrypted legacy profile migration', () => {
       timeoutMs: 90_000,
     });
     expect(preview.status).toBe('success');
-    if (preview.status !== 'success') throw new Error('Expected guided migration preview');
+    if (preview.status !== 'success' || !('sourceFingerprint' in preview)) throw new Error('Expected guided migration preview');
     const afterPreview = await readEncryptedSettings({ baseUrl: server.baseUrl, token: auth.token, secret });
     expect(afterPreview.version).toBe(finalVersion);
     expect(afterPreview.settings).toEqual(finalSettings);

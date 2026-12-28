@@ -367,39 +367,38 @@ export function applyReviewedLegacyProfileMigrationConflictV1(
       ));
     if (!existing) return { ok: false, reason: 'migration_conflict_changed' };
     const hasModelConflict = conflict.kinds.includes('manual_model');
-    if (hasModelConflict && resolution.decision.modelSelection === undefined) {
-      return { ok: false, reason: 'migration_conflict_resolution_invalid' };
-    }
-    if (hasModelConflict && resolution.decision.modelSelection) {
-      const selected = resolution.decision.modelSelection;
-      const allowed = conflict.modelChoices.some((choice) =>
-        choice.selection.agentTargetKey === selected.agentTargetKey
-        && choice.selection.modelId === selected.modelId);
-      if (!allowed) {
-        return { ok: false, reason: 'migration_conflict_resolution_invalid' };
-      }
-    } else if (!hasModelConflict && resolution.decision.modelSelection !== undefined) {
-      return { ok: false, reason: 'migration_conflict_resolution_invalid' };
-    }
     const {
       secretBindings: _discardedSecretBindings,
       accountGrant: _discardedGrant,
       ...profileDisposition
     } = original;
+    const selected = resolution.decision.modelSelection;
     if (hasModelConflict) {
+      if (selected === undefined) {
+        return { ok: false, reason: 'migration_conflict_resolution_invalid' };
+      }
+      const choice = selected && conflict.modelChoices.find((entry) =>
+        entry.selection.agentTargetKey === selected.agentTargetKey
+        && entry.selection.modelId === selected.modelId);
+      if (selected && !choice) {
+        return { ok: false, reason: 'migration_conflict_resolution_invalid' };
+      }
       const {
         manualModels: _discardedManualModels,
         selectedModel: _discardedSelectedModel,
+        selectedModelOrigin: legacyModelOrigin,
         ...withoutModelConflict
       } = profileDisposition;
       resolvedCandidate = {
         ...withoutModelConflict,
         connection: existing,
-        ...(resolution.decision.modelSelection
-          ? { selectedModel: resolution.decision.modelSelection }
-          : {}),
+        ...(choice ? { selectedModel: choice.selection } : {}),
+        ...(choice?.kind === 'legacy' && legacyModelOrigin ? { selectedModelOrigin: legacyModelOrigin } : {}),
       };
     } else {
+      if (selected !== undefined) {
+        return { ok: false, reason: 'migration_conflict_resolution_invalid' };
+      }
       resolvedCandidate = { ...profileDisposition, connection: existing };
     }
   } else {
@@ -420,11 +419,10 @@ export function applyReviewedLegacyProfileMigrationConflictV1(
   return {
     ok: true,
     context: {
-      ...authoritativeContext,
-      candidates: [...authoritativeContext.candidates, resolvedCandidate]
-        .sort((left, right) => compareProviderCanonicalStringsV1(left.sourceProfileId, right.sourceProfileId)),
-      pendingConflicts: (authoritativeContext.pendingConflicts ?? [])
-        .filter((entry) => entry.sourceProfileId !== resolution.sourceProfileId),
+      migratedAt: baseContext.migratedAt,
+      candidates: [resolvedCandidate],
+      pendingCustomProfileIds: [],
+      pendingConflicts: [],
     },
   };
 }

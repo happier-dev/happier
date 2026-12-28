@@ -278,11 +278,24 @@ describe('readAiLaunchProfileCollection', () => {
       requiresMachineLoginTargetKey: normalizeBackendTargetKeyV2Input('agent:claude'),
     } }, enabled: false, secretBindings: { PRIVATE_TOKEN: 'anthropic-secret' }, promptStack: [{ id: 'private-stack' }] });
     expect(result.records.find((record) => record.id === 'minimax')).toMatchObject({ definition: { kind: 'legacy', profile: {
-      id: 'minimax', name: 'MiniMax (M3)', environmentVariables: expect.arrayContaining([
+      id: 'minimax', name: 'MiniMax (M3.1 Flash)', environmentVariables: expect.arrayContaining([
         { name: 'ANTHROPIC_BASE_URL', value: '${MINIMAX_BASE_URL:-https://api.minimax.io/anthropic}' },
         { name: 'ANTHROPIC_AUTH_TOKEN', value: '${MINIMAX_AUTH_TOKEN}' }]),
     } }, enabled: false, secretBindings: { MINIMAX_AUTH_TOKEN: 'minimax-secret' } });
     expect(hasProfileTransferSourceV1({ profileEnabledById: { minimax: false, 'minimax-cn': true } })).toBe(false);
+  });
+
+  it.each([['minimax', 'MINIMAX'], ['minimax-cn', 'MINIMAX_CN']])('restores all released model defaults for %s', (id, prefix) => {
+    const result = prepareLegacyProfileRecordsV1({ secretBindingsByProfileId: {
+      [id]: { [`${prefix}_AUTH_TOKEN`]: 'saved-minimax' },
+    } });
+    expect(result.records[0]).toMatchObject({ id, definition: { kind: 'legacy', profile: {
+      environmentVariables: expect.arrayContaining([
+        { name: 'ANTHROPIC_MODEL', value: '${' + prefix + '_MODEL:-MiniMax-M3.1-Flash}' },
+        ...['OPUS', 'SONNET', 'HAIKU'].map(tier => ({ name: `ANTHROPIC_DEFAULT_${tier}_MODEL`,
+          value: '${' + prefix + '_' + tier + '_MODEL:-MiniMax-M3.1-Flash}' })),
+      ]),
+    } }, secretBindings: { [`${prefix}_AUTH_TOKEN`]: 'saved-minimax' } });
   });
 
   it('does not invent a literal credential source for an implicit historical builtin private attachment', () => {

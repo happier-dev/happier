@@ -1,5 +1,6 @@
 import type { LaunchProfilePlacementPreferenceV1, LaunchProfileCheckoutPreferenceV1 } from './launchPreferencesV1.js';
 import { AIBackendProfileSchema } from './backendProfileSchema.js';
+import { PROVIDER_MIGRATION_SOURCE_PROFILE_IDS } from './builtInBackendProfiles.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import {
   projectHistoricalBuiltInAiLaunchProfileV1,
@@ -107,6 +108,18 @@ export function isBuiltInAiLaunchProfileV1(profile: Readonly<{
   artifactId?: string;
 }>): boolean {
   return profile.isBuiltIn === true && profile.artifactId === undefined;
+}
+
+/** These built-ins remain executable while their legacy source is still in use. */
+export function readLegacyProviderBuiltInProfilesV1(
+  sourceIds: ReadonlySet<string>,
+  completedSourceIds?: ReadonlySet<string>,
+): HistoricalAiBackendProfileV1[] {
+  return PROVIDER_MIGRATION_SOURCE_PROFILE_IDS.flatMap((id) => {
+    if (!sourceIds.has(id) || completedSourceIds?.has(id)) return [];
+    const profile = getHistoricalBuiltInAiLaunchProfileV1(id);
+    return profile ? [projectHistoricalBuiltInAiLaunchProfileV1(profile)] : [];
+  });
 }
 
 /** Entity enablement owns its row; only a builtin without membership reads Settings. */

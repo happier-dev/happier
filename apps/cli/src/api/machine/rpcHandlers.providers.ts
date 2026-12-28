@@ -59,7 +59,7 @@ export type MachineProviderRpcServices = Readonly<{
   mutateModelSettings(input: DaemonProviderModelSettingsMutationRequestV1, signal?: AbortSignal): Promise<DaemonProviderModelSettingsMutationResponseV1>;
   resolveBindingStatus(input: DaemonProviderBindingStatusRequestV1,
     context?: Pick<RpcHandlerContext, 'signal' | 'reportOperationDiagnostics'>): Promise<DaemonProviderBindingStatusResponseV1>;
-  previewProfileMigration(input: DaemonProviderProfileMigrationPreviewRequestV1): Promise<DaemonProviderProfileMigrationPreviewResponseV1>;
+  previewProfileMigration(input: DaemonProviderProfileMigrationPreviewRequestV1, signal?: AbortSignal): Promise<DaemonProviderProfileMigrationPreviewResponseV1>;
   confirmProfileMigration(input: DaemonProviderProfileMigrationConfirmRequestV1): Promise<DaemonProviderProfileMigrationConfirmResponseV1>;
   confirmProfileMigrationConflict(input: DaemonProviderProfileMigrationConflictConfirmRequestV1): Promise<DaemonProviderProfileMigrationConflictConfirmResponseV1>;
 }>;
@@ -100,7 +100,7 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
   );
   input.rpcHandlerManager.registerHandler(
     RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW,
-    async (raw) => {
+    async (raw, context) => {
       const request = DaemonProviderProfileMigrationPreviewRequestV1Schema.parse(raw);
       const result = !input.featureGate.isEnabled('providers')
         ? featureDisabled(request)
@@ -112,7 +112,7 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
                 sourceProfileId: request.sourceProfileId,
               }),
             }
-          : await input.services.previewProfileMigration(request);
+          : await input.services.previewProfileMigration(request, context?.signal);
       return DaemonProviderProfileMigrationPreviewResponseV1Schema.parse(result);
     },
   );

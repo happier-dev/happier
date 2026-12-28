@@ -50,6 +50,9 @@ import { bindProcessLogger, Logger } from '@/ui/logger';
 import { CliApiTokenChildContinuationError } from '@/auth/cliApiToken';
 import { attemptNativeForkOpen } from '@/session/actions/lifecycle/fork/attemptNativeForkOpen';
 import { buildHappySessionControlArgs } from '@/daemon/sessionSpawnArgs';
+import { createForegroundAgentRuntimeAdmissionOwner } from '@/daemon/agentRuntime/foregroundAdmission';
+import { installForegroundAgentCliFixture } from '@/daemon/agentRuntime/foregroundAdmission.testkit';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { prepareForegroundAgentRuntimeAdmission } from '@/daemon/agentRuntime/prepareForegroundAdmission';
 import { projectCurrentAgentSessionView } from '@happier-dev/agents';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -73,6 +76,7 @@ type ForegroundAuthorityCase = Readonly<{
   policyHandoff?: boolean | 'approval' | 'attach' | 'missing-cli' | 'fresh-directory' | 'member-terminal' | 'member-attach';
   admittedPermission?: boolean;
   presetModel?: boolean;
+  legacyDeepSeek?: 'favorite' | 'explicit' | 'hidden';
   /** The admitted Session belongs to somebody else than this computer's owner. */
   anotherPersons?: boolean;
   nativeForkPolicy?: 'directly' | 'sandbox';
@@ -98,6 +102,9 @@ describe('foreground CLI runner authority scope', () => {
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'fresh-directory' },
     { prior: undefined, definitionId: undefined, missingCli: false, policyHandoff: 'member-terminal' },
     { prior: undefined, definitionId: undefined, missingCli: false, admittedPermission: true },
+    ...(['favorite', 'explicit', 'hidden'] as const).map(legacyDeepSeek => ({
+      prior: undefined, definitionId: undefined, missingCli: false, legacyDeepSeek,
+    })),
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: true, presetModel: true },
     { prior: undefined, definitionId: undefined, missingCli: false, profileRouting: false },
     { prior: '', definitionId: undefined, missingCli: false },
@@ -123,7 +130,7 @@ describe('foreground CLI runner authority scope', () => {
     }))),
   ];
   it.each(cases.map(testCase => ({ ...testCase, scenario: testCase.presetModel ? 'Preset supplies model'
-    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel, typed, configuredLiteral }) => {
+    : testCase.modelSelection ? 'CLI supplies model' : JSON.stringify(testCase) })))('exposes foreground admission through the CLI sink ($scenario)', async ({ prior, definitionId, missingCli, profileRouting, disabled, explicitProfile, fileStoreAgent, hostedScope, providerConnectionId, modelSelection, diagnosticDebug, policyHandoff, nativeForkPolicy, admittedPermission, anotherPersons, presetModel, typed, configuredLiteral, legacyDeepSeek }) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-foreground-cli-authority-'));
     const fileStorePlugin = fileStoreAgent === 'pi' ? PI_PLUGIN : OH_MY_PI_PLUGIN;
     const fileStoreTestkit = fileStoreAgent ? await createPluginTestkit({
@@ -131,22 +138,23 @@ describe('foreground CLI runner authority scope', () => {
     }) : null;
     const implicitLocalTui = profileRouting && definitionId === undefined && !diagnosticDebug;
     // An unnamed profile launch is a person at a terminal; the root refuses it from a pipe.
-    const restoreTty = profileRouting && !explicitProfile ? setStdioTtyForTest({ stdin: true, stdout: true }) : () => {};
+    const restoreTty = (profileRouting && !explicitProfile) || legacyDeepSeek ? setStdioTtyForTest({ stdin: true, stdout: true }) : () => {};
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
       'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SESSION_AUTOSTART_DAEMON',
       HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY, HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
-      'DEBUG', 'HAPPIER_LOG_LEVEL', 'TERMINAL_ONLY_EXPORT']);
+      'DEBUG', 'HAPPIER_LOG_LEVEL', 'TERMINAL_ONLY_EXPORT', 'DEEPSEEK_AUTH_TOKEN']);
     const previous = { [HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY]: prior && `${prior}.bootstrap`,
       [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: prior && `${prior}.authority` };
     env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'foreground-fixture', TERMINAL_ONLY_EXPORT: 'terminal-exported-value',
       HAPPIER_SESSION_AUTOSTART_DAEMON: implicitLocalTui ? undefined : '0', ...previous,
       ...(diagnosticDebug ? { DEBUG: diagnosticDebug.host, HAPPIER_LOG_LEVEL: 'debug' } : {}) });
+    if (legacyDeepSeek) env.patch({ DEEPSEEK_AUTH_TOKEN: 'shell-only-fixture-token' });
     const diagnosticLogPath = join(home, 'command-diagnostics.log');
     const diagnosticLogger = diagnosticDebug ? new Logger({ logFilePath: diagnosticLogPath,
       pruneCurrentProcessLogs: false, allowDangerousRemoteLogging: false }) : null;
     const restoreLogger = diagnosticLogger ? bindProcessLogger(diagnosticLogger) : null;
     const attachHandoff = policyHandoff === 'attach' || policyHandoff === 'member-attach';
-    let agentId = attachHandoff ? 'codex' : 'acme.foreground/fixture';
+    let agentId = legacyDeepSeek ? 'claude' : attachHandoff ? 'codex' : 'acme.foreground/fixture';
     const agentTarget = definitionId === undefined ? undefined : {
       kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId,
     };
@@ -190,6 +198,18 @@ describe('foreground CLI runner authority scope', () => {
       createdAt: 1, updatedAt: 1 };
     const transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
       v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } } };
+    let restoreAgentCli: (() => void) | undefined;
+    let legacyAdmission: Awaited<ReturnType<ReturnType<typeof createForegroundAgentRuntimeAdmissionOwner>['admit']>> | undefined;
+    const legacyAdmissionOwner = legacyDeepSeek ? createForegroundAgentRuntimeAdmissionOwner({
+      prepare: async (request, signal) => {
+        const admitted = await prepareForegroundAgentRuntimeAdmission(request, { signal });
+        if (!admitted.ok) return admitted;
+        // The Agent's terminal attachment is the external boundary of this command test.
+        return { ok: true, prepared: { ...admitted.prepared, sessionCreation: {
+          sessionId: 'foreground-fixture-session', attachFilePath: join(directory, 'missing-attach.json'),
+        } } };
+      },
+    }) : undefined;
     const server = createServer(async (request, response) => {
       const respond = (status: number, value: unknown) => {
         response.writeHead(status, { 'content-type': 'application/json' });
@@ -210,6 +230,16 @@ describe('foreground CLI runner authority scope', () => {
         if (path === '/v1/account/entity-rows/acp' && configuredCatalog) return respond(200, {
           status: 'present', revision: 1, content: { t: 'plain', v: configuredCatalog },
         });
+        if (legacyDeepSeek && path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return respond(200, {
+          status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 },
+        });
+        if (legacyDeepSeek && path === '/v1/account/entity-rows/connected-accounts/purposes') return respond(200, {
+          status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } },
+        });
+        if (legacyDeepSeek && path === '/v2/account/settings') return respond(200, { version: 1, content: { t: 'plain', v: {
+          ...(legacyDeepSeek === 'favorite' ? { favoriteProfiles: ['deepseek'] } : {}),
+          ...(legacyDeepSeek === 'hidden' ? { profileEnabledById: { deepseek: false } } : {}),
+        } } });
         if (path === '/v2/account/settings') return respond(200, { version: 1, content: { t: 'plain', v: { backendEnabledByTargetKey: {
           'agent:happier.agent.claude/claude': false,
           ...(disabled && agentTarget ? { [buildBackendTargetKeyV2(agentTarget)]: false } : {}),
@@ -249,6 +279,11 @@ describe('foreground CLI runner authority scope', () => {
         }
         if (path === FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH) {
           const admission = ForegroundAgentRuntimeAdmissionRequestV1Schema.parse(JSON.parse(text));
+          if (legacyAdmissionOwner) {
+            admittedProfileId = admission.profileId;
+            legacyAdmission = await legacyAdmissionOwner.admit({ ...admission, machineId: 'policy-machine' });
+            return respond(200, legacyAdmission);
+          }
           if (configuredLiteral) expect(admission.runtimeDescriptorV1?.agent?.definitionId).toBe(definitionId);
           if (admittedPermission) expect(admission).toMatchObject({ permissionMode: 'read-only', permissionModeUpdatedAt: 1 });
           if (nativeForkPolicy) expect(admission.nativeFork).toBe(true);
@@ -307,7 +342,14 @@ describe('foreground CLI runner authority scope', () => {
           }
           return respond(200, { ok: true, options: {} });
         }
-        if (path === FOREGROUND_AGENT_RUNTIME_RELEASE_PATH) { releaseObserved = true; return respond(200, { ok: true }); }
+        if (path === FOREGROUND_AGENT_RUNTIME_RELEASE_PATH) {
+          releaseObserved = true;
+          if (legacyAdmissionOwner) {
+            const { attemptId, sessionId } = JSON.parse(text);
+            await legacyAdmissionOwner.release(attemptId, sessionId);
+          }
+          return respond(200, { ok: true });
+        }
         if (path === '/v1/features') return respond(200, FeaturesResponseSchema.parse({ features: {},
           capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }));
         if (path === '/v1/account/encryption') return respond(200, { mode: 'plain', updatedAt: 1 });
@@ -359,6 +401,11 @@ describe('foreground CLI runner authority scope', () => {
       if (attachHandoff) await expect(acquireAuthoritativePluginRuntimeRegistryLease()).rejects.toMatchObject({
         code: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE',
       });
+      else if (legacyDeepSeek) {
+        fixture = await createAdmittedPluginRuntimeFixture({ happyHomeDir: home, controller: pluginReloadController,
+          runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+        restoreAgentCli = await installForegroundAgentCliFixture(fixture.registry, home);
+      }
       else fixture = agentTarget ? await createAdmittedPluginRuntimeFixture({ happyHomeDir: home,
         controller: pluginReloadController,
         runtimeOptions: { pluginIds: [agentTarget.identity.pluginId] } }) : await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: home,
@@ -477,7 +524,9 @@ describe('foreground CLI runner authority scope', () => {
         return;
       }
       const literalPrompt = '--help --backend other';
-      const invoke = () => configuredLiteral ? dispatchCli({
+      const invoke = () => legacyDeepSeek ? dispatchCli({
+        args: ['claude', '--profile', 'deepseek'], rawArgv: [], terminalRuntime: null,
+      }) : configuredLiteral ? dispatchCli({
         args: [
           ...(configuredLiteral === 'direct' ? ['acp-catalog', '--backend', definitionId!] : ['--profile', profile.id, '--started-by', 'terminal']),
           '--', ...literalPrompt.split(' '),
@@ -507,6 +556,17 @@ describe('foreground CLI runner authority scope', () => {
       else if (attachHandoff || hosted || policyHandoff === 'approval') await run;
       else await expect(run).rejects.toThrow('foreground-command-exit');
       expect(boundaryErrors).toEqual([]);
+      if (legacyDeepSeek) {
+        expect(admittedProfileId, JSON.stringify([requests, vi.mocked(console.error).mock.calls])).toBe('deepseek');
+        expect(legacyAdmission).toMatchObject({ ok: true });
+        expect(optionsEnvironment).toMatchObject({
+          ANTHROPIC_BASE_URL: '${DEEPSEEK_BASE_URL:-https://api.deepseek.com/anthropic}',
+          ANTHROPIC_AUTH_TOKEN: '${DEEPSEEK_AUTH_TOKEN}',
+          DEEPSEEK_AUTH_TOKEN: 'shell-only-fixture-token',
+        });
+        expect(releaseObserved).toBe(true);
+        return;
+      }
       if (attachHandoff) {
         expect(processExit).not.toHaveBeenCalled();
         expect(policySpawnInput).toMatchObject({ executionTarget: { machineId: memberTerminal ? 'signed-pty-machine' : 'policy-machine' },
@@ -640,6 +700,8 @@ describe('foreground CLI runner authority scope', () => {
       restoreLogger?.();
       resetActiveAccountSettingsSnapshotForTests();
       for (const authorization of authorizations) await authorization.cleanupBootstrapFiles();
+      await legacyAdmissionOwner?.dispose();
+      restoreAgentCli?.();
       await fixture?.dispose();
       await fileStoreTestkit?.dispose();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
