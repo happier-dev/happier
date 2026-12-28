@@ -7,7 +7,7 @@ import { decodeBitbucketPullRequestRow } from '../entries.js';
 import { createBitbucketFailure, isBitbucketTerminatingScanFailure, type BitbucketTriageFailure } from '../failures.js';
 import { readBitbucketBracedUuid } from '../identity.js';
 import { BITBUCKET_MAX_PULL_REQUEST_PAGE_LENGTH, decodeBitbucketPageEnvelope, resolveBitbucketNextPageUrl, resolveBitbucketPageGeometry, withBitbucketPageLength } from '../pagination.js';
-import { BITBUCKET_TRIAGE_LANE_IDS, buildBitbucketAuthoredLaneUrl, buildBitbucketRepositoryReviewLaneUrl, readBitbucketLaneAvailability } from '../pullRequests.js';
+import { buildBitbucketAuthoredLaneUrl, buildBitbucketRepositoryReviewLaneUrl } from '../pullRequests.js';
 import { createBitbucketRepositoryEnumerator } from '../repositoryFrontier.js';
 import { BITBUCKET_WALK_HEALTH_REASONS, type BitbucketWalkHealthReason } from '../scanContinuation.js';
 import { toTriageSourceFailure } from './failures.js';
@@ -124,7 +124,7 @@ export async function scanSortedBitbucketSource(input: Readonly<{
         const geometry = resolveBitbucketPageGeometry(input.scan.page.limit);
         if (!geometry.ok)
             return failed(geometry.failure);
-        frontier = { v: 1, scope, limit: geometry.geometry.scanLimit, health: BITBUCKET_TRIAGE_LANE_IDS.some((laneId) => readBitbucketLaneAvailability(laneId).kind === 'unavailable') ? ['lane-unavailable'] : [], lanes: [] };
+        frontier = { v: 1, scope, limit: geometry.geometry.scanLimit, health: [], lanes: [] };
         const seenRepositoryUuids = new Set<string | null>();
         const addLane = (repositoryUuid: string | null) => {
             if (seenRepositoryUuids.has(repositoryUuid))

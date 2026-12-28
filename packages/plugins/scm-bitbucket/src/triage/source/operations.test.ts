@@ -2,6 +2,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { BITBUCKET_PLUGIN } from '../../manifest.js';
 import { activate as activateAccount } from '../../accountRuntime.js';
 import { BITBUCKET_TRIAGE_ACTION_IDS } from './actions.js';
+import { runTriageScanPass } from '../../../../triage/src/projection/scanPass.js';
 import {
   TriageDetailSurfaceInputV1Schema,
   TriageGetResultV1Schema,
@@ -28,7 +29,7 @@ import {
 } from '../scanContinuation.js';
 import { scanBitbucketSourceAction } from './actions.js';
 import { projectBitbucketDetailOverview } from './detail.js';
-import { BITBUCKET_CONNECTED_ACCOUNT_PURPOSE } from './descriptor.js';
+import { BITBUCKET_CONNECTED_ACCOUNT_PURPOSE, BITBUCKET_PULL_REQUEST_KIND_ID } from './descriptor.js';
 import { getBitbucketSourceEntry } from './get.js';
 import { listBitbucketSourceInstances } from './listInstances.js';
 import { scanBitbucketSource } from './scan.js';
@@ -1391,6 +1392,59 @@ it('discovers workspaces through Account registration and selected credentials o
 
 
 describe('Bitbucket source-global field ordering', () => {
+  it.each(['finished', 'unresolved'] as const)('uses the %s empty workspace evidence in a mixed date-sorted scan', async (state) => {
+    const populatedWorkspace = '{6c170c17-2457-4e16-89f2-f0df14867983}';
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    const first = pageOne.values[0]!;
+    const second = { ...first, id: 43, created_on: '2026-08-13T10:00:00Z' };
+    const { http, requests } = createHttpStub((url) => {
+      const path = decodeURIComponent(new URL(url).pathname);
+      if (path === '/2.0/user') return { body: currentUser };
+      if (path.startsWith('/2.0/repositories/')) return { body: { values: [] } };
+      if (path.startsWith(`/2.0/workspaces/${populatedWorkspace}/pullrequests/`)) {
+        return { body: { values: [first, second] } };
+      }
+      if (path.startsWith(`/2.0/workspaces/${WORKSPACE_UUID}/pullrequests/`)) {
+        return { body: { values: [], ...(state === 'unresolved' ? { next: 'https://api.bitbucket.org/2.0/user' } : {}) } };
+      }
+      return undefined;
+    });
+    const runtime = createRuntime(connectedAccounts, http);
+    const sort = { field: 'created', direction: 'asc' } as const;
+    const pass = await runTriageScanPass({
+      lanes: [WORKSPACE_UUID, populatedWorkspace].map((workspaceUuid) => {
+        const configured = configuredInstance({ workspaceUuid });
+        const sourceInstanceId = workspaceUuid.slice(1, -1);
+        return {
+          sourceInstanceId,
+          source: configured.instance.source,
+          declaredKindIds: [BITBUCKET_PULL_REQUEST_KIND_ID],
+          configured: { ...configured, instance: { ...configured.instance, sourceInstanceId } },
+          sort,
+          scan: (input) => scanBitbucketSource(runtime, input),
+        };
+      }),
+      pageLimit: 10,
+      observationBudget: 10,
+      nowMs: () => Date.UTC(2026, 7, 20),
+    });
+
+    expect(pass.observations.map((observation) => observation.entryRef.entryId))
+      .toEqual(state === 'finished' ? ['42', '43'] : []);
+    expect(pass.lanes[0]).toMatchObject(state === 'finished'
+      ? { exhausted: true, health: { kind: 'walkFinished' } }
+      : { exhausted: false, health: { kind: 'partial', reason: 'lane-unresolved' } });
+    expect(pass.stopped).toEqual([]);
+    expect(requests.map(({ url }) => decodeURIComponent(new URL(url).pathname)).sort()).toEqual([
+      '/2.0/user',
+      '/2.0/user',
+      ...[WORKSPACE_UUID, populatedWorkspace].flatMap((workspaceUuid) => [
+        `/2.0/repositories/${workspaceUuid}`,
+        `/2.0/workspaces/${workspaceUuid}/pullrequests/${VIEWER_UUID}`,
+      ]),
+    ].sort());
+  });
+
   it('uses the ordinary walk when a large workspace cannot return a sorted first page or its continuation', async () => {
     const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
     const row = (id: number) => ({
