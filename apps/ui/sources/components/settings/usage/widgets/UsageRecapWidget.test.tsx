@@ -190,6 +190,41 @@ it('plays measured agent mix, linked Work, and recorded night activity from the 
   expect(home!.requests.filter(request => request.path === '/v2/usage/query')).toEqual([]);
 });
 
+it.each([true, false])('keeps legacy tokens in Recap totals without naming or counting them as an Agent (attributed usage: %s)', async (hasAttributed) => {
+  const agent = { ...accounting.breakdowns.agent![0]!, key: 'codex' };
+  const legacy = { ...agent, key: 'legacy', tokens: { ...agent.tokens, input: 100, total: 102 } };
+  const tokens = hasAttributed ? 114 : 102;
+  const value: UsageAnalyticsQueryResponse = { ...accounting,
+    totals: { ...accounting.totals, eventCount: hasAttributed ? 2 : 1,
+      tokens: { ...legacy.tokens, input: hasAttributed ? 110 : 100, output: hasAttributed ? 4 : 2, total: tokens } },
+    breakdowns: { agent: hasAttributed ? [legacy, agent] : [legacy] },
+  };
+  const query = normalizeUsageQuery({ ...shownQuery, agents: [], metric: 'tokens' });
+  const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value, status: 'available' }] },
+    bundledUsageModelPriceCatalog).results[0]!;
+  const screen = await mount(false, undefined, true, query, 'available', value, slice);
+  const headline = screen.findByTestId('recap.headline')?.children.join('');
+  expect(headline).toContain(String(tokens));
+  expect(headline).not.toContain(t('usage.board.page.agentNotReported'));
+  await screen.pressByTestIdAsync('recap.play');
+  const facts = () => String(screen.findByTestId('usage-recap-story-facts')?.props.accessibilityLabel);
+  expect(facts()).toContain(String(tokens));
+  expect(facts()).not.toContain(t('usage.board.page.agentNotReported'));
+  for (const id of ['streak', 'model', 'rhythm']) {
+    await screen.pressByTestIdAsync('usage-recap-story-forward');
+    expect(screen.findByTestId(`usage-recap-story-slide-${id}`)).toBeTruthy();
+  }
+  await screen.pressByTestIdAsync('usage-recap-story-forward');
+  if (hasAttributed) {
+    expect(screen.findByTestId('usage-recap-story-slide-agentMix')).toBeTruthy();
+    expect(facts()).toContain(t('usage.board.recap.story.agents', { count: 1 }));
+    expect(facts()).toContain('Codex');
+    expect(facts()).not.toContain(t('usage.board.page.agentNotReported'));
+  } else {
+    expect(screen.findByTestId('usage-recap-story-slide-agentMix')).toBeFalsy();
+  }
+});
+
 it('plays a compact aggregate Recap from the shown slice without a Usage read', async () => {
   const query = normalizeUsageQuery({ ...shownQuery, session: null, includeCoach: true, includeSessionEvidence: true,
     includeWorkEvidence: false, deferUnconvertedTranscripts: true });
