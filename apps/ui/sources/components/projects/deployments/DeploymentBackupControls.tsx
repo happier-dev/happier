@@ -816,12 +816,12 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       credentialBindings: bindings.map(({ purpose, configKey, role }) => ({ purpose, configKey, role })),
       ownership: { environmentId: props.detail.environment.id, prefix: current?.ownership.prefix ?? '' }, retention }),
   [retention, config, sources, destination, bindings, props.detail.environment.id, current]);
-  const prepared = React.useMemo(() => !candidate?.success ? null : prepareDeploymentBackupConfigurationV1({
+  const prepared = React.useMemo(() => anotherMachine || !candidate?.success ? null : prepareDeploymentBackupConfigurationV1({
     environmentId: props.detail.environment.id, configuration: candidate.data,
     destination: { ref: { pluginId: destination.pluginId, localId: destination.definition.id },
       occurrenceId: destination.definition.id, descriptor: destination.definition },
     bindings,
-  }), [candidate, destination, bindings, props.detail.environment.id]);
+  }), [anotherMachine, candidate, destination, bindings, props.detail.environment.id]);
   const configuration = anotherMachine ? destinationSetup && receiverProjection.interactionEnabled
     && receiverInputState.rows.length > 0 && receiverInputState.valid && candidate?.success ? candidate.data : null
     : prepared?.ok ? prepared.configuration : null;
@@ -834,6 +834,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const incompleteReason = complete ? null
     : !sources.length && sourceChoices.length ? t('projects.deployments.settingsSections.setupNeedsSource')
     : configuration === null && !anotherMachine && !config ? t('projects.deployments.settingsSections.setupNeedsDestination')
+    : prepared?.ok === false ? readDeploymentRefusalRecovery(prepared.code)?.remedy
     : missingRole ? t('projects.deployments.settingsSections.setupNeedsCredential', { credential: credentialLabel(missingRole.role) })
     : null;
   const busy = change.running || scheduleChange.running;

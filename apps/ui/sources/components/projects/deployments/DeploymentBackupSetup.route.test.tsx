@@ -239,6 +239,53 @@ it('shows unknown local capacity before effects and keeps zero capacity eligible
   } finally { await screen.unmount(); }
 });
 
+it.each([
+  { path: 'prefix', valid: 'shop/eu', invalid: ['shop/', 'shop//eu', 'shop/./eu', 'shop/../eu'] },
+  { path: 'bucket', valid: 'recovery', invalid: ['my bucket'] },
+])('explains an invalid S3 $path and blocks both Test and Save before configuring', async ({ path, valid, invalid }) => {
+  const base = createDeploymentEnvironmentDetailV1();
+  const definition = declaredDestination('s3');
+  if (!definition) throw new Error('Expected canonical S3 destination');
+  const initial = createDeploymentEnvironmentDetailV1({ content: { ...base.content, bindings:
+    definition.credentialRoles.filter(role => !role.optional).map(({ role }) => ({
+      purpose: 'backupDestination', configKey: 'destination', role,
+      source: { kind: 'secret', ref: `happier:shared-secret:v1:${role}`, resourceRevision: 1 },
+    })) } });
+  const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+  const destination = { id: `${PLUGIN_MANIFEST.id}/${definition.id}`, pluginId: PLUGIN_MANIFEST.id,
+    pluginVersion: PLUGIN_MANIFEST.version, definition };
+  const configure = vi.fn<ConfigureProps['configure']>(async () =>
+    ({ kind: 'tested', test: { kind: 'reachable', repositoryId: 'a'.repeat(64) } }));
+  const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination}
+    machine="Backup Machine" testID="s3-setup" configure={configure}
+    sourceChoices={[{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }]}
+    review={{ pendingId: null, request() {}, open() {} }} onChanged={() => {}} onClose={() => {}} />);
+  const fill = (fieldPath: string, value: string) => act(async () =>
+    screen.findAllByType(HappierInputField).find(field => field.props.field.path === fieldPath)!.props.onChange(value));
+  const isDisabled = (id: string) => screen.findAll(node => node.props.testID === id && node.props.disabled !== undefined)[0]?.props.disabled;
+  try {
+    await fill('endpoint', 'https://objects.example.test');
+    await fill('bucket', 'recovery');
+    await fill('prefix', 'shop/eu');
+    for (const value of invalid) {
+      await fill(path, value);
+      expect(isDisabled('s3-setup.test')).toBe(true);
+      expect(isDisabled('s3-setup.save')).toBe(true);
+      expect(screen.getTextContent()).toContain(t('deploymentRecovery.remedy.invalid_destination_config'));
+      await screen.pressByTestIdAsync('s3-setup.test');
+      await screen.pressByTestIdAsync('s3-setup.save');
+      expect(configure).not.toHaveBeenCalled();
+    }
+
+    await fill(path, valid);
+    expect(screen.getTextContent()).not.toContain(t('deploymentRecovery.remedy.invalid_destination_config'));
+    await screen.pressByTestIdAsync('s3-setup.test');
+    expect(configure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ intent: 'test',
+      configuration: expect.objectContaining({ config: expect.objectContaining({ endpoint: 'https://objects.example.test',
+        bucket: 'recovery', prefix: 'shop/eu' }) }) }));
+  } finally { await screen.unmount(); }
+});
+
 it.each(['test', 'save'] as const)('shows the registry limit and opens Container registries when Backups %s is refused', async intent => {
   const base = createDeploymentEnvironmentDetailV1();
   const initial = createDeploymentEnvironmentDetailV1({ content: { ...base.content, bindings: [
