@@ -544,6 +544,9 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       fromMessage?: false;
       /** Standard fork/load codec with an additional vendor capability for selected-turn targets. */
       supportsNegotiatedTarget?(agentCapabilities: JsonValue): boolean;
+      /** Minimum version for an extension to honor a selected checkpoint. Tip forks are independent. */
+      minimumTargetAgentVersion?: string;
+      readRejection?(error: Readonly<{ code: number; data: unknown }>): 'source_unavailable' | 'target_unavailable' | null;
       buildParams(input: Readonly<{
         sourceProviderSessionId: string;
         sourceCwd: string;

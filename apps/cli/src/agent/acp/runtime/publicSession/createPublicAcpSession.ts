@@ -46,7 +46,7 @@ import type {
 import type { SessionMediaService } from '@happier-dev/plugin-sdk/sessions';
 import type { JsonValue, PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import type { ContentBlock, PromptRequest } from '@agentclientprotocol/sdk/unstable';
+import { RequestError, type ContentBlock, type PromptRequest } from '@agentclientprotocol/sdk/unstable';
 import {
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
@@ -1021,6 +1021,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
     if (!historyFork || (target && historyFork.fromMessage === false)) return false;
     if (historyFork.resumeSource && !capabilities.resumeSession) return false;
+    if (target && historyFork.minimumTargetAgentVersion
+      && (!capabilities.loadSession
+        || !semver.satisfies(backend.getNegotiatedAgentVersion() ?? '', `>=${historyFork.minimumTargetAgentVersion}`))) {
+      return false;
+    }
     const supportsTarget = historyFork.supportsNegotiatedTarget;
     if (!supportsTarget) return true;
     return capabilities.forkSession && capabilities.loadSession
@@ -3535,7 +3540,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           cwd: request.cwd,
         });
       }
-      if (forkCommand || fork?.kind || fork?.supportsNegotiatedTarget || fork?.resumeSource) {
+      if (forkCommand || fork?.kind || fork?.supportsNegotiatedTarget || fork?.minimumTargetAgentVersion || fork?.resumeSource) {
         await backend.initializeForSessionOperation();
         assertComposerCurrent(dependencies);
       }
@@ -3569,6 +3574,19 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       if (fork?.kind === 'selectedOperation') {
         return await backend.forkSession({ sessionId: request.source.providerSessionId, cwd: request.cwd });
       }
+      const readRejection = fork?.readRejection;
+      const projectRefusal = (error: RequestError) => {
+        const refusal = readRejection?.({ code: error.code, data: error.data });
+        if (!refusal) return null;
+        return new PluginError({
+          code: 'agent_session_fork_unavailable',
+          message: refusal === 'source_unavailable'
+            ? 'The native source session is unavailable.'
+            : 'The selected native turn is unavailable.',
+          retryable: false,
+          effectAttempted: false,
+        });
+      };
       if (fork?.kind === 'standardMetadata') {
         const target = request.source.target;
         const metadata = target ? fork.buildTargetMetadata(target.providerCheckpoint) : undefined;
@@ -3580,37 +3598,19 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             effectAttempted: false,
           });
         }
-        const readRejection = fork.readRejection;
         return await backend.forkSession({
           sessionId: request.source.providerSessionId,
           cwd: request.cwd,
           metadata,
-          ...(readRejection ? {
-            projectRefusal(error) {
-              const refusal = readRejection({ code: error.code, data: error.data });
-              if (!refusal) return null;
-              return new PluginError({
-                code: 'agent_session_fork_unavailable',
-                message: refusal === 'source_unavailable'
-                  ? 'The native source session is unavailable.'
-                  : 'The selected native turn is unavailable.',
-                retryable: false,
-                effectAttempted: false,
-              });
-            },
-          } : {}),
+          ...(readRejection ? { projectRefusal } : {}),
         });
-      }
-      if (fork?.resumeSource) {
-        await backend.resumeExtensionForkSource({ sessionId: request.source.providerSessionId, cwd: request.source.cwd });
-        assertComposerCurrent(dependencies);
       }
       const forkInput = {
         sourceProviderSessionId: request.source.providerSessionId,
         sourceCwd: request.source.cwd,
         newCwd: request.cwd,
         ...(request.source.target
-          ? { providerCheckpoint: request.source.target.providerCheckpoint }
+          ? { providerCheckpoint: request.source.target.providerCheckpoint ?? null }
           : {}),
       };
       let response: JsonValue;
@@ -3631,17 +3631,25 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             ? await awaitableAdapter.buildForkParams(forkInput)
             : fork.buildParams(forkInput),
         );
-        response = AgentRuntimeJsonValueV1Schema.parse(
-          await requestAcpHistoryExtension({
-            methods: fork.methods,
-            params,
-            options: { signal: dependencies.signal },
-            assertCurrent: () => assertComposerCurrent(dependencies),
-            requestExtension: (method, extensionParams, extensionOptions) => (
-              backend.requestExtension(method, extensionParams, extensionOptions)
-            ),
-          }),
-        );
+        if (fork.resumeSource) {
+          await backend.resumeExtensionForkSource({ sessionId: request.source.providerSessionId, cwd: request.source.cwd });
+          assertComposerCurrent(dependencies);
+        }
+        try {
+          response = AgentRuntimeJsonValueV1Schema.parse(
+            await requestAcpHistoryExtension({
+              methods: fork.methods,
+              params,
+              options: { signal: dependencies.signal },
+              assertCurrent: () => assertComposerCurrent(dependencies),
+              requestExtension: (method, extensionParams, extensionOptions) => (
+                backend.requestExtension(method, extensionParams, extensionOptions)
+              ),
+            }),
+          );
+        } catch (error) {
+          throw (error instanceof RequestError ? projectRefusal(error) : null) ?? error;
+        }
         forkedProviderSessionId = awaitableAdapter.readForkProviderSessionId
           ? await awaitableAdapter.readForkProviderSessionId(response)
           : fork.readProviderSessionId(response);

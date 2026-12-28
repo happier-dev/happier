@@ -544,6 +544,9 @@ function writePublicComposerAgent(dir: string): string {
               ...(scenario.startsWith('qwen-rewind') || scenario === 'f05-qwen-lookup-error' ? {
                 agentInfo: { name: 'qwen-code', version: scenario === 'qwen-rewind-legacy' ? '0.27.3' : '0.29.7' },
               } : {}),
+              ...(scenario.startsWith('retained-qwen-native-fork') ? {
+                agentInfo: { name: 'qwen-code', version: scenario.endsWith('-legacy') ? '0.21.0' : '0.22.0' },
+              } : {}),
               agentCapabilities: scenario.startsWith('sidechain-devin')
                 ? { _meta: { 'cognition.ai/subagentControl': true } }
                 : scenario.startsWith('declared-steer')
@@ -563,7 +566,7 @@ function writePublicComposerAgent(dir: string): string {
                       }
                     : scenario === 'retained-copilot-native-fork'
                       ? { loadSession: true, sessionCapabilities: { close: {}, list: {}, resume: {} } }
-                    : scenario === 'kimi-native-reopen' || scenario === 'retained-qwen-native-fork' || scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork'
+                    : scenario === 'kimi-native-reopen' || scenario.startsWith('retained-qwen-native-fork') || scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork'
                       ? { loadSession: true, sessionCapabilities: { resume: {} } }
                     : scenario.startsWith('history-fork')
                       || scenario.startsWith('agy-api-key-')
@@ -844,8 +847,8 @@ function writePublicComposerAgent(dir: string): string {
             retainedPreviousInput = retained.previousInput;
             if (nativeOpenMethod === 'session/load') userUpdate(retained.id, retainedPreviousInput);
             ok(request.id, { modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } });
-          } else if (request.method === 'session/load' || (scenario === 'retained-qwen-native-fork' || scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork' || scenario === 'retained-copilot-native-fork') && request.method === 'session/resume') {
-            if (scenario === 'retained-qwen-native-fork') {
+          } else if (request.method === 'session/load' || (scenario.startsWith('retained-qwen-native-fork') || scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork' || scenario === 'retained-copilot-native-fork') && request.method === 'session/resume') {
+            if (scenario.startsWith('retained-qwen-native-fork')) {
               if (!loadedQwenForkSource) {
                 const retained = JSON.parse(readFileSync(join(request.params.cwd, 'native-session.json'), 'utf8'));
                 if (request.params.sessionId !== retained.id) {
@@ -941,13 +944,22 @@ function writePublicComposerAgent(dir: string): string {
                 } });
               }, 10);
             }
-          } else if (scenario === 'retained-qwen-native-fork' && request.method === 'qwen/control/session/branch') {
+          } else if (scenario.startsWith('retained-qwen-native-fork') && request.method === 'qwen/control/session/branch') {
             if (!loadedQwenForkSource || request.params.sessionId !== loadedQwenForkSource.id) {
               send({ jsonrpc: '2.0', id: request.id, error: { code: -32004, message: 'Source session must be loaded' } });
               continue;
             }
+            appendFileSync(join(process.cwd(), 'qwen-branch.jsonl'), JSON.stringify(request.params) + '\\n');
+            const atRecordId = scenario.endsWith('-legacy') ? undefined : request.params.atRecordId;
+            const B = '00a1ed17-9363-45ba-b08a-b4fe29a58bcb';
+            if (atRecordId !== undefined && atRecordId !== B) {
+              send({ jsonrpc: '2.0', id: request.id, error: {
+                code: -32009, message: 'Invalid or inactive branch point', data: { errorKind: 'branch_point_invalid', recordId: atRecordId },
+              } });
+              continue;
+            }
             writeFileSync(join(process.cwd(), 'native-fork.json'), JSON.stringify({
-              id: 'provider-forked', previousInput: loadedQwenForkSource.previousInput,
+              id: 'provider-forked', previousInput: atRecordId === B ? 'A and B' : loadedQwenForkSource.previousInput,
             }));
             ok(request.id, { newSessionId: 'provider-forked' });
           } else if (request.method === 'session/fork') {
@@ -1241,7 +1253,7 @@ function writePublicComposerAgent(dir: string): string {
                 sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'next', options: [] }] },
               } });
               ok(request.id, { stopReason: 'end_turn' });
-            } else if (scenario === 'retained-native-fork' || scenario === 'retained-qwen-native-fork' || scenario === 'retained-fx-native-fork' || scenario === 'retained-copilot-native-fork' || scenario === 'retained-auggie-native-fork') {
+            } else if (scenario === 'retained-native-fork' || scenario.startsWith('retained-qwen-native-fork') || scenario === 'retained-fx-native-fork' || scenario === 'retained-copilot-native-fork' || scenario === 'retained-auggie-native-fork') {
               const child = JSON.parse(readFileSync(join(request.params.cwd ?? process.cwd(), 'native-fork.json'), 'utf8'));
               if (sessionId !== child.id) {
                 send({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Unknown fork child' } });
@@ -7221,7 +7233,7 @@ describe('createPublicAcpSession', () => {
         const subscription = session.watch(event => events.push(event));
         try {
           expect(session.runtimeCapabilities?.sessionCapabilities?.sessionFork).toMatchObject({
-            conversation: 'supported', fromMessage: 'unsupported', protocol: 'acp',
+            conversation: 'supported', fromMessage: agentId === 'qwen' ? 'supported' : 'unsupported', protocol: 'acp',
           });
           await session.send({ inputIds: ['fork-turn'], input: { text: 'What marker was retained?' },
             delivery: { kind: 'newTurn', turnId: 'fork-turn' } });
@@ -7429,6 +7441,65 @@ describe('createPublicAcpSession', () => {
         expect(JSON.stringify(result)).not.toContain('private-provider-token');
       } finally {
         await session.dispose();
+      }
+    });
+  });
+
+  it.each([
+    { scenario: 'retained-qwen-native-fork', checkpoint: '00a1ed17-9363-45ba-b08a-b4fe29a58bcb', outcome: 'opened' },
+    { scenario: 'retained-qwen-native-fork', checkpoint: '00000000-0000-4000-8000-000000000001', outcome: 'stale' },
+    { scenario: 'retained-qwen-native-fork', checkpoint: null, outcome: 'missing' },
+    { scenario: 'retained-qwen-native-fork-legacy', checkpoint: '00a1ed17-9363-45ba-b08a-b4fe29a58bcb', outcome: 'legacy' },
+  ] as const)('handles a selected Qwen branch when the checkpoint is $outcome', async ({ scenario, checkpoint, outcome }) => {
+    await withTempDir('happier-acp-qwen-selected-fork-', async dir => {
+      const fixture = createFixture(dir, scenario);
+      const providerSessionId = '346ea3e6-dc2a-4f37-8f12-20fa663dddfe';
+      const source = { sessionId: 'host-parent', providerSessionId, cwd: dir };
+      const requestsPath = path.join(dir, 'qwen-branch.jsonl');
+      await writeFile(path.join(dir, 'native-session.json'), JSON.stringify({ id: providerSessionId, previousInput: 'A, B and C' }));
+      const branch = (target: Extract<AgentSessionOpenRequest, { kind: 'fork' }>['source']['target']) => (
+        createPublicAcpSession({
+          kind: 'fork', sessionId: 'host-child', cwd: dir,
+          source: { ...source, ...(target ? { target } : {}) },
+        }, { ...fixture.options, definition: QWEN_ACP_RUNTIME_DEFINITION }, fixture.dependencies)
+      );
+      const selected = branch({
+        turnId: 'host-turn-b',
+        providerCheckpoint: checkpoint ? {
+          assistantRecordUuid: 'ee2b3e6d-3484-4ad3-a2fc-9cdb8ea9134b', checkpointUuid: checkpoint,
+        } : null,
+      });
+      if (outcome === 'opened') {
+        const child = await selected;
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = child.watch(event => events.push(event));
+        try {
+          expect(child.getProviderSessionId()).toBe('provider-forked');
+          await child.send({ inputIds: ['fork-turn'], input: { text: 'Which replies are here?' },
+            delivery: { kind: 'newTurn', turnId: 'fork-turn' } });
+          await collectUntil(events, 'turn-complete');
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'A and B' }));
+        } finally { subscription.dispose(); await child.dispose(); }
+      } else {
+        await expect(selected).rejects.toMatchObject({
+          code: 'agent_session_fork_unavailable', retryable: false, data: { effectAttempted: false },
+        });
+        expect(existsSync(path.join(dir, 'native-fork.json'))).toBe(false);
+      }
+      if (outcome === 'opened' || outcome === 'stale') {
+        expect(readFileSync(requestsPath, 'utf8').trim().split('\n').map(line => JSON.parse(line)))
+          .toEqual([{ sessionId: providerSessionId, atRecordId: checkpoint }]);
+      } else {
+        expect(existsSync(requestsPath)).toBe(false);
+      }
+      if (outcome === 'legacy') {
+        const tip = await branch(undefined);
+        try {
+          expect(tip.runtimeCapabilities?.sessionCapabilities?.sessionFork).toMatchObject({
+            conversation: 'supported', fromMessage: 'unsupported',
+          });
+          expect(JSON.parse(readFileSync(requestsPath, 'utf8'))).toEqual({ sessionId: providerSessionId });
+        } finally { await tip.dispose(); }
       }
     });
   });

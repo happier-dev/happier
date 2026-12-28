@@ -14312,6 +14312,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the ACP extension fork codec can declare a minimum peer
+version for selected checkpoints and map a vendor's definite refusal. Qwen's
+bundled codec and ACP host update together. Only a peer with a compatible
+version and child loading can receive a selected checkpoint. Tip forks use the
+existing request. The stored checkpoint shape, Happier wire formats and wire
+epoch stay the same.
+
 In unreleased 0.3, bundled Cloud Social sends the reviewed one-shot trigger revision
 with the targeted Run now Action and V3 POST. Home returns `currentness_conflict`
 when the revision has changed before admission. Earlier requests may omit the field.

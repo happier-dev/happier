@@ -35,20 +35,14 @@ function readQwenUpdateMetadata(update: unknown): Record<string, unknown> | null
   return isRecord(update) && isRecord(update._meta) ? update._meta : null;
 }
 
-export const QWEN_ACP_RUNTIME_DEFINITION = Object.freeze({
+type AcpDefinition = NonNullable<AgentAcpRuntimeOptions['definition']>;
+
+export const QWEN_ACP_RUNTIME_DEFINITION: AcpDefinition & {
+  readonly permissionModeMapping: typeof QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT;
+  readonly sessionUpdates: { readonly projectTerminalEvidence: typeof projectQwenTerminalEvidence };
+} = Object.freeze({
   managedHooks: QWEN_ACP_MANAGED_HOOKS,
-  history: {
-    ...QWEN_ACP_HISTORY,
-    fork: {
-      methods: ['qwen/control/session/branch'],
-      resumeSource: true,
-      fromMessage: false,
-      buildParams: ({ sourceProviderSessionId }) => ({ sessionId: sourceProviderSessionId }),
-      readProviderSessionId: (response) => isRecord(response) && typeof response.newSessionId === 'string'
-        ? response.newSessionId
-        : null,
-    },
-  },
+  history: QWEN_ACP_HISTORY,
   modelConfigOptionId: 'model',
   permissionModeMapping: QWEN_APPROVAL_MODE_BY_PERMISSION_INTENT,
   permissionModeArgv: {
@@ -77,4 +71,4 @@ export const QWEN_ACP_RUNTIME_DEFINITION = Object.freeze({
     kind: 'defaults_file_env', envKey: 'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
     directoriesKeyPath: ['skills', 'directories'], disabledKeyPath: ['skills', 'disabled'],
   } },
-} satisfies NonNullable<AgentAcpRuntimeOptions['definition']>);
+} satisfies AcpDefinition);
