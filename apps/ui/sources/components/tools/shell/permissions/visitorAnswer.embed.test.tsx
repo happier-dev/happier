@@ -20,14 +20,17 @@ await loadSyncSingletonForTests();
 const { ApprovalPromptCard } = await import('../approvals/ApprovalPromptCard');
 const { PermissionFooter } = await import('./PermissionFooter');
 const { requireActionSuccess } = await import('@/sync/ops/actions/actionResult');
+const { executeApiTokenAction } = await import('@/sync/ops/actions/apiTokenActionTransport');
 
-/** The visitor's page as an Embed with Approve on admits it; the Home answers every step with `result`. */
-function visitorSource(result: ActionExecuteResult = { ok: true, result: { ok: true } }) {
+/** The visitor's page as an Embed with Approve on admits it; the Home answers every step with `execution`. */
+function visitorSource(execution: ActionExecuteResult = { ok: true, result: { ok: true } }) {
+    const request = async () => Response.json({ v: 1, actionId: 'session.permission.respond', execution });
     return createTestSessionTranscriptSource({
         sessionId: 's1',
         interaction: { canSendMessages: true, canApprovePermissions: true, canApproveActions: true },
         actions: {
-            respondToPermission: async () => { requireActionSuccess(result); },
+            respondToPermission: async ({ id }) => { requireActionSuccess(await executeApiTokenAction({ request },
+                'session.permission.respond', { sessionId: 's1', requestId: id, decision: 'allow' })); },
             answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {},
         },
     });
