@@ -1,4 +1,4 @@
-import { bindStoredCredentialToHomeAddress, clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readSavedHttpHomeIdentityId, readSignedInHomeIdentityId, readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId, saveHttpHomeIdentityId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
+import { bindStoredCredentialToHomeAddress, canBindStoredCredentialToHomeAddress, clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readSavedHttpHomeIdentityId, readSignedInHomeIdentityId, readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId, saveHttpHomeIdentityId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { describeServerSelectionRetry, deriveServerIdFromName, deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
@@ -580,6 +580,38 @@ export async function useServerProfile(idRaw: string): Promise<ServerProfile> {
   return withProfileUsage(selectedProfile, now);
 }
 
+async function resolveNewServerProfileId(
+  servers: NonNullable<Settings['servers']>,
+  id: string,
+  serverUrl: string,
+  allowsSignIn: typeof bindStoredCredentialToHomeAddress,
+): Promise<string> {
+  const hasForeignSignIn = async (targetId: string): Promise<boolean> =>
+    existsSync(join(configuration.serversDir, targetId, 'access.key'))
+    && !await allowsSignIn(targetId, serverUrl);
+  const collision = coerceProfile(servers[id]);
+  if (collision
+    ? collision.homeConnectionDescriptor === undefined && String(servers[id]?.serverUrl ?? '').trim() === serverUrl
+    : !await hasForeignSignIn(id)) return id;
+
+  let attempt = 2;
+  let nextId = `${id}-${attempt}`;
+  while (servers[nextId] || await hasForeignSignIn(nextId)) {
+    attempt += 1;
+    nextId = `${id}-${attempt}`;
+  }
+  return nextId;
+}
+
+function resolveNewServerProfileBaseId(name: string, serverUrl: string): string {
+  const id = deriveServerIdFromName(name);
+  if (!id) throw new Error('Failed to derive a safe server profile id');
+  if (id.toLowerCase() !== 'cloud') return id;
+  // Only Happier Cloud itself can come back under its own name after it was removed.
+  if (!isHappierCloudServerUrl(serverUrl)) throw new Error('Cannot create a profile with reserved name "cloud"');
+  return 'cloud';
+}
+
 export async function addServerProfile(opts: Readonly<{
   name: string;
   serverUrl: string;
@@ -589,17 +621,9 @@ export async function addServerProfile(opts: Readonly<{
   clientCertificate?: HomeClientCertificateFiles;
 }>): Promise<ServerProfile> {
   const name = String(opts.name ?? '').trim();
-  let id = deriveServerIdFromName(name);
-  if (!id) {
-    throw new Error('Failed to derive a safe server profile id');
-  }
   const serverUrl = String(opts.serverUrl ?? '').trim();
   const localServerUrl = String(opts.localServerUrl ?? '').trim();
-  if (id.toLowerCase() === 'cloud') {
-    // Only Happier Cloud itself can come back under its own name after it was removed.
-    if (!isHappierCloudServerUrl(serverUrl)) throw new Error('Cannot create a profile with reserved name "cloud"');
-    id = 'cloud';
-  }
+  let id = resolveNewServerProfileBaseId(name, serverUrl);
   if (opts.clientCertificate && readHomeHttpsOrigin(localServerUrl || serverUrl) !== opts.clientCertificate.origin) {
     throw new HomeClientCertificateUnavailableError('invalid_configuration');
   }
@@ -612,25 +636,7 @@ export async function addServerProfile(opts: Readonly<{
   await updateSettings(async (current: any) => {
     const servers = current?.servers && typeof current.servers === 'object' ? current.servers : {};
     assertValidStoredHomeDescriptors(servers);
-    const idCollision = coerceProfile((servers as any)[id]);
-    const hasForeignSignIn = async (targetId: string): Promise<boolean> =>
-      existsSync(join(configuration.serversDir, targetId, 'access.key'))
-      && !await bindStoredCredentialToHomeAddress(targetId, serverUrl);
-    if (
-      (idCollision && (
-        idCollision.homeConnectionDescriptor !== undefined
-        || String((servers as any)[id]?.serverUrl ?? '').trim() !== serverUrl
-      ))
-      || (!idCollision && await hasForeignSignIn(id))
-    ) {
-      let attempt = 2;
-      let nextId = `${id}-${attempt}`;
-      while ((servers as any)[nextId] || await hasForeignSignIn(nextId)) {
-        attempt += 1;
-        nextId = `${id}-${attempt}`;
-      }
-      id = nextId;
-    }
+    id = await resolveNewServerProfileId(servers, id, serverUrl, bindStoredCredentialToHomeAddress);
     const existing = (servers as any)[id];
     const clientCertificate = opts.clientCertificate ?? coerceProfile(existing)?.clientCertificate;
     const createdAt = existing && Number.isFinite(existing.createdAt) ? Number(existing.createdAt) : now;
@@ -923,13 +929,45 @@ export async function selectServerProfileByUrl(
   return await upsertServerProfileByUrl(opts);
 }
 
-export async function upsertServerProfileByUrl(opts: Readonly<{
+type ServerProfileUpsert = Readonly<{
   name: string;
   serverUrl: string;
   localServerUrl?: string;
   webappUrl: string;
   use?: boolean;
-}>): Promise<ServerProfile> {
+}>;
+
+function findProfileForUrlUpsert(
+  servers: NonNullable<Settings['servers']>,
+  serverUrl: string,
+  localServerUrl: string,
+  webappUrl: string,
+): Readonly<{ id: string; profile: ServerProfile }> | null {
+  const id = findProfileIdByComparableUrl(servers, serverUrl, { identityFreeOnly: true })
+    ?? (localServerUrl
+      ? findProfileIdByLocalUrlAndWebapp(servers, localServerUrl, webappUrl, { identityFreeOnly: true })
+      : null);
+  if (!id) return null;
+  const profile = coerceProfile(servers[id]);
+  return profile ? { id, profile } : null;
+}
+
+export async function previewServerProfileUpsertByUrl(opts: ServerProfileUpsert): Promise<Readonly<{
+  id: string;
+  localServerUrl: string | null;
+}>> {
+  const { servers = {} } = await readSettings();
+  const serverUrl = opts.serverUrl.trim();
+  const localServerUrl = opts.localServerUrl?.trim();
+  const existing = findProfileForUrlUpsert(servers, serverUrl, localServerUrl ?? '', opts.webappUrl.trim());
+  return {
+    id: existing?.id ?? await resolveNewServerProfileId(servers, resolveNewServerProfileBaseId(opts.name.trim(), serverUrl), serverUrl,
+      canBindStoredCredentialToHomeAddress),
+    localServerUrl: (localServerUrl === undefined ? existing?.profile.localServerUrl : localServerUrl) || null,
+  };
+}
+
+export async function upsertServerProfileByUrl(opts: ServerProfileUpsert): Promise<ServerProfile> {
   const name = String(opts.name ?? '').trim();
   const serverUrl = String(opts.serverUrl ?? '').trim();
   const localServerUrl = String(opts.localServerUrl ?? '').trim();
@@ -943,19 +981,10 @@ export async function upsertServerProfileByUrl(opts: Readonly<{
   await updateSettings((current: any) => {
     const servers = current?.servers && typeof current.servers === 'object' ? current.servers : {};
     assertValidStoredHomeDescriptors(servers);
-    const matchedId = findProfileIdByComparableUrl(servers, serverUrl, { identityFreeOnly: true })
-      ?? (localServerUrl
-        ? findProfileIdByLocalUrlAndWebapp(servers, localServerUrl, webappUrl, { identityFreeOnly: true })
-        : null);
-    if (!matchedId) {
-      return current;
-    }
+    const match = findProfileForUrlUpsert(servers, serverUrl, localServerUrl, webappUrl);
+    if (!match) return current;
 
-    const existing = coerceProfile((servers as any)[matchedId]);
-    if (!existing) {
-      return current;
-    }
-
+    const { id: matchedId, profile: existing } = match;
     resolvedId = matchedId;
     const { lastUsedAt: _lastUsedAt, ...profilePreferences } = existing;
     const nextProfile = retainUnchangedProfileTimestamp({

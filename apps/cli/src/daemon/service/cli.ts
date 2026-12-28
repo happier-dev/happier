@@ -6,10 +6,11 @@ import { spawnBackgroundSync } from '@happier-dev/cli-common/process';
 import { spawnSync } from 'node:child_process';
 
 import { happierHomeDirsMatch } from '@/daemon/ownership/happierHomeDirComparableKey';
-import { configuration, reloadConfiguration } from '@/configuration';
+import { configuration } from '@/configuration';
 import { readSettings, readStoredCredentials } from '@/persistence';
-import { getActiveServerProfile, upsertServerProfileByUrl } from '@/server/serverProfiles';
-import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { getActiveServerProfile, previewServerProfileUpsertByUrl, upsertServerProfileByUrl } from '@/server/serverProfiles';
+import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { runWithResolvedServerSelection } from '@/server/serverSelection';
 import { isBun } from '@/utils/runtime';
 import { buildMissingLocalRelayError, resolveLocalRelay } from '@/utils/localRelay';
 import { resolveJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/resolveJavaScriptRuntimeExecutable';
@@ -1533,16 +1534,10 @@ export async function resolveDaemonServiceInventoryEntries(params: Readonly<{
   });
 }
 
-/**
- * When `--local-relay` is passed to `service install`, resolve the current
- * channel's local relay URL and ensure it's the active server profile before
- * the install runs (install uses the active profile to bake `HAPPIER_ACTIVE_SERVER_ID`
- * for pinned services, or as the default-follow target for default-following).
- */
-async function handleLocalRelayFlag(params: Readonly<{
+async function resolveLocalRelayInstallSelection(params: Readonly<{
   argv: readonly string[];
   json: boolean;
-}>): Promise<void> {
+}>) {
   if (!params.argv.includes('--local-relay')) {
     return;
   }
@@ -1554,17 +1549,22 @@ async function handleLocalRelayFlag(params: Readonly<{
     console.log(`  (local relay on ${match.channel} channel: ${match.url})`);
   }
   const activeBefore = await getActiveServerProfile({ required: false });
-  const needsActivate = !activeBefore || activeBefore.id === 'cloud'
-    || (activeBefore.serverUrl !== match.url && activeBefore.localServerUrl !== match.url);
-  if (needsActivate) {
-    await upsertServerProfileByUrl({
-      name: defaultNameFromUrl(match.url),
-      serverUrl: match.url,
-      webappUrl: defaultWebappUrlFromServerUrl(match.url),
-      use: true,
-    });
-    reloadConfiguration();
-  }
+  if (activeBefore && activeBefore.id !== 'cloud'
+    && (activeBefore.serverUrl === match.url || activeBefore.localServerUrl === match.url)) return;
+  const profile = {
+    name: defaultNameFromUrl(match.url),
+    serverUrl: match.url,
+    webappUrl: defaultWebappUrlFromServerUrl(match.url),
+    use: true,
+  };
+  const { id, localServerUrl } = await previewServerProfileUpsertByUrl(profile);
+  return {
+    selection: {
+      homeTarget: await resolveCliHomeTarget({ kind: 'https_url', url: match.url }),
+      activeServerId: id, serverUrl: match.url, localServerUrl, webappUrl: profile.webappUrl,
+    },
+    activate: () => upsertServerProfileByUrl(profile),
+  };
 }
 
 export async function runDaemonServiceCliCommand(params: Readonly<{
@@ -1584,9 +1584,10 @@ export async function runDaemonServiceCliCommand(params: Readonly<{
   const mode = parsed.mode;
   const systemUser = parsed.systemUser;
   const action = parsed.action;
-  if (!flags.help && action === 'install') {
-    await handleLocalRelayFlag({ argv: params.argv, json: flags.json });
-  }
+  const relay = !flags.help && action === 'install'
+    ? await resolveLocalRelayInstallSelection({ argv: params.argv, json: flags.json })
+    : undefined;
+  const run = async () => {
   const targetMode: DaemonServiceTargetMode =
     flags.ring || flags.instanceId
       ? 'pinned'
@@ -1607,7 +1608,7 @@ export async function runDaemonServiceCliCommand(params: Readonly<{
   const commandPath = params.commandPath ?? `${resolveInvokerName() ?? 'happier'} service`;
 
   if (!flags.help && action !== 'list' && action !== 'paths') {
-    const homeTarget = await resolveCurrentCliHomeTarget();
+    const homeTarget = relay?.selection.homeTarget ?? await resolveCurrentCliHomeTarget();
     if (homeTarget.profileId && homeTarget.profileId !== runtime.activeServerId) {
       throw new Error(
         `Daemon service target profile ${runtime.activeServerId} does not match resolved Home profile ${homeTarget.profileId}`,
@@ -1899,6 +1900,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
                 expectedServiceLabel: paths.label,
                 action: 'install',
               });
+              await relay?.activate();
             },
             platform: installRuntime.platform,
             uid: installRuntime.uid ?? undefined,
@@ -2652,6 +2654,9 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
     json: { ok: false, error: 'invalid_subcommand', message: msg },
     humanLines: [msg],
   }, flags.json);
+  };
+  if (relay) await runWithResolvedServerSelection(relay.selection, run);
+  else await run();
   } catch (error) {
     if (params.argv.includes('--json')) {
       const knownCode = error instanceof Error && 'code' in error ? readGuestServiceErrorCode(error.code) : undefined;

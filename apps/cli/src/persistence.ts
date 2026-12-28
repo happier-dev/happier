@@ -1252,6 +1252,10 @@ export function bindStoredCredentialToHomeAddress(serverId: string, serverUrl: s
   return allowsStoredCredentialHome(serverId, { serverUrl, bind: true });
 }
 
+export function canBindStoredCredentialToHomeAddress(serverId: string, serverUrl: string): Promise<boolean> {
+  return allowsStoredCredentialHome(serverId, { serverUrl });
+}
+
 export class StoredSignInAddressConflictError extends Error {
   readonly code = 'stored_sign_in_address_conflict';
 

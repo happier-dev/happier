@@ -3268,7 +3268,7 @@ describe('runDaemonServiceCliCommand', () => {
     }
   });
 
-  it('pins the local relay selected by install and leaves the selection alone for help', async () => {
+  it.each(['--dry-run', '--plan'])('plans a pinned local relay with %s without changing the selected Home', async (previewFlag) => {
     await withConfiguredDaemonTestHome({
       prefix: 'happier-service-local-relay-json-',
       env: {
@@ -3333,7 +3333,7 @@ describe('runDaemonServiceCliCommand', () => {
         plan: { files: Array<{ path: string; content: string }> };
       }>();
       try {
-        await runDaemonServiceCliCommand({ argv: ['install', '--dry-run', '--json', '--local-relay', '--instance', 'office'] });
+        await runDaemonServiceCliCommand({ argv: ['install', previewFlag, '--json', '--local-relay', '--instance', 'office'] });
 
         const payload = output.json();
         expect(payload.ok).toBe(true);
@@ -3347,6 +3347,9 @@ describe('runDaemonServiceCliCommand', () => {
           expect(payload.plan.files[0]?.content).toContain(`Environment=${key}=${value}`);
         }
         expect(output.chunks.join('').trim().startsWith('{')).toBe(true);
+        expect(readFileSync(settingsPath, 'utf8')).toBe(settingsBeforeHelp);
+        const { getActiveServerProfile } = await import('@/server/serverProfiles');
+        expect(await getActiveServerProfile()).toMatchObject({ id: 'cloud' });
       } finally {
         output.restore();
       }
