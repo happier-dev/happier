@@ -130,6 +130,17 @@ describe('trigger Runs on', () => {
         for (const line of goesAlong) expect(shown.includes(line)).toBe(accessClass !== 'restricted');
         expect(shown.includes(t('errors.restrictedMachineOperationUnsupported'))).toBe(accessClass === 'restricted');
     });
+    it.each(['field', 'value'] as const)('says that a replaced computer starts nothing until another one is chosen (%s)', async presentation => {
+        if (!home) throw new Error('Expected a bound Home');
+        const row = (machineId: string) => <TriggerRunsOnRow testID="replaced-runs-on" presentation={presentation}
+            target={{ machineId, directory: '/repo' }} onChange={vi.fn()} description="Where this trigger runs" />;
+        storage.getState().applyMachines([{ ...machines[0]!, replacedByMachineId: 'linux', replacedAt: Date.now() }, machines[1]!], true,
+            { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
+        const screen = await renderScreen(row('studio'));
+        expect(screen.getTextContent()).toContain(t('workflows.triggers.row.computerReplaced'));
+        await screen.update(row('linux'));
+        expect(screen.getTextContent()).not.toContain(t('workflows.triggers.row.computerReplaced'));
+    });
     it('warns before saving Copy once to a known other-person computer', async () => {
         if (!home) throw new Error('Expected a bound Home');
         const receiver = createMachineFixture({ id: 'other-persons-computer', access: {

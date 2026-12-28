@@ -3,6 +3,7 @@ import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MACHINE_RESTRICTED_TRIGGER_REASON_V1, type AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import type { AutomationEventAdmitUnresolvedStatusV1 } from '@happier-dev/protocol/automations/automationEventAdmitStatusV1';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -49,6 +50,8 @@ type DispositionFilterKey = 'all' | 'ran' | 'skipped' | 'failed' | 'gaps';
 
 const WIDE_DISPOSITION_ROW_MIN_WIDTH = 560;
 
+const NO_COMPUTER_REASON = 'noEnabledAssignment' satisfies Extract<AutomationEventAdmitUnresolvedStatusV1, { kind: 'blocked' }>['reason'];
+
 /** Two sentences of one note, the cause first. */
 function joinSentences(...sentences: readonly (string | null)[]): string {
     return sentences.filter((sentence): sentence is string => Boolean(sentence)).join(' ');
@@ -69,6 +72,7 @@ function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run:
 function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV1): string {
     switch (entry.disposition) {
         case 'source_unavailable':
+            if (entry.reasonCode === NO_COMPUTER_REASON) return t('workflows.triggers.activity.history.noComputer');
             return t(entry.reasonCode === 'observation_gap' ? 'workflows.triggers.activity.history.observationGap'
                 : entry.reasonCode === MACHINE_RESTRICTED_TRIGGER_REASON_V1 ? 'workflows.triggers.activity.history.accessRestricted'
                     : 'workflows.triggers.activity.history.sourceUnavailable');
@@ -98,7 +102,7 @@ type DispositionChainStep = Readonly<{
  * recorded. The step it stopped at says why; the steps after it were never reached.
  */
 function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1, quietOutcome?: string): readonly DispositionChainStep[] {
-    const copy = (key: 'observed' | 'unavailable' | 'matched' | 'filteredOut' | 'noMatch' | 'tooOld' | 'admitted' | 'ran' | 'failed' | 'notReached') =>
+    const copy = (key: 'observed' | 'unavailable' | 'matched' | 'filteredOut' | 'noMatch' | 'tooOld' | 'admitted' | 'ran' | 'failed' | 'notReached' | 'noComputerReason') =>
         t(`workflows.triggers.activity.history.${key}`);
     const step = (key: DispositionChainStep['key'], note: string, state: DispositionChainStepState): DispositionChainStep => ({
         key, label: t(CHAIN_STEP_LABEL_KEYS[key]), note, state,
@@ -106,6 +110,9 @@ function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1, quiet
     const notReached = (key: DispositionChainStep['key']) => step(key, copy('notReached'), 'notReached');
     switch (entry.disposition) {
         case 'source_unavailable':
+            // The event arrived and matched; only the Workflow had nowhere to run.
+            if (entry.reasonCode === NO_COMPUTER_REASON) return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
+                step('decision', copy('noComputerReason'), 'gap'), notReached('effect')];
             return [step('source', copy('unavailable'), 'gap'), notReached('match'), notReached('decision'), notReached('effect')];
         case 'no_matching_event':
             if (quietOutcome && !entry.runId) return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),

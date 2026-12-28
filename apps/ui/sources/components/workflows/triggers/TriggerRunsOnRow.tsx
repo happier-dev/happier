@@ -23,6 +23,7 @@ import { workflowEditorStyles } from '@/components/workflows/editor/workflowEdit
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
+import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdentityTypes';
 import { isMachineStartedOnlyByOwnDevices } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -110,6 +111,7 @@ export function TriggerRunsOnRow(props: Readonly<{
     </>;
 }
 
+const selectReplaced = (machine: Machine | null) => machine !== null && isMachineReplaced(machine);
 const selectStartedOnlyByOwnDevices = (machine: Machine | null) => machine !== null && isMachineStartedOnlyByOwnDevices(machine);
 
 /** Said before the save: a due Run can't start this machine while it's paused. */
@@ -119,6 +121,15 @@ function TriggerStartsFromYourDevices(props: Pick<React.ComponentProps<typeof Tr
     const applies = useServerScopedMachine(serverId, props.target?.machineId, selectStartedOnlyByOwnDevices);
     return applies ? <SurfaceStateCard kind="warning" size="line" testID={`${props.testID}-starts-from-your-devices`}
         title={t('workflows.triggers.composerSentence.startsFromYourDevices')} /> : null;
+}
+
+/** Replacing a computer leaves its Workflows with it, and nothing starts there any more. */
+function TriggerComputerReplaced(props: Pick<React.ComponentProps<typeof TriggerRunsOnRow>, 'testID' | 'target' | 'accountLifetime'>) {
+    const activeScope = useActiveServerAccountScope();
+    const serverId = props.accountLifetime?.scope.serverId ?? activeScope?.serverId;
+    const replaced = useServerScopedMachine(serverId, props.target?.machineId, selectReplaced);
+    return replaced ? <SurfaceStateCard kind="warning" size="line" testID={`${props.testID}-computer-replaced`}
+        title={t('workflows.triggers.row.computerReplaced')} /> : null;
 }
 
 /** Said before the save when the selected Copy once recipient is already known to belong to someone else. */
@@ -176,6 +187,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
             </View>
             {presetRule}</View>
             <WorkflowRequesterDisclosure machineId={props.target?.machineId} accountLifetime={props.accountLifetime} retention="trigger" />
+            <TriggerComputerReplaced testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
             <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
             <TriggerCopyOnceForeignReceiverWarning testID={props.testID} target={props.target} accountLifetime={props.accountLifetime}
                 copyOnceScheduleWarning={props.copyOnceScheduleWarning} />
@@ -204,6 +216,7 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
         {presetRule}
         <WorkflowRequesterDisclosure machineId={props.target?.machineId}
             accountLifetime={props.accountLifetime} retention="trigger" />
+        <TriggerComputerReplaced testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
         <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
         <TriggerCopyOnceForeignReceiverWarning testID={props.testID} target={props.target} accountLifetime={props.accountLifetime}
             copyOnceScheduleWarning={props.copyOnceScheduleWarning} />
