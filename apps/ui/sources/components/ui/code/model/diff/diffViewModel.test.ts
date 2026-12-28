@@ -40,6 +40,19 @@ describe('diffViewModel', () => {
         });
     });
 
+    it.each([
+        { unifiedDiff: 'diff --git a/docs/release notes.md b/docs/release notes.md\n--- a/docs/release notes.md\n+++ b/docs/release notes.md\t\n@@ -1 +1 @@\n-old\n+new\n',
+            filePath: 'docs/release notes.md', kind: undefined, added: 1, removed: 1 },
+        { unifiedDiff: 'diff --git a/docs/old notes.md b/docs/new notes.md\nsimilarity index 100%\nrename from docs/old notes.md\nrename to docs/new notes.md\n',
+            filePath: 'docs/new notes.md', kind: 'renamed', added: 0, removed: 0 },
+        { unifiedDiff: '--- a/docs/removed notes.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n',
+            filePath: 'docs/removed notes.md', kind: 'deleted', added: 0, removed: 1 },
+        { unifiedDiff: 'diff --git "a/docs/notes\\told.md" "b/docs/notes\\told.md"\nold mode 100644\nnew mode 100755\n',
+            filePath: 'docs/notes\told.md', kind: undefined, added: 0, removed: 0 },
+    ])('uses the complete path $filePath', ({ unifiedDiff, ...entry }) => {
+        expect(buildDiffFileEntries([{ unifiedDiff }])[0]).toMatchObject(entry);
+    });
+
     it('approximates net line growth and shrinkage for large text pairs', () => {
         const oldText = Array.from({ length: 15_000 }, (_, index) => `old-${index}`).join('\n');
         const newText = Array.from({ length: 16_000 }, (_, index) => `new-${index}`).join('\n');

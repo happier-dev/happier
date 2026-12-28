@@ -64,9 +64,9 @@ function diffRequests() {
     return fixture.requests.filter(request => request.method === RPC_METHODS.SCM_DIFF_COMMIT);
 }
 
-async function renderCommitDetailsView() {
+async function renderCommitDetailsView(onOpenFile?: (path: string) => void) {
     const { SessionCommitDetailsView } = await import('./SessionCommitDetailsView');
-    screen = await fixture.render(<SessionCommitDetailsView serverId={fixture.scope.serverId} sessionId={fixture.session.id} sha={commitSha} />);
+    screen = await fixture.render(<SessionCommitDetailsView serverId={fixture.scope.serverId} sessionId={fixture.session.id} sha={commitSha} onOpenFile={onOpenFile} />);
     await vi.waitFor(() => expect(screen.findHostByTestId('scm-commit-details-loading')).toBeNull());
     return screen;
 }
@@ -114,6 +114,27 @@ describe('SessionCommitDetailsView', () => {
             targetId: fixture.scope.machineId, method: RPC_METHODS.SCM_LOG_LIST,
             payload: expect.objectContaining({ cwd: '/repo', query: commitSha }),
         })]));
+    });
+
+    it('labels and opens complete paths from raw commit headers', async () => {
+        diffResponse.mockResolvedValueOnce({ success: true, diff: [
+            'diff --git a/docs/release notes.md b/docs/release notes.md',
+            '--- a/docs/release notes.md',
+            '+++ b/docs/release notes.md',
+            '@@ -1 +1 @@', '-old', '+new',
+            'diff --git a/docs/removed notes.md b/docs/removed notes.md',
+            'deleted file mode 100644',
+            '--- a/docs/removed notes.md',
+            '+++ /dev/null',
+            '@@ -1 +0,0 @@', '-old', '',
+        ].join('\n') });
+        const onOpenFile = vi.fn();
+        await renderCommitDetailsView(onOpenFile);
+        expect(screen.getTextContent()).toContain('release notes.md');
+        expect(screen.getTextContent()).toContain('removed notes.md');
+        await screen.pressByTestIdAsync('diff-files-open:docs/release notes.md::0');
+        await screen.pressByTestIdAsync('diff-files-open:docs/removed notes.md::1');
+        expect(onOpenFile.mock.calls).toEqual([['docs/release notes.md'], ['docs/removed notes.md']]);
     });
 
     it('renders the diff file list using virtualization', async () => {
