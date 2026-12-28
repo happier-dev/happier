@@ -46,9 +46,9 @@ export const DERIVED_KEYBOARD_COMMAND_METADATA = lazyActionSpecArray(() => [
         title: spec.title,
         group: 'general' as const,
     })),
-    ...Object.entries(SESSION_ACTION_METADATA).map(([id, metadata]) => ({
+    ...Object.entries(SESSION_ACTION_METADATA).flatMap(([id, metadata]) => 'menuOnly' in metadata ? [] : [{
         id: `session.action:${id}` as `session.action:${SessionActionMetadataId}`,
         titleKey: metadata.titleKey === 'bots.talk' ? 'settingsKeyboard.commands.voiceToggle' as const : metadata.titleKey,
         group: 'sessions' as const,
-    })),
+    }]),
 ]);

@@ -2,7 +2,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { executeMountedCurrentUiContextCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
-import { getSessionActionMetadata, resolveSessionActionTitle } from '@/components/sessions/actions/sessionActionMetadata';
+import { resolveSessionActionTitle } from '@/components/sessions/actions/sessionActionMetadata';
 import type { InputTypePickerHostContext } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { openSessionCommandTarget } from '@/components/sessions/actions/openSessionCommandTarget';
 import { readSessionActionCommandIdentity } from '@/components/sessions/actions/sessionMenuCommands';
@@ -40,10 +40,9 @@ export function buildSessionCommands(params: SessionCommandParams): Command[] {
         const resolved = reader.resolveCurrentUiCommand(descriptor.id);
         const command = resolved?.command;
         if (resolved?.retirementSignal.aborted || command?.kind !== 'hostLocal' || !command.key) return [];
-        const id = readSessionActionCommandIdentity(command.key)?.id;
-        if (!id) return [];
-        const metadata = getSessionActionMetadata(id.slice('session.action:'.length));
-        if (!metadata) return [];
+        const identity = readSessionActionCommandIdentity(command.key);
+        if (!identity) return [];
+        const { id, metadata } = identity;
         const invoke = async (execute: SessionCommandParams['execute']) => {
             // Search dismisses before activation. Follow the current-context owner's push until
             // this same mounted declaration returns to the page, or its presenter retires.
@@ -61,7 +60,7 @@ export function buildSessionCommands(params: SessionCommandParams): Command[] {
         };
         const commandKey = command.key;
         return [{ id, chooseTarget: () => openTarget(commandKey, descriptor.title), actionSpecId: 'ui.current_context.command.invoke',
-            title: descriptor.title, subtitle: descriptor.description, icon: metadata?.icon,
+            title: descriptor.title, subtitle: descriptor.description, icon: metadata.icon,
             shortcut: params.shortcutLabels?.[id], category: t('commandPalette.commands.actionsCategory'),
             ...(params.contextCategory ? { contextCategory: params.contextCategory } : {}),
             action: async () => { presentActionExecutionResult(await invoke(params.execute)); },
@@ -86,7 +85,7 @@ export function buildSessionCommands(params: SessionCommandParams): Command[] {
     });
     for (const id of params.targetCommandIds ?? []) {
         if (grouped.has(id) || !id.startsWith('session.action:')) continue;
-        const metadata = getSessionActionMetadata(id.slice('session.action:'.length));
+        const metadata = readSessionActionCommandIdentity(id)?.metadata;
         if (!metadata) continue;
         const title = resolveSessionActionTitle(metadata);
         const chooseTarget = () => openTarget(id, title);

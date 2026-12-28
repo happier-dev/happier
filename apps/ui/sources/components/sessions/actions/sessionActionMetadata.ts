@@ -18,6 +18,7 @@ export type SessionActionMetadata = Readonly<{
     icon: SessionActionIconName;
     /** Where the operation sits in the session's ⋯ menu. */
     group: SessionHeaderMenuGroup;
+    menuOnly?: true;
     /**
      * The operation cannot be undone (Delete). It alone takes the danger tone and asks first; an
      * operation a person can reverse in one press (Archive, Stop, Stop managing) never does

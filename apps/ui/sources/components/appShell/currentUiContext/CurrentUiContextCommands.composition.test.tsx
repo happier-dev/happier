@@ -749,6 +749,67 @@ describe('mounted current-context descendant commands', () => {
         } finally { hydration.resolve(); }
     });
 
+    it.each(['header', 'list'] as const)('sets and clears the Tool calls override from the %s palette', async origin => {
+        const boundary = createSessionMetadataHttpBoundary(() => getStorage().getState().sessions);
+        const sessionReads = createSessionReadBatchHttpBoundary(request => boundary.handle(request.url, {
+            method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+        }) ?? (request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined));
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://tool-calls-palette.test', accountId: 'account-a', currentAccount: true }],
+            route: sessionReads.handle });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const [{ useSessionListActionCommands }, { buildSessionListRenderableFromSession }, { buildVisibleSessionNavigationEntries },
+            { HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT }, { buildSessionCommands }, { SessionHeaderActionMenu },
+            { SESSION_ACTION_RENAME_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID, SESSION_TOOL_CALLS_MENU_CHOICES },
+            { readSessionOwnerMetadataView, readSessionOwnerMetadataViewPreferences }, { createDefaultActionExecutor }] = await Promise.all([
+            import('@/components/sessions/shell/selection/useSessionListActionCommands'),
+            import('@/sync/domains/session/listing/sessionListRenderable'),
+            import('@/sync/domains/session/navigation/sessionNavigationOrder'),
+            import('@happier-dev/plugin-ui/presentation'), import('../commandPalette/sessionCommands'),
+            import('@/components/sessions/actions/SessionHeaderActionMenu'), import('@/components/sessions/actions/sessionActionIds'),
+            import('@/sync/domains/session/readSessionOwnerMetadataView'), import('@/sync/ops/actions/defaultActionExecutor'),
+        ]);
+        const session = createSessionFixture({ id: 'tool-calls', serverId: server.id, encryptionMode: 'plain', active: false });
+        getStorage().getState().applySessions([session]);
+        getStorage().setState({ sessionListRowsByServerId: {
+            [server.id]: { [session.id]: buildSessionListRenderableFromSession(session) },
+        } });
+        const items = [{ type: 'session' as const, sessionId: session.id, serverId: server.id }];
+        const entries = buildVisibleSessionNavigationEntries(items);
+        const pinnedKeys = new Set<string>();
+        function ListCommands() {
+            return useSessionListActionCommands({ focused: true, items, entries, selection: HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT,
+                currentKey: entries[0]!.sessionKey, currentUserId: 'account-a', pinnedKeys, hideInactiveSessions: false, navigate: () => {} });
+        }
+        routeState.pathname = origin === 'header' ? `/session/${session.id}` : '/';
+        routeState.segments = origin === 'header' ? ['(app)', 'session', '[id]'] : ['(app)'];
+        routeState.params = origin === 'header' ? { id: session.id, serverId: server.id } : {};
+        await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><ModalProvider><CurrentUiContextProvider>
+                <CurrentUiContextActionHost /><ObserveReader />
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    {origin === 'header' ? <SessionHeaderActionMenu sessionId={session.id} session={session} /> : <ListCommands />}
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></ModalProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const executor = createDefaultActionExecutor();
+        const commands = () => buildSessionCommands({ reader, execute: (actionId, input) => executor.execute(actionId, input, { surface: 'ui' }) });
+        await vi.waitFor(() => expect(commands().map(command => command.id)).toContain(`session.action:${SESSION_ACTION_RENAME_ID}`));
+        const toolCalls = () => readSessionOwnerMetadataViewPreferences(
+            readSessionOwnerMetadataView(getStorage().getState().sessions[session.id]!),
+        )?.toolCalls;
+        for (const value of ['hidden', null] as const) {
+            const choice = SESSION_TOOL_CALLS_MENU_CHOICES.find(candidate => candidate.toolCalls === value)!;
+            const command = commands().find(candidate => candidate.id === `session.action:${choice.id}`);
+            expect(command, 'The palette should expose the Tool calls choice').toBeDefined();
+            await act(async () => { await command!.action(); });
+            expect(toolCalls()).toBe(value ?? undefined);
+        }
+        expect(commands().map(command => command.id)).not.toContain(`session.action:${SESSION_ACTION_TOOL_CALLS_MENU_ID}`);
+    });
+
     it('keeps the mounted Session menu out of another requested Session on the same Home', async () => {
         // Browser event subscription is the platform boundary; no keyboard event is dispatched here.
         vi.stubGlobal('window', new EventTarget());
