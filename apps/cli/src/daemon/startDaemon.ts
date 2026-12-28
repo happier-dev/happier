@@ -1102,6 +1102,7 @@ export async function startDaemon(
       return resolvePeerMediationTrustRootsFromSnapshot(
         serverFeaturesSnapshotStore.getSnapshot(),
         Date.now(),
+        credentials.token,
       );
     };
     let refreshBrowserRouteOwners: (() => Promise<void>) | null = null;

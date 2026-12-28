@@ -16,6 +16,8 @@ import {
   IROH_MACHINE_APPLICATION_PORT_HEADER,
   IROH_MACHINE_REMOTE_ENDPOINT_HEADER,
 } from '@happier-dev/iroh-native/node';
+import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
+import { resolvePeerMediationTrustRoots } from '../mediation/resolvePeerMediationTrustRoots';
 import { createPeerMediationLoopbackApp } from '../mediation/loopback/server';
 import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
@@ -70,9 +72,9 @@ async function twoMachines() {
         target: { machineId: 'machine-source', endpointId: sourceEndpointId }, operationKind: 'finite_transfer' },
     }),
   });
-  const openFor = (accountId: string) => createWorkspaceMachineCarrierTunnelOpen({
+  const openFor = (accountId: string, resolveTrustRoots = () => trustRoots) => createWorkspaceMachineCarrierTunnelOpen({
     accountId, localMachineId: 'machine-copying', nowMs: () => clock.nowMs,
-    resolveTrustRoots: () => trustRoots, resolveVerifiedHomeId: async () => 'home-1',
+    resolveTrustRoots, resolveVerifiedHomeId: async () => 'home-1',
     runtime: { available: true, endpoint: { endpointId: copyingEndpointId },
       // Like the native finite tunnel, every local connection asks for its own admission and closes when refused.
       openTunnel: async (request: MachineCarrierTransportOpenInput) => {
@@ -91,7 +93,7 @@ async function twoMachines() {
       irohMachineEndpoint: sourceEndpoint } }),
     mintGrant: request => mintGrant(accountId, request),
   });
-  return { clock, directory, sourceLifecycle, copyingLifecycle, admissions, grants, tunnels, openFor, admitCopy,
+  return { clock, directory, sourceLifecycle, copyingLifecycle, admissions, grants, tunnels, openFor, admitCopy, trustRoots,
     stop: async () => {
       await app.close();
       await Promise.all([sourceLifecycle.stop(), copyingLifecycle.stop(), ...tunnels.map(tunnel => tunnel.close())]);
@@ -201,22 +203,49 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
     }
   });
 
-  it.each(['plain', 'installation key'] as const)('materializes fresh scheduled files using %s', async mode => {
-    const { directory, sourceLifecycle, admissions, openFor, admitCopy, stop } = await twoMachines();
+  it.each(['plain', 'installation key', 'restricted installation key'] as const)('materializes fresh scheduled files using %s', async mode => {
+    const { clock, directory, sourceLifecycle, admissions, openFor, admitCopy, trustRoots, stop } = await twoMachines();
     const sourcePath = join(directory, 'project');
     const registry = createTestGitScmBackendRegistry();
-    const recipient = mode === 'installation key' ? await createFiniteTransferRecipient() : undefined;
+    const recipient = mode === 'plain' ? undefined : await createFiniteTransferRecipient();
     try {
       await mkdir(sourcePath);
       await writeFile(join(sourcePath, 'workspace.txt'), 'original');
       runGit(sourcePath, ['init', '--initial-branch=main']);
       runGit(sourcePath, ['add', 'workspace.txt']);
       runGit(sourcePath, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'Initial']);
+      let openTunnel = openFor('source-account');
+      if (mode === 'restricted installation key') {
+        const claims = {
+          sub: 'source-account', sid: 'installed-sign-in',
+          provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+          restrictedMachine: { v: 1, homeId: 'srv_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', machineId: 'machine-copying', installationId: 'installation' },
+        };
+        const token = `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+        const publicFeatures = { features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' },
+          machines: { peerMediation: { grantSigningKeys: trustRoots } } } };
+        vi.stubGlobal('fetch', async (request: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(request));
+          if (url.pathname === '/v1/features' && !new Headers(init?.headers).has('Authorization')) {
+            return Response.json(publicFeatures);
+          }
+          // The installed restricted sign-in cannot read the full authenticated projection.
+          if (url.pathname === '/v1/features/authenticated') return new Response(null, { status: 403 });
+          throw new Error('Unexpected Home request');
+        });
+        const features = createServerUrlServerFeaturesSnapshotStore({ serverUrl: 'https://restricted-copy-home.test', token });
+        try {
+          await features.refresh();
+        } finally {
+          vi.unstubAllGlobals();
+        }
+        openTunnel = openFor('source-account', () => [...resolvePeerMediationTrustRoots(features.getSnapshot(), clock.nowMs, token)]);
+      }
       const copy = async (runId: string) => {
         const operationId = `copy-${runId}`;
         return await receiveScheduledProjectFiles({
           runId, operationId, activeServerDir: directory, sourceMachineId: 'machine-source',
-          receiverMachineId: 'machine-copying', openTunnel: openFor('source-account'), recipient, registry,
+          receiverMachineId: 'machine-copying', openTunnel, recipient, registry,
           request: async publicKey => ({
             result: await publishAdmittedScheduledProjectFiles({
               source: { serverId: 'home-1', machineId: 'machine-source', source: { kind: 'folder', path: sourcePath },
