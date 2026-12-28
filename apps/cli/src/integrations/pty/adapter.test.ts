@@ -305,6 +305,54 @@ describe('createVirtualTerminalScreen', () => {
     expect(screen.capture()).toEqual({ text: 'xxx日日', cursor: { x: 7, y: 0 } });
   });
 
+  it.each([
+    ['accented letter', 'e\u0301', 1],
+    ['emoji with a skin tone', '👍🏽', 2],
+    ['emoji presentation', '❤\ufe0f', 2],
+  ])('repeats a completed %s as its own glyph', (_name, glyph, width) => {
+    const screen = createVirtualTerminalScreen({ cols: 8, rows: 2 });
+    screen.write(`${glyph}\u001b[2b`);
+    expect(screen.capture()).toEqual({ text: glyph.repeat(3), cursor: { x: width * 3, y: 0 } });
+  });
+
+  it.each([
+    ['x', 4], ['日', 4], ['日', 5],
+  ])('repeats %s on a %i-column screen without doing work beyond the screen', (glyph, cols) => {
+    const repeat = (count: number) => {
+      const screen = createVirtualTerminalScreen({ cols, rows: 3 });
+      screen.write(`a\r\nb\r\n${glyph}\u001b[${count}b`);
+      return screen.capture();
+    };
+    // Glyphs per row: a count that differs by whole rows ends on the same screen.
+    const perRow = Math.floor(cols / (glyph === 'x' ? 1 : 2));
+    for (let extra = 0; extra < perRow; extra += 1) {
+      const small = 20 * perRow + extra;
+      const written = createVirtualTerminalScreen({ cols, rows: 3 });
+      written.write(`a\r\nb\r\n${glyph}${glyph.repeat(small)}`);
+      expect(repeat(small)).toEqual(written.capture());
+      expect(repeat(small + perRow * 500_000_000)).toEqual(written.capture());
+    }
+  });
+
+  it('forgets the character to repeat after a full reset', () => {
+    const screen = createVirtualTerminalScreen({ cols: 8, rows: 2 });
+    screen.write('x\u001bc\u001b[b');
+    expect(screen.capture()).toEqual({ text: '', cursor: { x: 0, y: 0 } });
+  });
+
+  it('inserts and deletes lines only inside the scroll region', () => {
+    const screen = createVirtualTerminalScreen({ cols: 4, rows: 4 });
+    screen.write('a\r\nb\r\nc\r\nd\u001b[2;3r');
+    screen.write('\u001b[4;3H\u001b[M');
+    expect(screen.capture()).toEqual({ text: 'a\nb\nc\nd', cursor: { x: 2, y: 3 } });
+    screen.write('\u001b[2;3H\u001b[M');
+    expect(screen.capture()).toEqual({ text: 'a\nc\n\nd', cursor: { x: 0, y: 1 } });
+    screen.write('\u001b[L');
+    expect(screen.capture().text).toBe('a\n\nc\nd');
+    screen.write('\u001b[r\u001b[M');
+    expect(screen.capture().text).toBe('\nc\nd');
+  });
+
   it('restores the cursor saved by DECSC around a scroll-region reset', () => {
     const screen = createVirtualTerminalScreen({ cols: 10, rows: 3 });
     screen.write('\u001b[2;4H\u001b7\u001b[r');

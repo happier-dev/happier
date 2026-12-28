@@ -52,7 +52,9 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
   let cursorCol = 0;
   let state: ParserState = { kind: 'normal' };
   let savedCursor: { row: number; col: number } | null = null;
-  let lastPrintable = '';
+  let lastGlyph: { text: string; width: number } | null = null;
+  // Rows set by DECSTBM; null means the whole screen.
+  let scrollRegion: { top: number; bottom: number } | null = null;
   const displayModes = new Map<string, boolean>();
   // Main screen kept while the alternate screen (1047/1049) is active; Claude's
   // fullscreen renderer enters it at startup and leaves it on exit.
@@ -126,6 +128,28 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
     scrollIfNeeded();
   };
 
+  const placeGlyph = (text: string, width: number): void => {
+    if (cursorCol + width > cols) {
+      cursorCol = 0;
+      newline();
+    }
+    clearLineRange(cursorRow, cursorCol, cursorCol + width - 1);
+    lines[cursorRow]![cursorCol] = text;
+    if (width === 2) lines[cursorRow]![cursorCol + 1] = '';
+    cursorCol += width;
+    lastGlyph = { text, width };
+  };
+
+  const repeatLastGlyph = (count: number): void => {
+    if (!lastGlyph) return;
+    const { text, width } = lastGlyph;
+    // Once every row has been replaced, another full row of the same glyph changes nothing.
+    const perRow = Math.floor(cols / width);
+    const replacesScreen = (rows + 1) * perRow;
+    const needed = count > replacesScreen ? replacesScreen + ((count - replacesScreen) % perRow) : count;
+    for (let index = 0; index < needed; index += 1) placeGlyph(text, width);
+  };
+
   const writePrintable = (char: string, widths: Map<string, number>): void => {
     let width = 1;
     if (char.charCodeAt(0) >= 0x7f) {
@@ -141,24 +165,18 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
         const glyph = base + char;
         // Presentation marks can widen an already printed glyph. Keep it on
         // its row and clip occupancy to the viewport rather than reflowing.
-        const glyphWidth = Math.min(stringWidth(glyph), cols - baseCol);
+        const fullWidth = stringWidth(glyph);
+        const glyphWidth = Math.min(fullWidth, cols - baseCol);
         clearLineRange(cursorRow, baseCol, baseCol + glyphWidth - 1);
         line[baseCol] = glyph;
         if (glyphWidth === 2) line[baseCol + 1] = '';
         cursorCol = baseCol + glyphWidth;
+        lastGlyph = { text: glyph, width: fullWidth };
         return;
       }
       if (width === 0) return;
     }
-    if (cursorCol + width > cols) {
-      cursorCol = 0;
-      newline();
-    }
-    clearLineRange(cursorRow, cursorCol, cursorCol + width - 1);
-    lines[cursorRow]![cursorCol] = char;
-    if (width === 2) lines[cursorRow]![cursorCol + 1] = '';
-    cursorCol += width;
-    lastPrintable = char;
+    placeGlyph(char, width);
   };
 
   const handleCsi = (buffer: string): void => {
@@ -210,27 +228,29 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
       // Claude scrolls and draws rules with the next three when the terminal supports them.
       case 'L':
       case 'M': {
-        const count = Math.min(first, rows - cursorRow);
+        const { top, bottom } = scrollRegion ?? { top: 0, bottom: rows - 1 };
+        if (cursorRow < top || cursorRow > bottom) break;
+        const count = Math.min(first, bottom - cursorRow + 1);
         const blanks = Array.from({ length: count }, () => blankLine(cols));
         if (parsed.final === 'L') {
+          lines.splice(bottom - count + 1, count);
           lines.splice(cursorRow, 0, ...blanks);
-          lines.length = rows;
         } else {
           lines.splice(cursorRow, count);
-          lines.push(...blanks);
+          lines.splice(bottom - count + 1, 0, ...blanks);
         }
         cursorCol = 0;
         break;
       }
-      case 'b': {
-        if (!lastPrintable) break;
-        const widths = new Map<string, number>();
-        for (let count = 0; count < first; count += 1) writePrintable(lastPrintable, widths);
+      case 'b':
+        repeatLastGlyph(first);
         break;
-      }
       case 'r':
-        // DECSTBM: Claude only resets the scroll region; the reset homes the cursor.
+        // DECSTBM homes the cursor. Only the line operations above honor the region.
         if (!parsed.privateMarker) {
+          const bottom = Math.min(parsePositiveInt(parsed.params[1], rows), rows) - 1;
+          if (first - 1 >= bottom) break;
+          scrollRegion = { top: first - 1, bottom };
           cursorRow = 0;
           cursorCol = 0;
         }
@@ -294,6 +314,8 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
             displayModes.clear();
             mainScreen = null;
             savedCursor = null;
+            lastGlyph = null;
+            scrollRegion = null;
             clearAll();
             state = { kind: 'normal' };
           } else if (char >= ' ' && char <= '/') {
@@ -350,6 +372,7 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
       });
       cols = safeCols;
       rows = safeRows;
+      scrollRegion = null;
       lines = resizeLines(lines);
       if (mainScreen) mainScreen = { ...mainScreen, lines: resizeLines(mainScreen.lines) };
       cursorRow = clamp(cursorRow, 0, rows - 1);
