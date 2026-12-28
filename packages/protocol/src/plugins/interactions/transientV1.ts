@@ -581,11 +581,15 @@ export const InteractionTransientQuestionAnswerV1Schema = lazyZodSchema(() => z.
 })));
 export type InteractionTransientQuestionAnswerV1 = z.infer<typeof InteractionTransientQuestionAnswerV1Schema>;
 
+const QuestionAnswersV1Schema = lazyZodSchema(() =>
+  z.record(boundedIdentifier('Interaction answer question ids'), InteractionTransientQuestionAnswerV1Schema)
+);
+
 const QuestionsAnsweredResultV1Schema = lazyZodSchema(() => z.strictObject({
   requestId: boundedIdentifier('Interaction result request ids'),
   kind: z.literal('questions'),
   status: z.literal('answered'),
-  answers: z.record(boundedIdentifier('Interaction answer question ids'), InteractionTransientQuestionAnswerV1Schema),
+  answers: QuestionAnswersV1Schema,
 }));
 const QuestionsTerminalResultV1Schema = lazyZodSchema(() => z.strictObject({
   requestId: boundedIdentifier('Interaction result request ids'),
@@ -733,19 +737,30 @@ export function validateInteractionTransientSettlementV1(
     return { ok: true };
   }
 
-  const answers = parsed.data.answers;
+  return questionAnswersMatch(request.questions, parsed.data.answers)
+    ? { ok: true }
+    : { ok: false, code: 'invalid_interaction_answer' };
+}
 
-  const questions = new Map(request.questions.map((question) => [question.id, question]));
+/** Validates the answer record presented by a form before submission. */
+export function areInteractionTransientQuestionAnswersValidV1(
+  questions: readonly InteractionTransientQuestionV1[],
+  answers: unknown,
+): boolean {
+  const parsed = QuestionAnswersV1Schema.safeParse(answers);
+  return parsed.success && questionAnswersMatch(questions, parsed.data);
+}
+
+function questionAnswersMatch(
+  questions: readonly InteractionTransientQuestionV1[],
+  answers: Readonly<Record<string, InteractionTransientQuestionAnswerV1>>,
+): boolean {
+  const questionsById = new Map(questions.map((question) => [question.id, question]));
   for (const [questionId, answer] of Object.entries(answers)) {
-    const question = questions.get(questionId);
-    if (!question || !isQuestionAnswerValid(question, answer)) {
-      return { ok: false, code: 'invalid_interaction_answer' };
-    }
+    const question = questionsById.get(questionId);
+    if (!question || !isQuestionAnswerValid(question, answer)) return false;
   }
-  if (request.questions.some((question) => question.required && !Object.hasOwn(answers, question.id))) {
-    return { ok: false, code: 'invalid_interaction_answer' };
-  }
-  return { ok: true };
+  return questions.every((question) => !question.required || Object.hasOwn(answers, question.id));
 }
 
 export type { JsonValue };
