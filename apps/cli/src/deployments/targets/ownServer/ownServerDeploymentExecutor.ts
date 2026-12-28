@@ -176,6 +176,10 @@ function changedServingRuntimeSecrets(servingBindings: DeploymentBindings, saved
             candidate.name === binding.name && isDeepStrictEqual(candidate.source, binding.source)));
 }
 
+function servingRuntimeVariableLookups(changedSecrets: ReturnType<typeof changedServingRuntimeSecrets>) {
+    return new Map(changedSecrets.map(binding => [binding.name, NATIVE_COMPOSE_BINDING_LOOKUP]));
+}
+
 function readServingVariablesRefusal(error: unknown, changedSecrets: DeploymentBindings) {
     if (!(error instanceof PluginError) || error.code !== 'secret_missing') return undefined;
     const missing = DeploymentMissingRequiredSecretsV1Schema.safeParse(error.details);
@@ -184,6 +188,10 @@ function readServingVariablesRefusal(error: unknown, changedSecrets: DeploymentB
         return createDeploymentServingReleaseVariablesRefusalV1();
     }
     return undefined;
+}
+function servingVariablesError(error: unknown, changedSecrets: DeploymentBindings) {
+    const refusal = readServingVariablesRefusal(error, changedSecrets);
+    return refusal ? createActionExecuteFailureError(refusal) : error;
 }
 const backupFailureOutcome = (error: unknown, code = codeOf(error)): Parameters<ReturnType<typeof createBackupSettlementNotices>>[0]['outcome'] => {
     return code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) ? 'outcome_unknown'
@@ -651,7 +659,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             ? changedServingRuntimeSecrets(generationBasis.bindings, input.snapshot.environment.content.bindings)
             : [];
         const missingRuntimeVariableLookups = input.servingReleaseAccess === 'existingContainers'
-            ? new Map(changedSecrets.map(binding => [binding.name, NATIVE_COMPOSE_BINDING_LOOKUP])) : undefined;
+            ? servingRuntimeVariableLookups(changedSecrets) : undefined;
         const environment = { ...input.snapshot.environment, content: { ...input.snapshot.environment.content,
             bindings: input.operationKind
                 ? [...generationBasis.bindings.filter(binding => binding.purpose !== 'backupDestination'),
@@ -673,9 +681,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         let generation = input.generation;
         let copySecrets: Awaited<ReturnType<NonNullable<OwnServerDeploymentRuntimeAcquisition['acquireCopySourceSecrets']>>> | undefined;
         try {
-            const render = await project.render({ signal: input.context?.operation.signal ?? input.snapshot.signal }).catch((error: unknown) => {
-                const refusal = readServingVariablesRefusal(error, changedSecrets);
-                throw refusal ? createActionExecuteFailureError(refusal) : error;
+            const render = await project.render({ signal: readSignal() }).catch((error: unknown) => {
+                throw servingVariablesError(error, changedSecrets);
             });
             const run = async (context: MachineNativeEffectContext) => {
                 nativeContext = context;
@@ -700,7 +707,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const readDatabaseUsername = createOwnServerDatabaseUsernameReaderForHost({ data: environment.content.template?.data,
                     preparation: { ...recovery.runtime.secrets, environmentId: environment.environment.id,
                         machineId: host.machineId, installationId: input.installationId,
-                        bindings: environment.content.bindings, assertCurrent: recovery.assertCurrent } });
+                        bindings: environment.content.bindings, assertCurrent: recovery.assertCurrent, useRecordedRuntimeVariables: true } });
                 const native = { project, render, activation: currentActivation, context, io: recovery.runtime.nativeIo, onExpectedDownServicesChanged,
                     images: input.generation.content.images,
                     retainSource: () => recovery.source.commit(),
@@ -731,8 +738,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             homeServerIdentityId: recovery.homeServerIdentityId, handles, installationId: input.installationId });
                     },
                     readDatabaseUsername: (service: string) => readDatabaseUsername(service).catch((error: unknown) => {
-                        const refusal = readServingVariablesRefusal(error, changedSecrets);
-                        throw refusal ? createActionExecuteFailureError(refusal) : error;
+                        throw servingVariablesError(error, changedSecrets);
                     }),
                     onIncumbentServicesChanged: input.onIncumbentServicesChanged,
                     onWriterRestartFailed: input.onWriterRestartFailed };
@@ -1789,19 +1795,25 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const prepareIncumbent = async (current: OwnServerDeploymentReceipt, allowAbsent = false) => {
                     const incumbentBasis = current.content.ownServer?.approvedInputBasis;
                     if (!incumbentBasis) refuse('rollback_image_unavailable');
+                    const changedSecrets = changedServingRuntimeSecrets(incumbentBasis.bindings, snapshot.environment.content.bindings);
                     retained = await prepare({ ...request, materialization: { kind: 'restoration', deploymentId: receipt.deployment.id,
                         sourceDeploymentId: current.deployment.id } }, { ...snapshot,
                         environment: { ...snapshot.environment, content: { ...snapshot.environment.content,
                             bindings: incumbentBasis.bindings, ownServer: incumbentBasis.ownServer } },
-                        content: current.content });
-                    readIncumbentDatabaseUsername = createOwnServerDatabaseUsernameReaderForHost({
+                        content: current.content }, undefined, servingRuntimeVariableLookups(changedSecrets));
+                    const readDatabaseUsername = createOwnServerDatabaseUsernameReaderForHost({
                         data: snapshot.environment.content.template?.data,
                         preparation: { ...retained.runtime.secrets, environmentId: receipt.deployment.environmentId,
                             machineId: host.machineId, installationId: input.installationId,
-                            bindings: incumbentBasis.bindings, assertCurrent: retained.assertCurrent } });
+                            bindings: incumbentBasis.bindings, assertCurrent: retained.assertCurrent, useRecordedRuntimeVariables: true } });
+                    readIncumbentDatabaseUsername = service => readDatabaseUsername(service).catch((error: unknown) => {
+                        throw servingVariablesError(error, changedSecrets);
+                    });
                     retainedProject = incumbentBasis.ownServer?.rollout === 'startFirst'
                         ? retained.project.createStartFirstCandidate() : retained.project;
-                    incumbentRender = await retainedProject.render({ signal: snapshot.signal });
+                    incumbentRender = await retainedProject.render({ signal: snapshot.signal }).catch((error: unknown) => {
+                        throw servingVariablesError(error, changedSecrets);
+                    });
                     const observed = await retainedProject.observeActivated({ render: incumbentRender, signal: snapshot.signal, purpose: 'retire' });
                     if (observed.kind === 'absent' && allowAbsent) return;
                     if (observed.kind !== 'active') refuse(observed.kind === 'unknown' ? 'outcome_unknown' : 'deployment_generation_required');

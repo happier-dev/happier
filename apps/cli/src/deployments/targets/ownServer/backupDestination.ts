@@ -41,7 +41,7 @@ export type OwnServerDatabaseUsernameForHost = Readonly<{ username: string; secr
 export function createOwnServerDatabaseUsernameReaderForHost(input: Readonly<{
     data: NonNullable<DeploymentEnvironmentContentV1['template']>['data'];
     preparation: Pick<Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0],
-        'environmentId' | 'machineId' | 'installationId' | 'installationXWingSeed' | 'bindings' | 'grants' | 'assertCurrent' | 'resolveNonSecret'>;
+        'environmentId' | 'machineId' | 'installationId' | 'installationXWingSeed' | 'bindings' | 'grants' | 'assertCurrent' | 'resolveNonSecret' | 'useRecordedRuntimeVariables'>;
 }>): (service: string) => Promise<OwnServerDatabaseUsernameForHost | undefined> {
     return async service => {
         const logical = input.data?.find(data => data.service === service)?.logicalBackup;
@@ -50,9 +50,10 @@ export function createOwnServerDatabaseUsernameReaderForHost(input: Readonly<{
             && binding.phase === 'runtime' && binding.name === logical.username);
         if (!binding || binding.purpose !== 'variable') throw new PluginError({
             code: 'secret_missing', message: 'The configured database username binding is unavailable' });
-        const { environmentId, machineId, installationId, installationXWingSeed, grants, assertCurrent, resolveNonSecret } = input.preparation;
+        const { environmentId, machineId, installationId, installationXWingSeed, grants, assertCurrent, resolveNonSecret,
+            useRecordedRuntimeVariables } = input.preparation;
         const prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId, machineId, installationId,
-            installationXWingSeed, grants, assertCurrent, resolveNonSecret, phase: 'runtime', bindings: [binding] });
+            installationXWingSeed, grants, assertCurrent, resolveNonSecret, useRecordedRuntimeVariables, phase: 'runtime', bindings: [binding] });
         try { return { username: prepared.env[binding.name]!, secretValues: [...prepared.secretValues] }; }
         finally { prepared.dispose(); }
     };

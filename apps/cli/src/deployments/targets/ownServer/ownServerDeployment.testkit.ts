@@ -195,8 +195,9 @@ const globalEnvFile = args.includes('--env-file') ? args[args.indexOf('--env-fil
 const nativeEnvironment = { ...(globalEnvFile ? parseEnvironment(globalEnvFile) : {}), ...process.env,
     ...(args.includes('--project-name') ? { COMPOSE_PROJECT_NAME: projectName } : {}) };
 const interpolate = (value, environment = nativeEnvironment) => typeof value === 'string'
-    ? value.replace(/\$\$|\$\{([A-Z_][A-Z0-9_]*)(?::\?[^}]*)?\}/g, (token, name) => {
+    ? value.replace(/\$\$|\$\{([A-Z_][A-Z0-9_]*)(?::\?[^}]*|:-([^}]*))?\}/g, (token, name, fallback) => {
         if (token === '$$') return '$';
+        if (fallback !== undefined) return environment[name] || fallback;
         if (token.includes(':?') && !environment[name]) {
             // compose-go MissingRequiredError: retain its native diagnostic at
             // the process boundary, including an arbitrary private reason.
@@ -484,7 +485,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     if (files.length !== 1) throw new Error('fixture_compose_file_required');
     if (args.includes('--variables')) {
         const variables = {};
-        files[0].content.replace(/\$\$|\$\{([A-Z_][A-Z0-9_]*)(?::\?[^}]*)?\}/g, (token, name) => {
+        files[0].content.replace(/\$\$|\$\{([A-Z_][A-Z0-9_]*)(?::[?-][^}]*)?\}/g, (token, name) => {
             if (name) variables[name] = { required: token.includes(':?') };
             return token;
         });
