@@ -46,7 +46,7 @@ import {
 } from '../mutations/sessionMutationEqualityV1.js';
 import { PendingLocalIdSchema, readPendingLocalId } from '../pending/pendingLocalId.js';
 import { PendingMessageRequestedActionV1Schema, type PendingRequestedActionV1 } from '../pending/pendingRequestedActionV1.js';
-import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, projectSessionInputForgeEvidenceForStorageV1, RawIngressStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { withSessionTargetFanoutResultV1 } from '../../actions/sessionTargetV1.js';
 import { preservedBoundedNfcString } from '../../strings/preservedBoundedNfcString.js';
@@ -660,7 +660,7 @@ export function buildProtectedSessionInputTextRecordV1(params: Readonly<{
     role: 'user',
     content: { type: 'text', text: params.text },
     meta: {
-      ...params.meta,
+      ...projectSessionInputForgeEvidenceForStorageV1(params.meta ?? {}),
       sentFrom: params.meta?.sentFrom === undefined ? 'cli' : SentFromSchema.parse(params.meta.sentFrom),
       source: params.admission.request.producer === 'automation' ? 'automation' : 'ui',
       [SESSION_MESSAGE_PROVENANCE_META_KEY]: params.admission.provenance,

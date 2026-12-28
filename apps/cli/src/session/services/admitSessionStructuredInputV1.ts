@@ -1,7 +1,7 @@
 import { buildComposerAttachmentDedupeKeyV1, ComposerAttachmentInputV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { HappierStructuredInputV1Schema, RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { BrowserContextMessageMetaV1Schema, BrowserContextMessagePayloadV1Schema } from '@happier-dev/protocol/browser/context/v1';
-import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, projectSessionInputForgeEvidenceForStorageV1, readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { sanitizeSessionUserMessageSendMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { sameIssuedSessionAttachmentSelectionV1, type SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
@@ -346,19 +346,12 @@ export function admitSessionStructuredInputV1(params: Readonly<{
     prepared: params.preparedComposerAttachments,
   });
   validatePreparedSessionMediaReferences({ meta: rawMeta, prepared });
-  const sanitizedMeta = sanitizeSessionUserMessageSendMeta(rawMeta, {
+  const sanitizedMeta = projectSessionInputForgeEvidenceForStorageV1(sanitizeSessionUserMessageSendMeta(rawMeta, {
     ...(params.admissionPolicy?.allowedLocalImagePaths
       ? { allowedLocalImagePaths: params.admissionPolicy.allowedLocalImagePaths }
       : {}),
     text: params.text,
-  });
-  // An explicit (or already retained) envelope owns the descriptive metadata.
-  // Otherwise project the admitted attachments once, before persistence. Rejoin
-  // must not append their same evidence to the envelope a second time.
-  if (!Object.prototype.hasOwnProperty.call(sanitizedMeta, 'forgeEvidence')) {
-    const items = prepared.flatMap(attachment => attachment.forgeEvidence?.items ?? []);
-    if (items.length > 0) sanitizedMeta.forgeEvidence = { v: 1, items };
-  }
+  }), prepared);
   const sanitizedInput = readHappierStructuredInputV1FromMeta(sanitizedMeta, {
     ...(params.admissionPolicy?.allowedLocalImagePaths
       ? { allowedLocalImagePaths: params.admissionPolicy.allowedLocalImagePaths }

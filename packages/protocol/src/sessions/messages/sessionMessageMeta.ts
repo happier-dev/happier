@@ -189,6 +189,8 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: z.catch(z.optional(HappierStructuredInputV1Schema), undefined),
       [HAPPIER_VENDOR_PLUGIN_MENTIONS_METADATA_KEY]: zod.catch(zod.optional(zod.array(VendorPluginMentionV1Schema)), undefined),
       [HAPPIER_SKILL_MENTIONS_METADATA_KEY]: zod.catch(zod.optional(zod.array(SkillMentionV1Schema)), undefined),
+      // Descriptive evidence is parsed by the Forge evidence reader.
+      forgeEvidence: zod.optional(zod.unknown()),
       happierBrowserContext: z.catch(z.optional(BrowserContextMessageMetaV1Schema), undefined),
       happierExecutionRunInputTurnV1: z.catch(z.optional(ExecutionRunInputTurnV1Schema), undefined),
       // A saved SCM result's publication or refusal beside its `scm_diff_summary.v1` envelope; the receipt reader validates it.

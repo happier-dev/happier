@@ -4,7 +4,7 @@ import { createStoredReadSchema, defineStoredReadProjection } from '../../json/s
 import { BrowserContextMessageMetaV1Schema, BrowserContextMessagePayloadV1Schema } from '../../browser/context/v1.js';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
-import { SessionInputForgeEvidenceV1Schema } from '../../sessions/messages/sessionInputForgeEvidenceV1.js';
+import { readSessionInputForgeEvidenceAttachmentV1, SessionInputForgeEvidenceV1Schema } from '../../sessions/messages/sessionInputForgeEvidenceV1.js';
 import { readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
 import { ExecutionRunCompletionV1Schema } from '../../execution/runs/completionInputV1.js';
 import { DiscussionSelectionSourceV1Schema } from '../../discussions/references.js';
@@ -775,6 +775,21 @@ export function readHappierStructuredInputV1FromMeta(
     ],
     composerAttachments: structuredInput?.composerAttachments ?? [],
   });
+}
+
+/** Record descriptive evidence before sealing Pending or committing prepared composer input. */
+export function projectSessionInputForgeEvidenceForStorageV1(
+  meta: MetadataRecord,
+  preparedAttachments?: readonly ComposerAttachmentInputV1[],
+): MetadataRecord {
+  // Explicit or already projected evidence owns this slot, including on rejoin.
+  if (Object.hasOwn(meta, 'forgeEvidence')) return meta;
+  const items = preparedAttachments === undefined
+    ? (readIngressComposerAttachmentSelectionV1(meta) ?? []).flatMap(
+      attachment => readSessionInputForgeEvidenceAttachmentV1(attachment.value)?.items ?? [],
+    )
+    : preparedAttachments.flatMap(attachment => attachment.forgeEvidence?.items ?? []);
+  return items.length === 0 ? meta : { ...meta, forgeEvidence: { v: 1, items } };
 }
 
 /** Normalize only the recognized descriptive evidence field; retain all other metadata. */

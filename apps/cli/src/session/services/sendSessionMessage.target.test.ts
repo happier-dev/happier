@@ -17,6 +17,8 @@ import { executeExternalAction } from '@/daemon/externalActions/executeExternalA
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { HttpStatusError } from '@/api/client/httpStatusError';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
+import { buildSessionInputForgeEvidenceAttachmentValuesV1, SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
+import { submitSpawnInitialInput } from './submitSpawnInitialInput';
 import { sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
 import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMessageRequestedAction';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -118,6 +120,65 @@ function mockRunReads(inputTurns: readonly unknown[]) {
 }
 
 describe('target Session input authoring through HTTP', () => {
+  it.each(['plain', 'e2ee'] as const)('stores composer evidence for both Start and a later queued Send (%s)', async (mode) => {
+    const secret = new Uint8Array(32).fill(17);
+    const ctx = { encryptionKey: secret, encryptionVariant: 'legacy' as const };
+    const sendCredentials = { token: credentials.token, encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
+    const text = 'Prepare the telemetry change for review';
+    const forgeEvidence = { v: 1 as const, items: [{ source: { kind: 'databaseFinding' as const, label: 'Add telemetry' },
+      author: { kind: 'process' as const }, text: '{"task":"add_telemetry"}' }] };
+    const structuredInput = { v: 1 as const,
+      composerAttachments: buildSessionInputForgeEvidenceAttachmentValuesV1(forgeEvidence).map(value => ({
+        v: 1 as const, instanceId: 'finding', attachment: SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1, ...value,
+        presentation: { ...value.presentation, typeLabel: 'Evidence' },
+      })),
+    };
+    const messageMeta = { happierStructuredInputV1: structuredInput };
+    const inputAdmission = buildTrustedHostSessionInputAdmissionV1('ui');
+    const stored: { localId: string; requestedAction: unknown; payload: unknown }[] = [];
+    let active = true;
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/currentness')) return { status: 200, data: { mode, version: 1, updatedAt: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null } };
+      if (url.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, active, encryptionMode: mode, share: null, dataEncryptionKey: null,
+        metadata: mode === 'plain' ? JSON.stringify({ machineId: 'machine-a' })
+          : encryptSessionPayload({ ctx, payload: { machineId: 'machine-a' } }),
+      }) } };
+      throw new Error(`Unexpected read: ${url}`);
+    });
+    http.post.mockImplementation(async (url: string, body: { localId: string; requestedAction: unknown; content: unknown }) => {
+      expect(url).toContain(`/v2/sessions/${sessionId}/pending`);
+      const content = SessionMessageContentSchema.parse(body.content);
+      if (content.t !== 'plain') throw new Error('Expected plain Pending content');
+      stored.push({ ...body, payload: content.v });
+      return { status: 200, data: { didWrite: true, terminal: false } };
+    });
+    const machineAdmissionTransport: NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']> = async raw => {
+      const request = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
+      if (request.content.t !== 'encrypted') throw new Error('Expected encrypted Pending content');
+      stored.push({ ...request, payload: decryptSessionPayload({ ctx, ciphertextBase64: request.content.c }) });
+      return { status: 'accepted', localId: request.localId };
+    };
+    const common = { credentials: sendCredentials, targetMachineId: 'machine-a', resumeInactiveSession: false as const,
+      machineAdmissionTransport };
+    expect(await submitSpawnInitialInput({ ...common, sessionId, initialInput: { text, structuredInput },
+      initialInputHandoff: { inputAdmission, meta: messageMeta }, localId: 'first-input' })).toMatchObject({ status: 'accepted' });
+    active = false;
+    expect(await sendSessionMessage({ ...common, idOrPrefix: sessionId, message: text, messageMeta, inputAdmission,
+      localId: 'queued-input', requestedAction: { v: 1, kind: 'enqueue' }, wait: false, timeoutMs: 1000 }))
+      .toMatchObject({ ok: true, admissionResult: { status: 'accepted' } });
+    expect(stored.map(({ localId, requestedAction }) => ({ localId, requestedAction }))).toEqual([
+      { localId: 'first-input', requestedAction: { v: 1, kind: 'send_now' } },
+      { localId: 'queued-input', requestedAction: { v: 1, kind: 'enqueue' } },
+    ]);
+    for (const { payload } of stored) {
+      expect(payload).toMatchObject({ role: 'user', content: { type: 'text', text }, meta: messageMeta });
+      expect(readSessionInputForgeEvidenceV1(UserMessageSchema.parse(payload).meta)).toEqual(forgeEvidence);
+    }
+  });
+
   it.each([{ mode: 'plain', malformed: false }, { mode: 'e2ee', malformed: false }, { mode: 'plain', malformed: true }] as const)(
     'admits Bob Follow through Account HTTP and rejoins a late accepted original ($mode, malformed forge metadata=$malformed)', async ({ mode, malformed }) => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.fixture`;
