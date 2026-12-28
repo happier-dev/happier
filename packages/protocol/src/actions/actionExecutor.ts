@@ -4146,7 +4146,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? isHostInternalActionEnabled(spec, ctx, readInvocationSettings)
       : availability ? availability.available : isActionEnabled(spec, ctx);
     if (!existingAdmission && !enabled) {
-      const unavailable = actionDisabled(availability);
+      const unavailable = { ...actionDisabled(availability), effectAttempted: false };
       return actionId === 'execution.run.start'
         ? classifyExecutionRunStartFailure(unavailable, 'noRunCreated')
         : unavailable;

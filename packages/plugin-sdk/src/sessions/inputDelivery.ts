@@ -85,6 +85,7 @@ export async function deliverSessionInputV1(input: Readonly<{
             } }),
         }) }) }, input.signal);
         if (handed.kind !== 'sendResult') return 'outcomeUnknown';
+        step = 'awaitAck';
         const result = handed.result;
         input.onResult?.(result);
         if ('status' in result && result.status === 'outcomeUnknown') {
@@ -98,6 +99,7 @@ export async function deliverSessionInputV1(input: Readonly<{
         input.onFailure?.({ step, errorClass: cause.success ? cause.data.errorClass
             : pluginError ? 'PluginError' : diagnostic.errorClass,
             errorCode: cause.success ? cause.data.errorCode : pluginError?.code ?? diagnostic.errorCode });
+        if (step === 'dispatch' && pluginError?.data.effectAttempted === false) throw error;
         return 'outcomeUnknown';
     }
 }

@@ -659,13 +659,15 @@ export async function runTriageConfiguredHandoffV1(
             finalOpen: 'suppressed' });
     } catch (error) {
         if (!isPluginError(error)) throw error;
-        if (!isActionOutcomeUnknownErrorCodeV1(error.code)) {
+        const priorUncertainSend = error.data.effectAttempted === false && retained?.state.uncertainPhase === 'send';
+        if (!priorUncertainSend && !isActionOutcomeUnknownErrorCodeV1(error.code)) {
             // If creation settled before a later refusal, retry against the same Session start.
             return targetUnavailable('session_start_refused', error.code, knownSession === null ? options.resumeStart : custody,
                 projectTriageNewSessionFailureV1(error));
         }
-        return finish({ kind: 'uncertain', phase: effectPhase, session: knownSession }, { ...custody,
-            state: { ...custody.state, uncertainPhase: effectPhase } }, projectTriageNewSessionFailureV1(error));
+        const phase = priorUncertainSend ? 'send' : effectPhase;
+        return finish({ kind: 'uncertain', phase, session: knownSession }, { ...custody,
+            state: { ...custody.state, uncertainPhase: phase } }, projectTriageNewSessionFailureV1(error));
     }
     if (deliveryRefusal !== undefined) return deliveryRefusal;
     if (result.type === 'creationPending') return finish({ kind: 'uncertain', phase: 'create', session: null }, {

@@ -30,7 +30,7 @@ import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-suppo
 import { mutateTriageAction, TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../settings/actions.js';
 import { parseTriageComposerEntryAttachmentValue, readTriageComposerForgeEvidenceV1 } from '../composer/attachmentValue.js';
 import { ActionDefinitionSummaryV1Schema, PLUGIN_ACTION_INPUT_SCHEMAS, projectSessionSummaryV1 } from '@happier-dev/protocol';
-import { createActionExecutor, formatQualifiedPluginActionId } from '@happier-dev/protocol/actions';
+import { ActionsSettingsV1Schema, createActionExecutor, formatQualifiedPluginActionId } from '@happier-dev/protocol/actions';
 import { createActionExecutorBoundaryFixture } from '../../../../tests/src/testkit/actionExecutorBoundary.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 } from '../actions/configuredActionRunProtocol.js';
@@ -1691,6 +1691,7 @@ describe('configured action execution through the shared Session owner', () => {
     });
 
     it.each([
+        { error: null, errorClass: 'PluginError', errorCode: 'action_disabled' },
         { error: new PluginError({ code: 'plugin_action_execution_placement_unavailable',
             message: 'private prompt and credential must not enter recovery',
             details: { privateContent: 'private receipt content' } }),
@@ -1699,10 +1700,16 @@ describe('configured action execution through the shared Session owner', () => {
             phase: 'session.message.send', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null,
         } }), errorClass: 'TypeError', errorCode: 'ECONNRESET' },
         { error: new TypeError('private input content'), errorClass: 'TypeError', errorCode: null },
-    ])('keeps the exact send result and reports a lost response without replaying it ($errorClass/$errorCode)', async ({ error, errorClass, errorCode }) => {
+    ])('keeps the exact send result and distinguishes refusal from a lost reply ($errorClass/$errorCode)', async ({ error, errorClass, errorCode }) => {
         const sent: JsonValue[] = [];
         const readActions: string[] = [];
-        let loseResponse = false;
+        let failSend = false;
+        let refuseSend = error === null;
+        const sendAdmission = createActionExecutor(createActionExecutorBoundaryFixture({
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({
+                v: 1, actions: { 'session.message.send': { enabled: false } },
+            }),
+        }));
         const result = { status: 'accepted', localId: 'the-admitted-input' };
         const host = {
             version: () => ({ methods: [] }),
@@ -1711,8 +1718,14 @@ describe('configured action execution through the shared Session owner', () => {
                 readActions.push(triageBoundaryActionId(id));
                 if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix' }] };
                 if (id === 'session.message.send') {
+                    if (failSend && refuseSend) {
+                        const refusal = await sendAdmission.execute(id, value, { surface: 'ui' });
+                        if (refusal.ok) throw new Error('Disabled Send passed admission');
+                        throw new PluginError({ code: refusal.errorCode,
+                            ...(refusal.effectAttempted === undefined ? {} : { effectAttempted: refusal.effectAttempted }) });
+                    }
                     sent.push(value);
-                    if (loseResponse) throw error;
+                    if (failSend) throw error;
                     return result;
                 }
                 throw new Error(`unexpected Action ${id}`);
@@ -1736,8 +1749,18 @@ describe('configured action execution through the shared Session owner', () => {
         expect(initial).toMatchObject({ handoff: { result: { localId: 'the-admitted-input' } } });
         result.localId = 'the-admitted-input';
         expect(sent).toHaveLength(1);
-        loseResponse = true;
+        failSend = true;
         const unknown = await handler(input, context);
+        if (error === null) {
+            expect(unknown).toMatchObject({ v: 1, handoff: { kind: 'unavailable', reason: 'targetUnavailable',
+                detail: { reason: 'session_start_refused', cause: 'action_disabled' } }, recovery: { state: { kind: 'handoff', serverId: 'server-a' } } });
+            expect(sent).toHaveLength(1);
+            failSend = false;
+            expect(await handler(parseHandoffInput({ ...input, resumeStart: unknown.recovery }), context))
+                .toMatchObject({ v: 1, handoff: { kind: 'sendResult', result } });
+            expect(sent).toHaveLength(2);
+            return;
+        }
         expect(unknown).toMatchObject({ v: 1, handoff: { kind: 'uncertain', phase: 'send',
             session: { serverId: 'server-a', sessionId: 'session-a' } }, recovery: { state: { kind: 'handoff',
                 detail: { step: 'dispatch', errorClass, errorCode } } } });
@@ -1747,8 +1770,12 @@ describe('configured action execution through the shared Session owner', () => {
             handoff: { ...input.handoff, delivery: 'compose' }, resumeStart: unknown.recovery }), context))
             .toMatchObject({ v: 1, handoff: { kind: 'unavailable', reason: 'scopeMismatch' }, recovery: unknown.recovery });
         expect(sent).toHaveLength(2);
-        loseResponse = false;
-        expect(await handler(parseHandoffInput({ ...input, resumeStart: unknown.recovery }), context))
+        refuseSend = true;
+        const refusedRetry = await handler(parseHandoffInput({ ...input, resumeStart: unknown.recovery }), context);
+        expect(refusedRetry).toMatchObject({ v: 1, handoff: unknown.handoff, recovery: { state: { kind: 'handoff', uncertainPhase: 'send' } } });
+        expect(sent).toHaveLength(2);
+        failSend = false;
+        expect(await handler(parseHandoffInput({ ...input, resumeStart: refusedRetry.recovery }), context))
             .toMatchObject({ v: 1, handoff: { kind: 'sendResult', result } });
         expect(sent).toHaveLength(3);
         expect(sent[2]).toEqual(sent[1]);

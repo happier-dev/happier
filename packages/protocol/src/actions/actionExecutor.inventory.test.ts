@@ -3710,6 +3710,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(res).toEqual({
       ok: false,
       errorCode: 'action_disabled',
+      effectAttempted: false,
       error: 'action_disabled',
       details: expect.objectContaining({
         actionId: 'ui.voice_global.reset',
@@ -3742,6 +3743,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(res).toEqual({
       ok: false,
       errorCode: 'action_disabled',
+      effectAttempted: false,
       error: 'action_disabled',
       details: expect.objectContaining({
         actionId: 'session.message.send',
