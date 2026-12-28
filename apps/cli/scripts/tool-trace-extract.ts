@@ -43,7 +43,7 @@ function main() {
     const json = `${JSON.stringify(fixtures, null, 2)}\n`;
 
     if (outFile) {
-        writeFileSync(resolve(outFile), json, 'utf8');
+        writeFileSync(resolve(outFile), json, { encoding: 'utf8', mode: 0o600 });
     } else {
         process.stdout.write(json);
     }

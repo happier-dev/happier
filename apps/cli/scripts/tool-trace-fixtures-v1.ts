@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { curateToolTraceFixturesFromJsonlLines } from '../src/agent/tools/trace/curateToolTraceFixtures';
@@ -77,7 +77,8 @@ function main() {
     const allowlistKeys = allowlistPath ? readAllowlistKeys(allowlistPath) : undefined;
 
     const inPath = args.in as string | undefined;
-    const outPath = (args.out as string | undefined) ?? '/tmp/tool-trace-fixtures.candidate.v2.json';
+    const outPath = (args.out as string | undefined)
+        ?? path.join(resolveStackToolTraceDir({ stack }), 'tool-trace-fixtures.candidate.v2.json');
     const write = args.write === true;
 
     const inputs: string[] = (() => {
@@ -93,7 +94,8 @@ function main() {
         allowlistKeys,
     });
 
-    writeFileSync(outPath, JSON.stringify(fixtures, null, 2));
+    mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
+    writeFileSync(outPath, JSON.stringify(fixtures, null, 2), { mode: 0o600 });
     // eslint-disable-next-line no-console
     console.log(`[tool-trace-fixtures-v1] wrote candidate: ${outPath}`);
     // eslint-disable-next-line no-console
