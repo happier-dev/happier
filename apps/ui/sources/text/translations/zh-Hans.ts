@@ -8624,6 +8624,7 @@ export const zhHans: TranslationStructure = {
     rolePolicyUnenforceable: "无法将此 Agent 限制为只读取文件。请选择其他 Agent。",
     machineAdminAccessRequired: '请为这台机器配置管理员访问权限，然后重新尝试添加域名。',
     machineNetworkReviewRequired: "请检查这台机器的网络设置，然后重新尝试添加域名。",
+    machineChangeInProgress: "这台机器上还有另一项更改正在运行，或正在等待管理员密码。请在“活动”中完成或停止它，然后重试。",
     machineManagedCliUnavailable: "请在此机器上安装或更新 Happier，然后重试添加域名。",
     machineNativeProtocolInvalid: "此机器的提权辅助程序未返回有效响应。请更新或修复其受管 Happier CLI，然后重试。",
     machineNativeCheckUnavailable: "无法检查某项原生先决条件。请查看此机器的设置诊断，解决不可用的先决条件后重试。",

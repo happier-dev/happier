@@ -9260,6 +9260,7 @@ const enErrors = {
   rolePolicyUnenforceable: "This Agent can’t be limited to reading files. Choose another Agent.",
   machineAdminAccessRequired: 'Set up administrator access for this machine, then try adding the domain again.',
   machineNetworkReviewRequired: "Review this machine’s Network settings, then try adding the domain again.",
+  machineChangeInProgress: "Another change is still running on this Machine or waiting for its administrator password. Finish or stop it in Activity, then try again.",
   machineManagedCliUnavailable: "Install or update Happier on this machine, then try adding the domain again.",
   machineNativeProtocolInvalid: "This machine’s elevated helper returned an invalid or missing response. Update or repair its managed Happier CLI, then retry.",
   machineNativeCheckUnavailable: "A native prerequisite could not be checked. Review this machine’s setup diagnostics, resolve the unavailable prerequisite, then retry.",

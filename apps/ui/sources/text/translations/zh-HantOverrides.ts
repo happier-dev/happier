@@ -7722,6 +7722,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         rolePolicyUnenforceable: "無法將此 Agent 限制為只讀取檔案。請選擇其他 Agent。",
         machineAdminAccessRequired: '請為這台機器設定管理員存取權限，然後重新嘗試新增網域。',
         machineNetworkReviewRequired: "請檢查這台機器的網路設定，然後重新嘗試新增網域。",
+        machineChangeInProgress: "這台機器上還有另一項變更正在執行，或正在等待管理員密碼。請在「活動」中完成或停止它，然後重試。",
         machineManagedCliUnavailable: "請在此機器上安裝或更新 Happier，然後重試新增網域。",
         machineNativeProtocolInvalid: "此機器的提權輔助程式未傳回有效回應。請更新或修復其受管 Happier CLI，然後重試。",
         machineNativeCheckUnavailable: "無法檢查某項原生先決條件。請查看此機器的設定診斷，解決無法使用的先決條件後重試。",

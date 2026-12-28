@@ -9214,6 +9214,7 @@ localTailscale: {
     rolePolicyUnenforceable: "このエージェントは、ファイルの読み取りだけに制限できません。別のエージェントを選んでください。",
     machineAdminAccessRequired: 'このマシンの管理者アクセスを設定してから、ドメインの追加をもう一度お試しください。',
     machineNetworkReviewRequired: "このマシンのネットワーク設定を確認してから、ドメインの追加をもう一度お試しください。",
+    machineChangeInProgress: "このマシンでは別の変更がまだ実行中か、管理者パスワードの入力を待っています。「アクティビティ」で完了または停止してから、もう一度お試しください。",
     machineManagedCliUnavailable: "このマシンに Happier をインストールまたは更新してから、ドメインの追加をもう一度試してください。",
     machineNativeProtocolInvalid: "このマシンの権限を昇格したヘルパーから、有効な応答が返されませんでした。管理対象の Happier CLI を更新または修復してから、もう一度お試しください。",
     machineNativeCheckUnavailable: "ネイティブの前提条件を確認できませんでした。このマシンのセットアップ診断を確認し、利用できない前提条件を解決してから、もう一度お試しください。",

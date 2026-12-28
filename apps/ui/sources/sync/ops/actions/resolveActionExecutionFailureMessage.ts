@@ -552,6 +552,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'compose_docker_tool_unavailable') return t('errors.machineComposeDockerToolUnavailable');
     if (code === 'systemd_tool_unavailable') return t('errors.machineSystemdToolUnavailable');
     if (code === 'machine_admin_access_required') return t('errors.machineAdminAccessRequired');
+    // One change at a time per Machine: another one runs or still waits for the administrator password.
+    if (code === 'effect_in_progress') return t('errors.machineChangeInProgress');
     if (code === 'machine_network_review_required') return t('errors.machineNetworkReviewRequired');
     if (code === 'managed_cli_unavailable') return t('errors.machineManagedCliUnavailable');
     if (code === 'agent_isolation_unavailable') return t('errors.agentIsolationUnavailable');

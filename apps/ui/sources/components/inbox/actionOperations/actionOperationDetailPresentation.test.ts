@@ -38,6 +38,15 @@ describe('action operation detail presentation', () => {
         expect(failure?.reason).toBe(t('projects.open.githubRateLimited'));
     });
 
+    it('says that another change holds the Machine when a setup was not started because of it', () => {
+        const failure = presentFailure(ActionOperationSnapshotV1Schema.parse(operation({
+            actionId: 'machines.setup.apply', state: 'failed', settledAt: 2_000,
+            error: { errorCode: 'effect_in_progress', error: 'effect_in_progress' },
+        })));
+        expect(failure?.reason).not.toBe(t('inbox.actionOperations.failureGeneric'));
+        expect(failure?.reason).toBe(t('errors.machineChangeInProgress'));
+    });
+
     it('says why a Project could not be opened, in the words of the Open dialog', () => {
         const failure = presentFailure(ActionOperationSnapshotV1Schema.parse(operation({
             actionId: 'projects.open', state: 'failed', settledAt: 2_000,
