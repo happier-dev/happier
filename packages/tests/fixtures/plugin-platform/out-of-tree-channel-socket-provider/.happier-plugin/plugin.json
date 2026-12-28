@@ -181,6 +181,11 @@
                 "providerConfig": {
                   "x-happier-max-serialized-utf8-bytes": 49152
                 },
+                "canonicalSetupInput": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": {}
+                },
                 "integrationPrincipal": {
                   "type": "object",
                   "properties": {
@@ -907,6 +912,10 @@
               "minLength": 28,
               "maxLength": 28,
               "pattern": "^wh_ep_[A-Za-z0-9_-]{21}[AQgw]$(?![\\s\\S])"
+            },
+            "expectedWebhookUrl": {
+              "type": "string",
+              "minLength": 1
             }
           },
           "required": [
