@@ -17,6 +17,7 @@ import { resolveHostActionIcon, resolveWorkflowActionTitle } from '@/sync/domain
 import { t } from '@/text';
 import { localizeBuiltinInputHints } from '@/text/builtinInputPrompts';
 import type { IconName } from '@/components/ui/icons/Icon';
+import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { AutomationSubjectKind } from '@happier-dev/plugin-sdk/automations';
 import type { PluginAutomationSubjectKindDeclarationV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 
@@ -47,6 +48,20 @@ export type WorkflowActionOperand = Readonly<{
     label?: string;
     declaration?: PluginAutomationSubjectKindDeclarationV1;
 }>;
+
+/** A subject belongs to an operand when it is that kind (and, for a plugin kind, that plugin's kind). */
+export function isActionOperandSubject(
+  operand: WorkflowActionOperand | undefined,
+  subject: AutomationSubjectV1,
+): boolean {
+  if (operand === undefined || operand.kind.kind !== subject.kind) return false;
+  return (
+    operand.kind.kind !== 'plugin' ||
+    subject.kind !== 'plugin' ||
+    (operand.kind.pluginId === subject.pluginId &&
+      operand.kind.subjectKindId === subject.subjectKindId)
+  );
+}
 
 function readPrimaryOperand(automation: ActionDiscoveryDefinitionSummaryV1['automation'] | undefined): WorkflowActionOperand | undefined {
     const kind = automation?.primarySubject?.kind;

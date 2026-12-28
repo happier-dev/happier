@@ -52,9 +52,9 @@ import { useAutomationSubjectPicker } from '@/sync/domains/workflows/useAutomati
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
-import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
+import { findWorkflowActionSpec, isActionOperandSubject } from '@/components/workflows/presentation/workflowActionCatalog';
 import { useWorkflowActionCatalog } from '@/components/workflows/presentation/useWorkflowActionCatalog';
-import { ActionSubjectSelect, formatActionOperand, isActionOperandSubject, readSubjectOperand } from './ActionSubjectSelect';
+import { ActionSubjectSelect, formatActionOperand, readSubjectOperand } from './ActionSubjectSelect';
 import { t } from '@/text';
 import { SessionLifecycleFilterFields } from './SessionLifecycleFilterFields';
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { t } from '@/text';
 import { AutomationActionOutcomeV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
+import { automationSubjectMatchesV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -158,6 +159,29 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
     expect(buildTriggerDefinition({ when, enabled: true, sessionId: null })).toEqual({
       kind: 'action', phase: 'after', actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], enabled: true,
     });
+  });
+
+  it('keeps the selected Environment when a Before Deploy trigger becomes Deploy finishes', () => {
+    const subject = { kind: 'environment', serverId: 'home', environmentId: 'production' } as const;
+    const before: Extract<TriggerWhenValue, { kind: 'action' }> = {
+      kind: 'action', phase: 'before', actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], subject, mode: 'wait', onFailure: 'ask',
+    };
+    const finishedId = readWorkflowTriggerStartId({ kind: 'action', phase: 'after', actionIds: before.actionIds })!;
+    const draft = commitWorkflowTriggerWhen({ draft: EMPTY_WORKFLOW_TRIGGER_DRAFT, row: { kind: 'new', clientId: 'deploy-finished' },
+      when: start(finishedId, before), enabled: true });
+    const trigger = draft?.adds[0]?.trigger;
+    expect(trigger).toEqual({ kind: 'action', phase: 'after', actionIds: before.actionIds, enabled: true, subject });
+    if (trigger?.kind !== 'action') throw new Error('Expected the saved Deploy trigger');
+    const reopened = readTriggerWhen({ ...trigger, id: savedId, revision: 1, createdAt: 1, updatedAt: 1 });
+    expect(reopened).toEqual({ kind: 'action', phase: 'after', actionIds: before.actionIds, subject });
+    if (reopened?.kind !== 'action') throw new Error('Expected to reopen the Deploy trigger');
+    expect(automationSubjectMatchesV1(reopened.subject, [{ role: 'operand', subject }])).toBe(true);
+    expect(automationSubjectMatchesV1(reopened.subject, [
+      { role: 'operand', subject: { ...subject, environmentId: 'staging' } },
+    ])).toBe(false);
+
+    const unrelated = { ...before, subject: { kind: 'machine', serverId: 'home', machineId: 'other' } } as const;
+    expect(start(finishedId, unrelated)).toEqual({ kind: 'action', phase: 'after', actionIds: before.actionIds });
   });
 
   it('keeps an Event selectable when its plugin display name is unavailable', () => {

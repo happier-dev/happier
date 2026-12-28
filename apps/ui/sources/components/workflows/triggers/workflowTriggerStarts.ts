@@ -6,7 +6,7 @@ import type { WorkflowDraftDeploymentEventSeedV1 } from '@happier-dev/protocol/a
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
-import type { WorkflowActionSpec } from '../presentation/workflowActionCatalog';
+import { findWorkflowActionSpec, isActionOperandSubject, type WorkflowActionSpec } from '../presentation/workflowActionCatalog';
 import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -315,7 +315,11 @@ export function createWorkflowTriggerStartWhen(id: string, previous?: TriggerWhe
     if (id === SCHEDULE_ID) return createDefaultWhen('schedule');
     if (id === DEPLOY_FINISHED_START_ID) {
         if (previous?.kind === 'action' && isDeployFinishedTrigger(previous)) return previous;
-        return { kind: 'action', phase: 'after', actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1] };
+        const subject = previous?.kind === 'action' ? previous.subject : undefined;
+        const operand = subject === undefined ? undefined
+            : findWorkflowActionSpec(DEPLOYMENT_DEPLOY_ACTION_ID_V1, undefined, { authored: true, purpose: 'after' })?.operand;
+        return { kind: 'action', phase: 'after', actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1],
+            ...(subject !== undefined && isActionOperandSubject(operand, subject) ? { subject } : {}) };
     }
     const phase = ACTION_PHASES.find((candidate) => id === actionStartId(candidate));
     if (phase !== undefined) {
