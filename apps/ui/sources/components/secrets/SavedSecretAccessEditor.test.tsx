@@ -126,6 +126,41 @@ describe('SavedSecretAccessEditor', () => {
         expect(home!.requests.filter(request => request.path === '/v1/account/saved-secrets/resources/materials')).toEqual([]);
     });
 
+    it('updates open consent on a matching Home change at the same resource revision', async () => {
+        const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
+        const { Switch } = await import('@/components/ui/forms/Switch');
+        const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const team = { kind: 'team' as const, teamId: 'team-new', name: 'New Team' };
+        const target = { ...entry, audience: { accounts: [], teams: [team], groups: [] } };
+        const grant = { kind: 'team' as const, teamId: team.teamId };
+        let allowed = true;
+        automationScopeCatalogResponse = () => Response.json({
+            resources: [{ ...target, automationScopes: [{ grant, allowed }] }],
+        });
+        const screen = await renderScreen(<SavedSecretAccessEditor target={{ kind: 'shared', entry: target }}
+            scope={testScope} onClose={() => {}} onSaved={async () => {}} />);
+        const toggle = () => screen.findAllByType(Switch).find(node => node.props.testID === 'saved-secret-automation-scope-team:team-new');
+        const exactReads = () => home!.requests.filter(request => request.path === '/v1/account/saved-secrets/resources'
+            && request.url.searchParams.get('automationScopesResourceId') === 'resource-1');
+        const wake = (serverId: string, resourceId: string) => publishHomeAccountChangeWake(serverId,
+            { t: 'account-change', entityIds: [resourceId], changeKinds: ['savedSecretResource'] }, 'socket');
+        await vi.waitFor(() => expect(toggle()?.props.value).toBe(true));
+        expect(exactReads()).toHaveLength(1);
+
+        allowed = false;
+        await act(async () => {
+            wake(testScope.serverId, 'another-resource');
+            wake('another-home', 'resource-1');
+        });
+        expect(toggle()?.props.value).toBe(true);
+        expect(exactReads()).toHaveLength(1);
+
+        await act(async () => { wake(testScope.serverId, 'resource-1'); });
+        await vi.waitFor(() => expect(toggle()?.props.value).toBe(false));
+        expect(exactReads()).toHaveLength(2);
+        expect(grantWrites()).toEqual([]);
+    });
+
     it('publishes only its visible approval navigation and retires the address when the link disappears', async () => {
         const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');

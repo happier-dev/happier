@@ -15,6 +15,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { setSavedSecretResourceGrants } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
 
 export function SavedSecretAutomationScopeSharing(props: Readonly<{
@@ -41,16 +42,30 @@ export function SavedSecretAutomationScopeSharing(props: Readonly<{
         if (resourceId === null || revision === null) return;
         const abort = new AbortController();
         lifetime.current = abort;
-        void withProfileAccount({ serverId, accountId }, abort.signal, context =>
-            readSavedSecretCatalogMetadataInContext(context, abort.signal, { automationScopesResourceId: resourceId, sharedWithTeamId }))
-            .then(result => {
-                if (abort.signal.aborted || !result.ok) return;
-                const current = result.resources.find(row => 'ref' in row && row.ref === ref && row.revision === revision);
-                if (current && 'ref' in current && current.automationScopes) setProjection(current);
-            }, () => {
-                // Older Homes may reject this optional projection.
-            });
-        return () => abort.abort();
+        let inFlight: AbortController | undefined;
+        const read = () => {
+            inFlight?.abort();
+            const request = new AbortController();
+            inFlight = request;
+            void withProfileAccount({ serverId, accountId }, request.signal, context =>
+                readSavedSecretCatalogMetadataInContext(context, request.signal, { automationScopesResourceId: resourceId, sharedWithTeamId }))
+                .then(result => {
+                    if (request.signal.aborted || !result.ok) return;
+                    const current = result.resources.find(row => 'ref' in row && row.ref === ref && row.revision === revision);
+                    setProjection(current && 'ref' in current && current.automationScopes ? current : null);
+                }, () => {
+                    // Older Homes may reject this optional projection.
+                });
+        };
+        const unsubscribe = subscribeHomeAccountChange(event => {
+            if (event.changeKinds?.includes('savedSecretResource') && event.entityIds?.includes(resourceId)) read();
+        }, { serverIds: [serverId] });
+        read();
+        return () => {
+            unsubscribe();
+            inFlight?.abort();
+            abort.abort();
+        };
     }, [accountId, ref, resourceId, revision, serverId, sharedWithTeamId]);
 
     const audience = React.useMemo(() => projection?.audience ?? {
