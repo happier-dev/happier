@@ -275,6 +275,8 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
     userTranscript?: ExecutionRunUserTranscriptDirective;
     signal?: AbortSignal;
   }>): Promise<{ streamId: string }> {
+    const images = params.images?.map(({ annotation, ...image }) => image);
+    const imageAnnotations = params.images?.map(({ annotation }) => annotation ?? null);
     const res: any = await this.sessionRpc({
       sessionId: params.sessionId,
       method: params.userTranscript
@@ -285,7 +287,8 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
       payload: {
         runId: params.voiceAgentId,
         message: params.userText,
-        ...(params.images?.length ? { images: params.images } : {}),
+        ...(images?.length ? { images } : {}),
+        ...(imageAnnotations?.some(Boolean) ? { imageAnnotations } : {}),
         ...(params.speechSegmentTargetChars !== undefined
           ? { speechSegmentTargetChars: params.speechSegmentTargetChars }
           : {}),

@@ -18,6 +18,7 @@ import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { getVoiceActionFunctionTool, type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { readVoiceAgentActionEffectId } from '@/voice/agent/types';
+import * as z from 'zod/v4-mini';
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -227,6 +228,15 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     const { projectExecutionRunPublicState } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/publicState');
     const { startVoiceAgentTurnStream, readVoiceAgentTurnStream, cancelVoiceAgentTurnStream } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/voiceAgentTurnStreams');
     const bodies: Array<{ input: Array<Record<string, unknown>> }> = [];
+    let previousPeer: 'app' | 'computer' | undefined;
+    // The pre-annotation 0.3 request accepted outer extensions, with a closed image item.
+    const previousPictureRequest = z.looseObject({
+        images: z.optional(z.array(z.strictObject({
+            kind: z.literal('image'),
+            mimeType: z.templateLiteral(['image/', z.string().check(z.regex(/^[a-zA-Z0-9][a-zA-Z0-9.+-]*$/))]),
+            base64: z.string().check(z.minLength(1), z.base64()),
+        }))),
+    });
     /** What the provider does for the next requests; an unscripted request gets the plain answer. */
     const script: Array<(signal: AbortSignal | null | undefined) => Promise<Readonly<{ callId: string; action: VoiceAssistantAction }> | void>> = [];
     const generate = bindBackgroundTaskGeneration({
@@ -298,6 +308,7 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     return {
         bodies,
         script,
+        usePreviousPeer(peer: 'app' | 'computer') { previousPeer = peer; },
         transcriptWords,
         pastWordsByStart,
         transcript,
@@ -352,6 +363,12 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
                     voiceImageDestination: controller ? manager.getImageDestination(requestedId) : undefined } };
             }
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START || method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
+                if (previousPeer) {
+                    if (previousPeer === 'computer') previousPictureRequest.parse(input);
+                    // The older receiver only forwarded pixels, and the older sender only supplied pixels.
+                    const { imageAnnotations: _ignored, ...legacyTurn } = input as Record<string, unknown>;
+                    input = legacyTurn;
+                }
                 const params = method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2
                     ? ExecutionRunTurnStreamStartV2RequestSchema.parse(input)
                     : ExecutionRunTurnStreamStartRequestSchema.parse(input);
@@ -443,14 +460,14 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
         }).controls;
     }
     const screen = await renderScreen(React.createElement(ComputerShare));
-    const markHeldPicture = (base64 = 'CQ==') => {
+    const markHeldPicture = (base64 = 'CQ==', covered = true) => {
         const sharedScreen = visual.readComputerShare();
         if (!sharedScreen) throw new Error('Expected the shared screen');
         const picture = { id: base64, image: { width: 4, height: 2, scale: 1 }, uri: `data:image/png;base64,${base64}` };
         sharedScreen.marks.present(picture);
         sharedScreen.marks.update(picture, 'person', [
             { id: 'circle', kind: 'ellipse', color: 'blue', size: 'm', rect: { x: 0, y: 0, width: 1, height: 1 } },
-            { id: 'cover', kind: 'blur', size: 'm', rect: { x: 3, y: 0, width: 1, height: 1 } },
+            ...(covered ? [{ id: 'cover', kind: 'blur', size: 'm', rect: { x: 3, y: 0, width: 1, height: 1 } } as const] : []),
         ]);
     };
     const share = async () => {
@@ -475,6 +492,7 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
     });
     return {
         daemon, share, markHeldPicture, ask, type, say, pending: f.pending!,
+        readShownPicture: () => visual.readComputerShare()?.marks.read(),
         transport: f.transport, controlSessionId: f.controlSessionId,
         /** What Retry asks of the Agent before the person can speak. */
         retry: () => f.transport.ensureRunningAndMaybeWelcome(f.controlSessionId),
@@ -779,6 +797,67 @@ describe('Voice streaming through retained initialization, execution transport a
         }
     });
 
+    it('draws and clears an arrow on the held picture using the capture ID from the provider input', async () => {
+        const f = await createSharedPictureFixture('supported');
+        try {
+            await f.share();
+            f.markHeldPicture('CA==', false);
+            const arrow = { id: 'answer-arrow', kind: 'arrow', from: { x: 0, y: 0 }, to: { x: 500, y: 500 }, color: 'blue', size: 'm' };
+            const modelCaptures: string[] = [];
+            const modelPictures: Array<{ imageUrl?: string; note?: string }> = [];
+            const annotate = (callId: string, change: object) => async () => {
+                const request = f.daemon.bodies.at(-1)!;
+                const content = request.input.at(-1)?.content as Array<{ type: string; text?: string; image_url?: string }>;
+                const image = Array.isArray(content) ? content.findIndex(part => part.type === 'input_image') : -1;
+                const note = image >= 0 ? content[image + 1]?.text : undefined;
+                modelPictures.push({ imageUrl: content?.[image]?.image_url, note });
+                const captureRef = note?.match(/^Capture ID: (.+)$/m)?.[1];
+                if (!captureRef) return;
+                modelCaptures.push(captureRef);
+                return { callId, action: { t: 'action_execute', args: {
+                    actionId: 'media.annotation.apply', input: { target: { kind: 'capture', captureRef }, ...change },
+                } } };
+            };
+            f.daemon.script.push(annotate('draw', { operations: [{ kind: 'mark.add', mark: arrow }] }));
+            await f.say('Where do I click? Draw an arrow.');
+            expect(modelPictures[0]?.imageUrl).toBe('data:image/png;base64,CA==');
+            expect(modelPictures[0]?.note?.match(/To point something out/g)).toHaveLength(1);
+            expect(modelPictures[0]?.note).toContain('circle');
+            expect(f.readShownPicture()).toMatchObject({
+                picture: { id: modelCaptures[0] },
+                person: { marks: [] },
+                voice: { marks: [{ ...arrow, to: { x: 2, y: 1 } }] },
+            });
+            f.daemon.script.push(annotate('clear', { reset: true }));
+            await f.say('Take that arrow away.');
+            expect(modelCaptures).toEqual(['CA==', 'CA==']);
+            expect(modelPictures[1]?.note).toContain(arrow.id);
+            expect(modelPictures[1]?.note).not.toContain('circle');
+            expect(f.readShownPicture()).toMatchObject({
+                picture: { id: modelCaptures[0] }, voice: { marks: [] }, person: { marks: [] },
+            });
+        } finally {
+            await f.close();
+        }
+    });
+
+    it.each(['app', 'computer'] as const)('sends an ordinary picture when the %s predates picture annotations', async peer => {
+        const f = await createSharedPictureFixture('supported');
+        try {
+            f.daemon.usePreviousPeer(peer);
+            await f.share();
+            f.markHeldPicture('CA==', false);
+            await f.say('What is in this picture?');
+            expect(f.daemon.bodies).toHaveLength(1);
+            const request = JSON.stringify(f.daemon.bodies[0]);
+            expect(request).toContain('data:image/png;base64,CA==');
+            expect(request).not.toContain('Capture ID:');
+            expect(request).not.toContain('To point something out');
+        } finally {
+            await f.close();
+        }
+    });
+
     it.each(['supported', 'unsupported'] as const)('sends a covered picture for typed and spoken questions only while shared and supported (%s)', async imageInput => {
         const { daemon, share, markHeldPicture, type, say, pending, stopSharing, close } = await createSharedPictureFixture(imageInput);
         try {
@@ -799,6 +878,8 @@ describe('Voice streaming through retained initialization, execution transport a
                 expect(request).toContain(words);
                 const seesPicture = imageInput === 'supported' && (index === 1 || index === 2);
                 expect(request.match(/data:image\/[^" ]+/g) ?? []).toEqual(seesPicture ? ['data:image/png;base64,AQID'] : []);
+                expect(request).not.toContain('Capture ID:');
+                expect(request).not.toContain('To point something out');
             }
             const userHistory = [...pending.enqueued.values()];
             expect(userHistory).toHaveLength(expected.length);

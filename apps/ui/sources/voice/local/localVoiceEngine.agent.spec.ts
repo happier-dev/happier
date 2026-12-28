@@ -1794,17 +1794,18 @@ describe('local voice engine agent behavior', () => {
         const { setFocusedSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
         const { voiceConversationBindingResolver } = await import('@/voice/binding/VoiceConversationBindingResolver');
         const { sendVoiceSessionComposerText } = await import('@/voice/binding/sendVoiceSessionComposerText');
+        const { sync } = await import('@/sync/sync');
         const storage = await getStorage();
         const { profileScope: scope, settings } = storage.getState();
         if (!scope) throw new Error('Expected the signed-in Voice Account');
         const voice = settings.voice;
         const local = readLocalConversationVoiceSettings(voice);
         const title = 'Copper Finch Observatory';
-        const sessionId = 'copper-finch';
-        storage.getState().applySessions([createSessionFixture({
-            id: sessionId, serverId: localVoiceHomeId, active: true,
+        // Keep the routed Session's title in the Home's metadata as well as in the mounted App.
+        const { sessionId } = await sync.ensureHostedSystemSession({
+            tag: 'copper-finch',
             metadata: { name: title, flavor: 'claude', host: 'test', machineId: 'machine-1', path: '/project' },
-        })]);
+        });
         storage.__setState({ settings: { ...settings, voice: {
             ...voice, providerId: 'local_conversation', spokenReplies: 'always',
             welcome: { ...voice.welcome, enabled: false },
@@ -2380,7 +2381,7 @@ describe('local voice engine agent behavior', () => {
             };
             const nothing = 'Nothing is shared with Voice now';
             const first = await speak('What does this page say?');
-            // A Local turn's picture has no id to draw on, so this Agent isn't told how to draw.
+            // This Agent has no image destination, so it only receives the shared tab description.
             expect(first).toContain(feature.readSharedContext('text_only'));
             expect(first).not.toContain('media.annotation.apply');
             expect(first).not.toContain(nothing);

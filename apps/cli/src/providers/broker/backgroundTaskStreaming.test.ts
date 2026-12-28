@@ -261,6 +261,34 @@ describe('Broker streaming generation', () => {
         });
     });
 
+    it('drops the picture address and drawing guidance when a provider retries in text', async () => {
+        const bodies: unknown[] = [];
+        await withUpstream(async (req, res) => {
+            const bytes: Buffer[] = [];
+            for await (const chunk of req) bytes.push(chunk);
+            bodies.push(JSON.parse(Buffer.concat(bytes).toString()));
+            if (bodies.length === 1) {
+                res.writeHead(415).end();
+            } else {
+                res.writeHead(200, { 'content-type': 'text/event-stream' });
+                res.end(sse(chat({ content: 'I can answer in text.' }, 'stop')) + sse('[DONE]'));
+            }
+        }, async endpointUrl => {
+            const send = bindBackgroundTaskStreamingGeneration({
+                route: readProviderBrokerGenerationRouteV1('openai-chat')!, modelId: 'selected-model', tools: [],
+                request: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture' }),
+            });
+            await expect(send({ text: 'Where do I click?', signal: new AbortController().signal,
+                images: [{ ...picture, annotation: { captureId: 'held-id', guidance: 'Draw on the held picture.' } }],
+            })).resolves.toMatchObject({ text: 'I can answer in text.' });
+        });
+        expect(bodies).toHaveLength(2);
+        expect(JSON.stringify(bodies[0])).toContain('Capture ID: held-id');
+        expect(JSON.stringify(bodies[0])).toContain('Draw on the held picture.');
+        expect(JSON.stringify(bodies[1])).toContain('Where do I click?');
+        expect(JSON.stringify(bodies[1])).not.toMatch(/data:image\/|held-id|Draw on the held picture/);
+    });
+
     it.each(['direct', 'runner'] as const)('closes the upstream body when barge-in aborts a pending %s SSE read', async placement => {
         const disconnected = createDeferred<void>();
         await withUpstream((_req, res) => {

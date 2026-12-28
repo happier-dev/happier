@@ -6,6 +6,7 @@ import { VoiceAgentOutputEventV1Schema } from '../../voice/outputEvents.js';
 import { PendingLocalIdSchema } from '../../sessions/pending/pendingLocalId.js';
 import { SessionUsageLimitRecoveryDisplayV1Schema } from '../../sessions/state/valueSchemas/usageLimitRecovery.js';
 import { SessionRuntimeIssueV1Schema } from '../../sessions/control/runtimeIssueV1.js';
+import { ImageMarksDocumentV1Schema } from '../../sessions/media/imageMarksV1.js';
 import { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
 export { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
 
@@ -16,8 +17,17 @@ export {
 
 import type { VoiceMediaImagePart } from '../../voice/voiceVisualFeatureContract.js';
 
-/** Base64 wire projection of the prepared pixels. Capture metadata stays at the source. */
-export type ExecutionRunVoiceTurnImage = Pick<VoiceMediaImagePart, 'kind' | 'mimeType'> & Readonly<{ base64: string }>;
+/** Prepared pixels and, when this picture is addressable, the annotation context for it. */
+export type ExecutionRunVoiceTurnImage = Pick<VoiceMediaImagePart, 'kind' | 'mimeType'> & Readonly<{
+  base64: string;
+  annotation?: z.infer<typeof executionRunVoiceTurnImageAnnotationSchema>;
+}>;
+const executionRunVoiceTurnImageAnnotationSchema = lazyZodSchema(() => z.strictObject({
+  captureId: z.string().check(z.minLength(1)),
+  marks: z.optional(ImageMarksDocumentV1Schema),
+  voiceMarks: z.optional(ImageMarksDocumentV1Schema),
+  guidance: z.string().check(z.minLength(1)),
+}));
 const executionRunVoiceTurnImageSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('image'),
   mimeType: z.templateLiteral(['image/', z.string().check(z.regex(/^[a-zA-Z0-9][a-zA-Z0-9.+-]*$/))]),
@@ -25,15 +35,30 @@ const executionRunVoiceTurnImageSchema = lazyZodSchema(() => z.strictObject({
 }));
 
 // Streaming turn IO (V1: used for intent='voice_agent').
-export const ExecutionRunTurnStreamStartRequestSchema = lazyZodSchema(() => z.looseObject({
+const executionRunTurnStreamStartWireSchema = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
   message: z.string().check(z.minLength(1)),
   displayMessage: z.optional(z.string().check(z.minLength(1))),
   images: z.optional(z.array(executionRunVoiceTurnImageSchema)),
+  // Earlier 0.3 receivers accept top-level extensions but require the original closed image shape.
+  imageAnnotations: z.optional(z.array(z.nullable(executionRunVoiceTurnImageAnnotationSchema))),
   resume: z.optional(z.boolean()),
   /** Voice latency preference; provider request-size limits remain separate. */
   speechSegmentTargetChars: z.optional(z.number().check(z.int(), z.minimum(32), z.maximum(2000))),
 }));
+function readTurnImages<Request extends z.infer<typeof executionRunTurnStreamStartWireSchema>>(request: Request) {
+  const { images, imageAnnotations, ...turn } = request;
+  return {
+    ...turn,
+    images: images?.map((image, index): ExecutionRunVoiceTurnImage => {
+      const annotation = imageAnnotations?.[index];
+      return annotation ? { ...image, annotation } : image;
+    }),
+  };
+}
+export const ExecutionRunTurnStreamStartRequestSchema = lazyZodSchema(() => z.pipe(
+  executionRunTurnStreamStartWireSchema, z.transform(request => readTurnImages(request)),
+));
 export type ExecutionRunTurnStreamStartRequest = z.infer<typeof ExecutionRunTurnStreamStartRequestSchema>;
 
 export const ExecutionRunUserTranscriptDirectiveSchema = lazyZodSchema(() => z.discriminatedUnion('mode', [
@@ -49,9 +74,10 @@ export const ExecutionRunUserTranscriptDirectiveSchema = lazyZodSchema(() => z.d
 ]));
 export type ExecutionRunUserTranscriptDirective = z.infer<typeof ExecutionRunUserTranscriptDirectiveSchema>;
 
-export const ExecutionRunTurnStreamStartV2RequestSchema = lazyZodSchema(() => z.extend(ExecutionRunTurnStreamStartRequestSchema, {
-  userTranscript: ExecutionRunUserTranscriptDirectiveSchema,
-}));
+export const ExecutionRunTurnStreamStartV2RequestSchema = lazyZodSchema(() => z.pipe(
+  z.extend(executionRunTurnStreamStartWireSchema, { userTranscript: ExecutionRunUserTranscriptDirectiveSchema }),
+  z.transform(request => readTurnImages(request)),
+));
 export type ExecutionRunTurnStreamStartV2Request = z.infer<typeof ExecutionRunTurnStreamStartV2RequestSchema>;
 
 export const ExecutionRunTurnStreamStartResponseSchema = lazyZodSchema(() => z.looseObject({

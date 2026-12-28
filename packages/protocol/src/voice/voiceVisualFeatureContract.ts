@@ -194,6 +194,8 @@ export type VoiceMediaImagePart = Readonly<{
     /** Pixels prepared for disclosure by the source, including any redaction. */
     bytes: Uint8Array;
     marks?: ImageMarksDocumentV1;
+    /** Marks Voice already placed on this same held capture. */
+    voiceMarks?: ImageMarksDocumentV1;
     /** The held capture these pixels come from, so actions can address this picture. */
     captureId?: string;
 }>;

@@ -1836,6 +1836,34 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         expect.stringMatching(/Computer window.*use.*computer.input/i),
       ])));
       const image = { width: 120, height: 80, scale: 1 };
+      const questionPicture = { id: 'question-frame', image, uri: raster.noise(image.width, image.height) };
+      binding.marks.present(questionPicture);
+      binding.marks.update(questionPicture, 'person', [
+        { id: 'question', kind: 'step', size: 's', color: 'red', at: { x: 90, y: 58 } },
+      ]);
+      const pointing = sent().length;
+      emit({ type: 'input_audio_buffer.speech_started', item_id: 'pointing', event_id: 'point_start' });
+      emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'pointing', event_id: 'point_end' });
+      emit({ type: 'input_audio_buffer.committed', item_id: 'pointing', event_id: 'point_commit' });
+      emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'pointing',
+        event_id: 'point_transcript', transcript: 'Point to the button beside my mark.' });
+      await vi.waitFor(() => expect(sent().slice(pointing).map(event => event.type)).toEqual([
+        'conversation.item.create', 'response.create',
+      ]));
+      const captureRef = sent()[pointing]!.item.content[1]?.text?.match(/^\[captureId of preceding image\] (.+)$/)?.[1];
+      if (!captureRef) throw new Error('Expected the model to receive a drawing address');
+      expect(captureRef).toBe(questionPicture.id);
+      emit({ type: 'response.created', event_id: 'point_reply', response: { id: 'point-reply', status: 'in_progress' } });
+      expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+        scope: accountLifetime.scope, target: { kind: 'capture', captureRef },
+        operations: [{ kind: 'mark.add', mark: { id: 'answer-arrow', kind: 'arrow', color: 'blue', size: 'm',
+          from: { x: 100, y: 100 }, to: { x: 500, y: 500 } } }],
+      } })).toEqual({ status: 'replaced' });
+      emit({ type: 'response.done', event_id: 'point_done', response: { id: 'point-reply', status: 'completed', output: [] } });
+      await vi.waitFor(() => expect(binding.marks.read()).toMatchObject({
+        picture: { id: questionPicture.id }, person: { marks: [] }, voice: { marks: [{ id: 'answer-arrow' }] },
+      }));
+
       const picture = { id: 'held-frame', image, uri: raster.noise(image.width, image.height) };
       binding.marks.present(picture);
       const marks = [

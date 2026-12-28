@@ -33,7 +33,9 @@ export type VoiceAgentAcceptedOutputV1 = Readonly<{
 }>;
 
 export type VoiceAgentSpokenPicture = Readonly<{
-  images: readonly import('@happier-dev/protocol/voice/voiceVisualFeatureContract').VoiceMediaImagePart[];
+  images: readonly (import('@happier-dev/protocol/voice/voiceVisualFeatureContract').VoiceMediaImagePart & Readonly<{
+    annotation?: NonNullable<import('@happier-dev/protocol/execution/runs/streaming').ExecutionRunVoiceTurnImage['annotation']>;
+  }>)[];
   source: Readonly<{ signal: AbortSignal; isCurrent?(): boolean }>;
 }>;
 

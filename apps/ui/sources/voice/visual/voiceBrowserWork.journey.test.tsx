@@ -164,7 +164,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         navigationGeneration: page.readGeneration(), url: 'https://mail.example.test/', title: 'Mail', platform: 'web' as const };
     const picker = feature.mountVoiceBrowserPicker({
         machineId, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
-        processingDestination: 'Voice', listViews: () => [row], readView: () => row,
+        processingDestination: 'Voice', imageDestination: 'Voice', listViews: () => [row], readView: () => row,
     }, new AbortController().signal);
     expect(picker?.disclose({ key: 'draft', access: 'use' })?.share()).toBe(true);
     expect(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())).not.toBeNull();
@@ -310,6 +310,8 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const priorMachines = storage.getState().machineRecordsByServerId;
         storage.setState({ machineRecordsByServerId: { ...priorMachines, [draft.scope.serverId]: { [draft.machineId]: record } } });
         const pixels = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=', 'base64'));
+        const different = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+        let viewportPixels = pixels;
         const screenshot = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockResolvedValue({
             protocolVersion: 1, result: { v: 1, kind: 'browserScreenshot', contextId: 'viewport', sourceViewId: draft.page.viewId,
                 sourceAdapterKind: 'chromiumSidecar', fidelity: 'cdp', navigationGeneration: draft.page.readGeneration(),
@@ -319,7 +321,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                         mimeType: 'image/png', sha256: 'a'.repeat(64) } } },
         });
         const download = vi.spyOn(transfers, 'downloadDaemonWorkspaceFileToDestination').mockImplementation(async ({ destination }) => {
-            await destination.writeBytes(pixels);
+            await destination.writeBytes(viewportPixels);
             await destination.close();
             return { ok: true };
         });
@@ -366,11 +368,11 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const uri = `data:image/png;base64,${Buffer.from(pixels).toString('base64')}`;
         const signal = new AbortController().signal;
         let turn = 0;
-        const getPicture = async () => {
-            const result = await draft.feature.prepareSharedSpokenTurn(`picture-${++turn}`, 'Voice', signal);
+        const getPicture = async (localVoice = false) => {
+            const result = await draft.feature.prepareSharedSpokenTurn(`picture-${++turn}`, 'Voice', signal, localVoice);
             expect(result?.status).toBe('sent');
             const picture = result?.status === 'sent' ? result.result.images[0] : null;
-            expect(picture?.bytes).toEqual(pixels);
+            expect(picture?.bytes).toEqual(viewportPixels);
             expect(picture?.captureId).toBeTruthy();
             return picture!.captureId!;
         };
@@ -386,8 +388,9 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const draw = (captureRef: string, id = 'arrow') => apply(captureRef,
             { operations: operations.map(operation => ({ ...operation, mark: { ...operation.mark, id } })) });
         const stage = () => shared.findByTestId('browser-annotator-stage');
-        const shownMarks = () => shared.tree.root.findAll(node => node.props.session?.guidance && node.props.annotator)[0]
-            ?.props.session.guidance.marks.map((mark: { id: string }) => mark.id);
+        const shownGuidance = () => shared.tree.root.findAll(node => node.props.session?.guidance && node.props.annotator)[0]
+            ?.props.session;
+        const shownMarks = () => shownGuidance()?.guidance.marks.map((mark: { id: string }) => mark.id);
         const first = await getPicture();
         expect(stage()).toBeNull();
         expect(await draft.call('media.annotation.read', { target: target(first) })).toMatchObject({
@@ -417,20 +420,32 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(stage()).toBeNull();
         expect(await draw(first)).toMatchObject({ ok: false });
 
-        const second = await getPicture();
+        const second = await getPicture(true);
         expect(await draw(second)).toMatchObject({ ok: true });
+        const navigation = draft.page.readGeneration();
+        viewportPixels = different;
+        await act(async () => draft.shows({ title: 'The controls moved on the same page' }));
+        expect(draft.page.readGeneration()).toBe(navigation);
         let newest!: string;
-        await act(async () => { newest = await getPicture(); });
+        await act(async () => { newest = await getPicture(true); });
         expect(newest).not.toBe(second);
         // An ordinary next sentence leaves the marks. Voice draws only on the picture it saw last, and that replaces them.
         expect(shownMarks()).toEqual(['arrow']);
         expect(await draw(second, 'late')).toMatchObject({ ok: false });
         expect(shownMarks()).toEqual(['arrow']);
-        expect(await draw(newest, 'other-button')).toMatchObject({ ok: true });
-        expect(shownMarks()).toEqual(['other-button']);
+        expect(await apply(newest, { operations: [{
+            ...operations[0]!, mark: { ...operations[0]!.mark, id: 'button-on-left', to: { x: 0, y: 1000 } },
+        }] })).toMatchObject({ ok: true });
+        expect(shownGuidance()).toMatchObject({
+            heldPictureId: newest,
+            source: { uri: `data:image/png;base64,${Buffer.from(different).toString('base64')}` },
+            guidance: { marks: [{ id: 'button-on-left', to: { x: 0, y: 1 } }] },
+        });
         // "Take the arrow away" is said over a newer picture.
-        const cleared = await act(getPicture);
-        expect(shownMarks()).toEqual(['other-button']);
+        viewportPixels = pixels;
+        const cleared = await act(() => getPicture(true));
+        expect(cleared).not.toBe(newest);
+        expect(shownMarks()).toEqual(['button-on-left']);
         expect(await apply(cleared, { reset: true })).toMatchObject({ ok: true });
         expect(stage()).toBeNull();
         // The person leaves old marks while Voice is still answering about the newer picture.
@@ -455,7 +470,6 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             if (capture.status !== 'captured') throw new Error('Expected a frozen draft capture');
             return startBrowserAnnotationDraft(createBrowserContextState(), { ...key, ...capture, nowMs: 1 });
         };
-        const different = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
         const writeCapture = (bytes: Uint8Array) => async (request: Parameters<typeof transfers.downloadDaemonWorkspaceFileToDestination>[0]) => {
             await request.destination.writeBytes(bytes);
             await request.destination.close();

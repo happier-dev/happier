@@ -31,14 +31,21 @@ export function finishVoiceVisualTurn(ledger: VoiceSpokenDecisionLedger, seq: nu
     void turn.selection.then(held => {
         const answered = held?.picture;
         const marks = held?.computer?.marks;
-        if (!answered || !marks || marks.read()?.person !== answered.person) return;
+        const current = marks?.read();
+        if (!answered || !marks || current?.person !== answered.person) return;
         const { picture, person } = answered;
         const covers = person.marks.filter(mark => mark.kind === 'blur');
-        // Marks belong to their question. A cover holds its picture until the person leaves it.
+        // A cover holds its picture until the person leaves it.
         if (covers.length) {
             if (covers.length !== person.marks.length) marks.update(picture, 'person', covers);
             marks.update(picture, 'voice', []);
-        } else if (person.marks.length || person.crop) marks.present(null);
+        } else if (person.crop) {
+            marks.present(null);
+        } else if (person.marks.length) {
+            // Keep the picture that the answer points to after clearing the question's marks.
+            if (current.voice.marks.length) marks.update(picture, 'person', []);
+            else marks.present(null);
+        }
     });
 }
 

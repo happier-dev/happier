@@ -62,10 +62,6 @@ export async function streamVoiceAgentTurn(params: Readonly<{
     let terminalCancellationObserved = false;
     try {
         abort.throwIfAborted();
-        const picture = params.picture;
-        const images = picture && !picture.source.signal.aborted && picture.source.isCurrent?.() !== false
-            ? picture.images.map(({ kind, mimeType, bytes }) => ({ kind, mimeType, base64: encodeBase64(bytes) }))
-            : undefined;
         const uncancelledStreamId = uncancelledStreamIdByHandle.get(params.handle);
         if (uncancelledStreamId) {
             await abort.race(cancelUnfinishedTurn(params.handle, uncancelledStreamId).then(
@@ -73,6 +69,12 @@ export async function streamVoiceAgentTurn(params: Readonly<{
                 () => {}, // The start below says why the computer can't take the words.
             ));
         }
+        const picture = params.picture;
+        const images = picture && !picture.source.signal.aborted && picture.source.isCurrent?.() !== false
+            ? picture.images.map(({ kind, mimeType, bytes, annotation }) => ({
+                kind, mimeType, base64: encodeBase64(bytes), ...(annotation ? { annotation } : {}),
+            }))
+            : undefined;
         started = await params.handle.client.startTurnStream({
             sessionId: params.handle.rpcSessionId,
             voiceAgentId: params.handle.voiceAgentId,
