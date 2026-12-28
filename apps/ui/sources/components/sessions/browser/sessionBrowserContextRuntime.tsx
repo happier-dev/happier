@@ -26,6 +26,7 @@ const SESSION_BROWSER_CONTEXT_CAPABILITIES = {
         'externalUrl',
         'chromiumSidecar',
         'streamedBrowserSurface',
+        'userBrowserExtension',
     ],
     screenshot: {
         supported: false,

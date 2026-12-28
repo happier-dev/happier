@@ -36,13 +36,18 @@ const refusal = {
 };
 
 it.each([
-    ['Browser', alertBrowserContextUnavailable],
     ['composer Action result', alertComposerActionResultFailure],
     ['approval', alertApprovalFailure],
 ] as const)('%s preserves the real refusal code and request ID in deliberate Technical details', (_name, present) => {
     present(refusal);
     expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).not.toContain(refusal.requestId);
     expect(revealDetails()).toEqual({ code: refusal.errorCode, requestId: refusal.requestId });
+});
+
+it('preserves a closed Browser runtime refusal in deliberate Technical details', () => {
+    alertBrowserContextUnavailable(refusal);
+    expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).not.toContain(refusal.requestId);
+    expect(revealDetails()).toEqual({ code: refusal.error, requestId: refusal.requestId });
 });
 
 it('keeps Browser failure cause and safe details alongside the request ID without page or transport text', () => {

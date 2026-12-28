@@ -64,7 +64,14 @@ describe('extensionBridgeBrokerAdapter masking, redaction, broker, and custody',
     if (openResult.status === 'dispatched') {
       expect(openResult.adapterKind).toBe('userBrowserExtension');
     }
-    expect(broker.listViews('sess-1', aliceScope)).toHaveLength(1);
+    expect(broker.listViews('sess-1', aliceScope)).toMatchObject([{
+      events: expect.arrayContaining([expect.objectContaining({
+        kind: 'viewOpened',
+        adapterCapabilities: expect.objectContaining({
+          contextKinds: expect.arrayContaining(['browserPageReference', 'browserSelectedElement']),
+        }),
+      })]),
+    }]);
     expect(broker.ownsView({ browserSessionId: 'sess-1', viewId: 'view-1' })).toBe(true);
 
     // Cross-person guest Bob is refused at broker custody check AND daemonBrowserRequestAdmission

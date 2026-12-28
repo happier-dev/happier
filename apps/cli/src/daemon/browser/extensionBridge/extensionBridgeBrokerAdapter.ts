@@ -214,7 +214,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           supportedRenderEngines: ['streamedSurface'],
           navigation: { canNavigate: true, canReload: true, canStop: true },
           diagnosticsFidelityByFamily: {},
-          contextKinds: ['browserPageReference'],
+          contextKinds: ['browserPageReference', 'browserSelectedElement'],
           inputRouting: 'pmsControlSideband', supportsStreamingDisplay: true,
         },
       });

@@ -3662,10 +3662,9 @@ describe('BrowserSurfaceHost', () => {
         expect(screen.findByTestId('browser-surface-address')?.props.value).toBe('docs.happier.test');
     });
 
-    it('admits picker-derived selected context independently of the diagnostics picker policy', async () => {
+    it('admits extension page and selected contexts through the Session runtime', async () => {
         const { BrowserShell } = await import('@/components/browser/BrowserShell');
         const { storage } = await import('@/sync/domains/state/storage');
-        const { BrowserDiagnosticsElementPickerResultV1Schema} = await import('@happier-dev/protocol/browser/diagnostics/v1');
         const { createBrowserAnnotationCaptureProvider } = await import('@/sync/domains/browser/context');
         const previous = storage.getState().settings.actionsSettingsV1;
         const { useSessionBrowserContextRuntime } = await import('@/components/sessions/browser/sessionBrowserContextRuntime');
@@ -3674,10 +3673,20 @@ describe('BrowserSurfaceHost', () => {
             enabled: true, internal: { enabled: true }, viewTargets: { enabled: true },
             diagnostics: { enabled: true }, context: { enabled: true },
         } } });
-        const initialBrowserState = openBrowserTarget(createBrowserViewState(), externalTarget, {
-            browserSessionId: 'browser_session_default', platform: 'desktop', currentUrl: 'https://docs.happier.test/',
-            targetPolicyDecision: allowedExternalPolicy, desktopWebViewAvailability: annotationDesktopWebView,
-        });
+        const { applyBrowserControlEvent } = await import('@/sync/domains/browser/control');
+        const initialBrowserState = applyBrowserControlEvent(createBrowserViewState(), BrowserEventV1Schema.parse({
+            kind: 'viewOpened', eventId: 'extension-context-view', occurredAt: 1,
+            browserSessionId: 'browser_session_default', viewId: 'extension-context-view', target: externalTarget,
+            platform: 'desktop', currentUrl: 'https://docs.happier.test/', adapterKind: 'userBrowserExtension',
+            engineKind: 'streamedSurface', adapterCapabilities: {
+                adapterKind: 'userBrowserExtension', supportedTargetKinds: ['externalUrl'],
+                supportedRenderEngines: ['streamedSurface'],
+                navigation: { canNavigate: true, canReload: true, canStop: true },
+                diagnosticsFidelityByFamily: {},
+                contextKinds: ['browserPageReference', 'browserSelectedElement'],
+                inputRouting: 'pmsControlSideband', supportsStreamingDisplay: true,
+            },
+        }));
         const view = Object.values(initialBrowserState.viewsById)[0];
         if (!view) throw new Error('Expected the browser view');
         let readContextState: () => import('@/sync/domains/browser/context').BrowserContextState;
@@ -3690,6 +3699,23 @@ describe('BrowserSurfaceHost', () => {
             v: 1, actions: { 'browser.context.captureSelectedElement': { enabled: false } },
         }) } });
         const accountScope = getActiveServerAccountScope();
+        let pickerRequests = 0;
+        browserActionHttp = async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, accountScope?.accountId ?? 'account-1');
+            if (machineResponse) return machineResponse;
+            if (path !== '/v1/actions/browser.diagnostics.elementPicker.start') return null;
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+            const request = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.diagnostics.elementPicker.start'].parse(envelope.input);
+            pickerRequests += 1;
+            return Response.json({ v: 1, actionId: 'browser.diagnostics.elementPicker.start', requestId: envelope.requestId,
+                execution: { ok: true, result: { ...request, browserSessionId: undefined, action: undefined,
+                    diagnosticsInteractionEnabled: undefined, navigationGeneration: pickerRequests === 2
+                        ? request.navigationGeneration + 1 : request.navigationGeneration, audited: true, status: 'selected',
+                    selectorPath: '#allowed-element', rect: { x: 1, y: 1, width: 5, height: 5 },
+                    componentName: 'PayButton', sourceLocation: { file: 'src/Pay.tsx', line: 8 },
+                } } });
+        };
         const annotationCaptureProvider = createBrowserAnnotationCaptureProvider({ captureScreenshot });
         function SessionBrowserHost() {
             const runtime = useSessionBrowserContextRuntime({
@@ -3701,41 +3727,37 @@ describe('BrowserSurfaceHost', () => {
                 initialBrowserState={initialBrowserState}
                 policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: true, contextEnabled: true }}
                 browserContext={runtime?.browserShellContext} browserFeatureDecision={enabledBrowserDecision}
+                pluginBrowserActionContext={{ sessionId: 'session_1', machineId: 'machine_1', serverId: accountScope?.serverId }}
                 desktopWebViewAvailability={annotationDesktopWebView} testID="picker-annotation-policy" />;
         }
         const screen = await renderScreen(<SessionBrowserHost />);
-        const initialContextState = readContextState!();
+        await screen.pressByTestIdAsync('picker-annotation-policy-attach-page');
+        await vi.waitFor(() => expect(Object.values(readContextState!().itemsById)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ kind: 'browserPageReference', sourceViewId: view.viewId }),
+        ])));
+        const stateAfterPageAttach = readContextState!();
         const diagnostics = () => screen.findByType(BrowserShell).props.browserDiagnostics;
         expect(diagnostics().interaction.state).toBe('disabled');
         await act(async () => { diagnostics().interaction.onEnableInteraction(); });
-        const pick = async (selectorPath: string, navigationGeneration = view.navigationGeneration) => {
+        const pick = async () => {
             await act(async () => { diagnostics().interaction.onStartElementPicker(); });
-            await vi.waitFor(() => expect(diagnostics().bridge?.elementPickerRequest).toBeDefined());
-            const request = diagnostics().bridge.elementPickerRequest;
-            await act(async () => {
-                diagnostics().bridge.onElementPickerResult(BrowserDiagnosticsElementPickerResultV1Schema.parse({
-                    v: 1, pickerRequestId: request.pickerRequestId, viewId: view.viewId,
-                    navigationGeneration, tier: 'injectedPage', audited: true,
-                    status: 'selected', selectorPath, rect: { x: 1, y: 1, width: 5, height: 5 },
-                    componentName: 'PayButton', sourceLocation: { file: 'src/Pay.tsx', line: 8 },
-                }));
-                await flushHookEffects({ cycles: 4, turns: 4 });
-            });
+            await flushHookEffects({ cycles: 4, turns: 4 });
         };
         try {
-            await pick('#refused-element');
+            await pick();
             expect(captureScreenshot).not.toHaveBeenCalled();
-            expect(readContextState!()).toBe(initialContextState);
+            expect(readContextState!()).toBe(stateAfterPageAttach);
             storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) } });
-            await pick('#stale-element', view.navigationGeneration + 1);
+            await pick();
             expect(captureScreenshot).not.toHaveBeenCalled();
-            expect(readContextState!()).toBe(initialContextState);
-            await pick('#allowed-element');
-            await vi.waitFor(() => expect(Object.values(readContextState!().itemsById)).toMatchObject([
-                { kind: 'browserSelectedElement', selectorPath: '#allowed-element',
-                    componentName: 'PayButton', sourceLocation: { file: 'src/Pay.tsx', line: 8 } },
-            ]));
-            expect(readContextState!().attachmentOrder).toHaveLength(1);
+            expect(readContextState!()).toBe(stateAfterPageAttach);
+            await pick();
+            await vi.waitFor(() => expect(Object.values(readContextState!().itemsById)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: 'browserPageReference', sourceViewId: view.viewId }),
+                expect.objectContaining({ kind: 'browserSelectedElement', selectorPath: '#allowed-element',
+                    componentName: 'PayButton', sourceLocation: { file: 'src/Pay.tsx', line: 8 } }),
+            ])));
+            expect(readContextState!().attachmentOrder).toHaveLength(2);
             expect(captureScreenshot).not.toHaveBeenCalled();
             expect(onAttachUnavailable).toHaveBeenCalledWith(expect.objectContaining({
                 ok: false, errorCode: 'runtime_action_disabled', error: expect.stringContaining('browser_context_annotation_stale'),

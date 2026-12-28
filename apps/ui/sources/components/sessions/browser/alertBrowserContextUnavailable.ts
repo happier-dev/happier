@@ -1,6 +1,7 @@
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { BrowserShellContextState } from '@/components/browser/BrowserShell';
+import { readRuntimeActionDisabledReason } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 
@@ -12,9 +13,13 @@ export const alertBrowserContextUnavailable: NonNullable<BrowserShellContextStat
         return;
     }
     const cause = reason.failureCause === undefined ? null : readActionFailureCauseV1(reason.failureCause);
+    const runtimeRefusal = readRuntimeActionDisabledReason(reason);
+    const code = runtimeRefusal?.family === 'browser' && typeof reason.error === 'string'
+        ? reason.error
+        : reason.errorCode ?? null;
     alertActionFailure({
         reason: message,
-        code: reason.errorCode ?? null,
+        code,
         requestId: reason.requestId,
         context: {
             ...readSafeFailureDetails(reason.details),
