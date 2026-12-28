@@ -314,11 +314,11 @@ export function loadMoreReviewRunComments(params: LoadParams): Promise<void> {
 }
 
 /** Keep using the shared cursor while the full Findings page is presented. */
-export async function loadRemainingReviewRunComments(params: LoadParams, signal: AbortSignal): Promise<void> {
+export async function loadRemainingReviewRunComments(params: LoadParams, signal?: AbortSignal): Promise<void> {
     const entry = entryFor(params);
-    while (!signal.aborted) {
+    while (!signal?.aborted) {
         if (entry.inFlight) await entry.inFlight;
-        if (signal.aborted || entry.snapshot.status !== 'loaded' || !entry.snapshot.cursor || entry.snapshot.loadMoreFailed) return;
+        if (signal?.aborted || entry.snapshot.status !== 'loaded' || !entry.snapshot.cursor || entry.snapshot.loadMoreFailed) return;
         await loadReviewRunCommentsPage(params, entry.snapshot.cursor, signal);
     }
 }
@@ -473,10 +473,29 @@ export function decideReviewRunFinding(params: ReviewRunCommentsTarget & Readonl
     return write.then(() => true);
 }
 
+/** Reconcile the exact reply against the same comment history shown in the window. */
+export async function refreshReviewCommentReply(params: LoadParams & Readonly<{
+    parentCommentId: string;
+    clientMutationId: string;
+}>): Promise<'saved' | 'absent' | 'unknown'> {
+    const entry = entryFor(params);
+    const hasReply = () => entry.snapshot.comments.some(comment => comment.parentCommentId === params.parentCommentId
+        && comment.transitions.some(transition => transition.clientMutationId === params.clientMutationId));
+    // A read already in flight may have started before the attempted write.
+    await entry.inFlight?.catch(() => undefined);
+    await loadReviewRunComments(params);
+    if (hasReply()) return 'saved';
+    if (entry.snapshot.cursor) await loadRemainingReviewRunComments(params);
+    if (hasReply()) return 'saved';
+    return entry.snapshot.status === 'loaded' && entry.snapshot.cursor === null
+        && entry.snapshot.comments.some(comment => comment.id === params.parentCommentId) ? 'absent' : 'unknown';
+}
+
 /** Saves the person's own reply to a comment they have open, after the decisions already on their way to it. */
 export async function replyToReviewComment(params: ReviewRunCommentsTarget & Readonly<{
     commentId: string;
     body: string;
+    clientMutationId?: string;
     execute?: ReviewCommentUiActionExecutor;
 }>): Promise<void> {
     await writeChains.get(commentWriteKey(params.scope, params.commentId))?.write;
@@ -489,7 +508,7 @@ export async function replyToReviewComment(params: ReviewRunCommentsTarget & Rea
         ...(comment.workspace ? { workspace: comment.workspace } : {}),
         expectedParentServerRevision: comment.serverRevision,
         body: params.body,
-        clientMutationId: `review-reply:${randomUUID()}`,
+        clientMutationId: params.clientMutationId ?? `review-reply:${randomUUID()}`,
     }) as ReviewCommentReplyResponseV1;
     recordReviewCommentWrites([response.parent, response.comment], params.scope);
 }

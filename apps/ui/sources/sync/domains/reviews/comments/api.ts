@@ -1,4 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions';
+import { createActionExecuteFailureError, projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { buildReviewCommentPlainMutationTransportInputV1, type ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1, type ReviewCommentPublicationCryptoContextV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { executeReviewCommentTransportV1, type ReviewCommentTransportRequestV1 } from '@happier-dev/protocol/reviews/comments/transport';
@@ -102,6 +104,7 @@ async function requestReviewCommentJson(
     path: string,
     init?: RequestInit,
     readTransport?: CapturedServerReadTransport,
+    replyCommit = false,
 ): Promise<unknown> {
     const method = (init?.method ?? 'GET').toUpperCase();
     const mutating = method !== 'GET' && method !== 'HEAD' && path !== '/v1/reviews/comments/mutations/prepare';
@@ -109,6 +112,10 @@ async function requestReviewCommentJson(
     try {
         const response = await request(path, init, { includeAuth: true });
         return await readReviewJsonResponse(response, 'review_comment_request_failed');
+    } catch (error) {
+        if (!replyCommit || readActionFailureEnvelope(error)
+            || (error instanceof Error && 'code' in error && error.code === 'review_comment_encryption_mode_mismatch')) throw error;
+        throw createActionExecuteFailureError(projectUnexpectedActionFailureV1(null));
     } finally {
         if (mutating) forgetPendingReviewCommentReads(readTransport);
     }
@@ -117,6 +124,7 @@ async function requestReviewCommentJson(
 function requestReviewCommentTransport(
     request: ServerFetch, transport: ReviewCommentTransportRequestV1, signal?: AbortSignal,
     readTransport?: CapturedServerReadTransport,
+    actionId?: ReviewCommentActionIdV1,
 ): Promise<unknown> {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(transport.query ?? {})) appendQueryValue(search, key, value);
@@ -136,7 +144,7 @@ function requestReviewCommentTransport(
     return requestReviewCommentJson(request, path,
         { ...(transport.body === undefined ? { method: transport.method.toUpperCase() } : withJsonBody(transport.body)),
             ...(signal ? { signal } : {}) },
-        readTransport);
+        readTransport, actionId === 'reviews.comments.reply' && transport.path === '/v1/reviews/comments/mutations/commit');
 }
 
 function parseReviewCommentInput<TInput>(
@@ -222,7 +230,7 @@ export function createReviewCommentsHttpActionExecutor(
             return executeReviewCommentTransportV1({ actionId, input: logicalInput, context,
                 actor: { kind: 'user', userId: context.accountId }, randomBytes,
                 ...(options?.signal ? { signal: options.signal } : {}),
-                request: transport => requestReviewCommentTransport(request, transport, options?.signal, params.readTransport),
+                request: transport => requestReviewCommentTransport(request, transport, options?.signal, params.readTransport, actionId),
             });
         }
         const storage = await resolveEventStorageContext('identity', options?.signal);
@@ -262,7 +270,7 @@ export function createReviewCommentsHttpActionExecutor(
                 actor: { kind: 'user', userId: storage.accountId },
                 randomBytes,
                 ...(options?.signal ? { signal: options.signal } : {}),
-                request: transport => requestReviewCommentTransport(actionRequest, transport, options?.signal, params.readTransport),
+                request: transport => requestReviewCommentTransport(actionRequest, transport, options?.signal, params.readTransport, actionId),
             });
         }
         switch (actionId) {
@@ -306,6 +314,7 @@ export function createReviewCommentsHttpActionExecutor(
                     `/v1/reviews/comments/${encodeURIComponent(parsed.parentCommentId)}/reply`,
                     withJsonBody(withoutField(sealed, 'parentCommentId')),
                     params.readTransport,
+                    true,
                 );
                 return parseReviewCommentOutput(actionId, output);
             }

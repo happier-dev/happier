@@ -360,6 +360,84 @@ describe('ReviewCommentsSessionSurface', () => {
         ]);
     });
 
+    it('keeps the typed reply when its parent is settled while typing and the first write is refused', async () => {
+        const draft = deferred<string>();
+        modalMock.prompt.mockReturnValueOnce(draft.promise);
+        let parent = comment({ id: 'parent', threadId: 'parent', state: 'open', serverRevision: 3 });
+        const revisions: number[] = [];
+        const execute = async (actionId: ActionId, input: unknown) => {
+            if (actionId === 'reviews.comments.list') return { items: [parent], cursor: null };
+            const request = input as { expectedParentServerRevision: number; body: string };
+            revisions.push(request.expectedParentServerRevision);
+            if (revisions.length === 1) throw createActionExecuteFailureError({
+                ok: false, errorCode: 'review_comment_conflict', error: 'The comment changed.',
+            });
+            return { parent, comment: comment({ id: 'answer', threadId: parent.id,
+                parentCommentId: parent.id, state: 'proposed', body: request.body }) };
+        };
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1" execute={execute} testID="comments" />);
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('review-comment-parent-reply');
+        await act(async () => {
+            parent = { ...parent, state: 'resolved', serverRevision: 4 };
+            recordReviewCommentWrites([parent], RUN.scope);
+        });
+        await screen.pressByTestIdAsync('comments-show-history');
+        await act(async () => draft.resolve('The requested detail'));
+        await flushHookEffects();
+        expect(revisions).toEqual([4]);
+        await screen.pressByTestIdAsync('comments-mutation-error-retry');
+        await flushHookEffects();
+        expect(revisions).toEqual([4, 4]);
+        expect(modalMock.prompt).toHaveBeenCalledTimes(1);
+        expect(screen.getTextContent()).toContain('The requested detail');
+    });
+
+    it.each([true, false])('refreshes an unknown reply before offering its draft (saved: %s)', async (saved) => {
+        modalMock.prompt.mockResolvedValueOnce('The requested detail');
+        const parent = comment({ id: 'parent', threadId: 'parent', state: 'open' });
+        const earlier = comment({ id: 'earlier', parentCommentId: parent.id, threadId: parent.id, body: 'The requested detail' });
+        let answer: ReviewCommentV1 | undefined;
+        let writes = 0;
+        const execute = async (actionId: ActionId, input: unknown) => {
+            if (actionId === 'reviews.comments.list') return { items: [parent, earlier, ...(answer ? [answer] : [])], cursor: null };
+            expect(actionId).toBe('reviews.comments.reply');
+            const request = input as { body: string; clientMutationId: string };
+            writes += 1;
+            if (saved || writes > 1) {
+                answer = comment({ id: 'answer', parentCommentId: parent.id, threadId: parent.id, body: request.body,
+                    transitions: [{ transitionId: 'answered', toState: 'proposed', transitionedAt: 2,
+                        transitionedBy: parent.author, serverRevision: 1, clientMutationId: request.clientMutationId }] });
+            }
+            if (writes === 1) throw createActionExecuteFailureError({
+                ok: false, errorCode: 'outcome_unknown', error: 'The response was lost.',
+            });
+            return { parent, comment: answer };
+        };
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1" execute={execute} testID="comments" />);
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('review-comment-parent-reply');
+        await flushHookEffects();
+        expect(writes).toBe(1);
+        expect(screen.findHostByTestId('comments-mutation-error-retry')).toBeNull();
+        await screen.pressByTestIdAsync('comments-mutation-error-refresh');
+        await flushHookEffects();
+        expect(writes).toBe(1);
+        if (!saved) {
+            expect(screen.findHostByTestId('comments-mutation-error-retry')).toBeNull();
+            modalMock.prompt.mockResolvedValueOnce('The requested detail');
+            await screen.pressByTestIdAsync('comments-mutation-error-reply');
+            await flushHookEffects();
+            expect(modalMock.prompt).toHaveBeenLastCalledWith(expect.anything(), expect.anything(),
+                expect.objectContaining({ defaultValue: 'The requested detail' }));
+        }
+        expect(writes).toBe(saved ? 1 : 2);
+        expect(screen.findHostByTestId('review-comment-answer')).not.toBeNull();
+        expect(screen.findHostByTestId('comments-mutation-error')).toBeNull();
+        expect(answer?.body).toBe('The requested detail');
+        expect(modalMock.prompt).toHaveBeenCalledTimes(saved ? 1 : 2);
+    });
+
     it('takes a reply to a settled comment and keeps both together in History', async () => {
         modalMock.prompt.mockResolvedValueOnce('Checked again, still fine.');
         const settled = comment({ id: 'settled', state: 'resolved', serverRevision: 3 });

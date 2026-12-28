@@ -8,7 +8,6 @@ import type {
     ReviewCommentBulkTransitionResponseV1,
     ReviewCommentEditResponseV1,
     ReviewCommentRedactResponseV1,
-    ReviewCommentReplyResponseV1,
     ReviewCommentTransitionResponseV1} from '@happier-dev/protocol/reviews/comments/actions';
 import type {
     ReviewCommentStateV1,
@@ -35,6 +34,7 @@ import { createReviewCommentsActions } from '@/sync/domains/reviews/comments/act
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     recordReviewCommentWrites,
+    refreshReviewCommentReply,
 } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { partitionReviewComments, selectReviewComments } from '@/sync/domains/reviews/comments/selectors';
 import {
@@ -67,7 +67,14 @@ const ACTIVE_REVIEW_COMMENT_STATES: readonly ReviewCommentStateV1[] = [
 
 const REVIEW_COMMENT_UI_MUTATION_PREFIX = 'review-comment-ui';
 
+type ReplyRecovery = Readonly<{
+    refresh: () => ReturnType<typeof refreshReviewCommentReply>;
+    reopenDraft: () => Promise<void>;
+    checkedAbsent?: true;
+}>;
+
 type CommentMutationProblem = Readonly<{
+    replyRecovery?: ReplyRecovery;
     failure: ActionExecuteFailure | null;
     recovery?: 'check-session' | 'check-session-before-retry' | 'check-session-after-failure' | 'refresh-comment';
 }>;
@@ -325,30 +332,6 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
     const commentsById = React.useRef(commentsState.byId);
     commentsById.current = commentsState.byId;
 
-    const replyToComment = React.useCallback(async (input: Readonly<{ parentCommentId: string }>) => {
-        const parent = commentsById.current[input.parentCommentId];
-        if (!parent) return;
-        const body = trimPromptValue(await Modal.prompt(
-            t('files.reviewComments.durable.replyPromptTitle'),
-            t('files.reviewComments.durable.replyPromptBody'),
-            {
-                confirmText: t('files.reviewComments.durable.reply'),
-                cancelText: t('common.cancel'),
-            },
-        ));
-        if (!body) return;
-        const response = await actions.reply({
-            parentCommentId: input.parentCommentId,
-            reviewId: parent.reviewId,
-            projectId: parent.projectId,
-            workspace: parent.workspace,
-            expectedParentServerRevision: parent.serverRevision,
-            body,
-            clientMutationId: createReviewCommentClientMutationId('reply'),
-        }) as ReviewCommentReplyResponseV1;
-        upsertUpdatedComments([response.parent, response.comment]);
-    }, [actions, upsertUpdatedComments]);
-
     const bulkTransition = React.useCallback(async (input: ReviewCommentBulkTransitionInput) => {
         const groups = new Map<string, ReviewCommentV1[]>();
         for (const id of input.commentIds) {
@@ -415,6 +398,27 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         ? presentActionExecutionFailure(mutationFailure.failure, t('errors.operationFailed')) : null, [mutationFailure, language]);
     const renderMutationFailure = React.useCallback(() => {
         if (!mutationFailure) return null;
+        const { replyRecovery } = mutationFailure;
+        if (replyRecovery) {
+            const refresh = async () => {
+                const result = await replyRecovery.refresh().catch(() => 'unknown' as const);
+                setMutationFailure(current => current !== mutationFailure ? current : result === 'saved' ? null
+                    : { ...current, replyRecovery: { ...replyRecovery, checkedAbsent: result === 'absent' ? true : undefined } });
+            };
+            return <View testID={failureTestID} accessibilityRole="alert">
+                <SurfaceStateCard
+                    size="line"
+                    kind="error"
+                    title={t('toolView.pending.unknownTitle')}
+                    reason={failurePresentation?.reason}
+                    diagnosticCode={mutationFailure.failure?.errorCode}
+                    action={{ label: t('files.reviewComments.durable.refresh'), onPress: () => void refresh(), testID: `${failureTestID}-refresh` }}
+                    secondaryAction={replyRecovery.checkedAbsent
+                        ? { label: t('files.reviewComments.durable.reply'), onPress: () => void replyRecovery.reopenDraft(), testID: `${failureTestID}-reply` }
+                        : undefined}
+                />
+            </View>;
+        }
         const { recovery } = mutationFailure;
         const uncertain = recovery === 'check-session' || recovery === 'check-session-before-retry';
         const refreshOnly = recovery === 'refresh-comment';
@@ -458,8 +462,36 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         onRedact: (comment) => runCommentMutation(comment, redactComment),
         ...(props.sessionId ? { onDelegate: (comment: ReviewCommentV1) => runCommentMutation(comment, delegateComment) } : {}),
     }), [historyCardActions, runCommentMutation, editComment, redactComment, props.sessionId, delegateComment]);
-    const onReply = React.useCallback((input: Readonly<{ parentCommentId: string }>) => runMutation(() => replyToComment(input), input.parentCommentId),
-        [runMutation, replyToComment]);
+    const onReply = React.useCallback(async ({ parentCommentId }: Readonly<{ parentCommentId: string }>) => {
+        if (!target) return;
+        const draftTarget = target;
+        async function openReply(defaultValue?: string) {
+            const body = trimPromptValue(await Modal.prompt(
+                t('files.reviewComments.durable.replyPromptTitle'),
+                t('files.reviewComments.durable.replyPromptBody'),
+                {
+                    defaultValue,
+                    confirmText: t('files.reviewComments.durable.reply'),
+                    cancelText: t('common.cancel'),
+                },
+            ));
+            if (!body) return;
+            await runMutation(async () => {
+                const clientMutationId = createReviewCommentClientMutationId('reply');
+                try {
+                    await comments.reply(parentCommentId, body, clientMutationId);
+                } catch (error) {
+                    const failure = readCommentMutationFailure(error);
+                    if (!failure || !isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) throw error;
+                    return { failure, replyRecovery: {
+                        refresh: () => refreshReviewCommentReply({ ...draftTarget, execute: props.execute, parentCommentId, clientMutationId }),
+                        reopenDraft: () => openReply(body),
+                    } };
+                }
+            }, parentCommentId);
+        }
+        await openReply();
+    }, [comments.reply, props.execute, runMutation, target]);
     const onBulkTransition = React.useCallback((input: ReviewCommentBulkTransitionInput) => runMutation(() => bulkTransition(input)), [runMutation, bulkTransition]);
     const listFooter = React.useMemo(() => commentsState.cursor ? <TextLinkButton
         testID={`${props.testID ?? 'review-comments'}-load-more`}

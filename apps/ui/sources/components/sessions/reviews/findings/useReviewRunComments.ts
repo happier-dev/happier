@@ -31,7 +31,7 @@ export type ReviewCommentsModel = ReviewRunCommentsSnapshot & Readonly<{
     loadMore: () => Promise<void>;
     decide: (commentId: string, decision: ReviewTriageStatus) => Promise<boolean>;
     decideMany: (commentIds: readonly string[], decision: ReviewTriageStatus) => Promise<ReviewFindingBulkDecisionResult>;
-    reply: (commentId: string, body: string) => Promise<void>;
+    reply: (commentId: string, body: string, clientMutationId?: string) => Promise<void>;
     reopen: (commentId: string) => Promise<void>;
 }>;
 
@@ -62,7 +62,7 @@ function useReviewCommentTargets(params: Readonly<{
         loadMore: () => loadMoreReviewRunComments({ ...target, execute }),
         decide: (commentId: string, decision: ReviewTriageStatus) => decideReviewRunFinding({ ...target, execute, commentId, decision }),
         decideMany: (commentIds: readonly string[], decision: ReviewTriageStatus) => decideReviewRunFindings({ ...target, execute, commentIds, decision }),
-        reply: (commentId: string, body: string) => replyToReviewComment({ ...target, execute, commentId, body }),
+        reply: (commentId: string, body: string, clientMutationId?: string) => replyToReviewComment({ ...target, execute, commentId, body, clientMutationId }),
         reopen: (commentId: string) => reopenReviewComment({ ...target, execute, commentId }),
     })), [execute, targets]);
     const cacheRef = React.useRef<Readonly<{
