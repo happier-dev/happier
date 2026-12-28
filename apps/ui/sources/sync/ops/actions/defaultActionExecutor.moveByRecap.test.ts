@@ -3,6 +3,7 @@ import nacl from 'tweetnacl';
 import { prepareExternalActionResponseV2, openExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { AccountSignInForOtherComputerInputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -28,7 +29,7 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
+import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -60,6 +61,7 @@ const originalState = storage.getState();
 const HOME = 'srv_move';
 const SESSION = 'moved-session';
 const BENS = 'machine-ben';
+const GRACES = 'machine-grace';
 const INSTALLATION = 'installation-ben';
 const bytes = (value: number) => new Uint8Array(32).fill(value);
 
@@ -102,7 +104,7 @@ describe("an encrypted Session moves to another person's computer", () => {
     vi.restoreAllMocks();
   });
 
-  async function world(options: Readonly<{ onBens?: boolean; withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean; readRefused?: boolean;
+  async function world(options: Readonly<{ onBens?: boolean; fromGraces?: boolean; withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean; readRefused?: boolean;
     sessionMode?: 'plain' | 'e2ee'; guestCanOnlyUse?: boolean; restricted?: boolean; presetSource?: 'named' | 'crew';
     launchRefusal?: Extract<SessionSpawnNewResultV1, { type: 'error' }> }> = {}) {
     // Only the native dialog is replaced: it asks once before the first use of somebody else's computer.
@@ -120,7 +122,7 @@ describe("an encrypted Session moves to another person's computer", () => {
     homes.answer(serverId, 'POST /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'updated', revision: 1, cursor: 1 } });
     homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
 
-    const runsOn = options.onBens ? BENS : 'machine-own';
+    const runsOn = options.fromGraces ? GRACES : options.onBens ? BENS : 'machine-own';
     const presetId = 'repository-environment';
     if (options.presetSource) {
       const record = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {},
@@ -179,7 +181,10 @@ describe("an encrypted Session moves to another person's computer", () => {
     const ownerMachine = { ...own, dataEncryptionKey: null, metadata: await adasMachine.encryptRaw(createMachineFixture().metadata),
       access: { ...own.access, resourceMode: 'e2ee' as const } };
     const ownTarget = 'machine-own-second';
-    const rows = [ownerMachine, { ...ownerMachine, id: ownTarget }, bensRow];
+    const graces = createPlainMachineRowFixture({ id: GRACES, accountId: 'grace' });
+    const gracesRow = { ...graces, installationId: 'installation-grace', accessClass: 'full' as const,
+      access: { ...graces.access, role: 'manage' as const, sessionStart: 'scoped' as const } };
+    const rows = [ownerMachine, { ...ownerMachine, id: ownTarget }, bensRow, ...(options.fromGraces ? [gracesRow] : [])];
     homes.answer(serverId, '/v1/machines', { body: rows });
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
       body: await createMachineReadBatchResponseFixture(body, id => rows.find(machine => machine.id === id) ?? null).json() }) });
@@ -188,16 +193,23 @@ describe("an encrypted Session moves to another person's computer", () => {
       access: { ...bensRow.access, effectiveAccessClass: bensRow.accessClass },
       canManage: !options.guestCanOnlyUse, grants: [], ownDirectGrant: false, ownAccessSources: [] } });
 
+    const signInRequests: { machineId: string; fromApp: boolean }[] = [];
     connection = await restoreServerAccountForTest({ serverUrl: 'https://move.test', accountId: 'ada', serverIdentityId: HOME, credentials,
       request: createSessionReadBatchFetchBoundary(async (url, init) => {
         const target = new URL(String(url));
         const opensSession = target.pathname.endsWith(`/sessions/${SESSION}`);
         if (opensSession && options.readRefused) return Response.json({ error: 'forbidden' }, { status: 403 });
-        return answerOtherComputerSignInForTests(target, init, 'ada')
-          ?? (opensSession ? sessions.handle(url, init) : null) ?? await homes.request(url, init);
+        const signIn = answerOtherComputerSignInForTests(target, init, 'ada');
+        if (signIn) {
+          const { machineId } = AccountSignInForOtherComputerInputSchema.parse(JSON.parse(String(init?.body)));
+          signInRequests.push({ machineId, fromApp: new Headers(init?.headers).get('authorization') === `Bearer ${credentials.token}` });
+          return signIn;
+        }
+        return (opensSession ? sessions.handle(url, init) : null) ?? await homes.request(url, init);
       }) });
     storage.getState().activateProfileScope({ serverId, accountId: 'ada' });
-    const machines = [createMachineFixture({ id: 'machine-own' }), createMachineFixture({ id: ownTarget }), createMachineFixture({ id: BENS, access: bensRow.access, ...(options.restricted ? { accessClass: 'restricted' as const } : {}) })];
+    const machines = [createMachineFixture({ id: 'machine-own' }), createMachineFixture({ id: ownTarget }), createMachineFixture({ id: BENS, access: bensRow.access, ...(options.restricted ? { accessClass: 'restricted' as const } : {}) }),
+      ...(options.fromGraces ? [createMachineFixture({ id: GRACES, access: gracesRow.access, accessClass: 'full' })] : [])];
     storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])), machineListByServerId: { [serverId]: machines } });
     installSessionActionFixture({ homes, storage, serverId, session: { id: SESSION, active: true, encryptionMode: options.sessionMode ?? 'e2ee', metadata: openedMetadata } });
 
@@ -220,6 +232,11 @@ describe("an encrypted Session moves to another person's computer", () => {
         sessions.replaceSession(SESSION, { ...row, active: false });
         return socketRpcCodec.encodeResponse(transport, { status: 'stopped' }, callId);
       }
+      if (request.method === `${GRACES}:${RPC_METHODS.STOP_SESSION}`) {
+        steps.push('stop-grace');
+        sessions.replaceSession(SESSION, { ...row, active: false });
+        return { status: 'stopped' };
+      }
       throw new Error(`Unexpected daemon request ${request.method}`);
     };
     const started: Array<ReturnType<typeof openStart>> = [];
@@ -240,7 +257,8 @@ describe("an encrypted Session moves to another person's computer", () => {
       const { envelope, movesSessionId, restrictedSpawnBeforeActionSelection } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       return { body: { v: 1, token: 'signed-move', binding: { ...root(envelope.requestId!), machineId: BENS, installationId: INSTALLATION, custodianAccountId: 'ben',
         accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, sealsRequesterSignIn: true, restrictedSpawnBeforeActionSelection,
-        ...(movesSessionId ? { movesSession: { sessionId: movesSessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 1 } } : {}),
+        ...(movesSessionId ? { movesSession: { sessionId: movesSessionId, fromMachineId: runsOn,
+          fromInstallationId: options.fromGraces ? gracesRow.installationId : 'installation-own', atSeq: 1 } } : {}),
         machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
         installationRecipient: ben.installationRecipient } };
     } });
@@ -265,7 +283,7 @@ describe("an encrypted Session moves to another person's computer", () => {
       .execute('session.fork', { sessionId: SESSION, serverId, forkPoint, strategy, requestId: 'fork-1' }, { surface: 'ui', authority: 'present_user', serverId });
     const openOwnerMetadata = (envelope: unknown) => openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) }, envelope });
     const context = { surface: 'ui', authority: 'present_user', serverId } as const;
-    return { dataKey, started, fork, openOwnerMetadata, executor, context,
+    return { dataKey, started, signInRequests, fork, openOwnerMetadata, executor, context,
       move: (targetMachineId = BENS) => executor.execute('session.handoff', { sessionId: SESSION, targetMachineId,
         ...(options.withoutFolder ? {} : { targetPath: '/home/ben/app' }) }, context) };
   }
@@ -279,6 +297,15 @@ describe("an encrypted Session moves to another person's computer", () => {
     expect(started[0]?.birth.sessionId).toBe(SESSION);
     expect(decodeBase64(started[0]!.birth.sessionDataKey)).toEqual(dataKey);
     expect(started[0]?.input).toMatchObject({ directory: withoutFolder ? { kind: 'managed' } : { kind: 'path', path: '/home/ben/app' } });
+  });
+
+  it('uses the App’s sign-in to move Ada’s Session from Grace’s computer to Ben’s', async () => {
+    const { move, started, signInRequests } = await world({ fromGraces: true, withoutFolder: true });
+    expect(await move()).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+    expect(steps).toContain('stop-grace');
+    expect(signInRequests).toEqual([{ machineId: BENS, fromApp: true }]);
+    expect(started[0]?.birth.sessionId).toBe(SESSION);
+    expect(started[0]?.birth.credentials?.token === createOtherComputerSignInTokenForTests('ada', BENS)).toBe(true);
   });
 
   it('starts on the other computer with the same environment whether the Session named it or received it from its Crew', async () => {

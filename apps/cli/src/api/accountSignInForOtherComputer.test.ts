@@ -29,10 +29,19 @@ it('takes the Home’s sign-in to another person’s Machine and the person’s 
   expect(asked).toEqual([]);
   expect(await prepareRequesterCredentials(own, { machineId: 'studio', ownMachine: false, serverHttpBaseUrl })).toEqual({ token: made });
   expect(asked).toEqual([{ bearer: `Bearer ${own.token}`, body: { machineId: 'studio' } }]);
-  // Work that already runs on another person's computer passes on what it was given.
+  // Work on the same computer can keep its sign-in.
   expect(await prepareRequesterCredentials({ token: made, encryption: null },
-    { machineId: 'office', ownMachine: false, serverHttpBaseUrl })).toEqual({ token: made });
+    { machineId: 'studio', ownMachine: false, serverHttpBaseUrl })).toEqual({ token: made });
   expect(asked).toHaveLength(1);
+});
+
+it('asks the Home before taking work from one other computer to another', async () => {
+  const token = signIn('made', 'studio');
+  const { serverHttpBaseUrl, asked } = await serveHome({ status: 403, body: { error: 'present_user_required' } });
+  const refusal: unknown = await prepareRequesterCredentials({ token, encryption: null },
+    { machineId: 'office', ownMachine: false, serverHttpBaseUrl }).then(() => null, (error: unknown) => error);
+  expect(refusal).toMatchObject({ errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false });
+  expect(asked).toEqual([{ bearer: `Bearer ${token}`, body: { machineId: 'office' } }]);
 });
 
 it.each([

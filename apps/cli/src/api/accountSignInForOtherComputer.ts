@@ -20,10 +20,10 @@ type TargetMachine = Readonly<{ machineId: string; serverHttpBaseUrl: string; si
 
 /**
  * The sign-in the Home makes for work on another person's Machine, or the Home's reason, which ends the
- * start. Work that already runs on another person's computer passes on the sign-in it was given.
+ * start. Reuse an existing sign-in only on the computer it was made for.
  */
 export async function requestOtherComputerSignIn(token: string, target: TargetMachine): Promise<string> {
-  if (isOtherComputerSignIn(token)) return token;
+  if (readOtherComputerSignIn(decodeJwtPayload(token))?.machineId === target.machineId) return token;
   const response = await axios.post<unknown>(
     `${normalizeServerHttpBaseUrl(target.serverHttpBaseUrl)}${ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1}`,
     { machineId: target.machineId },
