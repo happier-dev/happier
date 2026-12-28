@@ -279,6 +279,8 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     const auth = await runFixture({ records: [{ type: 'error', errorType: 'auth', code: 'reauthentication_required', retryable: false }], exitCode: 1 });
     const terminal = auth.events.at(-1);
     expect(terminal).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'coderabbit_auth', details: { source: 'auth_error' } } });
+    expect(auth.output.overviewMarkdown).toMatch(/connected account[^.]*reconnect[^.]*in Happier/i);
+    expect(auth.output.overviewMarkdown).toMatch(/machine[^.]*coderabbit auth login/i);
     expect(readSessionRuntimeFailureCause(terminal?.kind === 'run-failed' ? terminal.diagnostic : undefined))
       .toMatchObject({ phase: 'turn', failureReason: 'authentication_required' });
   });

@@ -43,7 +43,7 @@ function errorGuidance(error: AgentError): string {
       error.waitMs === undefined ? '' : ` The limit resets in about ${minutes(error.waitMs)}.`}`;
   }
   if (error.errorType === 'auth' || error.code === 'reauthentication_required') {
-    return 'CodeRabbit needs you to sign in again. Run `coderabbit auth login` for the selected account, then retry.';
+    return 'If the review used a connected account, reconnect it in Happier. If it used this machine’s own login, run `coderabbit auth login` on that machine. Then retry the review.';
   }
   return error.retryable === true
     ? 'CodeRabbit hit a temporary failure. Try the review again shortly.'
