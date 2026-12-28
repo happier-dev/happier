@@ -9,6 +9,7 @@ import { workflowTranslationsEnglish } from '@/text/translations/workflowTransla
  */
 export const en = {
     common: { yes: 'Yes', no: 'No', copy: 'Copy', copied: 'Copied' },
+    items: { failedToCopyToClipboard: 'Failed to copy to clipboard' },
     executionRuns: { newRun: { permissionModes: { readOnly: 'Read-only', default: 'Default' } } },
     automations: { detail: { runMeta: { cause: { pluginEvent: 'Event' } } } },
     workflows: workflowTranslationsEnglish.en,

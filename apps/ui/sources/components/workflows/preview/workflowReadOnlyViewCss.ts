@@ -62,8 +62,9 @@ export const WORKFLOW_READ_ONLY_VIEW_CSS = `
 .wfv .wfv-primary,.wfv button.wfv-secondary{display:inline-flex;align-items:center;justify-content:center;gap:.375rem;box-sizing:border-box;min-height:2.25rem;padding:0 .875rem;border:0;border-radius:10px;background:var(--btn);color:var(--btn-fg);font-size:.875rem;font-weight:600;line-height:1;text-decoration:none;white-space:nowrap;cursor:pointer}
 .wfv button.wfv-secondary{background:var(--fill);color:var(--fg)}
 .wfv .wfv-hint{color:var(--fg2);font-size:.8125rem}
-.wfv .wfv-hint:empty{display:none}
-.wfv[data-header] .wfv-hint{position:absolute;z-index:2;top:calc(100% + .75rem);right:0;width:max-content;max-width:20rem;padding:.5rem .75rem;border-radius:10px;background:var(--bg);color:var(--fg);box-shadow:0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.14)}
+.wfv-section-copy{text-align:end}
+.wfv .wfv-hint:empty{position:absolute}
+.wfv[data-header] .wfv-hint:not(:empty){position:absolute;z-index:2;top:calc(100% + .75rem);right:0;width:max-content;max-width:20rem;padding:.5rem .75rem;border-radius:10px;background:var(--bg);color:var(--fg);box-shadow:0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.14)}
 .wfv-use{flex:none;display:grid;gap:.5rem;margin:0 1rem 1.5rem;padding:1rem;border-radius:14px;background:var(--fill)}
 .wfv-use p{color:var(--fg2)}
 .wfv-use .wfv-actions{margin-top:.375rem}

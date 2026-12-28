@@ -118,3 +118,33 @@ it('hands the visitor a copy for their own Happier without the author’s enviro
     expect(handed).not.toContain('super-secret-value');
     expect(page.button('Run')).toBeUndefined();
 });
+
+it.each(['workflow', 'step text'] as const)('reports a refused clipboard write for %s and clears it after a successful copy', async target => {
+    const writeText = vi.fn<(text: string) => Promise<void>>()
+        .mockRejectedValueOnce(new DOMException('Clipboard access denied', 'NotAllowedError'))
+        .mockResolvedValueOnce(undefined);
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }));
+    try {
+        const page = await openPublicPage();
+        const open = page.headerSlot.querySelector<HTMLAnchorElement>('a[href]')!;
+        const href = open.href;
+        const copy = target === 'workflow'
+            ? page.headerSlot.querySelector('button')!
+            : page.button('Copy')!;
+        const group = target === 'workflow' ? page.headerSlot : copy.closest('section')!;
+        const status = () => group.querySelector('[role="status"]');
+
+        await act(async () => copy.click());
+        expect(status()?.textContent).toBe('Failed to copy to clipboard');
+        expect(open.href).toBe(href);
+
+        await act(async () => copy.click());
+        expect(status()?.textContent).not.toContain('Failed to copy to clipboard');
+        expect(copy.textContent).toBe('Copied');
+        expect(open.href).toBe(href);
+        expect(writeText).toHaveBeenCalledTimes(2);
+        expect(writeText.mock.calls[0]?.[0]).toBe(writeText.mock.calls[1]?.[0]);
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});

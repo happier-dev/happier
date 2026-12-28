@@ -38,16 +38,31 @@ function blockGlyph(kind: string): IconName | null {
     return Object.hasOwn(WORKFLOW_BLOCK_KIND_GLYPH, kind) ? WORKFLOW_BLOCK_KIND_GLYPH[kind as WorkflowBlock['kind']] : null;
 }
 
-function useCopy(text: () => string): Readonly<{ copied: boolean; copy: () => void }> {
-    const [copied, setCopied] = React.useState(false);
-    return { copied, copy: () => { void navigator.clipboard.writeText(text()).then(() => setCopied(true), () => setCopied(false)); } };
+function useCopy(text: () => string) {
+    const [status, setStatus] = React.useState<'idle' | 'copied' | 'failed'>('idle');
+    const copy = async () => {
+        try {
+            await navigator.clipboard.writeText(text());
+            setStatus('copied');
+        } catch {
+            setStatus('failed');
+        }
+    };
+    return {
+        copied: status === 'copied',
+        failure: status === 'failed' ? t('items.failedToCopyToClipboard') : '',
+        copy,
+    };
 }
 
 function CopyText(props: Readonly<{ text: string }>) {
-    const { copied, copy } = useCopy(() => props.text);
-    return <button type="button" className="wfv-quiet" onClick={copy}>
-        <Glyph name={copied ? 'check' : 'copy'} /><span aria-live="polite">{copied ? t('common.copied') : t('common.copy')}</span>
-    </button>;
+    const { copied, failure, copy } = useCopy(() => props.text);
+    return <div className="wfv-section-copy">
+        <button type="button" className="wfv-quiet" onClick={copy}>
+            <Glyph name={copied ? 'check' : 'copy'} /><span aria-live="polite">{copied ? t('common.copied') : t('common.copy')}</span>
+        </button>
+        <p className="wfv-hint" role="status">{failure}</p>
+    </div>;
 }
 
 function Section(props: Readonly<{ section: WorkflowStepDetailSection }>) {
@@ -119,14 +134,14 @@ function Handoff(props: Readonly<{ definition: WorkflowDefinitionV1; appUrl?: st
     const portable = React.useMemo(() => JSON.stringify({
         kind: 'happier.workflow', version: 1, definition: projectPortableWorkflowDefinitionV1(props.definition),
     } satisfies WorkflowDocumentV1), [props.definition]);
-    const { copied, copy } = useCopy(() => portable);
+    const { copied, failure, copy } = useCopy(() => portable);
     const copyButton = <button type="button" className={props.appUrl === undefined ? 'wfv-primary' : 'wfv-secondary'} onClick={copy}>
         {copied ? t('common.copied') : t('workflowPreview.copy')}
     </button>;
     const open = props.appUrl === undefined ? null
         : <a className="wfv-primary" href={buildWorkflowImportLink(props.appUrl, portable)} target="_blank" rel="noopener noreferrer">
             {t('workflowPreview.open')}<Glyph name="arrow-square-out" /></a>;
-    const hint = <p className="wfv-hint" role="status">{copied ? t('workflowPreview.copied') : ''}</p>;
+    const hint = <p className="wfv-hint" role="status">{copied ? t('workflowPreview.copied') : failure}</p>;
     return props.boxed
         ? <section className="wfv-use"><h2>{t('workflowPreview.useTitle')}</h2><p>{t('workflowPreview.useBody')}</p>
             <div className="wfv-actions">{open}{copyButton}</div>{hint}</section>
