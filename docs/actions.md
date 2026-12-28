@@ -9146,8 +9146,11 @@ the source type does not authorize creating or replacing a credential.
 
 In 0.3 development, `account.settingsHistory` also accepts
 `{ kind: 'account_settings_history_restore', historyVersion, expectedSettingsVersion }`.
-It restores through the existing classification-aware, one-shot Settings CAS;
-conflicts and uncertain outcomes remain explicit and are not silently replayed.
+It restores through the existing classification-aware, one-shot Settings CAS.
+If a historical preference is unsupported, the current choice is kept and the
+other preferences can still be restored. Historical policies and the resulting
+Settings document must pass current write validation. Conflicts and uncertain
+outcomes remain explicit and require a separate restore attempt to retry.
 `account.encryptionMode` accepts
 `{ kind: 'account_encryption_mode_convert', toMode: 'plain' | 'e2ee' }`.
 That operation shares Settings' complete conversion owner, including inventory,

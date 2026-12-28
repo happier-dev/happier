@@ -325,7 +325,6 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
     for (const malformed of [
       { sessionAgentSpawnPolicyV1: { machineReach: { kind: 'invalid' } } },
       { sessionAgentSpawnPolicyV1: { allowCrossMachine: 'yes' } },
-      { sessionReplayMaxSeedChars: '1024' },
     ]) expect(applyAccountSettingsHistoryRestoreV1({}, malformed)).toEqual({ status: 'invalid', reason: 'invalidValue' });
   });
   it('cannot reinstate active Profile entities or retired preference aliases from either history baseline', () => {
@@ -507,12 +506,26 @@ describe('applyAccountSettingsHistoryRestoreV1', () => {
     });
   });
 
-  it('fails typed when a historical preference value cannot satisfy its current schema', () => {
-    const application = applyAccountSettingsHistoryRestoreV1(
-      { preferredLanguage: 'en' },
-      { preferredLanguage: 42 },
-    );
-    expect(application).toEqual({ status: 'invalid', reason: 'invalidValue' });
+  it('leaves refused preferences at their current value or absence and restores other preferences', () => {
+    expect(applyAccountSettingsHistoryRestoreV1(
+      { avatarStyle: 'pixelated', wrapChatCodeBlocks: true },
+      { avatarStyle: 'meshGradient', sessionNonSteerableSendPrompt: 'ask', wrapChatCodeBlocks: false },
+    )).toEqual({
+      status: 'applied',
+      raw: { avatarStyle: 'pixelated', wrapChatCodeBlocks: false, schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION },
+    });
+  });
+
+  it('refuses an older upload policy above the current file limit even when preferences can restore', () => {
+    expect(applyAccountSettingsHistoryRestoreV1(
+      { attachmentsUploadsMaxFileBytes: 1024, wrapChatCodeBlocks: true },
+      { attachmentsUploadsMaxFileBytes: 1024 ** 3, wrapChatCodeBlocks: false },
+    )).toEqual({ status: 'invalid', reason: 'tooLarge' });
+  });
+
+  it('refuses a malformed retained root from the current document', () => {
+    expect(applyAccountSettingsHistoryRestoreV1({ profiles: {} }, { wrapChatCodeBlocks: false }))
+      .toEqual({ status: 'invalid', reason: 'invalidValue' });
   });
 
   it('fails typed when the merged document would exceed the canonical document ceiling', () => {

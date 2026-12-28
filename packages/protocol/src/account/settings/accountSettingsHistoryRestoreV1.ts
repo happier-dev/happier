@@ -180,8 +180,9 @@ export function normalizeTransferredAccountSettingsHistoryV1(
  * Merges one opened historical snapshot into the latest raw baseline under the
  * current catalog classification (SET-07):
  *
- *  1. `preference | policy` roots take the historical normalized value, and are
- *     reset (removed) when the historical snapshot omits them;
+ *  1. Preferences and policies take an admitted historical value, and reset
+ *     when history omits them. An unsupported historical preference keeps the
+ *     current choice. An unsupported historical policy refuses the restore;
  *  2. `legacy` roots keep the latest baseline value unchanged — an older or
  *     absent historical copy never rewinds them;
  *  3. `transferring` and retired roots never come back from history. Live MCP,
@@ -249,10 +250,22 @@ export function applyAccountSettingsHistoryRestoreV1(
     const stored = definition.classification === 'policy'
       ? definition.parseMutationValue(policyValue)
       : definition.parseStoredValue(historicalValue);
-    if (!stored.success) return invalid(stored.reason);
-    const parsed = definition.parseMutationValue(stored.data);
-    if (!parsed.success) return invalid(parsed.reason);
-    next[key] = parsed.data;
+    const parsed = stored.success ? definition.parseMutationValue(stored.data) : stored;
+    if (parsed.success) {
+      next[key] = parsed.data;
+    } else if (definition.classification === 'policy') {
+      return invalid(parsed.reason);
+    } else if (Object.hasOwn(latestRaw, key)) {
+      const current = latestRaw[key];
+      if (definition.parseMutationValue(current).success) {
+        next[key] = current;
+      } else {
+        // A converted head can still carry an old value. Preserve what the
+        // current reader shows, subject to the same final write admission.
+        const effective = definition.schema.safeParse(current);
+        next[key] = effective.success ? effective.data : current;
+      }
+    }
   }
 
   // Carry the latest baseline forward under the same classification rules.
