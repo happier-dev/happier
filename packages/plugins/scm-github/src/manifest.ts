@@ -94,6 +94,7 @@ import {
   GITHUB_PRIVATE_MEDIA_HOST_SUFFIXES_V1,
   GITHUB_WEBHOOK_CONTRIBUTION_ID,
   GithubDeploymentMonitoringSelectionV1Schema,
+  GithubDeploymentMonitoringSetupSelectionV1Schema,
 } from './observations/githubProviderContracts.js';
 export { GITHUB_SECURITY_ALERT_ACTION_IDS_V1 } from './triage/securityAlerts/actionContracts.js';
 import {
@@ -847,10 +848,32 @@ function createGithubPlugin(): GithubPlugin {
       description: 'Resolves one repository, exact Connected Account and monitoring Machine through the existing repository setup owner.',
       surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe',
       inputSchema: githubCredentialInputSchema({ repository: GITHUB_REPOSITORY_INPUT_SCHEMA,
-        deploymentReview: GithubDeploymentMonitoringSelectionV1Schema.jsonSchema }, ['repository']),
+        deploymentReview: GithubDeploymentMonitoringSetupSelectionV1Schema.jsonSchema }, ['repository']),
       // The declared nativeServicePath gives this existing chooser an exact
       // native-service option alongside its qualified Connected Accounts.
-      inputHints: GITHUB_REPOSITORY_SETUP_INPUT_HINTS,
+      inputHints: { fields: [...GITHUB_REPOSITORY_SETUP_INPUT_HINTS.fields, {
+        // The Event editor owns placement and already has a Watcher picker.
+        path: 'deploymentReview.monitoringMachineId',
+        title: { key: 'plugins.scmGithub.text.deploymentWatchMachine', fallback: 'Monitoring Machine' },
+        widget: 'text',
+        visibleWhenContextSlot: 'moreSettings',
+      }, {
+        path: 'deploymentReview.deliveryMode',
+        title: { key: 'plugins.scmGithub.text.deploymentWatchDelivery', fallback: 'Delivery mode' },
+        widget: 'select',
+        defaultValue: 'automatic',
+        options: [
+          { value: 'automatic', label: { key: 'plugins.scmGithub.text.deploymentWatchAutomatic', fallback: 'Automatic' } },
+          { value: 'webhook', label: { key: 'plugins.scmGithub.text.deploymentWatchWebhookOnly', fallback: 'Webhook only' } },
+          { value: 'polling', label: { key: 'plugins.scmGithub.text.deploymentWatchPollingOnly', fallback: 'Polling only' } },
+        ],
+      }, {
+        path: 'deploymentReview.pollingIntervalMs',
+        title: { key: 'plugins.scmGithub.text.deploymentWatchPollingIntervalMs', fallback: 'Polling interval (ms)' },
+        description: { key: 'plugins.scmGithub.text.deploymentWatchPollingFloor', fallback: 'GitHub may require a longer interval.' },
+        widget: 'integer',
+        visibleWhen: { op: 'not', predicate: { op: 'eq', path: 'deploymentReview.deliveryMode', value: 'webhook' } },
+      }] },
       resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION, GITHUB_DEPLOYMENT_SOURCE_CONFIG_SCHEMA),
       hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],
       connectedAccountPurposeBindings: [{ path: 'credentialRef', nativeServicePath: 'nativeService', purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE }],

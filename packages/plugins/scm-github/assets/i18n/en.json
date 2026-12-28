@@ -1329,6 +1329,13 @@
   "plugins.scmGithub.text.runCheckNow": "Run check now",
   "plugins.scmGithub.text.watchAGithubRepository": "Watch a GitHub repository",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Set up GitHub deployment review Event source",
+  "plugins.scmGithub.text.deploymentWatchMachine": "Monitoring Machine",
+  "plugins.scmGithub.text.deploymentWatchDelivery": "Delivery mode",
+  "plugins.scmGithub.text.deploymentWatchAutomatic": "Automatic",
+  "plugins.scmGithub.text.deploymentWatchWebhookOnly": "Webhook only",
+  "plugins.scmGithub.text.deploymentWatchPollingOnly": "Polling only",
+  "plugins.scmGithub.text.deploymentWatchPollingIntervalMs": "Polling interval (ms)",
+  "plugins.scmGithub.text.deploymentWatchPollingFloor": "GitHub may require a longer interval.",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Start a new GitHub repository Event baseline",
   "plugins.scmGithub.text.deploymentReviews": "Deployment reviews",
   "plugins.scmGithub.text.pendingGithubDeploymentReviewsOpenTheReview": "Pending GitHub deployment reviews. Open the review before allowing or denying.",
@@ -1817,6 +1824,7 @@
   "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "GitHub isn’t signed in on this Machine. Sign in there with the gh command.",
   "plugins.scm.forge.github.failure.github_session_relation_write_failed": "The link between the Session and GitHub was not saved.",
   "plugins.scm.forge.github.failure.github_session_relations_not_applied": "The link between the Session and GitHub was not saved.",
+  "plugins.scm.forge.github.failure.webhook_endpoint_unavailable": "No webhook is available for this repository. Connect a webhook or choose another delivery mode.",
   "plugins.scm.forge.github.failure.github_checks_source_invalid": "Choose a pull request and the checks to watch.",
   "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Choose a pull request and the checks to watch."
 }

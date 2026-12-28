@@ -1329,6 +1329,13 @@
   "plugins.scmGithub.text.runCheckNow": "Verificar agora",
   "plugins.scmGithub.text.watchAGithubRepository": "Observar um repositório do GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Configurar a origem de eventos de revisão de implantações do GitHub",
+  "plugins.scmGithub.text.deploymentWatchMachine": "Máquina de monitorização",
+  "plugins.scmGithub.text.deploymentWatchDelivery": "Modo de entrega",
+  "plugins.scmGithub.text.deploymentWatchAutomatic": "Automático",
+  "plugins.scmGithub.text.deploymentWatchWebhookOnly": "Só webhook",
+  "plugins.scmGithub.text.deploymentWatchPollingOnly": "Só consultas periódicas",
+  "plugins.scmGithub.text.deploymentWatchPollingIntervalMs": "Intervalo de consulta (ms)",
+  "plugins.scmGithub.text.deploymentWatchPollingFloor": "O GitHub pode exigir um intervalo maior.",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Iniciar uma nova referência de eventos do repositório do GitHub",
   "plugins.scmGithub.text.deploymentReviews": "Revisões de implantações",
   "plugins.scmGithub.text.pendingGithubDeploymentReviewsOpenTheReview": "Revisões de implantação do GitHub pendentes. Abra a revisão antes de permitir ou negar.",
@@ -1817,6 +1824,7 @@
   "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "O GitHub não está conectado nesta máquina. Entre nela com o comando gh.",
   "plugins.scm.forge.github.failure.github_session_relation_write_failed": "O vínculo entre a sessão e o GitHub não foi salvo.",
   "plugins.scm.forge.github.failure.github_session_relations_not_applied": "O vínculo entre a sessão e o GitHub não foi salvo.",
+  "plugins.scm.forge.github.failure.webhook_endpoint_unavailable": "Não há um webhook disponível para este repositório. Ligue um webhook ou escolha outro modo de entrega.",
   "plugins.scm.forge.github.failure.github_checks_source_invalid": "Escolha um pull request e as verificações a acompanhar.",
   "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Escolha um pull request e as verificações a acompanhar."
 }

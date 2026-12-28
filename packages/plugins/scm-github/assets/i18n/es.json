@@ -1329,6 +1329,13 @@
   "plugins.scmGithub.text.runCheckNow": "Comprobar ahora",
   "plugins.scmGithub.text.watchAGithubRepository": "Vigilar un repositorio de GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Configurar el origen de eventos de revisión de despliegues de GitHub",
+  "plugins.scmGithub.text.deploymentWatchMachine": "Máquina de monitorización",
+  "plugins.scmGithub.text.deploymentWatchDelivery": "Modo de entrega",
+  "plugins.scmGithub.text.deploymentWatchAutomatic": "Automático",
+  "plugins.scmGithub.text.deploymentWatchWebhookOnly": "Solo webhook",
+  "plugins.scmGithub.text.deploymentWatchPollingOnly": "Solo consultas periódicas",
+  "plugins.scmGithub.text.deploymentWatchPollingIntervalMs": "Intervalo de consulta (ms)",
+  "plugins.scmGithub.text.deploymentWatchPollingFloor": "GitHub puede exigir un intervalo más largo.",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Iniciar una nueva referencia de eventos del repositorio de GitHub",
   "plugins.scmGithub.text.deploymentReviews": "Revisiones de despliegues",
   "plugins.scmGithub.text.pendingGithubDeploymentReviewsOpenTheReview": "Revisiones de despliegue de GitHub pendientes. Abre la revisión antes de permitir o denegar.",
@@ -1817,6 +1824,7 @@
   "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "No se ha iniciado sesión en GitHub en este equipo. Inicia sesión en él con el comando gh.",
   "plugins.scm.forge.github.failure.github_session_relation_write_failed": "El enlace entre la sesión y GitHub no se guardó.",
   "plugins.scm.forge.github.failure.github_session_relations_not_applied": "El enlace entre la sesión y GitHub no se guardó.",
+  "plugins.scm.forge.github.failure.webhook_endpoint_unavailable": "No hay ningún webhook disponible para este repositorio. Conecta uno o elige otro modo de entrega.",
   "plugins.scm.forge.github.failure.github_checks_source_invalid": "Elige una pull request y las comprobaciones que quieres vigilar.",
   "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Elige una pull request y las comprobaciones que quieres vigilar."
 }

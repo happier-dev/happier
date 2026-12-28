@@ -1329,6 +1329,13 @@
   "plugins.scmGithub.text.runCheckNow": "Sprawdź teraz",
   "plugins.scmGithub.text.watchAGithubRepository": "Obserwuj repozytorium GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Skonfiguruj źródło zdarzeń recenzji wdrożeń GitHub",
+  "plugins.scmGithub.text.deploymentWatchMachine": "Maszyna monitorująca",
+  "plugins.scmGithub.text.deploymentWatchDelivery": "Tryb dostarczania",
+  "plugins.scmGithub.text.deploymentWatchAutomatic": "Automatyczny",
+  "plugins.scmGithub.text.deploymentWatchWebhookOnly": "Tylko webhook",
+  "plugins.scmGithub.text.deploymentWatchPollingOnly": "Tylko odpytywanie",
+  "plugins.scmGithub.text.deploymentWatchPollingIntervalMs": "Odstęp między zapytaniami (ms)",
+  "plugins.scmGithub.text.deploymentWatchPollingFloor": "GitHub może wymagać dłuższego odstępu.",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Rozpocznij nową bazową linię zdarzeń repozytorium GitHub",
   "plugins.scmGithub.text.deploymentReviews": "Recenzje wdrożeń",
   "plugins.scmGithub.text.pendingGithubDeploymentReviewsOpenTheReview": "Oczekujące recenzje wdrożeń GitHub. Otwórz recenzję przed zezwoleniem lub odmową.",
@@ -1817,6 +1824,7 @@
   "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "Na tym komputerze nie zalogowano się do GitHub. Zaloguj się na nim poleceniem gh.",
   "plugins.scm.forge.github.failure.github_session_relation_write_failed": "Połączenie między sesją a GitHub nie zostało zapisane.",
   "plugins.scm.forge.github.failure.github_session_relations_not_applied": "Połączenie między sesją a GitHub nie zostało zapisane.",
+  "plugins.scm.forge.github.failure.webhook_endpoint_unavailable": "Dla tego repozytorium nie ma dostępnego webhooka. Połącz webhook lub wybierz inny tryb dostarczania.",
   "plugins.scm.forge.github.failure.github_checks_source_invalid": "Wybierz pull request i kontrole do obserwowania.",
   "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Wybierz pull request i kontrole do obserwowania."
 }

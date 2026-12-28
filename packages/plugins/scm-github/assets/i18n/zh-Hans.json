@@ -1329,6 +1329,13 @@
   "plugins.scmGithub.text.runCheckNow": "立即检查",
   "plugins.scmGithub.text.watchAGithubRepository": "监视 GitHub 仓库",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "设置 GitHub 部署审查事件来源",
+  "plugins.scmGithub.text.deploymentWatchMachine": "监控机器",
+  "plugins.scmGithub.text.deploymentWatchDelivery": "投递方式",
+  "plugins.scmGithub.text.deploymentWatchAutomatic": "自动",
+  "plugins.scmGithub.text.deploymentWatchWebhookOnly": "仅使用 Webhook",
+  "plugins.scmGithub.text.deploymentWatchPollingOnly": "仅轮询",
+  "plugins.scmGithub.text.deploymentWatchPollingIntervalMs": "轮询间隔（毫秒）",
+  "plugins.scmGithub.text.deploymentWatchPollingFloor": "GitHub 可能要求更长的间隔。",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "开始新的 GitHub 仓库事件基准",
   "plugins.scmGithub.text.deploymentReviews": "部署审查",
   "plugins.scmGithub.text.pendingGithubDeploymentReviewsOpenTheReview": "待处理的 GitHub 部署审查。请先打开审查，再决定允许或拒绝。",
@@ -1817,6 +1824,7 @@
   "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "此计算机尚未登录 GitHub。请在该计算机上使用 gh 命令登录。",
   "plugins.scm.forge.github.failure.github_session_relation_write_failed": "会话与 GitHub 之间的链接未保存。",
   "plugins.scm.forge.github.failure.github_session_relations_not_applied": "会话与 GitHub 之间的链接未保存。",
+  "plugins.scm.forge.github.failure.webhook_endpoint_unavailable": "此仓库没有可用的 Webhook。请连接 Webhook 或选择其他投递方式。",
   "plugins.scm.forge.github.failure.github_checks_source_invalid": "请选择拉取请求和要关注的检查。",
   "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "请选择拉取请求和要关注的检查。"
 }

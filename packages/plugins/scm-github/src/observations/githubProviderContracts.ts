@@ -75,11 +75,22 @@ export type GithubAutomationRepositoryEventSourceConfigV1 = Readonly<{
   }>;
 }>;
 
-/** Exact placement retained by the Automation definition, never a plugin setting. */
-export const GithubDeploymentMonitoringSelectionV1Schema = defineProtocolObject({
-  monitoringMachineId: defineProtocolString({ minLength: 1, pattern: '^\\S(?:.*\\S)?$' }),
+const monitoringMachineId = defineProtocolString({ minLength: 1, pattern: '^\\S(?:.*\\S)?$' });
+const deploymentDeliveryFields = {
   deliveryMode: defineProtocolUnion([defineProtocolLiteral('automatic'), defineProtocolLiteral('webhook'), defineProtocolLiteral('polling')]).optional(),
   pollingIntervalMs: defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER }).optional(),
+};
+
+/** Exact placement retained by the Automation definition, never a plugin setting. */
+export const GithubDeploymentMonitoringSelectionV1Schema = defineProtocolObject({
+  monitoringMachineId,
+  ...deploymentDeliveryFields,
+}, { policy: 'closed' });
+
+/** Setup can collect delivery before the editor has supplied the monitoring Machine. */
+export const GithubDeploymentMonitoringSetupSelectionV1Schema = defineProtocolObject({
+  monitoringMachineId: monitoringMachineId.optional(),
+  ...deploymentDeliveryFields,
 }, { policy: 'closed' });
 export function parseGithubDeploymentMonitoringSelection(value: unknown): NonNullable<GithubAutomationRepositoryEventSourceConfigV1['deploymentReview']> {
   const parsed = GithubDeploymentMonitoringSelectionV1Schema.safeParse(value);

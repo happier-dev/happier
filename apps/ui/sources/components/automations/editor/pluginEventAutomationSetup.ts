@@ -1,6 +1,7 @@
 import { arePluginMachineExecutionOriginsEqual, arePluginMachineMaterializationRefsEqual, getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import type { PluginEventAutomationSetupResultV1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-github/connected-account-service';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginDiagnosticRemediationV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { PluginUiJsonValueV1Schema, reconstructPluginUiSelectedActionInput, type PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
@@ -47,6 +48,7 @@ import {
 import {
     buildPluginEventAutomationTriggerInput,
     createPluginEventAutomationAuthoringDraft,
+    isGithubDeploymentWatchSetup,
     supportsPluginEventAutomationObservationTransport,
     type PluginEventAutomationCreateDraft,
     type PluginEventAutomationObservationDraft,
@@ -482,7 +484,11 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
                     if (saved) {
                         const sourceConfig: Readonly<Record<string, unknown>> =
                             isSetupSurfaceObjectInput(saved.sourceConfig) ? saved.sourceConfig : {};
-                        const retainedInput = { ...sourceConfig, sourceInstanceId: saved.sourceInstanceId };
+                        const retainedInput = isGithubDeploymentWatchSetup(initial.event)
+                            ? { ...sourceConfig, sourceInstanceId: saved.sourceInstanceId,
+                                repository: readInputPath(sourceConfig, 'repository.nameWithOwner'),
+                                credentialRef: sourceConfig.credentialRef === null ? GITHUB_CONNECTED_ACCOUNT_SERVICE : sourceConfig.credentialRef }
+                            : { ...sourceConfig, sourceInstanceId: saved.sourceInstanceId };
                         let draft = selection.form.getInput();
                         for (const field of selection.form.presentation.inputHints.fields) {
                             if (readInputPath(seed?.setupInput, field.path) !== undefined
@@ -622,12 +628,17 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         const parsedRoutingPolicy = rawRoutingPolicy === undefined ? null
             : PluginWebhookRoutingPolicyV1Schema.safeParse(rawRoutingPolicy);
         if (parsedRoutingPolicy && !parsedRoutingPolicy.success) return { kind: 'unavailable' };
-        if (source.result.webhookDelivery === 'disabled' && params.observationTransport === 'durablePush') {
+        // A Watch's explicit delivery preference belongs to its setup Action.
+        // The saved transport describes the previous binding, which may change here.
+        const requestedTransport = source.result.observationOnly && source.result.webhookDelivery !== undefined
+            ? undefined
+            : params.observationTransport;
+        if (source.result.webhookDelivery === 'disabled' && requestedTransport === 'durablePush') {
             return { kind: 'unavailable', code: 'webhook_endpoint_unavailable', reason: 'webhook_endpoint_unavailable' };
         }
         const sourceUsesWebhook = source.result.webhookDelivery === 'required'
-            || (source.result.webhookDelivery === 'automatic' && params.observationTransport === undefined);
-        const webhookEndpointResult = params.observationTransport === 'durablePush' || sourceUsesWebhook
+            || (source.result.webhookDelivery === 'automatic' && requestedTransport === undefined);
+        const webhookEndpointResult = requestedTransport === 'durablePush' || sourceUsesWebhook
             ? await (params.ensureWebhookEndpoint ?? ensurePluginEventAutomationWebhookEndpoint)({
                 eligibleEvent: current.event,
                 origin: current.origin,
@@ -641,7 +652,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             : null;
         if (operationScope.signal.aborted) return { kind: 'unavailable' };
         const webhookEndpointUnavailable = webhookEndpointResult?.kind === 'unavailable';
-        if (webhookEndpointUnavailable && (params.observationTransport === 'durablePush' || source.result.webhookDelivery === 'required')) {
+        if (webhookEndpointUnavailable && (requestedTransport === 'durablePush' || source.result.webhookDelivery === 'required')) {
             const { failureCause, reason } = webhookEndpointResult;
             return { kind: 'unavailable', code: 'webhook_endpoint_unavailable', reason: reason ?? 'webhook_endpoint_unavailable',
                 ...(failureCause ? { failureCause } : {}) };
@@ -649,7 +660,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         const webhookEndpoint = webhookEndpointResult?.kind === 'available' ? webhookEndpointResult.endpoint : null;
         // The setup Action's delivery intent selects the existing push arm,
         // retaining the very same selected origin as its endpoint target.
-        const selectsDurablePush = params.observationTransport === 'durablePush'
+        const selectsDurablePush = requestedTransport === 'durablePush'
             || (sourceUsesWebhook
                 && supportsPluginEventAutomationObservationTransport(current.event, 'durablePush'));
         const selectedCheck = submitted.check;
@@ -679,7 +690,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             watcherOrigin: current.origin.origin,
             observation: selectsDurablePush && webhookEndpoint
                 ? { kind: 'durablePush', webhookEndpointId: webhookEndpoint.webhookEndpointId }
-                : params.observationTransport === 'socket'
+                : requestedTransport === 'socket'
                     ? { kind: 'socket' }
                     : { kind: 'checkpointedPull' },
             filter: params.filter,

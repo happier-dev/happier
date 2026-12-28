@@ -124,6 +124,21 @@ obtains the token when needed on the executing machine and does not save or sync
 that token as a Connected Account. Switching execution to another machine
 requires a usable GitHub CLI login there too.
 
+### Deployment Watch delivery
+
+On a project's **Actions** page, open **Deployment monitoring** to set up
+a Watch. Choose how that repository receives updates:
+
+- **Automatic** (default) uses a verified webhook when available and polls otherwise.
+- **Webhook only** waits for webhook delivery. If no endpoint is available, the
+  setup shows an error. If GitHub still needs to confirm delivery, the Watch
+  shows that status.
+- **Polling only** checks GitHub with conditional requests.
+
+With **Automatic** or **Polling only**, you can enter a polling interval in
+milliseconds. Happier waits at least as long as GitHub asks it to. To change the
+delivery mode or the interval, reopen the saved Watch's source settings.
+
 ### The account for Actions and Releases
 
 A project's **Actions** and **Releases** pages use the GitHub account chosen

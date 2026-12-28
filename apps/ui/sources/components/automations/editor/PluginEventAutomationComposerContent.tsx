@@ -16,6 +16,7 @@ import { PluginPresentedExecutionOriginProjectionDemand, readPluginPresentedExec
 import { EventSourceApprovalProfile } from './EventSourceApprovalProfile';
 import type { GithubHomeAppApproval } from './githubHomeAppDelivery';
 import type { PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
+import { isGithubDeploymentWatchSetup } from './pluginEventAutomationDraft';
 import { resolvePluginExecutionOriginReasonDetail as originReasonDetail } from '@/sync/domains/surfaces/copy';
 import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveActionExecutionFailureMessage, resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -587,7 +588,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                             {watcherPicker}
                             {props.model.eventCatalogStatus === 'ready' && selectedEvent ? (
                                 <>
-                                    {deliveryTabs.length > 1 ? (
+                                    {deliveryTabs.length > 1 && !isGithubDeploymentWatchSetup(selectedEvent) ? (
                                         <>
                                             <Text style={styles.fieldLabel}>
                                                 {t('automations.form.trigger.observationTransport')}

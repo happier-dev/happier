@@ -1329,6 +1329,13 @@
   "plugins.scmGithub.text.runCheckNow": "Controlla ora",
   "plugins.scmGithub.text.watchAGithubRepository": "Monitora un repository GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Configura le revisioni dei deployment GitHub come sorgente eventi",
+  "plugins.scmGithub.text.deploymentWatchMachine": "Macchina di monitoraggio",
+  "plugins.scmGithub.text.deploymentWatchDelivery": "Modalità di ricezione",
+  "plugins.scmGithub.text.deploymentWatchAutomatic": "Automatica",
+  "plugins.scmGithub.text.deploymentWatchWebhookOnly": "Solo webhook",
+  "plugins.scmGithub.text.deploymentWatchPollingOnly": "Solo polling",
+  "plugins.scmGithub.text.deploymentWatchPollingIntervalMs": "Intervallo di polling (ms)",
+  "plugins.scmGithub.text.deploymentWatchPollingFloor": "GitHub potrebbe richiedere un intervallo più lungo.",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Avvia un nuovo riferimento per gli eventi di un repository GitHub",
   "plugins.scmGithub.text.deploymentReviews": "Revisioni dei deployment",
   "plugins.scmGithub.text.pendingGithubDeploymentReviewsOpenTheReview": "Revisioni di deployment GitHub in sospeso. Apri la revisione prima di consentire o negare.",
@@ -1817,6 +1824,7 @@
   "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "Su questo computer non è stato effettuato l’accesso a GitHub. Accedi lì con il comando gh.",
   "plugins.scm.forge.github.failure.github_session_relation_write_failed": "Il collegamento tra la sessione e GitHub non è stato salvato.",
   "plugins.scm.forge.github.failure.github_session_relations_not_applied": "Il collegamento tra la sessione e GitHub non è stato salvato.",
+  "plugins.scm.forge.github.failure.webhook_endpoint_unavailable": "Non è disponibile alcun webhook per questo repository. Connettine uno o scegli un’altra modalità di ricezione.",
   "plugins.scm.forge.github.failure.github_checks_source_invalid": "Scegli una pull request e i controlli da seguire.",
   "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Scegli una pull request e i controlli da seguire."
 }

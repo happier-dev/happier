@@ -5,7 +5,7 @@ import { McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGI
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { PluginWebhookEndpointIdV1Schema, resolvePluginWebhookEndpointAuthoringSetupV1, type PluginWebhookEndpointAuthoringSetupV1, type PluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import type { PluginEventAutomationSetupResultV1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, type PluginEventAutomationSetupResultV1 } from '@happier-dev/protocol/automations/event-setup-result';
 
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import {
@@ -14,6 +14,13 @@ import {
 
 import { validatePluginEventAutomationSetupResult } from './pluginEventAutomationSetupResult';
 import { resolvePluginEventAutomationObserverMaterialization } from './pluginEventAutomationObservationBinding';
+
+export function isGithubDeploymentWatchSetup(event: DaemonContributionRegistryProjectionAutomationEligibleEventV1): boolean {
+    return arePluginContributionIdentitiesEqual(event.setupAction.identity, {
+        pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId,
+        localId: GITHUB_EVENT_SETUP_ACTIONS_V1.deploymentReview,
+    });
+}
 
 /**
  * The one observation transport this draft was authored for. The pull and

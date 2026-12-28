@@ -1329,6 +1329,13 @@
   "plugins.scmGithub.text.runCheckNow": "今すぐチェック",
   "plugins.scmGithub.text.watchAGithubRepository": "GitHubリポジトリを監視",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "GitHubのデプロイレビューのイベントソースを設定",
+  "plugins.scmGithub.text.deploymentWatchMachine": "監視マシン",
+  "plugins.scmGithub.text.deploymentWatchDelivery": "配信モード",
+  "plugins.scmGithub.text.deploymentWatchAutomatic": "自動",
+  "plugins.scmGithub.text.deploymentWatchWebhookOnly": "Webhook のみ",
+  "plugins.scmGithub.text.deploymentWatchPollingOnly": "ポーリングのみ",
+  "plugins.scmGithub.text.deploymentWatchPollingIntervalMs": "ポーリング間隔 (ms)",
+  "plugins.scmGithub.text.deploymentWatchPollingFloor": "GitHub がより長い間隔を要求する場合があります。",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "GitHubリポジトリのイベントの新しい基準点を開始",
   "plugins.scmGithub.text.deploymentReviews": "デプロイレビュー",
   "plugins.scmGithub.text.pendingGithubDeploymentReviewsOpenTheReview": "保留中のGitHubデプロイレビュー。許可または拒否する前に、レビューを開いてください。",
@@ -1817,6 +1824,7 @@
   "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "このマシンでは GitHub にサインインしていません。そのマシンで gh コマンドを使ってサインインしてください。",
   "plugins.scm.forge.github.failure.github_session_relation_write_failed": "セッションと GitHub のリンクは保存されませんでした。",
   "plugins.scm.forge.github.failure.github_session_relations_not_applied": "セッションと GitHub のリンクは保存されませんでした。",
+  "plugins.scm.forge.github.failure.webhook_endpoint_unavailable": "このリポジトリには利用できる Webhook がありません。Webhook を接続するか、別の配信モードを選んでください。",
   "plugins.scm.forge.github.failure.github_checks_source_invalid": "プルリクエストと、見守るチェックを選んでください。",
   "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "プルリクエストと、見守るチェックを選んでください。"
 }

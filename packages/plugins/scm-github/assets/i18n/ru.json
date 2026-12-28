@@ -1329,6 +1329,13 @@
   "plugins.scmGithub.text.runCheckNow": "Проверить сейчас",
   "plugins.scmGithub.text.watchAGithubRepository": "Следить за репозиторием GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Настроить источник событий ревью развёртываний GitHub",
+  "plugins.scmGithub.text.deploymentWatchMachine": "Машина мониторинга",
+  "plugins.scmGithub.text.deploymentWatchDelivery": "Режим доставки",
+  "plugins.scmGithub.text.deploymentWatchAutomatic": "Автоматически",
+  "plugins.scmGithub.text.deploymentWatchWebhookOnly": "Только вебхук",
+  "plugins.scmGithub.text.deploymentWatchPollingOnly": "Только опрос",
+  "plugins.scmGithub.text.deploymentWatchPollingIntervalMs": "Интервал опроса (мс)",
+  "plugins.scmGithub.text.deploymentWatchPollingFloor": "GitHub может требовать более длительный интервал.",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Начать новую базовую точку событий репозитория GitHub",
   "plugins.scmGithub.text.deploymentReviews": "Ревью развёртываний",
   "plugins.scmGithub.text.pendingGithubDeploymentReviewsOpenTheReview": "Ожидающие ревью развёртываний GitHub. Откройте ревью, прежде чем разрешать или отклонять.",
@@ -1817,6 +1824,7 @@
   "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "На этом компьютере не выполнен вход в GitHub. Войдите на нём с помощью команды gh.",
   "plugins.scm.forge.github.failure.github_session_relation_write_failed": "Связь между сессией и GitHub не сохранена.",
   "plugins.scm.forge.github.failure.github_session_relations_not_applied": "Связь между сессией и GitHub не сохранена.",
+  "plugins.scm.forge.github.failure.webhook_endpoint_unavailable": "Для этого репозитория вебхук недоступен. Подключите вебхук или выберите другой режим доставки.",
   "plugins.scm.forge.github.failure.github_checks_source_invalid": "Выберите запрос на слияние и проверки, за которыми нужно следить.",
   "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Выберите запрос на слияние и проверки, за которыми нужно следить."
 }

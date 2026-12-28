@@ -160,10 +160,11 @@ describe('GitHub Automation Event source setup', () => {
     const context = { ...base, services: { ...base.services, actions: { ...base.services.actions,
       getCurrentExecutionRouting: async () => ({ serverIdentityId: 'home-1', machineId: 'selected-watcher', pluginId: GITHUB_PLUGIN_ID }),
     } } };
-    const selection = { monitoringMachineId: 'selected-watcher', deliveryMode: 'polling', pollingIntervalMs: 150000 };
+    const selection = { deliveryMode: 'polling', pollingIntervalMs: 150000 };
     const result = await setupGithubDeploymentReviewEventSource({ repository: 'acme/widgets', credentialRef: GITHUB_ACCOUNT,
       deploymentReview: selection }, context);
-    expect(result.sourceConfig).toMatchObject({ deploymentReview: selection });
+    expect(result).toMatchObject({ webhookDelivery: 'disabled',
+      sourceConfig: { deploymentReview: { ...selection, monitoringMachineId: 'selected-watcher' } } });
     expect(http.request).toHaveBeenCalledTimes(1);
   });
 

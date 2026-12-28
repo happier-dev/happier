@@ -1329,6 +1329,13 @@
   "plugins.scmGithub.text.runCheckNow": "Vérifier maintenant",
   "plugins.scmGithub.text.watchAGithubRepository": "Surveiller un dépôt GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Configurer les revues de déploiement GitHub comme source d’événements",
+  "plugins.scmGithub.text.deploymentWatchMachine": "Machine de surveillance",
+  "plugins.scmGithub.text.deploymentWatchDelivery": "Mode de réception",
+  "plugins.scmGithub.text.deploymentWatchAutomatic": "Automatique",
+  "plugins.scmGithub.text.deploymentWatchWebhookOnly": "Webhook uniquement",
+  "plugins.scmGithub.text.deploymentWatchPollingOnly": "Interrogation périodique uniquement",
+  "plugins.scmGithub.text.deploymentWatchPollingIntervalMs": "Intervalle d’interrogation (ms)",
+  "plugins.scmGithub.text.deploymentWatchPollingFloor": "GitHub peut imposer un intervalle plus long.",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Démarrer une nouvelle référence d’événements pour un dépôt GitHub",
   "plugins.scmGithub.text.deploymentReviews": "Revues de déploiement",
   "plugins.scmGithub.text.pendingGithubDeploymentReviewsOpenTheReview": "Revues de déploiement GitHub en attente. Ouvre la revue avant d’autoriser ou de refuser.",
@@ -1817,6 +1824,7 @@
   "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable": "GitHub n’est pas connecté sur cette machine. Connecte-toi dessus avec la commande gh.",
   "plugins.scm.forge.github.failure.github_session_relation_write_failed": "Le lien entre la session et GitHub n’a pas été enregistré.",
   "plugins.scm.forge.github.failure.github_session_relations_not_applied": "Le lien entre la session et GitHub n’a pas été enregistré.",
+  "plugins.scm.forge.github.failure.webhook_endpoint_unavailable": "Aucun webhook n’est disponible pour ce dépôt. Connectez un webhook ou choisissez un autre mode de réception.",
   "plugins.scm.forge.github.failure.github_checks_source_invalid": "Choisis une pull request et les vérifications à surveiller.",
   "plugins.scm.forge.github.failure.github_checks_wait_input_invalid": "Choisis une pull request et les vérifications à surveiller."
 }

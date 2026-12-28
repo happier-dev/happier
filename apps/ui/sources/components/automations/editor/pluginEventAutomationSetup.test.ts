@@ -1119,7 +1119,7 @@ describe('Plugin Event Automation setup orchestration', () => {
         expect(result).toMatchObject({ kind: 'unavailable', code: 'webhook_endpoint_unavailable' });
         expect(executeAction).not.toHaveBeenCalled();
     });
-    it('keeps explicitly selected polling on a webhook-capable Home', async () => {
+    it('keeps explicitly selected polling for a regular Event on a webhook-capable Home', async () => {
         const event = durablePushEligibleEvent();
         const executeAction = vi.fn(async () => ({
             webhookEndpointId: WEBHOOK_ENDPOINT_ID, revision: 1, publicUrl: 'https://home.example/webhook',
@@ -1130,7 +1130,7 @@ describe('Plugin Event Automation setup orchestration', () => {
             observationTransport: 'checkpointedPull',
             dispatch: async () => ({ ok: true, result: { v: 1, sourceInstanceId: 'repository:42',
                 sourceContractVersion: 3, sourceConfig: { repositoryId: '42' }, displayLabel: 'acme/widgets',
-                observationOnly: { kind: 'observationOnly' }, webhookDelivery: 'automatic' } }),
+                webhookDelivery: 'automatic' } }),
             ensureWebhookEndpoint: input => ensurePluginEventAutomationWebhookEndpoint({ ...input, executeAction }),
         });
         expect(result).toMatchObject({ kind: 'configured', draft: { draft: { observation: { kind: 'checkpointedPull' } } } });
@@ -1162,6 +1162,26 @@ describe('Plugin Event Automation setup orchestration', () => {
             webhookRoutingSourceInstanceId: 'repository:42' });
         expect(result.webhookEndpoint?.oneTimeGeneratedSecret).toBe('one-time-secret');
     });
+    it.each([
+        ['automatic', 'checkpointedPull', 'durablePush'],
+        ['disabled', 'durablePush', 'checkpointedPull'],
+    ] as const)('lets a Watch change its delivery to %s from %s', async (webhookDelivery, previousTransport, expectedTransport) => {
+        const event = durablePushEligibleEvent();
+        const params = durablePushSetupParams(event);
+        const executeAction = vi.fn(async () => ({ webhookEndpointId: WEBHOOK_ENDPOINT_ID, revision: 1,
+            publicUrl: 'https://home.example/webhook', readiness: 'ready' }));
+        const ensureWebhookEndpoint: typeof ensurePluginEventAutomationWebhookEndpoint = input =>
+            ensurePluginEventAutomationWebhookEndpoint({ ...input, executeAction });
+        const result = await configurePluginEventAutomationSetup({ ...params, observationTransport: previousTransport,
+            dispatch: async () => ({ ok: true, result: { v: 1, sourceInstanceId: 'repository:42',
+                sourceContractVersion: 3, sourceConfig: { repositoryId: '42' }, displayLabel: 'acme/widgets',
+                observationOnly: { kind: 'observationOnly' }, webhookDelivery } }),
+            ensureWebhookEndpoint,
+        });
+        expect(result).toMatchObject({ kind: 'configured', draft: { draft: { observation: { kind: expectedTransport } } } });
+        expect(executeAction).toHaveBeenCalledTimes(webhookDelivery === 'automatic' ? 1 : 0);
+    });
+
     it.each(['automatic', 'required'] as const)('settles an unavailable %s endpoint without claiming webhook readiness', async (webhookDelivery) => {
         const failureCause = { phase: 'plugin.webhook.endpoint.ensure', errorClass: 'AxiosError' as const, errorCode: 'not_found', httpStatus: 404 };
         const event = durablePushEligibleEvent();
@@ -1201,8 +1221,17 @@ describe('Plugin Event Automation setup orchestration', () => {
                 { value: { ...deploymentAccount, accountId: 'account-b' }, label: 'Other GitHub' }] } }) };
         const dispatch = vi.fn<PluginContributedActionDispatch>(async () => ({ ok: false, code: 'unavailable', reason: 'unavailable' } as const));
         let presentedInput: Readonly<Record<string, unknown>> | undefined;
+        const intervalVisible: boolean[] = [];
+        let machineFieldVisible: boolean | undefined;
         const present = vi.fn<NonNullable<typeof base.present>>(({ form }) => {
             presentedInput = form.getInput();
+            machineFieldVisible = form.getFields().some(field => field.path === 'deploymentReview.monitoringMachineId');
+            const hasInterval = () => form.getFields().some(field => field.path === 'deploymentReview.pollingIntervalMs');
+            intervalVisible.push(hasInterval());
+            form.replaceInput({ ...presentedInput, deploymentReview: { deliveryMode: 'webhook' } });
+            intervalVisible.push(hasInterval());
+            form.replaceInput({ ...presentedInput, deploymentReview: { deliveryMode: 'polling' } });
+            intervalVisible.push(hasInterval());
             form.cancel();
         });
         const result = await configurePluginEventAutomationSetup({ ...base, observationTransport: 'checkpointedPull',
@@ -1211,9 +1240,53 @@ describe('Plugin Event Automation setup orchestration', () => {
                     ...(knownMachine ? { deploymentReview: { monitoringMachineId: MACHINE_ID } } : {}) } }, present, dispatch });
         expect(result.kind).toBe('cancelled');
         expect(presentedInput).toEqual({ repository: 'acme/widgets', ...(knownAccount ? { credentialRef: deploymentAccount } : {}),
-            ...(knownMachine ? { deploymentReview: { monitoringMachineId: MACHINE_ID } } : {}) });
+            deploymentReview: { deliveryMode: 'automatic', ...(knownMachine ? { monitoringMachineId: MACHINE_ID } : {}) } });
+        expect(intervalVisible).toEqual([true, false, true]);
+        expect(machineFieldVisible).toBe(false);
         expect(present).toHaveBeenCalledTimes(1);
         expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it.each(['connectedAccount', 'native'] as const)('reopens the saved GitHub Watch with its repository, delivery and %s credential', async (credentialKind) => {
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
+        const { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } = await import('../../../../../../packages/plugins/scm-github/src/githubAutomationEvents');
+        const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!admitted.ok) throw new Error('Invalid GitHub plugin manifest');
+        const pluginId = GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId;
+        const localId = GITHUB_AUTOMATION_EVENT_LOCAL_IDS.deploymentReview;
+        const declared = admitted.manifest.contributes.events.find(candidate => candidate.id === localId);
+        if (declared?.kind !== 'event' || !declared.automation) throw new Error('Expected the deployment Watch Event');
+        const setupRef = declared.automation.source.setupActionRef;
+        const action = admitted.manifest.contributes.actions.find(candidate => candidate.id === setupRef.localId);
+        if (!action) throw new Error('Expected the deployment Watch setup Action');
+        const fixture = durablePushEligibleEvent();
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...fixture,
+            event: { ...fixture.event, id: `${pluginId}/${localId}`, identity: { pluginId, localId }, automation: declared.automation },
+            setupAction: { ...fixture.setupAction, id: `${pluginId}/${setupRef.localId}`, identity: setupRef,
+                inputSchema: action.inputSchema, inputHints: normalizePluginActionInputHintsV2(action.inputHints, action.inputSchema) ?? null },
+        });
+        setupSchemas.set(event.setupAction.id, action.inputSchema);
+        const account = { ...ACCOUNT, service: GITHUB_CONNECTED_ACCOUNT_SERVICE };
+        const selection = { deliveryMode: 'polling', pollingIntervalMs: 135000 };
+        let presentedInput: Readonly<Record<string, unknown>> | undefined;
+        const result = await configurePluginEventAutomationSetup({ ...durablePushSetupParams(event),
+            observationTransport: 'checkpointedPull',
+            resolveExecutionOrigin: () => executionOrigin(MATERIALIZATION_ID, pluginId),
+            resolveConnectedAccountOptions: async () => ({ supported: true,
+                result: { ok: true, options: [{ value: account, label: 'Work GitHub' },
+                    { value: GITHUB_CONNECTED_ACCOUNT_SERVICE, label: 'GitHub CLI', nativeServicePath: 'nativeService' }] } }),
+            initialSource: { v: 1, sourceInstanceId: 'github:repository:42:deployment-review',
+                sourceContractVersion: declared.automation.source.sourceContractVersion, displayLabel: 'acme/widgets',
+                sourceConfig: { v: 1, repository: { v: 1, repositoryId: '42', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' },
+                    credentialRef: credentialKind === 'native' ? null : account,
+                    deploymentReview: { ...selection, monitoringMachineId: MACHINE_ID } } },
+            present: ({ form }) => { presentedInput = form.getInput(); form.cancel(); },
+        });
+        expect(result).toMatchObject({ kind: 'cancelled' });
+        expect(presentedInput).toMatchObject({ repository: 'acme/widgets',
+            credentialRef: credentialKind === 'native' ? GITHUB_CONNECTED_ACCOUNT_SERVICE : account });
+        expect(presentedInput?.deploymentReview).toEqual(selection);
     });
 
     it.each([false, true])('rejects conflicting seeded accounts without opening or invoking setup (custom renderer: %s)', async (customRenderer) => {
