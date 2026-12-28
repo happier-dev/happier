@@ -1,4 +1,5 @@
 import type { AgentSessionModesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ApprovalInteractionOptions } from '@happier-dev/plugin-sdk/interactions';
 import { describeToolPermissionRefusalV1 } from '@happier-dev/plugin-sdk/interactions';
 import {
     NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
@@ -161,6 +162,9 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
                 allowSessionPersistence: !onceOnly,
                 allowSessionEditGrant: options.allowSessionEditGrant !== false,
             };
+            const buildNativeChoices: NonNullable<ApprovalInteractionOptions['buildNativeChoices']> = ({ mcpTool }) =>
+                buildClaudePermissionChoices({ ...choiceInput, mcpTool });
+            if (options.preToolUse) buildNativeChoices.acceptsListedToolApproval = true;
             const result = await ctx.sessions.current.permissions.requestDecision({
                 provider: 'claude',
                 requestId,
@@ -173,9 +177,7 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
                 } : {}),
                 ...(!isAskUserQuestionToolName(toolName) ? { nativeChoices: buildClaudePermissionChoices(choiceInput) } : {}),
             }, { signal: options.signal,
-                ...(!isAskUserQuestionToolName(toolName) ? { buildNativeChoices: ({ mcpTool }) => buildClaudePermissionChoices({
-                    ...choiceInput, mcpTool,
-                }) } : {}),
+                ...(!isAskUserQuestionToolName(toolName) ? { buildNativeChoices } : {}),
             });
             if (
                 result.decision === 'approved'

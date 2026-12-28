@@ -96,6 +96,30 @@ describe('createClaudeNativeAgentSdkContext', () => {
     }), expect.objectContaining({ buildNativeChoices: expect.any(Function) }));
   });
 
+  it('authorizes the host to consider a listed grant only for native preflight', async () => {
+    const requestApproval = vi.fn<AgentSessionRuntimeContext['services']['interactions']['requestApproval']>(
+      async () => ({ requestId: 'native-read', kind: 'approval', status: 'declined' }),
+    );
+    const context = {
+      services: {
+        logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, exec: {},
+        interactions: { requestApproval },
+      },
+      session: { services: { toolExecution: {
+        before: async (request: { input: Record<string, unknown> }) => ({ status: 'continue' as const, input: request.input }),
+      } } },
+    } as unknown as AgentSessionRuntimeContext;
+    const handler = createClaudePermissionHookHandler(createClaudeNativeAgentSdkContext(context));
+    const read = { tool_name: 'Read', tool_use_id: 'toolu-read', tool_input: { file_path: 'README.md' } };
+
+    for (const hook_event_name of ['PreToolUse', 'PermissionRequest'] as const) {
+      const response = await handler({ ...read, hook_event_name });
+      expect(response.hookSpecificOutput?.decision).toMatchObject({ behavior: 'deny' });
+    }
+    expect(requestApproval.mock.calls.map(([, options]) => options?.buildNativeChoices?.acceptsListedToolApproval))
+      .toEqual([true, undefined]);
+  });
+
   it('retains app-prompt question identity and canonical structured answers at the existing Session permission owner', async () => {
     // The host permission service and tool interception are the external SDK boundary.
     const requestDecision = vi.fn(async () => ({ decision: 'approved' as const, answers: { 'Which colors?': ['amber-id', 'blue-id'] } }));

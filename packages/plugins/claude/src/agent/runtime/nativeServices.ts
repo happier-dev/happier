@@ -184,6 +184,7 @@ function createNativePermissionDecisionAdapter(context: AgentSessionRuntimeConte
       const toolUseId = typeof request.toolCallId === 'string' ? request.toolCallId : null;
       const decision = await requestClaudeNativePermissionDecision(context, toolName, request.input, {
         requestId, toolUseId, signal: options?.signal,
+        ...(options?.buildNativeChoices?.acceptsListedToolApproval ? { preToolUse: true } : {}),
       });
       return decision;
     },
