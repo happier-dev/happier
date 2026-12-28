@@ -303,7 +303,7 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
         [runWorkspaceUpdateMutation, scope.machineId, scope.rootPath, scmCallOptions],
     );
     const setRemoteUrl = React.useCallback(
-        (request: { name: string; fetchUrl: string; pushUrl: string | null }) => runWorkspaceUpdateMutation({
+        (request: { name: string; fetchUrl: string; pushUrl?: string | null }) => runWorkspaceUpdateMutation({
             operation: 'remote_set_url',
             fallbackError: t('files.sourceControlOperations.update.remotes.errors.saveFailed'),
             run: (call) => machineScmRemoteSetUrl(scope.machineId, {
