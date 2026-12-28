@@ -120,6 +120,9 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
         const fromTop = previousScale === 0 ? kept?.fromTop ?? 0 : panBounds(image.value, previous, previousScale).y - translationY.value;
         let state = interactiveContent && previousScale === 0
             ? { scale: kept ? clampZoom(kept.scale, nextBounds.min, nextBounds.max) : nextBounds.natural, x: kept?.x ?? 0, y: 0 }
+            // A turned phone lays the content out anew: what was fitted before is still fitted.
+            : interactiveContent && previousScale === fitScale.value && previous.width !== next.viewportSize.width
+                ? { scale: nextBounds.min, x: 0, y: 0 }
             : resizeZoom({ scale: previousScale, x: translationX.value, y: translationY.value }, next.imageSize, previous, next.viewportSize, nextDpr, false);
         if (interactiveContent) {
             const reach = panBounds(next.imageSize, next.viewportSize, state.scale);

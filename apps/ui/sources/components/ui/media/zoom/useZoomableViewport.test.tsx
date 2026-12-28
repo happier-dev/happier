@@ -82,6 +82,23 @@ describe('zoom gesture arbitration', () => {
         await again.unmount();
     });
 
+    it('keeps a fitted drawing fitted when turning the phone changes its layout too', async () => {
+        let current: ReturnType<typeof useZoomableViewport> | undefined;
+        function Harness({ imageSize, viewportSize }: Record<'imageSize' | 'viewportSize', { width: number; height: number }>) {
+            current = useZoomableViewport({ imageSize, viewportSize, devicePixelRatio: 1, reducedMotion: true, interactiveContent: true });
+            return null;
+        }
+        const screen = await renderScreen(<Harness imageSize={{ width: 752, height: 960 }} viewportSize={{ width: 402, height: 504 }} />);
+        await act(async () => current!.fit());
+        await screen.update(<Harness imageSize={{ width: 874, height: 960 }} viewportSize={{ width: 874, height: 192 }} />);
+        expect(current!.scale.value).toBeCloseTo(0.2);
+        expect(current!.translationY.value).toBe(0);
+        // A drawing that grows in the same viewport keeps the size the person was reading it at.
+        await screen.update(<Harness imageSize={{ width: 874, height: 1200 }} viewportSize={{ width: 874, height: 192 }} />);
+        expect(current!.scale.value).toBeCloseTo(0.2);
+        await screen.unmount();
+    });
+
     it('returns a cancelled gallery drag and pages only when the stroke started at the pan edge', async () => {
         const onPage = vi.fn();
         let current: ReturnType<typeof useZoomableViewport> | undefined;

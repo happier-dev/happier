@@ -4,7 +4,7 @@ import { openWorkflowNavigationCustomizer, useWorkflowPageNavigationShown, Workf
 import { WorkflowLiveEventsPane, type WorkflowCompanionAddTrigger, type WorkflowCompanionUndoTrigger } from '../events/WorkflowLiveEventsPane';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { useDeviceType } from '@/utils/platform/responsive';
+import { useDeviceType, usePresentationWindowDimensions } from '@/utils/platform/responsive';
 import * as React from 'react';
 import { View, type LayoutChangeEvent, type TextInput } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -244,6 +244,9 @@ const styles = StyleSheet.create((theme) => ({
         marginVertical: theme.space.s4,
         backgroundColor: theme.colors.border.default,
     },
+    identityChromeOnly: {
+        display: 'none',
+    },
     canvasViewport: {
         flex: 1,
         minHeight: 0,
@@ -288,6 +291,11 @@ const styles = StyleSheet.create((theme) => ({
         flexGrow: 1,
         flexShrink: 1,
         minWidth: 0,
+    },
+    pageTabsStatus: {
+        flexShrink: 1,
+        minWidth: 0,
+        paddingLeft: theme.space.s12,
     },
     /** The page's first cards above the steps, one block gap apart. */
     firstCards: {
@@ -576,13 +584,15 @@ function WorkflowEditorPageTabs(props: Readonly<{
     phone: boolean;
     onSelect: (id: string) => void;
     history: WorkflowEditorHistoryControls | undefined;
+    /** The save line, where the page draws no header above these views. */
+    status?: React.ReactNode;
     testIDPrefix: string;
 }>): React.ReactElement | null {
     const navigationShown = useWorkflowPageNavigationShown(props.navigation, props.phone);
     const labels = useWorkflowEditorHistoryLabels(props.history);
     // A phone's Undo and Redo ride its navigation bar (`navigationTrailing`), so they never stand alone here.
     const historyShown = !props.phone && props.history !== undefined && (labels.undoLabel !== null || labels.redoLabel !== null);
-    if (!navigationShown && !historyShown) return null;
+    if (!navigationShown && !historyShown) return props.status ? <View style={styles.pageTabs}>{props.status}</View> : null;
     return (
         <View testID={`${props.testIDPrefix}-page-tabs`} style={[styles.pageTabs, styles.pageTabsRow]}>
             {/* The tab bar spans what it is given (its More needs the room), so it takes the row's remainder and the
@@ -590,6 +600,7 @@ function WorkflowEditorPageTabs(props: Readonly<{
             <View style={styles.pageTabsNavigation}>
                 <WorkflowPageNavigation navigation={props.navigation} phone={props.phone} onSelect={props.onSelect} testIDPrefix={`${props.testIDPrefix}-view`} />
             </View>
+            {props.status ? <View style={styles.pageTabsStatus}>{props.status}</View> : null}
             {props.phone ? null : <WorkflowEditorHistoryIcons testIDPrefix={props.testIDPrefix} history={props.history} />}
         </View>
     );
@@ -792,6 +803,8 @@ function WorkflowEditorIdentity(props: Readonly<{
      * actions. The canvas, list and sentence keep the rest of the height. Absent, the page header.
      */
     band?: Readonly<{ facts: readonly PaneHeaderLineSegment[]; status: React.ReactNode; reason: string | null; views: React.ReactNode; actions: React.ReactNode }> | null;
+    /** Navigation chrome only: a phone held sideways gives its height to the Canvas. */
+    chromeOnly: boolean;
 }>) {
     const name = useWorkflowEditorSelector(props.draftStore, readDraftName);
     // The trigger owner's sentence leads the line, "When you press Run now" included (lab round 1116).
@@ -832,12 +845,13 @@ function WorkflowEditorIdentity(props: Readonly<{
                 style={[styles.bandReason, { paddingLeft: HEADER_BAND_HORIZONTAL_PADDING_PX + bandMarkWidth + theme.space.s8 }]}>{band.reason}</Text>
         ) : null}
         {band ? null : (
-            <PageHeader
+            // Out of sight it still gives the navigation bar its Back, menu and Run now.
+            <View style={props.chromeOnly ? styles.identityChromeOnly : null}><PageHeader
                 {...props.header}
                 title={title}
                 {...(description.length === 0 ? {} : { description })}
                 {...(titleEditor === null ? {} : { titleEditor: { ...titleEditor, value: name } })}
-            />
+            /></View>
         )}
         </WorkspaceDestinationRow>
         </NavigationBackChromeProvider>
@@ -1133,6 +1147,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         setDetailsCompanion('settings');
     }, []);
     const phoneNavigation = useDeviceType() === 'phone';
+    const windowSize = usePresentationWindowDimensions(phoneNavigation);
     const shownView = props.view;
     const stepsHidden = shownView !== 'steps';
     /** Field-level issues stay silent until an explicit Run or Save is refused (B3). */
@@ -1943,6 +1958,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {saveStatusNode ?? validityNode}
         </View>
     );
+    // A phone held sideways has no height for the page's head above the Canvas. Save joins the views' row; the name and
+    // the owner wait on the List and upright, and come back here when a save asks for the name.
+    const canvasAlone = canvasPage && phoneNavigation && windowSize.width > windowSize.height && documentEditable
+        && hasPageCommands && phonePageControls === null && props.onBackToRun === undefined
+        && nameRequiredReason === null;
     const place = useWorkflowPlace({ target: props.projectTarget, machineName: props.machineName });
     const bandFacts: readonly PaneHeaderLineSegment[] = !toolBand ? [] : [
         ...(place.code === null ? [] : [place.code.kind === 'directory' ? inferProjectTitleFromPath(place.code.value) : place.code.label]),
@@ -2015,7 +2035,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 // On a phone the actions live in the navigation bar (owner 25), so the line takes its own line
                 // under the summary, in one place whatever the name's width (FIN-DESIGN-ACCEPT-4 A). A page
                 // without a save line (a built-in's Duplicate) still says what to fix.
-                ...(!hasPageCommands ? {} : { status: headerStatus }),
+                ...(!hasPageCommands || canvasAlone ? {} : { status: headerStatus }),
                 alwaysShowTitle: true,
                 // Beside a companion the header is measured against the main column it shares (F5):
                 // the name keeps one line, as the chips keep one row.
@@ -2063,6 +2083,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             summaryTrigger={props.triggersSection === undefined || props.triggersSummary === undefined ? null : props.triggersSummary}
             readOnlyFacts={documentEditable ? null : props.headerMeta?.map((fact) => fact.text) ?? null}
             band={band}
+            chromeOnly={canvasAlone}
             titleEditor={!nameEditable ? null : {
                 controlRef: nameInputRef,
                 placeholder: t('workflows.page.untitled'),
@@ -2173,7 +2194,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     );
     const pageTabsNode = phoneStepOpen ? null : (
         <WorkflowEditorPageTabs navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
-            history={props.history} testIDPrefix={testIDPrefix} />
+            history={props.history} status={canvasAlone ? headerStatus : null} testIDPrefix={testIDPrefix} />
     );
     // Canvas takes the remaining height below the editor controls. List and Sentence scroll with
     // the phone header and view tabs, or beneath the wide tool band.
@@ -2187,7 +2208,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     phoneNavigation && chromeClearance > 0 ? { paddingBottom: chromeClearance } : null]}>
                     {toolBand ? null : identity}
                     <View style={[styles.bodyColumn, maxWidthStyle]}>
-                        {props.createOwnerField}
+                        {canvasAlone ? null : props.createOwnerField}
                         {props.reviewNotice}
                         {toolBand ? null : pageTabsNode}
                         {stepsPresentation}

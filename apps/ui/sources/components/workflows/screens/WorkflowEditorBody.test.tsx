@@ -2902,6 +2902,34 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId(`workflow-editor-flow-node-${inserted.id}`)).not.toBeNull();
     });
 
+    it('gives a phone held sideways its height for the Canvas and keeps Save beside the views', async () => {
+        viewport.window = { width: 560, height: 402 };
+        paneState.detailsAvailable = false;
+        const harness = await loadHarness();
+        const { StyleSheet } = await import('react-native');
+        const drawn = (screen: Awaited<ReturnType<typeof renderBody>>, testID: string) => {
+            let node: { parent: unknown; props?: Record<string, unknown> } | null = screen.findByTestId(testID) as never;
+            expect(node).not.toBeNull();
+            for (; node; node = node.parent as typeof node) {
+                if ((StyleSheet.flatten(node.props?.style as never) as { display?: string } | undefined)?.display === 'none') return false;
+            }
+            return true;
+        };
+        const props = { onSave: () => {}, saveStatus: { kind: 'unsaved' }, createOwnerField: React.createElement('View', { testID: 'owner-field' }) } as const;
+        const sideways = await renderBody(harness, { ...props, view: 'flow' });
+        expect(sideways.findByTestId('workflow-editor-flow-node-analyze')).not.toBeNull();
+        // Out of sight, it still hands the navigation bar its menu and Run now.
+        expect(drawn(sideways, 'workflow-editor-header')).toBe(false);
+        expect(sideways.findByTestId('owner-field')).toBeNull();
+        expect(drawn(sideways, 'workflow-editor-save')).toBe(true);
+        expect(sideways.findByTestId('workflow-editor-view:steps')).not.toBeNull();
+        await sideways.unmount();
+        // The List scrolls, so it keeps the whole page.
+        const list = await renderBody(harness, { ...props, view: 'steps' });
+        expect(drawn(list, 'workflow-editor-header')).toBe(true);
+        expect(list.findByTestId('owner-field')).not.toBeNull();
+    });
+
     it('closes an open phone step page with the browser or device Back before the Workflow is left', async () => {
         viewport.window = { width: 390, height: 844 };
         paneState.detailsAvailable = false;
