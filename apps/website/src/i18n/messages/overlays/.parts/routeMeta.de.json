@@ -116,14 +116,14 @@
     "description": "Erreichst du ein Limit bei Claude Code oder Codex, wartet die Session den Reset ab und macht weiter – auf Wunsch automatisch. Oder bündle die Konten.",
     "ogTitle": "Ein Nutzungslimit sollte deine Session nicht beenden.",
     "ogDescription": "Die Session hält ihren Platz durch ein Nutzungslimit hindurch, wartet den Reset ab und nimmt die Arbeit wieder auf – auf einem Konto oder über deinen Pool.",
-    "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent."
+    "ogImageAlt": "Run anywhere: Agents arbeiten auf einem Laptop, einem Server, in einer Cloud-Sandbox und auf einem Team-Server."
   },
   "/features/terminal": {
     "title": "Claude Code und Codex im Terminal – und in der App",
     "description": "Nutze Claude Code, Codex oder OpenCode im Terminal und verfolge dieselbe Session vom Handy. Sieh nach, wie du dich bei jedem Agent verbindest.",
     "ogTitle": "Behalt deine Claude-Code-, Codex- und OpenCode-Terminals – oder arbeite aus der App",
     "ogDescription": "Eine Session, zwei Frontends: die eigene TUI des Providers in deiner Shell und Happier auf dem Handy. Gleiche Session-ID, gleiches Transcript, gleiche Warteschlange auf beiden Seiten des Wechsels.",
-    "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent."
+    "ogImageAlt": "Hands on: Ein Handy in einer Jeanstasche fragt, ob ein Agent weitermachen darf, mit den Knöpfen Deny und Allow once."
   },
   "/security": {
     "title": "Ende-zu-Ende-Verschlüsselung – was das Relay sieht",

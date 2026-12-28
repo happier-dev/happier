@@ -39,6 +39,7 @@ import { R11CodexRemotePage } from './pages/R11CodexRemotePage';
 import { R11UseCasePage } from './pages/R11UseCasePage';
 import { R11UseCasesIndexPage } from './pages/R11UseCasesIndexPage';
 import { USE_CASES } from './r11/useCases';
+import { featurePreview, SOCIAL_PREVIEWS } from './r11/socialPreviews';
 import { TOOLS, toolFor } from './r11/tools/catalog';
 import { LlmsTxtPage, SchemaGeneratorPage, SeoGeoChecklistPage, SerpPreviewPage, ToolsIndexPage } from './r11/tools/ToolPages';
 import { SecurityPage } from './pages/SecurityPage';
@@ -428,8 +429,7 @@ const USAGE_LIMITS: Route = {
     ogTitle: 'A usage limit should not end your session.',
     ogDescription:
         'Happier moves a running Claude Code or Codex session to a fresh account in your pool before the limit hits, in the middle of the turn. On one account, it holds its place through the reset.',
-    ogImage: '/images/og.png',
-    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    ...featurePreview('/features/usage-limits'),
     jsonLd: [
         webPage('/features/usage-limits', 'webpage', 'Usage limits and account pooling in Happier'),
         {
@@ -461,8 +461,7 @@ const TERMINAL: Route = {
     ogTitle: 'Keep your Claude Code, Codex and OpenCode terminals, or work from the app',
     ogDescription:
         'One session, two front ends: the provider’s own TUI in your shell and Happier on your phone. Same session id, same transcript, same queue on both sides of the switch.',
-    ogImage: '/images/og.png',
-    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    ...featurePreview('/features/terminal'),
     jsonLd: [
         webPage('/features/terminal', 'webpage', 'Terminal and TUI control in Happier'),
         {
@@ -835,8 +834,7 @@ const USE_CASES_INDEX: Route = {
     description: 'Every Happier use case, each following one job from start to finish through the real app.',
     ogTitle: 'What people do with Happier',
     ogDescription: 'Each use case follows one job from start to finish, through the real app and the features it relies on.',
-    ogImage: '/images/og.png',
-    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    ...SOCIAL_PREVIEWS['use-cases'],
     jsonLd: [webPage('/use-cases', 'webpage', 'Happier use cases')],
     render: () => <R11UseCasesIndexPage />,
 };
@@ -848,8 +846,7 @@ const USE_CASE_ROUTES: ReadonlyArray<Route> = USE_CASES.map((uc) => ({
     description: uc.metaDescription,
     ogTitle: uc.ogTitle,
     ogDescription: uc.ogDescription,
-    ogImage: '/images/og.png',
-    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    ...SOCIAL_PREVIEWS['use-cases'],
     jsonLd: [webPage(`/use-cases/${uc.slug}`, 'webpage', uc.title)],
     render: () => <R11UseCasePage useCase={uc} />,
 }));
@@ -1137,7 +1134,7 @@ export function headTagsFor(route: Route, locale: Locale = DEFAULT_LOCALE): stri
         `<meta property="og:title" content="${escapeAttr(meta.ogTitle)}" />`,
         `<meta property="og:description" content="${escapeAttr(meta.ogDescription)}" />`,
         `<meta property="og:image" content="${escapeAttr(ogImage)}" />`,
-        `<meta property="og:image:type" content="image/png" />`,
+        `<meta property="og:image:type" content="${ogImage.endsWith('.jpg') ? 'image/jpeg' : 'image/png'}" />`,
         `<meta property="og:image:width" content="1200" />`,
         `<meta property="og:image:height" content="630" />`,
         `<meta property="og:image:alt" content="${escapeAttr(meta.ogImageAlt)}" />`,

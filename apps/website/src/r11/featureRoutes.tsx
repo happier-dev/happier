@@ -7,6 +7,7 @@ import { BUNDLED_PLUGIN_COUNT, NATIVE_HISTORY_AGENT_COUNT } from './generated/bu
  * in src/routes.tsx and upgrade in-place so their localized SEO URLs stay intact.)
  */
 import type { ReactElement } from 'react';
+import { featurePreview } from './socialPreviews';
 import { EditorialFeaturePage } from './components/EditorialFeaturePage';
 
 import actionsData from './data/actions.js';
@@ -544,8 +545,7 @@ export const R11_FEATURE_ROUTES: R11RouteDef[] = NEW_FEATURES.map((f) => {
         description: f.description,
         ogTitle: f.ogTitle,
         ogDescription: f.ogDescription,
-        ogImage: '/images/og.png',
-        ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+        ...featurePreview(path),
         jsonLd: [
             {
                 '@context': 'https://schema.org',

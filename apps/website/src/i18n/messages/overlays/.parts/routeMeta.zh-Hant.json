@@ -116,14 +116,14 @@
     "description": "撞到 Claude Code 或 Codex 的用量上限，工作階段會等過重設再繼續 — 你要的話可以自動。或把帳號組成池備援。",
     "ogTitle": "用量上限不該終結你的工作階段。",
     "ogDescription": "工作階段會停在用量上限處守住位置，等過重設，再把工作接回去 — 在一個帳號上，或跨你組成池的那些帳號。",
-    "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
+    "ogImageAlt": "Run anywhere：代理程式在筆記型電腦、伺服器、雲端沙盒和團隊伺服器上工作。"
   },
   "/features/terminal": {
     "title": "Claude Code、Codex 在終端機，也在應用程式",
     "description": "在終端機執行 Claude Code、Codex 或 OpenCode，用手機追蹤同一個工作階段。瞭解每個代理程式的終端機連線方式。",
     "ogTitle": "保留你的 Claude Code、Codex 和 OpenCode 終端機，或從應用程式工作",
     "ogDescription": "一個工作階段，兩個前端：你 shell 裡供應商自己的 TUI，和你手機上的 Happier。切換的兩側是同一個 session id、同一份對話紀錄、同一個佇列。",
-    "ogImageAlt": "Happier 字標，下方寫著：一個用戶端，管每一個 AI 程式設計代理程式。"
+    "ogImageAlt": "Hands on：牛仔褲口袋裡的手機詢問代理程式能否繼續，按鈕為 Deny 和 Allow once。"
   },
   "/security": {
     "title": "Happier 的端對端加密：中繼站看得到什麼",

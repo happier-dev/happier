@@ -13,6 +13,11 @@
  * DejaVu and produce an off-brand image. Run this locally, commit the PNGs.
  *
  *   node scripts/generate-social-assets.mjs
+ *   node scripts/generate-social-assets.mjs --previews=http://localhost:5173
+ *
+ * The second form draws only the link previews of the feature groups and the use cases, from a running site
+ * (`pnpm dev`): each is a landed scene of that site under the group's own name, so nothing is drawn twice. It needs
+ * Playwright's Chromium. Run it again when one of those scenes changes, look at every picture, commit the JPEGs.
  *
  * Source for the app icon is the shipping iOS icon pulled once from the App
  * Store CDN and cached at assets/source/app-icon-1024.png so the script has no
@@ -27,6 +32,7 @@
  *   public/icons/icon-512.png           512x512  — web app manifest
  *   public/icons/icon-maskable-512.png  512x512  — maskable, 80% safe zone
  *   public/icons/favicon-96.png           96x96  — hi-dpi tab icon
+ *   public/og/<name>.jpg               1200x630  — link previews (src/r11/socialPreviews.ts names them)
  */
 
 import { fileURLToPath } from 'node:url';
@@ -145,7 +151,75 @@ async function buildIcons() {
     console.log('public/icons/*.png       180/192/512/96 + maskable-512');
 }
 
+/**
+ * The link previews. `scene` is taken from the page at `path` as a visitor who asked for less motion sees it: settled.
+ * `width` is the window it is drawn in (a narrower one makes the scene larger), `top` where the scene starts in that
+ * window, `ground` its sky, `palette` and `disc` the planet in it, and `css` what this one picture leaves out or moves.
+ */
+const PREVIEWS = {
+    build: { path: '/features/bots', scene: '.cw', width: 1000, top: 218, ground: 'linear-gradient(#1c0f3a, #45236f)', palette: 'orchid', disc: '0.5,0.5,0.95', css: '.cw__f, .cw__k { display: none !important; }' },
+    together: { path: '/features/discussions', scene: '.dsa', width: 1000, top: 0, ground: '#7c4a2a', css: '.dk, .dbb, .dbt { display: none !important; } .ed--discussions .dsa__r { height: 525px !important; } .ed--discussions .dsa__w { top: 196px !important; }' },
+    hands: { path: '/features/mobile', scene: '.pk', width: 900, top: 158, ground: 'repeating-linear-gradient(135deg, rgba(255, 255, 255, .045) 0 1px, transparent 1px 4px), #1d2947', css: '.pk__w, .pk__q { display: none !important; }' },
+    anywhere: { path: '/features/machines', scene: '#topology .ctp', width: 960, top: 204, ground: 'linear-gradient(#08201f, #0f4a43)', palette: 'aurora', disc: '0.5,0.56,1', css: '#link-preview > .art { opacity: .6; } #link-preview .ctp small { color: #d6e8e0; } #link-preview .ctp-node > small { display: none; } #link-preview .ctp-node > b { font-size: 24px; }' },
+    ship: { path: '/features/monitoring', scene: '.bm', width: 960, top: 160, ground: 'linear-gradient(#0a1030, #1d2f63 62%, #14224b)', css: '' },
+    'use-cases': { path: '/features/software-factory', scene: '.fy-m', width: 1000, top: 168, title: 'What people do with Happier', ground: 'linear-gradient(#0c2438, #1b5268)', css: '.fy-say { display: none !important; } #link-preview > h2 { font-size: 6.4vw; }' },
+};
+
+async function buildPreviews(site) {
+    const { chromium } = await import('playwright');
+    const out = path.join(PUBLIC, 'og');
+    await fs.mkdir(out, { recursive: true });
+    const browser = await chromium.launch();
+    try {
+        for (const [name, preview] of Object.entries(PREVIEWS)) {
+            const { width } = preview;
+            const page = await browser.newPage({ viewport: { width, height: Math.ceil((width * OG_H) / OG_W) }, deviceScaleFactor: OG_W / width, colorScheme: 'dark', reducedMotion: 'reduce' });
+            await page.goto(new URL(preview.path, site).href, { waitUntil: 'load' });
+            await page.locator(preview.scene).first().scrollIntoViewIfNeeded();
+            await page.waitForTimeout(1500); // the page mounts a scene once it is near
+            await page.evaluate(async ({ name, preview }) => {
+                const { FEATURE_GROUPS } = await import('/src/r11/navigation.ts');
+                const { paintPlate, castReady } = await import('/src/r11/engines/plate-art.js');
+                const frame = document.createElement('div');
+                frame.id = 'link-preview';
+                if (preview.palette) Object.assign(frame.dataset, { palette: preview.palette, disc: preview.disc });
+                frame.innerHTML = '<canvas class="art"></canvas><img src="/r11/assets/logotype-light.png" alt=""><h2></h2><div class="at"></div>';
+                frame.querySelector('h2').textContent = preview.title ?? FEATURE_GROUPS.find((group) => group.id === name).label;
+                frame.querySelector('.at').append(document.querySelector(preview.scene));
+                document.querySelector('.ed--scenes').append(frame);
+                const style = document.createElement('style');
+                style.textContent = `
+                    html { overflow: hidden; }
+                    body *:not(:has(#link-preview)):not(#link-preview, #link-preview *) { visibility: hidden !important; }
+                    #link-preview { position: fixed; inset: 0; z-index: 2147483647; overflow: hidden; background: ${preview.ground}; }
+                    #link-preview > .art { position: absolute; inset: 0; width: 100%; height: 100%; }
+                    #link-preview > img { position: absolute; z-index: 3; left: 50%; top: 3.6vw; height: 3.2vw; width: auto; transform: translateX(-50%); }
+                    #link-preview > h2 { position: absolute; z-index: 3; inset: 8vw 0 auto; margin: 0; text-align: center; font-size: 7.6vw; font-weight: 500; line-height: 1; letter-spacing: -.055em; color: #fff; white-space: nowrap; }
+                    #link-preview > .at { position: absolute; left: 0; right: 0; top: ${preview.top}px; }
+                    ${preview.css}`;
+                document.head.append(style);
+                await castReady;
+                if (preview.palette) paintPlate(frame);
+                dispatchEvent(new Event('resize'));
+                await document.fonts.ready;
+            }, { name, preview });
+            await page.waitForTimeout(1500);
+            const shot = await page.screenshot();
+            await page.close();
+            const file = path.join(out, `${name}.jpg`);
+            const { width: w, height: h, size } = await sharp(shot).resize(OG_W, OG_H, { fit: 'cover', position: 'top' }).jpeg({ quality: 88, chromaSubsampling: '4:4:4', mozjpeg: true }).toFile(file);
+            // Some chats leave out a heavy picture; 300 KB is the usual advice for WhatsApp.
+            if (size > 300_000) throw new Error(`og/${name}.jpg is ${size} bytes, too heavy for a link preview`);
+            console.log(`public/og/${name}.jpg  ${w}x${h}  ${(size / 1024).toFixed(0)} KB`);
+        }
+    } finally {
+        await browser.close();
+    }
+}
+
 async function main() {
+    const site = process.argv.find((arg) => arg.startsWith('--previews='))?.slice('--previews='.length);
+    if (site) return buildPreviews(site);
     try {
         await fs.access(ICON_SOURCE);
     } catch {
