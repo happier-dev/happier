@@ -18,7 +18,7 @@ The plans rollout adds the following settings. Use them on a server release that
 
 The 0.3 development server supports Team member and per-account file storage limits. Those controls use `HAPPIER_TEAMS__MAX_MEMBERS` and `HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES`.
 
-On a 0.3 development Home with Plans enabled, set the catalog and prices in the deployment environment. Home owners can preview and apply limits and grace in Home Administration → Plans. An explicit `HAPPIER_PLANS__OVERRIDES` deployment value locks Apply. A catalog already saved in Home settings stays in use until a deployment value takes precedence.
+On a 0.3 development Home with Plans enabled, configure the plan catalog in the deployment environment. Home owners can preview and apply limits and grace in Home Administration → Plans, including for plans without prices. A Home with only basic limits has no Plans editor. Change those limits in the deployment environment. Billing and Economics are available to Home owners when the Home sells plans or Team seats. An explicit `HAPPIER_PLANS__OVERRIDES` deployment value locks Apply. A catalog already saved in Home settings stays in use until a deployment value takes precedence.
 
 The app shows the paid Plans page when the Home offers a plan with a positive price or a Team seat offer, including on custom domains. With only limits or unpriced tiers, the Supporter page remains available when enabled.
 

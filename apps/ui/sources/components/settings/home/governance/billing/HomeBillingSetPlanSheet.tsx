@@ -114,13 +114,13 @@ export function HomeBillingSetPlanSheet(
     () => homeBillingPlanChoices(subject.plans, locale),
     [locale, subject.plans],
   );
-  // The plan they're on, or Cloud Free when the Home no longer sells it.
+  const currentPlanId = mode.kind === 'polar' ? payer?.planId ?? null : person.effective.planId;
   const currentPlan =
-    plans.find((plan) => plan.id === person.effective.planId) ??
+    plans.find((plan) => plan.id === currentPlanId) ??
     plans[0] ??
     null;
   const [planId, setPlanId] = React.useState<string | null>(null);
-  const [when, setWhen] = React.useState<'now' | 'renewal'>('now');
+  const [chosenTiming, setWhen] = React.useState<'now' | 'renewal'>('now');
   const [ends, setEnds] = React.useState<Ends>({ kind: 'none' });
   const [note, setNote] = React.useState('');
   const [done, setDone] = React.useState<Readonly<{
@@ -130,6 +130,9 @@ export function HomeBillingSetPlanSheet(
   const write = useHomeBillingWrite(subject, onClose);
   const target =
     plans.find((plan) => plan.id === planId && plan.id !== null) ?? null;
+  // Polar changes the same plan from yearly to monthly at renewal.
+  const atRenewalOnly = changesToMonthly && target?.id === currentPlanId;
+  const when = atRenewalOnly ? 'renewal' : chosenTiming;
   const endsAt =
     ends.kind === 'date'
       ? resolveHappierFutureLocalDateTime(ends.time, ends.nowMs)
@@ -232,7 +235,7 @@ export function HomeBillingSetPlanSheet(
       : -1;
   const options = plans.flatMap((plan) => {
     if (plan.id === null) return [];
-    const current = plan.id === person.effective.planId;
+    const current = plan.id === currentPlanId && !changesToMonthly;
     const lower =
       mode.kind === 'store' &&
       homeBillingPlanRank(plan.id, subject.plans) <= storeRank;
@@ -261,9 +264,8 @@ export function HomeBillingSetPlanSheet(
       },
     ];
   });
-  const payerPlan = plans.find((plan) => plan.id === payer?.planId) ?? currentPlan;
   const currentPrice = homeBillingPayerPrice(payer, subject.plans, locale)
-    ?? (changesToMonthly ? null : payerPlan?.price ?? noCharge);
+    ?? (changesToMonthly ? null : currentPlan?.price ?? noCharge);
   // A grant always says when it ends, and what it is worth where prices show.
   const prices =
     !target || !currentPlan
@@ -275,7 +277,7 @@ export function HomeBillingSetPlanSheet(
               kind: 'polar',
               target,
               price: target.price,
-              current: payerPlan?.name ?? currentPlan.name,
+              current: currentPlan.name,
               currentPrice,
             } as const)
           : null;
@@ -307,7 +309,7 @@ export function HomeBillingSetPlanSheet(
             accessibilityLabel={t('homeGovernance.billing.sheets.whenLabel')}
             testIDPrefix="home-billing-set-plan-when"
             labelSize="field"
-            disabled={write.busy}
+            disabled={write.busy || atRenewalOnly}
             activeTabId={when}
             onSelectTab={setWhen}
             tabs={[

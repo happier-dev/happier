@@ -23,6 +23,18 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 installSettingsViewCommonModuleMocks({
   storage: 'real',
+  text: async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const { en } = await import('@/text/translations/homeGovernanceTranslations.shared');
+    const base = createTextModuleMock();
+    return createTextModuleMock({ translate: (key, params) => {
+      if (key === 'homeGovernance.economics.alertIncomparable') {
+        return en.economics.alertIncomparable(params as { count: number });
+      }
+      if (key === 'homeGovernance.economics.alertIncomparableBody') return en.economics.alertIncomparableBody;
+      return base.t(key, params);
+    } });
+  },
   router: async () => ({
     useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
     useNavigation: () => ({ setOptions: vi.fn() }),
@@ -694,6 +706,54 @@ describe('HomeAdministrationEconomicsScreen', () => {
     expect(ids(screen)).not.toContain(
       'home-economics-line:cost-analyticsCents',
     );
+  });
+
+  it('keeps USD revenue and gross profit when only the fixed bill is in another currency', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: {
+      ...JUNE,
+      revenue: JUNE.revenue.map((revenue) => ({ ...revenue, feeEstimated: false })),
+      costs: { ...JUNE.costs, measuredMask: measuredStorageCost | measuredVoice },
+      fixedCosts: JUNE.fixedCosts.map((bill) => ({ ...bill, currency: 'eur' })),
+    } });
+    const screen = await renderEconomics(home);
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-line:operating-profit');
+    });
+    expect(textUnder(screen.findByTestId('home-economics-line:gross-profit'))).toContain('$7,028.70');
+    expect(textUnder(screen.findByTestId('home-economics-facts'))).toContain('$8,343.20');
+    expect(textUnder(screen.findByTestId('home-economics-facts'))).toContain('75.9%');
+    const operating = textUnder(screen.findByTestId('home-economics-line:operating-profit'));
+    expect(operating).toContain('—');
+    expect(operating).toContain('homeGovernance.economics.mixedCurrencies');
+  });
+
+  it('keeps revenue in separate currency lines when accounts pay in more than one currency', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: {
+      ...JUNE,
+      revenue: [...JUNE.revenue, { currency: 'eur', grossCents: 500, feeCents: 0, netCents: 500, feeEstimated: false }],
+      costs: { ...JUNE.costs, measuredMask: measuredStorageCost | measuredVoice },
+    } });
+    const screen = await renderEconomics(home);
+    await waitForHomeGovernance(() => {
+      expect(ids(screen)).toContain('home-economics-line:operating-profit');
+    });
+    const cards = textUnder(screen.findByTestId('home-economics-facts'));
+    expect(cards).not.toContain('$8,343.20');
+    expect(cards).toContain('homeGovernance.economics.mixedCurrencies');
+  });
+
+  it('describes an unranked account without assuming it paid in another currency', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    harness.answer(home, ANALYSIS_PATH, { body: { ...ANALYSIS.alerts, incomparableAccounts: 1 } });
+    const screen = await renderEconomics(home);
+    await press(screen, 'home-economics-tab:alerts');
+    await waitForHomeGovernance(() => {
+      expect(textUnder(screen.findByTestId('home-economics-alert:incomparable'))).toContain('Costs are missing');
+    });
+    expect(textUnder(screen.findByTestId('home-economics-alert:incomparable'))).not.toContain('pays in another currency');
   });
 
   it.each([

@@ -5,7 +5,7 @@ import type { HomeComputeMachineV1, HomeComputeReadV1 } from '@happier-dev/proto
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { accountDisplayProfileFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { accountDisplayProfileFixture, homeGovernanceProjectionFixture, homePlansFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
@@ -44,8 +44,16 @@ const provider = (id: string, choice: typeof e2b, more: Partial<HomeComputeReadV
 const twoProviders = () => [provider('first', boat, { running: 1 }), provider('second', e2b)];
 
 /** A Home that keeps what is written to it and refuses a write made against an older state. */
-async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; read?: Partial<HomeComputeReadV1>; machines?: readonly HomeComputeMachineV1[] }> = {}) {
-    const serverId = await harness.addHome({ name: 'Acme', serverUrl: 'https://acme.example', accountId: 'account-ada' });
+async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boolean; read?: Partial<HomeComputeReadV1>; machines?: readonly HomeComputeMachineV1[] }> = {}) {
+    const catalogue = options.read?.plansDecide === true;
+    const serverId = await harness.addHome({
+        name: 'Acme', serverUrl: 'https://acme.example', accountId: 'account-ada',
+        ...(catalogue ? { plansEnabled: true, paidPlansEnabled: options.paid ?? false } : {}),
+    });
+    if (catalogue && !options.paid) {
+        const plans = homePlansFixture({ planIds: ['pro'] });
+        harness.answer(serverId, '/v1/plans', { body: { ...plans, plans: plans.plans.map((plan) => ({ ...plan, prices: [] })) } });
+    }
     const projection = homeGovernanceProjectionFixture();
     harness.answer(serverId, '/v1/home/governance/get', { body: options.role === 'admin'
         ? { ...projection, viewer: { ...projection.viewer, homeRole: 'admin' }, capabilities: { ...projection.capabilities, manageHomeSettings: false } } : projection });
@@ -341,6 +349,7 @@ describe('Cloud computers', () => {
         const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
         await appears(page, 'home-compute-tab:access');
         await page.pressByTestIdAsync('home-compute-tab:access');
+        expect(ids(page)).not.toContain('home-compute-open-plans');
         await fill(page, 'home-compute-person-hours.input', '40');
         await waitForHomeGovernance(() => expect(sent('access/set')).toHaveLength(1));
         await page.pressByTestIdAsync('home-compute-who:nobody');
@@ -349,12 +358,15 @@ describe('Cloud computers', () => {
         await waitForHomeGovernance(() => expect(ids(page)).not.toContain('home-compute-person-hours'));
     });
 
-    it('leaves access to the plans on a Home that has them, and offers no choice of its own', async () => {
-        const home = await openHome({ read: { providers: twoProviders(), plansDecide: true } });
+    it.each([false, true])('links to Plans when the catalogue controls access (paid=%s)', async (paid) => {
+        const home = await openHome({ paid, read: { providers: twoProviders(), plansDecide: true } });
         const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
         await appears(page, 'home-compute-tab:access');
         await page.pressByTestIdAsync('home-compute-tab:access');
         await appears(page, 'home-compute-plans-decide');
+        await appears(page, 'home-compute-open-plans');
+        await page.pressByTestIdAsync('home-compute-open-plans');
+        expect(routerBoundary.push).toHaveBeenLastCalledWith(`/settings/home/${home.serverId}/plans`);
         expect(ids(page)).not.toContain('home-compute-who');
     });
 

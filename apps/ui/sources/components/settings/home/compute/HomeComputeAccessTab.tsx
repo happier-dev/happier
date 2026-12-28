@@ -27,7 +27,7 @@ export function HomeComputeAccessTab(props: Readonly<{
   const { context: { scope, projection }, owner, read } = props;
   const disabled = !owner.canChange;
   const router = useRouter();
-  const features = useHomeConsoleFeatures(scope.serverId);
+  const features = useHomeConsoleFeatures(scope.serverId, read.plansDecide ? scope : null, projection);
   const [choosing, setChoosing] = React.useState<HomeComputeAccessV1['who'] | null>(null);
   if (read.plansDecide) {
     return (

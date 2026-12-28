@@ -95,7 +95,7 @@ describe('the Home console viewer', () => {
     ).toEqual(['overview', 'activity']);
   });
 
-  it.each(['billing', 'plans', 'economics'] as const)('offers %s only to an owner of a Home that sells a plan or Team seats', (page) => {
+  it.each(['billing', 'economics'] as const)('offers %s only to an owner of a Home that sells a plan or Team seats', (page) => {
     const answered = { answered: true, setupRequired: false } as const;
     const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
     const admin = { ...owner, viewer: { ...owner.viewer, homeRole: 'admin' as const } };
@@ -130,10 +130,24 @@ describe('the Home console viewer', () => {
     expect(resolveActiveHomeConsoleDestination('/settings/home/home-a/happier-cloud', 'home-a')).toBe('happier-cloud');
   });
 
+  it.each([
+    { paidPlans: false, hasPlanCatalogue: false },
+    { paidPlans: false, hasPlanCatalogue: true },
+    { paidPlans: true, hasPlanCatalogue: true },
+  ])('offers Plans to the owner when a catalogue exists ($paidPlans, $hasPlanCatalogue)', ({ paidPlans, hasPlanCatalogue }) => {
+    const answered = { answered: true, setupRequired: false } as const;
+    const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
+    const admin = { ...owner, viewer: { ...owner.viewer, homeRole: 'admin' as const } };
+    const features = { communityIndex: false, cloudSwitches: false, paidPlans, hasPlanCatalogue };
+    const offered = ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner, features }));
+    expect(offered.includes('plans')).toBe(hasPlanCatalogue);
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: admin, features }))).not.toContain('plans');
+  });
+
   it('places Plans between Billing and Economics, where the Home’s money is read', () => {
     const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
     const selling = { communityIndex: false, paidPlans: true, cloudSwitches: false };
-    const rail = ids(resolveHomeConsoleViewer({ answered: true, setupRequired: false, access: homeOwner, features: selling }));
+    const rail = ids(resolveHomeConsoleViewer({ answered: true, setupRequired: false, access: homeOwner, features: { ...selling, hasPlanCatalogue: true } }));
     expect(rail.slice(rail.indexOf('billing'), rail.indexOf('economics') + 1)).toEqual(['billing', 'plans', 'economics']);
     expect(resolveActiveHomeConsoleDestination('/settings/home/home-a/plans', 'home-a')).toBe('plans');
   });

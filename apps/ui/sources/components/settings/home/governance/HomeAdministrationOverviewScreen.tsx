@@ -52,7 +52,7 @@ import {
     homeAdministrationRuntimePath,
     homeAdministrationServerSettingsPath,
 } from './homeAdministrationRoutes';
-import { resolveHomeConsoleDestinations } from './homeConsoleDestinations';
+import { resolveHomeConsoleDestinations, type HomeConsoleDestination } from './homeConsoleDestinations';
 import { HomeEconomicsGlance } from '../economics/HomeEconomicsGlance';
 import { homeRoleLabel } from './homeGovernanceLabels';
 import { HomePagedReadFailure } from './HomePagedReadFailure';
@@ -251,23 +251,20 @@ const HomeOverview = React.memo(function HomeOverview(props: Readonly<{ context:
     }, [refreshMail, refreshReach, settings.reload]);
     const reads = React.useMemo(() => ({ ...settings, mail, reach, reload }), [settings, mail, reach, reload]);
     const router = useRouter();
-    // The console's destination owner decides whether this Home sells plans and this person may see its money.
-    const features = useHomeConsoleFeatures(context.scope.serverId);
-    const sells = React.useMemo(() => {
-        const ids = new Set(resolveHomeConsoleDestinations(context.projection, features).flat().map((destination) => destination.id));
-        return { economics: ids.has('economics'), plans: ids.has('plans') };
-    }, [context.projection, features]);
+    const features = useHomeConsoleFeatures(context.scope.serverId, context.scope, context.projection);
+    const destinations = React.useMemo(() => resolveHomeConsoleDestinations(context.projection, features).flat(),
+        [context.projection, features]);
     return (
         <>
             <HomeOverviewAttention context={context} reads={reads} />
-            {sells.economics ? (
+            {destinations.some(({ id }) => id === 'economics') ? (
                 <HomeEconomicsGlance context={context}
                     onOpen={() => router.push(homeAdministrationEconomicsPath(context.scope.serverId) as never)} />
             ) : null}
             {/* On a phone the console has no sidebar or menu: Overview lists its pages (lab `hcOverview-P`). */}
-            {navigation === 'index' ? <HomeConsoleIndex serverId={context.scope.serverId} projection={context.projection} /> : null}
+            {navigation === 'index' ? <HomeConsoleIndex serverId={context.scope.serverId} projection={context.projection} destinations={destinations} /> : null}
             <HomeOverviewOwnership context={context} />
-            <HomeOverviewFacts context={context} reads={reads} sellsPlans={sells.plans} />
+            <HomeOverviewFacts context={context} reads={reads} offersPlans={destinations.some(({ id }) => id === 'plans')} />
         </>
     );
 });
@@ -597,7 +594,7 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
 const HomeOverviewFacts = React.memo(function HomeOverviewFacts(props: Readonly<{
     context: HomeAdministrationContext;
     reads: OverviewReads;
-    sellsPlans: boolean;
+    offersPlans: boolean;
 }>) {
     const { context, reads } = props;
     const router = useRouter();
@@ -614,11 +611,11 @@ const HomeOverviewFacts = React.memo(function HomeOverviewFacts(props: Readonly<
     return (
         <ItemGroup title={t('homeGovernance.overviewPage.thisHome')}>
             <HomeOverviewNameRow context={context} reads={reads} />
-            {props.sellsPlans ? (
+            {props.offersPlans ? (
                 <Item
                     testID="home-overview-plans"
                     title={t('homeGovernance.overviewPage.plans')}
-                    subtitle={t('homeGovernance.overviewPage.plansBody')}
+                    subtitle={t('homeGovernance.plansEditor.descriptionUnnamed')}
                     onPress={() => router.push(homeAdministrationPlansPath(serverId) as never)}
                 />
             ) : null}
@@ -665,12 +662,10 @@ const HomeOverviewFacts = React.memo(function HomeOverviewFacts(props: Readonly<
 const HomeConsoleIndex = React.memo(function HomeConsoleIndex(props: Readonly<{
     serverId: string;
     projection: HomeGovernanceProjectionV1;
+    destinations: readonly HomeConsoleDestination[];
 }>) {
     const router = useRouter();
-    const features = useHomeConsoleFeatures(props.serverId);
-    const destinations = resolveHomeConsoleDestinations(props.projection, features)
-        .flat()
-        .filter((destination) => destination.id !== 'overview');
+    const destinations = props.destinations.filter((destination) => destination.id !== 'overview');
     if (destinations.length === 0) return null;
     return (
         <ItemGroup title={t('homeGovernance.console.administer')}>

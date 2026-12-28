@@ -4,6 +4,7 @@ import type {
 } from '@happier-dev/protocol/home/governance';
 import {
   PlanSubscriberCapV1Schema,
+  type AccountLimitsV1,
   PlansConfigV1Schema,
   type PlansConfigV1,
 } from '@happier-dev/protocol/plans/accountPlanV1';
@@ -781,6 +782,7 @@ export function buildHomePlansReview(
   fields: HomePlansFields,
   draft: HomePlansDraft,
   locale: string | undefined,
+  candidate: PlansConfigV1 | null = null,
 ): HomePlansReview {
   const facts = planFacts();
   const lines = fields.ordered.flatMap((field) => {
@@ -790,10 +792,15 @@ export function buildHomePlansReview(
     const now = read.isOverridden
       ? (read.overrideValue ?? null)
       : read.protocolDefault;
-    const next =
-      cell.change && 'value' in cell.change
-        ? cell.change.value
-        : read.protocolDefault;
+    const plan = candidate?.plans.find(({ id }) => id === field.planId);
+    const limits: Partial<AccountLimitsV1> | undefined = plan?.limits;
+    // The Home's own answer once it is there (it applies its ceiling); until then, or without one, what was typed.
+    const next = candidate ? (
+      field.rowId === 'grace' ? candidate.graceDays
+        : field.rowId === 'teamSubscriberCap' ? candidate.teams?.maxActiveSubscribers ?? null
+        : field.rowId === 'subscriberCap' ? plan?.maxActiveSubscribers ?? null
+        : limits?.[facts[field.rowId].limit] ?? null
+    ) : cell.change && 'value' in cell.change ? cell.change.value : read.protocolDefault;
     return [
       {
         field,

@@ -53,12 +53,12 @@ export type HomeConsoleViewerAccess = Pick<HomeGovernanceProjectionV1, 'viewer' 
 
 /**
  * The Home's server features a console page exists for, from the canonical feature decision. A page
- * whose feature is off is not offered at all; nothing is known means off. `paidPlans` is the Home's
- * `plans.paid` decision (it sells a plan or Team seats), not `plans`, which a Home with only base
- * limits to show also has. `cloudSwitches` says this Home is not Happier Cloud itself, so what its
+ * whose feature is off is not offered. The public catalogue distinguishes configured plans from
+ * basic limits. `paidPlans` is the Home's `plans.paid` decision (it sells a plan or Team seats).
+ * `cloudSwitches` says this Home is not Happier Cloud itself, so what its
  * people may use from Happier Cloud is its owner's to set (owner 2026-12-05 §5).
  */
-export type HomeConsoleFeatures = Readonly<{ communityIndex: boolean; paidPlans: boolean; cloudSwitches: boolean }>;
+export type HomeConsoleFeatures = Readonly<{ communityIndex: boolean; paidPlans: boolean; hasPlanCatalogue?: boolean | null; cloudSwitches: boolean }>;
 export const NO_HOME_CONSOLE_FEATURES: HomeConsoleFeatures = Object.freeze({ communityIndex: false, paidPlans: false, cloudSwitches: false });
 
 export type HomeConsoleDestination = Readonly<{
@@ -91,8 +91,7 @@ export const HOME_CONSOLE_DESTINATION_GROUPS: readonly (readonly HomeConsoleDest
     [
         // A Home's money: only a Home that sells a plan or Team seats has any, and only its owners read it (the route's own check).
         { id: 'billing', titleKey: 'homeGovernance.billing.title', icon: 'credit-card', path: homeAdministrationBillingPath, available: (p, features) => features.paidPlans && p.capabilities.manageHomeSettings },
-        // What each plan includes: the limits behind the money, changed by the same owners (the route's own check).
-        { id: 'plans', titleKey: 'homeGovernance.plansEditor.title', icon: 'stack', path: homeAdministrationPlansPath, available: (p, features) => features.paidPlans && p.capabilities.manageHomeSettings },
+        { id: 'plans', titleKey: 'homeGovernance.plansEditor.title', icon: 'stack', path: homeAdministrationPlansPath, available: (p, features) => features.hasPlanCatalogue === true && p.capabilities.manageHomeSettings },
         { id: 'economics', titleKey: 'homeGovernance.economics.title', icon: 'chart-line', path: homeAdministrationEconomicsPath, available: (p, features) => features.paidPlans && p.capabilities.manageHomeSettings },
     ],
     [

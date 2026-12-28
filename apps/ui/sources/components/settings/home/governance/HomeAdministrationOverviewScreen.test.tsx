@@ -9,6 +9,7 @@ import {
     homeAccountRowFixture,
     homeGovernanceProjectionFixture,
     homeMailDeliveryReadinessFixture,
+    homePlansFixture,
     homeReachabilityFixture,
     homeSettingEntryFixture,
     homeSettingsProjectionFixture,
@@ -258,6 +259,36 @@ describe('Home console Overview (A)', () => {
             expect(harness.requestsFor(path), path).toHaveLength(1);
         }
         expect(harness.requestsFor(ACCOUNTS_PATH)).toHaveLength(0);
+    });
+
+    it.each([
+        { paid: false, catalogue: false, owner: true },
+        { paid: false, catalogue: true, owner: true },
+        { paid: true, catalogue: true, owner: true },
+        { paid: false, catalogue: false, owner: false },
+        { paid: false, catalogue: true, owner: false },
+        { paid: true, catalogue: true, owner: false },
+    ])('offers the right phone destinations (paid=$paid, catalogue=$catalogue, owner=$owner)', async ({ paid, catalogue, owner }) => {
+        const home = await addHome({ plansEnabled: true, paidPlansEnabled: paid });
+        windowState.width = 390;
+        if (!owner) {
+            const projection = homeGovernanceProjectionFixture();
+            harness.answer(home, GOVERNANCE_PATH, { body: {
+                ...projection,
+                viewer: { ...projection.viewer, homeRole: 'admin' },
+                capabilities: { ...projection.capabilities, manageHomeSettings: false },
+            } });
+        }
+        const plans = homePlansFixture({ planIds: catalogue ? ['pro'] : [] });
+        harness.answer(home, '/v1/plans', {
+            body: { ...plans, plans: plans.plans.map((plan) => paid ? plan : { ...plan, prices: [] }) },
+        });
+        const screen = await renderOverview(home);
+        await waitForHomeGovernance(() => {
+            expect(ids(screen)).toContain('home-overview-address');
+            if (owner && !paid) expect(harness.requestsFor('/v1/plans')).toHaveLength(1);
+            expect(ids(screen).includes('home-overview-plans')).toBe(owner && catalogue);
+        });
     });
 
     it.each([

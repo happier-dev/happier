@@ -209,8 +209,10 @@ export function buildHomeEconomicsStatement(
   const currencies = [
     ...new Set([...revenueByCurrency.keys(), ...fixedByCurrency.keys()]),
   ].sort((a, b) => (a === USD ? -1 : b === USD ? 1 : a.localeCompare(b)));
-  // Costs of service are priced in US dollars; a profit is only a number when every amount is.
-  const oneCurrency = currencies.every((currency) => currency === USD);
+  // Service costs are in USD. Only operating profit also subtracts fixed bills.
+  const revenueInUsd = [...revenueByCurrency.keys()].every((currency) => currency === USD);
+  const fixedCostsInUsd = [...fixedByCurrency.keys()].every((currency) => currency === USD);
+  const operatingInUsd = revenueInUsd && fixedCostsInUsd;
   const multiple = currencies.length > 1;
 
   const costTotal = period.costs?.totalCents ?? 0;
@@ -233,7 +235,7 @@ export function buildHomeEconomicsStatement(
   );
   const grossProfit = usd.net - costTotal;
   const operatingProfit = grossProfit - fixedUsd;
-  const revenueBase = oneCurrency ? usd.gross : 0;
+  const revenueBase = revenueInUsd ? usd.gross : 0;
 
   const lines: HomeEconomicsLine[] = [];
   const revenueCurrencies = currencies.filter((currency) =>
@@ -278,8 +280,9 @@ export function buildHomeEconomicsStatement(
     label: string,
     cents: number,
     weight: 'subtotal' | 'total',
+    comparable: boolean,
   ): HomeEconomicsLine =>
-    oneCurrency && profitAvailable
+    comparable && profitAvailable
       ? {
           id,
           label,
@@ -295,7 +298,7 @@ export function buildHomeEconomicsStatement(
           label,
           weight,
           amount: DASH,
-          sub: t(oneCurrency ? 'homeGovernance.economics.incomplete' : 'homeGovernance.economics.mixedCurrencies'),
+          sub: t(comparable ? 'homeGovernance.economics.incomplete' : 'homeGovernance.economics.mixedCurrencies'),
         };
   lines.push(
     profitLine(
@@ -303,6 +306,7 @@ export function buildHomeEconomicsStatement(
       t('homeGovernance.economics.grossProfit'),
       grossProfit,
       'subtotal',
+      revenueInUsd,
     ),
   );
   for (const currency of currencies.filter((entry) =>
@@ -320,7 +324,7 @@ export function buildHomeEconomicsStatement(
             count: categories.size,
           }),
       amount: cost(total, currency),
-      aux: pct(total, revenueBase),
+      aux: currency === USD ? pct(total, revenueBase) : undefined,
     });
   }
   lines.push(
@@ -329,6 +333,7 @@ export function buildHomeEconomicsStatement(
       t('homeGovernance.economics.operatingProfit'),
       operatingProfit,
       'total',
+      operatingInUsd,
     ),
   );
 
@@ -359,7 +364,7 @@ export function buildHomeEconomicsStatement(
       })),
   );
 
-  const facts: HomeEconomicsFact[] = oneCurrency
+  const facts: HomeEconomicsFact[] = revenueInUsd
     ? [
         {
           key: 'net-revenue',
@@ -382,8 +387,10 @@ export function buildHomeEconomicsStatement(
         {
           key: 'operating-profit',
           label: t('homeGovernance.economics.operatingProfit'),
-          value: profitAvailable ? profitAmount(signed(operatingProfit)) : DASH,
-          ...(incomplete
+          value: operatingInUsd && profitAvailable ? profitAmount(signed(operatingProfit)) : DASH,
+          ...(!operatingInUsd
+            ? { detail: t('homeGovernance.economics.mixedCurrencies') }
+            : incomplete
             ? { detail: t('homeGovernance.economics.incompleteTitle') }
             : revenueBase > 0 ? {
                 detail: t('homeGovernance.economics.margin', {
@@ -391,7 +398,7 @@ export function buildHomeEconomicsStatement(
                 }),
               }
             : {}),
-          ...(profitAvailable && operatingProfit < 0 ? { tone: 'danger' as const } : {}),
+          ...(operatingInUsd && profitAvailable && operatingProfit < 0 ? { tone: 'danger' as const } : {}),
         },
       ]
     : [

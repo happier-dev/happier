@@ -30,9 +30,13 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useHomeAdministration } from '@/hooks/home/useHomeAdministration';
+import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeGovernanceViewerAccess } from '@/hooks/home/useHomeGovernanceSnapshot';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { homePlansRead } from '@/sync/engine/home/governance/homeBillingReads';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -46,6 +50,7 @@ import {
     resolveActiveHomeConsoleDestination,
     resolveHomeConsoleViewer,
     type HomeConsoleFeatures,
+    type HomeConsoleViewerAccess,
 } from './homeConsoleDestinations';
 
 /** Which rail stands beside the console's pages: its own, or People's while a person is open. */
@@ -130,11 +135,22 @@ type HomeConsoleIdentity = Readonly<{
 }>;
 
 /** This Home's features that decide which console pages exist, from the canonical feature decision. */
-export function useHomeConsoleFeatures(serverId: string): HomeConsoleFeatures {
+export function useHomeConsoleFeatures(
+    serverId: string,
+    scope: ServerAccountScope | null = null,
+    access: HomeConsoleViewerAccess | null = null,
+): HomeConsoleFeatures {
     const communityIndex = useFeatureEnabled('communityIndex', { scopeKind: 'spawn', serverId });
     const paidPlans = useFeatureEnabled('plans.paid', { scopeKind: 'spawn', serverId });
     const cloudSwitches = React.useMemo(() => homeOffersCloudSwitches(serverId), [serverId]);
-    return React.useMemo(() => ({ communityIndex, paidPlans, cloudSwitches }), [cloudSwitches, communityIndex, paidPlans]);
+    const plansScope = access?.capabilities.manageHomeSettings ? scope : null;
+    const plans = useFeatureDecision(plansScope && !paidPlans ? 'plans' : null, { scopeKind: 'spawn', serverId });
+    const { snapshot } = useHomeAdministrationRead(homePlansRead, plans?.state === 'enabled' ? plansScope : null);
+    const hasPlanCatalogue = paidPlans || (plans?.state === 'enabled'
+        ? snapshot?.data ? snapshot.data.plans.length > 0 : snapshot?.failure ? true : null
+        : plansScope && plans?.state === 'unknown' ? null : false);
+    return React.useMemo(() => ({ communityIndex, paidPlans, hasPlanCatalogue, cloudSwitches }),
+        [cloudSwitches, communityIndex, hasPlanCatalogue, paidPlans]);
 }
 
 /** Which Home this is and as whom, as the rail header and the header menu name it. */
@@ -149,7 +165,7 @@ function useHomeConsoleIdentity(serverId: string): HomeConsoleIdentity {
     const projection = state?.kind === 'ready' ? state.projection : null;
     const setupRequired = state?.kind === 'setup_required' || projection?.setupState === 'setup_required';
     const viewerAccess = useHomeGovernanceViewerAccess(binding.kind === 'bound' ? binding.scope : null);
-    const features = useHomeConsoleFeatures(serverId);
+    const features = useHomeConsoleFeatures(serverId, binding.kind === 'bound' ? binding.scope : null, viewerAccess?.access ?? null);
     const viewer = resolveHomeConsoleViewer({
         features,
         answered: binding.kind !== 'bound' || (state !== null && state.kind !== 'unobserved' && state.kind !== 'loading'),

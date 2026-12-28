@@ -69,7 +69,7 @@ export type HomePlansReviewProps = Readonly<{
 type OkImpact = Extract<HomePlansEditorPreviewV1['impact'], { status: 'ok' }>;
 type Count =
   | Readonly<{ kind: 'counting' }>
-  | Readonly<{ kind: 'counted'; impact: OkImpact }>
+  | Readonly<{ kind: 'counted'; impact: OkImpact; candidate: HomePlansEditorPreviewV1['candidate'] }>
   | Readonly<{ kind: 'unavailable' }>;
 type Refusal =
   | Readonly<{ kind: 'stale' }>
@@ -125,11 +125,12 @@ export function HomePlansReviewSheet(
   const locale = getAppFormattingLocale();
   const [read, setRead] = React.useState(props.read);
   const fields = React.useMemo(() => buildHomePlansFields(read), [read]);
-  const review = React.useMemo(
-    () => buildHomePlansReview(fields, draft, locale),
-    [draft, fields, locale],
-  );
   const [count, setCount] = React.useState<Count>({ kind: 'counting' });
+  const candidate = count.kind === 'counted' ? count.candidate : null;
+  const review = React.useMemo(
+    () => buildHomePlansReview(fields, draft, locale, candidate),
+    [candidate, draft, fields, locale],
+  );
   const [attempt, setAttempt] = React.useState(0);
   const [refusal, setRefusal] = React.useState<Refusal | null>(null);
   const [busy, setBusy] = React.useState<'applying' | 'reading' | null>(null);
@@ -160,8 +161,8 @@ export function HomePlansReviewSheet(
         const refused = valuesRefused(outcome.failure);
         return refused ? reject(refused) : setCount({ kind: 'unavailable' });
       }
-      const { impact } = outcome.value;
-      if (impact.status === 'ok') return setCount({ kind: 'counted', impact });
+      const { impact, candidate } = outcome.value;
+      if (impact.status === 'ok') return setCount({ kind: 'counted', impact, candidate });
       if (impact.status === 'invalid')
         return reject(t('homeGovernance.plansEditor.refused.invalidValues'));
       return setCount({ kind: 'unavailable' });
@@ -631,10 +632,10 @@ export function HomePlansReviewSheet(
                           detail: (
                             <Text
                               style={styles.replaces}
-                              testID="home-plans-review-removes-waiting"
+                              testID="home-plans-review-keeps-waiting"
                             >
                               {t(
-                                'homeGovernance.plansEditor.review.removesWaiting',
+                                'homeGovernance.plansEditor.review.keepsWaiting',
                                 { date: waitingDay },
                               )}
                             </Text>

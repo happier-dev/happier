@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // Imported from their own testkit modules rather than the `@/dev/testkit` barrel: see
 // `HomeAdministrationPeopleScreen.test.tsx` for why the barrel would bind the real transports first.
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { homeAccountRowFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { homeAccountRowFixture, homeGovernanceProjectionFixture, homePlansFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import {
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
@@ -164,12 +164,23 @@ describe('Home console shell', () => {
         expect(ofType(ItemGroup)).toHaveLength(0);
     });
 
-    it('offers Billing, Plans and Economics to an owner only where the Home sells a plan or Team seats', async () => {
-        // Self-Hosted with a base limit: there are plan limits to show (`plans`), and nothing is sold.
+    it('offers Plans to an owner where the Home has plans, and Billing and Economics only where it sells', async () => {
+        // Self-Hosted with a base limit: there are limits to show (`plans`), no plan to edit, and nothing is sold.
         const selfHosted = await addHome(undefined, { plansEnabled: true, paidPlansEnabled: false });
+        harness.answer(selfHosted, '/v1/plans', { body: homePlansFixture({ planIds: [] }) });
         const selfHostedColumn = await renderColumn(`/settings/home/${selfHosted}`, selfHosted);
         await waitForHomeGovernance(() => expect(railRows(selfHostedColumn)).toEqual(OWNER_RAIL));
         act(() => selfHostedColumn.tree.unmount());
+
+        await harness.reset();
+        resetServerFeaturesClientForTests();
+        const unpriced = await addHome(undefined, { plansEnabled: true, paidPlansEnabled: false });
+        const catalogue = homePlansFixture();
+        harness.answer(unpriced, '/v1/plans', { body: { ...catalogue, plans: catalogue.plans.map((plan) => ({ ...plan, prices: [] })) } });
+        const unpricedColumn = await renderColumn(`/settings/home/${unpriced}`, unpriced);
+        await waitForHomeGovernance(() => expect(railRows(unpricedColumn)).toContain('plans'));
+        expect(railRows(unpricedColumn).filter((id) => id !== 'plans')).toEqual(OWNER_RAIL);
+        act(() => unpricedColumn.tree.unmount());
 
         await harness.reset();
         resetServerFeaturesClientForTests();
