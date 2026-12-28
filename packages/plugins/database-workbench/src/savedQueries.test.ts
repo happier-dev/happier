@@ -272,6 +272,69 @@ describe('saved database query read Action', () => {
         }
     });
 
+    it('grants the Team the revision that Save settled without fetching the SQL again', async () => {
+        const { collection } = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId: plugin.manifest.id });
+        const get = vi.fn(collection.get);
+        const grants: { rowId: string; expectedRevision: number; actualRevision: number }[] = [];
+        let renameBeforeGrant = false;
+        const setGrant: QueryCollection['sharing']['setGrant'] = async (rowId, { principal, expectedRevision }) => {
+            const row = await collection.get(rowId);
+            if (!row) throw new Error('The grant addressed an absent row');
+            const current = renameBeforeGrant
+                ? await collection.put({ ...row.value, body: { ...row.value.body, label: 'Concurrent label' } }, { expectedRevision: row.revision })
+                : row;
+            expect(principal).toEqual({ kind: 'team', teamId: 'analytics' });
+            grants.push({ rowId, expectedRevision, actualRevision: current.revision });
+            if (expectedRevision !== current.revision) throw new PluginError({ code: 'plugin_collection_conflict' });
+            return { changed: true };
+        };
+        const shared = { ...collection, get, sharing: { ...collection.sharing, setGrant } };
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Saved queries must not read account KV'); },
+            collection: declared => resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, shared),
+        };
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+        const person = { requesterAccount: { accountId: 'owner' }, authority: 'present_user', agentCaller: false } as const;
+        const audience = { kind: 'team', teamId: 'analytics' } as const;
+        const save = async (label: string, previous?: { ownerAccountId: string; rowId: string; revision: number }, sql = 'select 1') =>
+            SavedDatabaseQueryReadResultV1Schema.parse(await kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+                label, sql, parameters: [], connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' },
+                audience, ...(previous ? { previous } : {}),
+            }, person));
+        try {
+            const reads: number[] = [];
+            const first = await save('Sales');
+            const ref = { ownerAccountId: first.ownerAccountId, rowId: first.rowId, revision: first.revision };
+            reads.push(get.mock.calls.length);
+            const renamed = await save('Daily sales', ref);
+            reads.push(get.mock.calls.length);
+            const unchanged = await save('Daily sales', ref);
+            reads.push(get.mock.calls.length);
+            const edited = await save('Daily sales', ref, 'select 2');
+            reads.push(get.mock.calls.length);
+            renameBeforeGrant = true;
+            const editedRef = { ownerAccountId: edited.ownerAccountId, rowId: edited.rowId, revision: edited.revision };
+            const conflicted = await save('Weekly sales', editedRef, 'select 2');
+            reads.push(get.mock.calls.length);
+            renameBeforeGrant = false;
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1, { query: editedRef, audience }, person))
+                .resolves.toEqual({ ok: true });
+            reads.push(get.mock.calls.length);
+            expect([first, renamed, unchanged, edited].map(row => row.visibility)).toEqual(Array(4).fill('shared'));
+            expect(conflicted).toMatchObject({ rowId: edited.rowId, visibility: 'private' });
+            expect(grants).toEqual([
+                { rowId: first.rowId, expectedRevision: 1, actualRevision: 1 },
+                { rowId: first.rowId, expectedRevision: 2, actualRevision: 2 },
+                { rowId: first.rowId, expectedRevision: 2, actualRevision: 2 },
+                { rowId: edited.rowId, expectedRevision: 1, actualRevision: 1 },
+                { rowId: edited.rowId, expectedRevision: 2, actualRevision: 3 },
+                { rowId: edited.rowId, expectedRevision: 3, actualRevision: 3 },
+            ]);
+            expect(reads.map((count, index) => count - (reads[index - 1] ?? 0))).toEqual([0, 1, 1, 1, 1, 1]);
+        } finally { await kit.dispose(); }
+    });
+
     it('writes nothing when an agent names a Team while saving; sharing keeps its own approval', async () => {
         const { collection } = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId: plugin.manifest.id });
         const setGrant = vi.fn();

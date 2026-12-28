@@ -138,10 +138,9 @@ async function ownedRevision(collection: Pick<QueryCollection, 'get'>, accountId
 }
 
 async function grantQueryView(
-    collection: QueryCollection, accountId: string, query: SavedDatabaseQueryRefV1,
+    collection: QueryCollection, row: Pick<QueryRow, 'rowId' | 'revision'>,
     audience: ReturnType<typeof shareQueryInput.parse>['audience'], signal: AbortSignal,
 ) {
-    const { row } = await ownedRevision(collection, accountId, query, signal);
     await collection.sharing.setGrant(row.rowId, {
         principal: audience, accessLevel: 'view', expectedRevision: row.revision,
     }, { signal });
@@ -263,13 +262,13 @@ export const saveSavedDatabaseQueryAction = {
         const contentDigest = computeSavedDatabaseQueryContentDigestV1(value);
         const row = { rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] };
         let saved: AssembledRevision = { value, contentDigest, status: 'draft', access: 'owner' };
+        let savedRow: Pick<QueryRow, 'rowId' | 'revision'> | undefined;
         if (earlier && earlier.revision.contentDigest === contentDigest) {
             const renamed = { ...earlier.revision.value, label: value.label };
-            if (renamed.label !== earlier.revision.value.label) {
-                await collection.put({ ...earlier.row.value, body: renamed }, {
+            savedRow = renamed.label === earlier.revision.value.label ? earlier.row
+                : await collection.put({ ...earlier.row.value, body: renamed }, {
                     expectedRevision: earlier.row.revision, signal: context.signal,
                 });
-            }
             saved = { ...earlier.revision, value: renamed };
         } else if (earlier) {
             // Schedules can still pin the executable under any of its earlier labels.
@@ -288,12 +287,13 @@ export const saveSavedDatabaseQueryAction = {
             if (result.status === 'conflict') {
                 throw new PluginError({ code: 'plugin_collection_conflict', details: result });
             }
+            savedRow = result.results.find(entry => entry.rowId === rowId && !entry.deleted);
         } else {
-            await collection.put(row, { expectedRevision: 'absent', signal: context.signal });
+            savedRow = await collection.put(row, { expectedRevision: 'absent', signal: context.signal });
         }
-        if (!audience) return projectSavedDatabaseQuery(saved);
+        if (!audience || !savedRow) return projectSavedDatabaseQuery(saved);
         try {
-            await grantQueryView(collection, ownerAccountId, saved.value, audience, context.signal);
+            await grantQueryView(collection, savedRow, audience, context.signal);
         } catch {
             // The revision is saved either way; it stays private and the Share Action reports why a new try fails.
             return projectSavedDatabaseQuery(saved);
@@ -379,7 +379,8 @@ export const shareSavedDatabaseQueryAction = {
     async run(input: JsonValue, context: AccountDataContext) {
         const { query, audience } = input as ReturnType<typeof shareQueryInput.parse>;
         const { collection, accountId } = queryAccount(context);
-        await grantQueryView(collection, accountId, query, audience, context.signal);
+        const { row } = await ownedRevision(collection, accountId, query, context.signal);
+        await grantQueryView(collection, row, audience, context.signal);
         return { ok: true as const };
     },
 } satisfies PluginActionDefinition;
