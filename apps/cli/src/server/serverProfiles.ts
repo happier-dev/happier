@@ -1,5 +1,6 @@
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
 import { parseApplicationUrl } from '@happier-dev/cli-common/homeTarget';
-import { isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { isHomeApplicationTransportDowngrade, isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { bindStoredCredentialToHomeAddress, canBindStoredCredentialToHomeAddress, clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readSavedHttpHomeIdentityId, readSignedInHomeIdentityId, readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId, saveHttpHomeIdentityId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { describeServerSelectionRetry, deriveServerIdFromName, deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from '@/server/serverId';
@@ -857,6 +858,11 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
     const pairingServerUrl = opts.createIfMissing && resolvedId === configuration.activeServerId
       ? configuration.serverUrl
       : '';
+    const applicationOrigin = resolveDescriptorApplicationOrigin(descriptor);
+    const retainedApplicationOrigin = applicationOrigin
+      && isPrivateHttpHomeApplicationUrl(descriptor.canonicalServerUrl)
+      && isHomeApplicationTransportDowngrade(applicationOrigin, descriptor.canonicalServerUrl)
+      ? applicationOrigin : null;
     outcome = 'updated';
     keepsRoute = previous !== undefined && isSameHomeRoute(previous, descriptor);
     const nextProfile = {
@@ -867,7 +873,7 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
       } : {
         id: resolvedId,
         name: opts.suggestedName?.trim() || origin.hostname,
-        serverUrl: pairingServerUrl || descriptor.canonicalServerUrl,
+        serverUrl: pairingServerUrl || retainedApplicationOrigin || descriptor.canonicalServerUrl,
         webappUrl: requestedWebappUrl || origin.origin,
         createdAt: now,
         updatedAt: now,

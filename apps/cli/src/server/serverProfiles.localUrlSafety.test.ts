@@ -14,6 +14,27 @@ describe('serverProfiles localServerUrl safety', () => {
     vi.resetModules();
   });
 
+  it.each([
+    ['http://home.local:3005', 'https://public.example.test'],
+    ['http://127.0.0.1:3005', 'http://127.0.0.1:3005'],
+  ])('keeps the application route when adding a Home at %s by descriptor', async (canonicalServerUrl, expectedUrl) => {
+    await withTempDir('happier-cli-serverProfiles-descriptor-route-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir });
+      const { adoptServerProfileHomeConnectionDescriptor, getServerProfile } = await import('./serverProfiles');
+      const enteredUrl = 'https://public.example.test';
+      const created = await adoptServerProfileHomeConnectionDescriptor({
+        observation: 'exact',
+        descriptor: { v: 1, revision: 1, homeServerIdentityId: 'srv_local_home', canonicalServerUrl,
+          endpoints: [{ kind: 'https', url: enteredUrl }] },
+      });
+      const profile = await getServerProfile(created.profile.id);
+      expect(profile).toMatchObject({ serverUrl: expectedUrl, homeConnectionDescriptor: { canonicalServerUrl } });
+      const { readActiveServerFromSettingsFile } = await import('@/configuration/serverSelection');
+      const addresses = readActiveServerFromSettingsFile(join(homeDir, 'settings.json'));
+      expect(addresses?.servers[profile.id]?.pairingServerUrl).toBe(expectedUrl);
+    });
+  });
+
   it('does not treat remote http URL as localServerUrl when legacy publicServerUrl exists', async () => {
     await withTempDir('happier-cli-serverProfiles-local-safety-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir });
