@@ -16,6 +16,7 @@ import type { WidgetAddEntry } from '@/components/widgets/add/widgetAddModel';
 import { isWidgetSetupReady, type WidgetSetupOpenOutcome } from '@/components/widgets/add/widgetSetupModel';
 import type { WidgetSetupCommandResult } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { SelectionList, type SelectionListOption, type SelectionListStep } from '@/components/ui/selectionList';
+import { SelectionListPaginationFooter } from '@/components/ui/selectionList/SelectionListPaginationFooter';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { joinList } from '@/utils/text/joinList';
@@ -437,6 +438,24 @@ const AddToBoardList = React.memo(function AddToBoardList(props: Readonly<{
                         />
                     ) : null}
                 </View>
+            ) : undefined}
+            bodyFooter={library.hasMore || library.loadingMore || library.loadMoreFailed ? (
+                <SelectionListPaginationFooter
+                    rootTestID="board-add.workflows"
+                    a11yPattern="listbox"
+                    onRetry={library.loadMore}
+                    pagination={{
+                        hasMore: library.hasMore,
+                        loadingMore: library.loadingMore,
+                        requestKey: null,
+                        error: library.loadMoreFailed ? t('workflows.loadFailedBody') : null,
+                        onEndReached: library.loadMore,
+                        onRetry: library.loadMore,
+                        loadingLabel: t('common.loading'),
+                        moreLabel: t('workflows.destination.loadMoreWorkflows'),
+                        retryLabel: t('common.retry'),
+                    }}
+                />
             ) : undefined}
             listAccessibilityLabel={t('boards.add.title')}
             autoFocusInputOnWeb

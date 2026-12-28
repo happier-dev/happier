@@ -4,6 +4,9 @@ import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import type { SelectionListOption } from '@/components/ui/selectionList';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -22,6 +25,9 @@ vi.mock('@/components/ui/popover', async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, {
         maxHeight: 624, maxWidth: 960, placement: 'bottom',
     }));
+// Test Renderer has no measured recycler viewport. Keep the picker, search and rows real.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock());
 const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
 const { SelectionList } = await import('@/components/ui/selectionList');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
@@ -75,6 +81,69 @@ afterEach(async () => {
 });
 
 describe('AddToBoardPopover library recovery', () => {
+    it('finds a later Workflow during search by retrying its page without advancing Runs', async () => {
+        const firstId = 'c1111111-1111-4111-8111-111111111111';
+        const secondId = 'c2222222-2222-4222-8222-222222222222';
+        const laterTitle = 'Later Workflow to add';
+        // Each stored header is valid; their combined Action response crosses the real page boundary.
+        const description = 'x'.repeat(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES / 2);
+        const row = (id: string, title: string, updatedAt: number) => ({
+            ...boardDefinitionArtifact(id, title),
+            updatedAt,
+            header: encodePlainArtifactStoredContent({
+                kind: 'workflow-definition.v1', definitionId: id,
+                revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title, description },
+            }),
+        });
+        harness.answerDefinitions(serverId, { body: [row(firstId, 'First workflow', 2), row(secondId, laterTitle, 1)] });
+        const workflowCursors: string[] = [];
+        harness.home.answer(serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+            const url = new URL(request.url);
+            const cursor = url.searchParams.get('cursor');
+            if (cursor) {
+                workflowCursors.push(cursor);
+                if (workflowCursors.length === 1) return { status: 403, body: { error: 'forbidden' } };
+            }
+            const response = createArtifactListHttpResponse(url, harness.home.artifacts(serverId).list());
+            return { status: response.status, body: await response.json() };
+        } });
+        const runCursors: unknown[] = [];
+        harness.home.answer(serverId, RUN_STORAGE_PATH, { select: input => {
+            if (input && typeof input === 'object' && 'request' in input
+                && input.request && typeof input.request === 'object' && 'cursor' in input.request) {
+                runCursors.push(input.request.cursor);
+                return { body: { ...runPage, runs: [] } };
+            }
+            return { body: { ...runPage, nextCursor: 'run-page-two' } };
+        } });
+        const onAdd = vi.fn();
+        const screen = await renderScreen(React.cloneElement(picker(), { onAdd }));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(options(screen).some(option => option.id.includes(firstId))).toBe(true);
+                expect(options(screen).find(option => option.id.includes(run.id))).toBeDefined();
+            });
+            expect(options(screen).some(option => option.id.includes(secondId))).toBe(false);
+            await act(async () => { screen.changeTextByTestId('board-add.list:header:input', laterTitle); });
+            await screen.pressByTestIdAsync('board-add.workflows:pagination:more');
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('board-add.workflows:pagination:error')).not.toBeNull());
+            await screen.pressByTestIdAsync('board-add.workflows:pagination:retry');
+            const candidate = await waitForHomeGovernance(() => {
+                const option = options(screen).find(row => row.id.includes(secondId));
+                expect(option?.label).toBe(laterTitle);
+                return option!;
+            });
+            const optionId = `board-add.list:board-add:option:${candidate.id}`;
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(optionId)).not.toBeNull());
+            await screen.pressByTestIdAsync(optionId);
+            expect(onAdd).toHaveBeenCalledWith(
+                { kind: 'workflow', qualifiedId: { serverId, id: secondId } }, { place: false },
+            );
+            expect(workflowCursors).toEqual([expect.any(String), workflowCursors[0]]);
+            expect(runCursors).toEqual([]);
+        } finally { await screen.unmount(); }
+    }, 30_000);
+
     it('omits private Session choices while sharing and restores them without altering Board picks', async () => {
         const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
         const { setScreenSharingPrivacyActive } = await import('@/desktop/capture/useNativeRecordingActive');
