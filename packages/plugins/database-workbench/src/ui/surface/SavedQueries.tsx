@@ -242,7 +242,9 @@ export function SaveQueryFlow(
   const statement = normalizeSavedQuerySql(sql);
   const layout = readConsoleStatementLayout(sql, descriptor.engine);
   const single = layout.length === 1;
-  const defaults = single ? console.parameterInputs.get('parameters')[0] : undefined;
+  // Editing an unchanged revision starts from its saved defaults. Saving SQL can seed defaults from Console inputs.
+  const defaults = single && (!own || props.savedQuery.badge === 'edited')
+    ? console.parameterInputs.get('parameters')[0] : undefined;
   const slots = single ? consoleParameterSlots(layout[0]!) : [];
   const shownDefaults: ConsoleParameterInput[] = [];
   const shownNames: Record<number, string> = {};

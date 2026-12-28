@@ -690,26 +690,43 @@ describe('saved queries in the Console', () => {
   });
 
   it('saves a default-only edit as a draft without changing the prior verified revision', async () => {
-    const sql = 'SELECT ?1 AS answer';
-    const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
+    const sql = 'SELECT ?1 AS period, ?2 AS region';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
     const original = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
-      label: 'Parameterized answer', connectionRef, sql, parameters: [{ name: '?1', defaultValue: { type: 'text', value: 'monthly' } }],
+      label: 'Parameterized answer', connectionRef, sql, parameters: [
+        { name: '?1', defaultValue: { type: 'text', value: 'monthly' } },
+        { name: '?2', defaultValue: { type: 'text', value: 'north' } },
+      ],
     }));
     const verified = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/verify', {
       ownerAccountId: original.ownerAccountId, rowId: original.rowId, revision: original.revision,
     }));
     await act(async () => { await instance.console(targetKey).openSaved({ ...verified, sql }); });
     await settle();
+    await act(async () => typeInto('Value of ?1', 'quarterly'));
     await page.press(await page.getByRole('button', { name: 'More' }));
     await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
     await settle();
-    await act(async () => typeInto('Value of ?1', 'weekly'));
+    await act(async () => typeInto('Value of ?2', 'south'));
     await act(async () => control.press('Save query'));
     await settle();
 
     expect(await page.getByText('Draft · revision 2')).toBeTruthy();
-    expect(instance.console(targetKey).saved.get('saved')).toMatchObject({
-      sql, parameters: [{ name: '?1', defaultValue: { type: 'text', value: 'weekly' } }],
+    const revision = instance.console(targetKey).saved.get('saved');
+    expect(revision).toMatchObject({
+      sql, parameters: [
+        { name: '?1', defaultValue: { type: 'text', value: 'monthly' } },
+        { name: '?2', defaultValue: { type: 'text', value: 'south' } },
+      ],
+    });
+    if (!revision) throw new Error('Expected the saved revision');
+    await act(async () => { await instance.console(targetKey).openSaved({ ...revision, sql }); });
+    await settle();
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(instance.console(targetKey).execution.get('run').result).toMatchObject({
+      ok: true, provenance: { savedQuery: { revision: 2 } },
+      results: [{ rows: [{ cells: [{ type: 'text', value: 'monthly' }, { type: 'text', value: 'south' }] }] }],
     });
     expect(await remote.invoke('queries/read', { ownerAccountId: original.ownerAccountId, rowId: original.rowId, revision: original.revision })).toMatchObject({
       status: 'verified', parameters: original.parameters,
