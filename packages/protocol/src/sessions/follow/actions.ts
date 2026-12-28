@@ -56,7 +56,7 @@ export type FollowRuleRemoveActionInputV1 = z.infer<typeof FollowRuleRemoveActio
 export type FollowRuleGetActionOutputV1 = z.infer<typeof FollowRuleGetActionOutputV1Schema>;
 export type FollowRuleSetActionOutputV1 = z.infer<typeof FollowRuleSetActionOutputV1Schema>;
 export type FollowRuleRemoveActionOutputV1 = z.infer<typeof FollowRuleRemoveActionOutputV1Schema>;
-const ordinarySource = FollowSourceRefV1Schema.check(z.refine(source => source.kind !== 'rule'));
+const ordinarySource = FollowSourceRefV1Schema.check(z.refine(source => source.kind !== 'rule', { abort: true }));
 const ordinaryPair = { receiver: FollowActionReceiverV1Schema, source: ordinarySource };
 export const FollowGetActionInputV1Schema = z.strictObject(followPair);
 export const FollowSetActionInputV1Schema = lazyZodSchema(() => z.union([

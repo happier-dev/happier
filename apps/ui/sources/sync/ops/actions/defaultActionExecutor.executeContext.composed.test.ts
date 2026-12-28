@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SessionRollbackRpcResultSchema } from '@happier-dev/protocol/sessions/rollback';
 import { createScmCapabilities } from '@happier-dev/protocol/scm';
 import { ApprovalRequestSchema} from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -1526,6 +1527,27 @@ describe('withDefaultActionExecuteContext', () => {
             sourceSessionId: 'source-session',
             destinationSessionId: 'destination-session',
         });
+    });
+
+    it('reports the rejected filter value for a follow rule', async () => {
+        const serverId = await addHome({ followingEnabled: true });
+        const { createDefaultActionExecutor } = await loadExecutor();
+
+        const result = await createDefaultActionExecutor().execute('follow.set', {
+            source: { kind: 'rule', ruleId: 'project-rule' },
+            receiver: { kind: 'account' },
+            ruleDefinition: { v: 1, enabled: true, filter: { ...normalizeSessionListFilterV1(), scope: 'everywhere' } },
+            policy: { preset: 'important' },
+            expectedVersion: -1,
+        }, { serverId, surface: 'ui', authority: 'present_user', presentUserConfirmation: { actionId: 'follow.set' } });
+
+        expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+        if (result.ok) throw new Error('Expected the invalid rule to be refused');
+        const details = result.details as { issues: { code: string }[] };
+        expect(details.issues.filter(issue => issue.code !== 'invalid_union')).toEqual([
+            expect.objectContaining({ path: ['ruleDefinition', 'filter', 'scope'], acceptedValues: expect.arrayContaining(['my_work']) }),
+        ]);
+        expect(follow.execute).not.toHaveBeenCalled();
     });
 
     it('reports a committed edge as waiting when scoped Runner key preparation is unavailable', async () => {
