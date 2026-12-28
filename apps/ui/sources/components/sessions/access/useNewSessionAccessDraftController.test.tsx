@@ -22,7 +22,6 @@ import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resolveTeamSignInDestination } from '@/components/teams/entry/teamSignInHome';
 
-const shareCandidateAvailability = vi.hoisted(() => ({ value: false }));
 const routerPush = vi.hoisted(() => vi.fn());
 const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
 
@@ -38,7 +37,6 @@ afterEach(() => {
     resetTeamsDirectoryEngineForTests();
     resetTeamsSnapshotsForTests();
     creationDecisionNetworkMode.enabled = false;
-    shareCandidateAvailability.value = false;
     resetRuntimeFetch();
     routerPush.mockClear();
     routeParams.current = {};
@@ -82,13 +80,6 @@ vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
 vi.mock('@/hooks/session/useSessionCollaborationAvailability', () => ({
     useSessionCollaborationAvailability: () => 'available',
 }));
-vi.mock('./sessionShareCandidateAvailability', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('./sessionShareCandidateAvailability')>();
-    return {
-        ...actual,
-        useHasSessionShareCandidates: () => shareCandidateAvailability.value,
-    };
-});
 // This suite exercises the real draft/currentness and editor-controller
 // owners. Keep their presentation leaf inert so unrelated Markdown/plugin
 // renderer graphs are not part of this owner-level test.
@@ -585,25 +576,41 @@ describe('useNewSessionAccessDraft repository currentness', () => {
         subject: { kind: 'account', accountId: 'bob' }, accessLevel: 'edit', canApprovePermissions: false,
     }] };
 
-    it('only exposes Private sharing when the Account has a candidate, while retaining authored recovery', async () => {
-        let latest: NewSessionAccessDraftState | null = null;
-        const screen = await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1}
-            sourceAccess={null} sourcePrimaryTeamId={null} onReady={(state) => { latest = state; }} />);
+    it('finds an eligible person on the selected Home without the social feed or Teams', async () => {
+        const first = await upsertServerProfile({ name: 'First Home', serverUrl: 'https://candidate-first.example.test' });
+        const second = await upsertServerProfile({ name: 'Second Home', serverUrl: 'https://candidate-second.example.test' });
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
+            token: `e30.${Buffer.from(JSON.stringify({ sub: 'creator' })).toString('base64url')}.signature`,
+        });
+        const searches: string[] = [];
+        setRuntimeFetch(async (url) => {
+            const request = new URL(String(url));
+            if (request.pathname === '/v1/auth/ping') return Response.json({});
+            if (request.pathname === '/v1/user/search') {
+                searches.push(request.href);
+                const users = request.origin === second.serverUrl && request.searchParams.get('purpose') === 'collaboration'
+                    ? [{ id: 'alice', firstName: 'Alice', lastName: null, username: 'alice', avatar: null, bio: null, status: 'friend', publicKey: null }]
+                    : [];
+                return Response.json({ users, nextCursor: null });
+            }
+            return Response.json({}, { status: 404 });
+        });
+        let latest!: NewSessionAccessDraftState;
+        const probe = (serverId: string, open = false) => <AccessDraftProbe serverId={serverId} sourceRevision={1}
+            sourceAccess={null} sourcePrimaryTeamId={null} popoverOpen={open} onReady={(state) => { latest = state; }} />;
+        const screen = await renderScreen(probe(first.id));
+        await screen.update(probe(second.id));
 
-        expect(latest!.chip).toBeNull();
+        expect(latest.chip).not.toBeNull();
+        expect(latest.chip?.pending).toBe(false);
+        expect(searches).toEqual([]);
 
-        shareCandidateAvailability.value = true;
-        await screen.update(<AccessDraftProbe serverId="home-one" sourceRevision={1}
-            sourceAccess={null} sourcePrimaryTeamId={null} onReady={(state) => { latest = state; }} />);
-        expect(latest!.chip).not.toBeNull();
-
-        expect(latest!.chip?.pending).toBe(false);
-
-        shareCandidateAvailability.value = false;
-        await screen.update(<AccessDraftProbe serverId="home-one" sourceRevision={2}
-            sourceAccess={alice} sourcePrimaryTeamId={null} onReady={(state) => { latest = state; }} />);
-        expect(latest!.chip).not.toBeNull();
-        expect(latest!.chip?.pending).toBe(true);
+        await screen.update(probe(second.id, true));
+        const people = accessDraftEditor(latest).model.directory.sections.find((section) => section.kind === 'account');
+        let candidates: readonly SessionAccessCandidateRowModel[] = [];
+        await act(async () => { candidates = await people!.resolveCandidates!('alice', new AbortController().signal); });
+        expect(candidates.map((candidate) => candidate.principal.ref)).toEqual([{ kind: 'account', accountId: 'alice' }]);
+        expect(searches).toEqual([`${second.serverUrl}/v1/user/search?query=alice&purpose=collaboration`]);
     });
 
     it('adopts a newer synchronized access/team choice and exposes that same snapshot to the editor', async () => {
@@ -974,7 +981,6 @@ describe('useNewSessionAccessDraft repository currentness', () => {
 
     it('reaches the Home directory only once an editor presentation is open', async () => {
         runTeamActionMock.mockClear();
-        shareCandidateAvailability.value = true;
         let latest: NewSessionAccessDraftState | null = null;
         const probe = (popoverOpen: boolean) => (
             <AccessDraftProbe serverId="home-one" sourceRevision={1} sourceAccess={null}
@@ -984,8 +990,7 @@ describe('useNewSessionAccessDraft repository currentness', () => {
         const screen = await renderScreen(probe(false));
         await act(async () => {});
 
-        // The collapsed chip consumes only the candidate summary fact. It must
-        // not spend a detailed access-directory page on a picker nobody opened.
+        // The collapsed chip must not load a directory page for an unopened picker.
         expect(latest!.chip).not.toBeNull();
         expect(runTeamActionMock).not.toHaveBeenCalled();
 

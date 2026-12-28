@@ -11,15 +11,12 @@ import { reconcileSessionAccessDraftForHome } from '@/sync/domains/session/acces
 
 import { SessionAccessEditor } from './SessionAccessEditor';
 import { useNewSessionAccessDraftController } from './useNewSessionAccessDraftController';
-import { useHasSessionShareCandidates } from './sessionShareCandidateAvailability';
 
 export type NewSessionAccessDraftState = Readonly<{
     /** The exact value that travels as `SessionSpawnNewInputV2.initialAccess`. */
     access: SessionInitialAccessDraftV1 | null;
     primaryTeamId: string | null;
     applyTeamCredentialPolicy: (teamId: string, requireVisibility: boolean) => void;
-    /** Whether an existing Teams/people owner currently has someone to share with. */
-    hasShareCandidates: boolean;
     /**
      * Chip parameters for the New Session composer, or `null` when unavailable. On every layout the editor opens in
      * the composer's own popover: the chip's popover, or a push inside the "+" menu (native QA: a phone overlay boxed
@@ -233,10 +230,6 @@ export function useNewSessionAccessDraft(input: Readonly<{
     // Draft candidate reads and eventual authority-bearing grants are action admission and intentionally fail closed.
     const availability = useSessionCollaborationAvailability(serverId ?? '');
     const scope = resolution.kind === 'bound' ? resolution.scope : null;
-    const hasShareCandidates = useHasSessionShareCandidates({
-        serverId,
-        enabled: scope !== null && availability === 'available',
-    });
     // The composer's collapsed chip needs only the authored-grant summary, so
     // candidate discovery stays with the presentation that is actually open. The
     // mounted editor reports through this one signal; the directory keeps its
@@ -263,7 +256,7 @@ export function useNewSessionAccessDraft(input: Readonly<{
         // longer create shared Sessions. The read-only editor provides the explicit
         // recovery to Private instead of silently discarding authority-bearing input.
         const hasRecoverableDraft = Boolean(access?.grants.length || primaryTeamId !== null || homeReconciled);
-        if (!scope || ((!hasShareCandidates || availability === 'unavailable') && !hasRecoverableDraft)) return null;
+        if (!scope || (availability === 'unavailable' && !hasRecoverableDraft)) return null;
         return {
             label: controller.model.summary.label,
             accessibilityLabel: controller.model.summary.accessibilityLabel,
@@ -283,12 +276,12 @@ export function useNewSessionAccessDraft(input: Readonly<{
                 />
             ),
         };
-    }, [access?.grants.length, availability, controller.actions, controller.model, controller.placementPending, controller.query, demandEditor, hasShareCandidates, homeReconciled, primaryTeamId, scope]);
+    }, [access?.grants.length, availability, controller.actions, controller.model, controller.placementPending, controller.query, demandEditor, homeReconciled, primaryTeamId, scope]);
 
     // An unresolved scope hides the control; it never discards an authored
     // draft, which is authority-bearing creation input.
     return React.useMemo(
-        () => ({ access, primaryTeamId, chip, applyTeamCredentialPolicy, hasShareCandidates }),
-        [access, applyTeamCredentialPolicy, chip, hasShareCandidates, primaryTeamId],
+        () => ({ access, primaryTeamId, chip, applyTeamCredentialPolicy }),
+        [access, applyTeamCredentialPolicy, chip, primaryTeamId],
     );
 }
