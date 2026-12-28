@@ -79,6 +79,11 @@ function handoffForgeEvidence(input: TriageSessionHandoffInputV1,
     return items.length === 0 ? undefined : { v: 1, items };
 }
 
+function readCreationFailureCode(result: Pick<Extract<TriageStartEntrySessionResultV1, { type: 'creationFailed' }>, 'failureCode' | 'failureCause'>) {
+    const cause = result.failureCause;
+    return cause?.errorCode ?? (cause && 'nativeErrorCode' in cause ? cause.nativeErrorCode : undefined) ?? result.failureCode;
+}
+
 /** New public operands adapt into the incumbent configured choice/start/delivery owners. */
 export async function runTriageConfiguredHandoffV1(
     host: HandoffHost,
@@ -392,7 +397,15 @@ export async function runTriageConfiguredHandoffV1(
             }
             const result = outcome.phase.result;
             if (result.type === 'creationPending') return finish({ kind: 'uncertain', phase: 'create', session: null }, recovery);
-            if (result.type === 'creationFailed' || result.type === 'workspacePreparationFailed' || result.type === 'rejected') return targetUnavailable('entry_start_refused', result.type === 'creationFailed' ? result.type : result.reason);
+            if (result.type === 'creationFailed' || result.type === 'workspacePreparationFailed' || result.type === 'rejected') {
+                return {
+                    ...finish({ kind: 'unavailable', reason: 'targetUnavailable', detail: {
+                        reason: 'entry_start_refused',
+                        cause: result.type === 'creationFailed' ? readCreationFailureCode(result) : result.reason,
+                    } }, recovery, result.type === 'workspacePreparationFailed' ? result.failure : undefined),
+                    result,
+                };
+            }
             const session = result.sessionAddress;
             if (session === undefined) return unavailable('sessionUnavailable');
             if (result.type === 'linkPending' || result.delivery === 'outcomeUnknown') return finish({ kind: 'uncertain',
@@ -673,9 +686,7 @@ export async function runTriageConfiguredHandoffV1(
     if (result.type === 'creationPending') return finish({ kind: 'uncertain', phase: 'create', session: null }, {
         ...custody, state: { ...custody.state, pending: { phase: 'creationPending' }, uncertainPhase: 'create' } });
     if (result.type === 'creationFailed') {
-        const cause = result.failureCause;
-        return targetUnavailable('session_start_refused', cause?.errorCode
-            ?? (cause && 'nativeErrorCode' in cause ? cause.nativeErrorCode : undefined) ?? result.failureCode);
+        return targetUnavailable('session_start_refused', readCreationFailureCode(result));
     }
     if (result.type === 'rejected' || result.type === 'workspacePreparationFailed') return targetUnavailable('session_start_refused', result.reason);
     const session = { serverId: custody.state.serverId, sessionId: result.sessionId };

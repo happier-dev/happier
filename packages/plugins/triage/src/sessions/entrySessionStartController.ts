@@ -482,6 +482,16 @@ function retainedPreparedRequest(
  * Custody never keeps a spent authorization carrier. It is consumed by the one
  * dispatch it travelled with, so retaining it could only ever produce a replay.
  */
+export function readTriageCreationResumeV1(result: TriageStartEntrySessionResultV1):
+    Extract<NonNullable<TriageStartEntrySessionInputV1['resume']>, { phase: 'creationPending' }> | undefined {
+    if (result.type !== 'creationPending'
+        && !(result.type === 'creationFailed' && result.preparedReviewWorkspace !== undefined)) return undefined;
+    return {
+        phase: 'creationPending',
+        ...(result.preparedReviewWorkspace === undefined ? {} : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
+    };
+}
+
 function retainedStartInput(
     input: TriageStartEntrySessionInputV1,
 ): TriageStartEntrySessionInputV1 {
@@ -652,17 +662,12 @@ export function createTriageEntrySessionStartController(
         // A refused launch can resume when the start returns the prepared
         // workspace for a committed Session. Keep its original creation key.
         const retained = retainedStartInput(input);
-        const resumable: TriageEntrySessionStartCustodyV1 | null = result.type === 'creationPending'
-            || (result.type === 'creationFailed' && result.preparedReviewWorkspace !== undefined)
+        const creationResume = readTriageCreationResumeV1(result);
+        const resumable: TriageEntrySessionStartCustodyV1 | null = creationResume !== undefined
             ? {
                 actionId: request.action.actionId,
                 input: retained,
-                pending: {
-                    phase: 'creationPending',
-                    ...(result.preparedReviewWorkspace === undefined
-                        ? {}
-                        : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
-                },
+                pending: creationResume,
                 ...(reviewInstructions === undefined ? {} : { reviewInstructions }),
             }
             : result.type === 'linkPending' || result.type === 'openPending'

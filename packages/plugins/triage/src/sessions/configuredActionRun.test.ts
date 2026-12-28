@@ -1139,14 +1139,19 @@ describe('configured action execution through the shared Session owner', () => {
         }).success).toBe(false);
     });
 
-    it('starts a headless configured PR Fix with the selected source preparation and no mounted receipt', async () => {
+    it.each(['fresh start', 'committed launch refusal'] as const)('starts a headless configured PR Fix after %s', async (scenario) => {
         const fixture = await createTriagePullRequestReviewActionTestkit({
             manualCheckout: { repository: repository.repository },
             caller: { kind: 'automationRun', runId: 'run-fix', automationId: 'workflow-fix', cause: { kind: 'manual' } },
         });
         const { request } = fixture.savedInput;
         const invoker = createTestkitActionInvoker({
-            spawn: [spawnSuccess({ sessionId: 'fix-session' })], send: [{ status: 'accepted', localId: 'fix-input' }],
+            spawn: [
+                ...(scenario === 'committed launch refusal' ? [{ type: 'error' as const, code: 'agent_signed_out' as const,
+                    retryable: false, agentId: 'pi', sessionId: 'fix-session' }] : []),
+                spawnSuccess({ sessionId: 'fix-session', disposition: scenario === 'fresh start' ? 'created' : 'rejoined' }),
+            ],
+            send: [{ status: 'accepted', localId: 'fix-input' }],
         });
         const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: settlement.agentTarget.identity };
         const targetKey = buildAgentTargetKeyV2(agentTarget);
@@ -1177,10 +1182,24 @@ describe('configured action execution through the shared Session owner', () => {
             } },
         } as unknown as PluginAccountActionContext; // Account runtime inputs and Action transport are host boundaries.
         const selected = { entryRef: request.entryRef, sourceInstanceId: request.instance.instance.sourceInstanceId };
-        const result = await createTriageRunConfiguredActionHandler()(parseHandoffInput({ v: 1, handoff: {
+        const input = parseHandoffInput({ v: 1, handoff: {
             task: 'fix', configuredActionId: configured.actionId, context: { kind: 'entry', entry: selected },
             evidence: [{ kind: 'entry', entry: selected }], sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'configured',
-        } }), context);
+        } });
+        const run = createTriageRunConfiguredActionHandler();
+        let result = await run(input, context);
+        if (scenario === 'committed launch refusal') {
+            expect(result).toMatchObject({
+                handoff: { kind: 'unavailable', reason: 'targetUnavailable',
+                    detail: { reason: 'entry_start_refused', cause: 'agent_signed_out' } },
+                result: { type: 'creationFailed', failureCode: 'agent_signed_out' },
+                recovery: { state: { kind: 'single', input: { resume: { phase: 'creationPending' } } } },
+            });
+            result = await run(parseHandoffInput({ ...input, resumeStart: result.recovery }), context);
+            const launches = invoker.callsFor('session.spawn_new');
+            expect(launches).toHaveLength(2);
+            expect(launches[1]?.input).toEqual(launches[0]?.input);
+        }
         expect(result.handoff).toEqual({ kind: 'sendResult', session: { serverId, sessionId: 'fix-session' },
             result: { status: 'accepted', localId: 'fix-input' } });
         expect(fixture.prepareInputs).toEqual([expect.objectContaining({

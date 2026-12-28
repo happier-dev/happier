@@ -9,7 +9,7 @@ import { openLinkedSession } from '../../sessions/entrySessionOpen.js';
 import { mintTriageOpaqueIdV1 } from '../../opaqueId.js';
 import type { TriageActionV1 } from '../../settings/actions.js';
 import { projectTriageNewSessionDestinationV1 } from '../header/newSessionDestination.js';
-import { authorizeTriagePreparedReviewWorkspaceV1 } from '../../sessions/entrySessionStartController.js';
+import { authorizeTriagePreparedReviewWorkspaceV1, readTriageCreationResumeV1 } from '../../sessions/entrySessionStartController.js';
 import {
     submitTriageEntrySessionStart,
     type TriageSessionStartHostV1,
@@ -83,14 +83,8 @@ function readTriageBulkStartResumeV1(
 ): TriageStartEntrySessionInputV1['resume'] {
     if (previous?.status !== 'settled') return undefined;
     const result = previous.outcome.start;
-    if (result.type === 'creationPending') {
-        return {
-            phase: 'creationPending',
-            ...(result.preparedReviewWorkspace === undefined
-                ? {}
-                : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
-        };
-    }
+    const creationResume = readTriageCreationResumeV1(result);
+    if (creationResume !== undefined) return creationResume;
     if (result.type === 'linkPending' || result.type === 'openPending') {
         return {
             phase: result.type,

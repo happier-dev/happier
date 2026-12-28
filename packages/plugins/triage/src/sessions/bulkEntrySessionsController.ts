@@ -14,6 +14,7 @@ import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
 import { resolvesTriageUnknownSessionStartV1 } from '../ui/header/sessionStartOutcome.js';
 import { canShareTriageNewSessionCheckoutV1, triageActionDefaultSeedV1, requestTriageNewSessionAuthoringV1 } from './newSessionAuthoring.js';
 import { readTriageEntrySessionFactsV1 } from './readEntrySessionFacts.js';
+import { readTriageCreationResumeV1 } from './entrySessionStartController.js';
 import {
     readTriageActionExecutionPlacementV1,
     type TriageActionExecutionPlacementV1,
@@ -243,13 +244,10 @@ export function isTriageBulkSessionOutcomeRetryableV1(
 ): boolean {
     if (result.status !== 'settled') return true;
     const start = result.outcome.start;
-    // The start owner explicitly makes these terminal. Reusing their creation
-    // key would turn the Retry affordance into a contradiction of the result;
-    // a new visible bulk press is the new logical request that mints new keys.
+    if (readTriageCreationResumeV1(start) !== undefined) return true;
     if (start.type === 'creationFailed' || start.type === 'rejected') return false;
     if (start.type === 'workspacePreparationFailed') return start.retryable;
-    if (start.type === 'creationPending'
-        || start.type === 'linkPending'
+    if (start.type === 'linkPending'
         || start.type === 'openPending') return true;
     return result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1);
 }
