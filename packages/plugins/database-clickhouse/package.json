@@ -26,7 +26,8 @@
   "scripts": {
     "build": "happier plugins dev build .",
     "test": "../../../apps/stack/bin/hstack-exec -- pnpm exec vitest run --passWithNoTests",
-    "typecheck": "happier plugins dev typecheck .",
+    "typecheck": "../../../apps/stack/bin/hstack-exec --script=typecheck:local",
+    "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json",
     "pack:plugin": "happier plugins pack ."
   },
   "dependencies": {
