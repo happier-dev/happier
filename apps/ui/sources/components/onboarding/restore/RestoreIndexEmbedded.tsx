@@ -22,7 +22,7 @@ import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
 import { useOpenRequesterApprovalRoute } from '@/components/account/restore/useOpenRequesterApprovalRoute';
 
-import { resolveRequestedQrTargetProfileId, resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from './loginWays';
+import { activeHomeNamesAnotherAddress, resolveRequestedQrTargetProfileId, resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from './loginWays';
 import { UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 import { useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
 import type { StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
@@ -149,7 +149,9 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     const renderPasteEntry = (submit: (link: string) => Promise<boolean>) => {
         // What to paste, in one line (lab CN_PASTE); the ways under the form name the other ways in themselves.
         const help = t('connect.signInPairingLinkHelp');
-        const subtitle = firstOpenEntry && !openQr ? `${help}\n\n${t('connect.signInPairingLinkNeedsHttps')}` : help;
+        const subtitle = firstOpenEntry && !openQr
+            ? `${help}\n\n${t(activeHomeNamesAnotherAddress() ? 'connect.requesterHomeAddressDiffersBody' : 'connect.signInPairingLinkNeedsHttps')}`
+            : help;
         return (
             <View style={VIEW_STYLE}>
                 <UnauthenticatedStepHeading title={t('connect.pairingLinkPlaceholder')} subtitle={subtitle} />
