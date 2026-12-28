@@ -282,6 +282,26 @@ describe('Project companion pane dismissal in the DOM', () => {
         await act(async () => runtime.pane.setRightTabState('git', { query: 'after dismissal' }));
         expect(container.querySelector('[data-testid="multi-pane-right-modal"]')).toBeNull();
     });
+    it.each([{ width: 820, editorStaysOpen: true }, { width: 650, editorStaysOpen: false }])(
+        'reopens Changes from the rail at $width with editor open = $editorStaysOpen',
+        async ({ width, editorStaysOpen }) => {
+            await resize(width);
+            await renderProject('code');
+            const file = createWorkspaceFileDetailsTab('index.html');
+            await act(async () => {
+                runtime.pane.openRight({ tabId: 'services' });
+                runtime.pane.openDetailsTab(file, { intent: 'pinned', origin: 'main' });
+            });
+            expect(runtime.pane.scopeState?.details).toMatchObject({ isOpen: true, activeTabKey: file.key });
+            await act(async () => element('project-rightpanel-action:git').click());
+            expect(runtime.pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'git' });
+            expect(runtime.pane.scopeState?.details.isOpen).toBe(editorStaysOpen);
+            if (editorStaysOpen) {
+                expect(runtime.pane.scopeState?.details.activeTabKey).toBe(file.key);
+                expect(element('multi-pane-details-modal').getAttribute('aria-modal')).toBe('true');
+            }
+        },
+    );
     it('toggles Git closed through the real rail and explicitly opens it again', async () => {
         await resize(1100);
         await renderProject();

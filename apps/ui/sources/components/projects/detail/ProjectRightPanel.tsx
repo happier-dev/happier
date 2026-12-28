@@ -398,7 +398,7 @@ export function ProjectRightSidebarRail(): React.ReactElement | null {
     const readSide = (): ShellColumnActionOwner => {
         const owner = readProjectRightSidebarColumn(model);
         return { ...owner, selectTab: id => {
-            if (hiddenByDetails) model.pane.closeDetails();
+            if (hiddenByDetails === true) model.pane.closeDetails();
             owner.selectTab?.(id);
         } };
     };
