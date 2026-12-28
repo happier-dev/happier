@@ -3476,9 +3476,10 @@ describe('managed catalog original Account transport', () => {
     }
   });
 
-  it.each(['shared', 'denied', 'owned'] as const)('VITALHOP exact vitals on another computer (%s)', async access => {
+  it.each(['shared', 'denied', 'owned', 'same-computer'] as const)('VITALHOP exact vitals on the selected computer (%s)', async access => {
     const guest = await createEnrolledE2eeFixtureAccount();
-    const [ownerA, ownerB] = access === 'owned' ? [guest, guest]
+    const ownsComputers = access === 'owned' || access === 'same-computer';
+    const [ownerA, ownerB] = ownsComputers ? [guest, guest]
       : [await createEnrolledE2eeFixtureAccount(), await createEnrolledE2eeFixtureAccount()];
     const homeId = guest.homeId;
     const publish = async (owner: typeof guest, receiver = false) => {
@@ -3498,9 +3499,9 @@ describe('managed catalog original Account transport', () => {
         }, operationProtocolCapabilitiesRevision: 1 } });
       return { id, installationId, keys, dataKey, ownerEnvelope };
     };
-    const publisher = await publish(ownerA);
-    const receiver = await publish(ownerB, true);
-    if (access !== 'owned') {
+    const publisher = await publish(ownerA, access === 'same-computer');
+    const receiver = access === 'same-computer' ? publisher : await publish(ownerB, true);
+    if (!ownsComputers) {
       for (const [machine, owner] of [[publisher, ownerA], ...(access === 'shared' ? [[receiver, ownerB] as const] : [])] as const) {
         await makeShareEligibleForTest(owner.id, guest.id);
         expect(await inTx(tx => setMachineAccessGrantInTx(tx, { machineId: machine.id, actorAccountId: owner.id,
@@ -3539,7 +3540,7 @@ describe('managed catalog original Account transport', () => {
     const runDataKey = tweetnacl.randomBytes(32);
     const admitted = await admitWorkflowRun({ accountId: guest.id, machineId: publisher.id, runId,
       accountCurrentness, origin: { kind: 'direct' },
-      ...(access === 'owned' ? {} : { requesterConfirmation: { accountId: guest.id, machineId: publisher.id,
+      ...(ownsComputers ? {} : { requesterConfirmation: { accountId: guest.id, machineId: publisher.id,
         installationId: publisher.installationId, fullRequesterStart: true as const,
         workflowRequesterConfirmation: { runId, inputDigest: 'a'.repeat(43), requesterDisclosure: {
           custodianAccountId: ownerA.id, effectiveAccessClass: 'full' as const } } } }),
@@ -3556,9 +3557,9 @@ describe('managed catalog original Account transport', () => {
       claimRequest: { machineInstallationId: publisher.installationId, nonce: crypto.randomUUID(), expiresAt: new Date(Date.now() + 120_000) } });
     expect(claimed.run).toMatchObject({ id: runId });
     const credentials: StoredCredentials = {
-      token: await auth.createToken(guest.id, access === 'owned' ? undefined : { otherComputer: { v: 1, machineId: publisher.id } },
+      token: await auth.createToken(guest.id, ownsComputers ? undefined : { otherComputer: { v: 1, machineId: publisher.id } },
         { signIn: 'new', kind: 'terminal', authority: 'account_automation' }),
-      encryption: access === 'owned' ? guest.cliEncryption : null,
+      encryption: ownsComputers ? guest.cliEncryption : null,
     };
     const receiverCredentials: StoredCredentials = { token: await createAccountTokenForTests(ownerB.id,
       { kind: 'terminal', authority: 'account_automation' }), encryption: ownerB.cliEncryption };
@@ -3603,7 +3604,8 @@ describe('managed catalog original Account transport', () => {
       expect(await openExternalActionRequesterAccountContextV1({ authorization: delivery.executionAuthorization,
         purpose: { kind: 'external_action' }, machineId: receiver.id, installationId: receiver.installationId, serverIdentityId: homeId,
         installationXWing: installationXWingFixture(receiver.keys.secretKey), includeInvocation: true })).toBeNull();
-      const outcome = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: delivery.actionId,
+      const outcome = await executeExternalAction({ receivingCustody: { ...testAccountActionCustody, readInstalledAccountKeys: async () => receiverCredentials },
+        actionId: delivery.actionId,
         envelope: delivery.envelope, principal: delivery.principal, executionAuthorization: delivery.executionAuthorization,
         currentMachineId: receiver.id, currentInstallationId: receiver.installationId, currentServerId: receiverServerId,
         currentServerHttpBaseUrl: serverUrl, currentAccountId: ownerB.id, machineAdmission: request.machineAdmission, signal: new AbortController().signal,
