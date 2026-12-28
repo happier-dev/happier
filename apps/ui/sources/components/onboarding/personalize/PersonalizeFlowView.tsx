@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { PersonalizeConfigSlot, PersonalizePhoneRail, type PersonalizeConfigControllerSurface } from './PersonalizeConfigSlot';
 import { PersonalizeSplitFrame } from './PersonalizeSplitFrame';
@@ -18,6 +19,7 @@ import { PersonalizeStage, resolvePersonalizeStageFocus } from './PersonalizeSta
 import { PersonalizeStepBody, PersonalizeStyleChoices, countPersonalizeChanges } from './PersonalizeStepBody';
 import { PERSONALIZE_STEPS, isPersonalizeStep, type PersonalizePageId } from './personalizeFlowModel';
 import { personalizeStepName } from './personalizeLabels';
+import { personalizeLayoutTokens } from './personalizeLayoutTokens';
 import { usePersonalizeFlow, type PersonalizeFlow } from './usePersonalizeFlow';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -90,9 +92,13 @@ function PageHeading(props: Readonly<{ flow: PersonalizeFlow; testID: string }>)
     );
 }
 
+/** The width the split frame needs: the narration column and the narrowest stage beside it. */
+const SPLIT_MIN_WIDTH_PX = personalizeLayoutTokens.narration.width + personalizeLayoutTokens.stage.minWidth;
+
 /**
  * Personalize Happier on a computer: the step column on the tour's split frame and config slot, the
  * live workspace on the stage. Each Next saves its step; "Finish later" keeps what was saved.
+ * A page too narrow for both (a tablet held upright, a split pane) reads as the phone's one column.
  */
 export function PersonalizeFlowView(props: Readonly<{
     initialPage?: PersonalizePageId;
@@ -101,9 +107,26 @@ export function PersonalizeFlowView(props: Readonly<{
     presentation?: 'desktop' | 'phone';
 }>) {
     const flow = usePersonalizeFlow({ initialPage: props.initialPage, onExit: props.onExit });
-    return props.presentation === 'phone'
-        ? <PersonalizePhonePresentation flow={flow} testID={props.testID} rail="content" />
-        : <PersonalizeDesktopPresentation flow={flow} testID={props.testID} />;
+    const page = React.useRef<View>(null);
+    const [splits, setSplits] = React.useState(true);
+    const measure = React.useCallback((layoutWidth: number) => {
+        const width = readHappierVisibleLayoutWidth(layoutWidth);
+        if (width !== null) setSplits(width >= SPLIT_MIN_WIDTH_PX);
+    }, []);
+    // The web reports a layout after its first paint: read the same width before it, as the list and detail panes do.
+    React.useLayoutEffect(() => {
+        if (Platform.OS !== 'web') return;
+        const width = (page.current as (View & Partial<Pick<HTMLElement, 'offsetWidth'>>) | null)?.offsetWidth;
+        if (width) measure(width);
+    }, [measure]);
+    const onLayout = React.useCallback((event: LayoutChangeEvent) => measure(event.nativeEvent.layout.width), [measure]);
+    return (
+        <View ref={page} onLayout={onLayout} style={styles.page}>
+            {props.presentation === 'phone' || !splits
+                ? <PersonalizePhonePresentation flow={flow} testID={props.testID} rail="content" />
+                : <PersonalizeDesktopPresentation flow={flow} testID={props.testID} />}
+        </View>
+    );
 }
 
 function PersonalizeDesktopPresentation(props: Readonly<{ flow: PersonalizeFlow; testID?: string }>) {
@@ -232,6 +255,10 @@ function PersonalizePhonePresentation(props: Readonly<{ flow: PersonalizeFlow; t
 }
 
 const styles = StyleSheet.create((theme) => ({
+    page: {
+        flex: 1,
+        minHeight: 0,
+    },
     header: {
         flexDirection: 'row',
         alignItems: 'center',
