@@ -195,6 +195,7 @@ function ConnectKeySheetLeaf(
           valueLabel={keyKind ? t(`secrets.catalog.kinds.${keyKind}`) : undefined}
           guide={presentation?.guide}
           submitLabel={requested ? t('connectedServicesSettings.keySave') : undefined}
+          commitBinding={props.request.commitBinding}
           onResult={props.onResult}
           onCancel={close}
         />

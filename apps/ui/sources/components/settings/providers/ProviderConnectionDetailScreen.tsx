@@ -434,15 +434,25 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         if (!accountLifetime?.isCurrent()) return;
         const bindings = storedConnection ? readOwnRecordValue(query.catalog?.secretBindingsByConnectionId, storedConnection.id) : undefined;
         const current = readSavedSecretSlotBindingIdAtScopeV1(bindings, scope === 'account' ? null : targetMachineId, credentialSlotId);
-        void presentConnectSheet({ service: { kind: 'key', keyKind: 'apiKey', ...(storedConnection ? { suggestedName: storedConnection.displayName } : {}) }, intent: 'link', scope: accountLifetime.scope, ...(connectionContributionKey ? { bindingTarget: { kind: 'provider', contributionKey: connectionContributionKey, slot: credentialSlotId } } : {}), ...(current ? { current } : {}) }).then(result => {
-            if (result.kind === 'dismissed' || !accountLifetime.isCurrent()) return;
-            invalidateProbe();
-            void mutation.run({
-                action: 'bindSecret', ...(targetMachineId ? { machineId: targetMachineId } : {}), connectionId: props.connectionId,
-                credentialSlotId, savedSecretId: result.secretRef, scope,
-            }, `secret:${credentialSlotId}:${scope}:${targetMachineId}`,
-            // The person picked this key here: that is their yes. An Ask they set themselves still asks.
-            { presentUserConfirmation: { actionId: 'providers.connections.secrets.bind' } });
+        void presentConnectSheet({
+            service: { kind: 'key', keyKind: 'apiKey', suggestedName: storedConnection?.displayName },
+            intent: 'link',
+            scope: accountLifetime.scope,
+            ...(connectionContributionKey ? { bindingTarget: { kind: 'provider', contributionKey: connectionContributionKey, slot: credentialSlotId } } : {}),
+            ...(current ? { current } : {}),
+            commitBinding: async (savedSecretId) => {
+                invalidateProbe();
+                let error: ProviderErrorV1 | undefined;
+                const result = await mutation.run({
+                    action: 'bindSecret', ...(targetMachineId ? { machineId: targetMachineId } : {}), connectionId: props.connectionId,
+                    credentialSlotId, savedSecretId, scope,
+                }, `secret:${credentialSlotId}:${scope}:${targetMachineId}`, {
+                    // Choosing the key confirms the edit. An explicitly configured Ask still applies.
+                    presentUserConfirmation: { actionId: 'providers.connections.secrets.bind' },
+                    onFailure: (failure) => { error = failure; },
+                });
+                return result?.status === 'success' ? { ok: true } : { ok: false, error };
+            },
         });
     }, [connectionContributionKey, invalidateProbe, mutation, props.connectionId, query.catalog?.secretBindingsByConnectionId, selectedTargetServerMatchesActiveAccount, storedConnection]);
 

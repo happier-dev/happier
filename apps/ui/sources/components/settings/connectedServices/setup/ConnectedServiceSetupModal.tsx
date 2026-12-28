@@ -15,6 +15,7 @@ import { t } from '@/text';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ConnectSheetKeyBindingTarget } from './connectSheetKeyBindings';
 import type { DaemonNpmRegistryProfileSnapshotV1 } from '@happier-dev/protocol/rpc/npmRegistryProfiles';
 import type { PluginUiOpenConnectedAccountsResultV1 } from '@happier-dev/protocol/plugins/ui/client';
@@ -59,6 +60,8 @@ export type ConnectSheetKeyRequest = Readonly<{
     scope?: AccountSettingsScope | null;
     current?: string;
     bindingTarget?: ConnectSheetKeyBindingTarget;
+    /** A key consumer may require a durable binding before the sheet reports success. */
+    commitBinding?: (secretRef: string) => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; error?: ProviderErrorV1 }>>;
 }>;
 export type ConnectSheetNpmRegistryRequest = Readonly<{
     service: Readonly<{ kind: 'npm-registry-profile' }>;

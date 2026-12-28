@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ProviderProbeObservationIdentityV1Schema } from '@happier-dev/protocol/providers/fingerprints';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpc/errors';
 import { DaemonProviderConnectionViewV1Schema, DaemonProviderUsageRefreshResponseV1Schema, RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -311,6 +313,25 @@ function installDetailCatalog(input: { serverId?: string; saved?: ReturnType<typ
         }) });
 }
 
+async function renderProviderKeySheet() {
+    const { Modal } = await import('@/modal');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { ConnectSheetContent } = await import('../connectedServices/setup/ConnectSheetContent');
+    const modal = vi.mocked(Modal.show<typeof ConnectSheetContent>).mock.calls.at(-1)?.[0];
+    if (!modal?.props) throw new Error('Expected the Provider key sheet');
+    return renderScreen(<InjectedAuthProvider credentials={null}>
+        <ConnectSheetContent {...modal.props} onClose={() => modal.onRequestClose?.()} />
+    </InjectedAuthProvider>);
+}
+
+async function selectProviderSavedKey(ref: string) {
+    const sheet = await renderProviderKeySheet();
+    const row = `connect-key-sheet:saved:${ref}`;
+    await waitForHomeGovernance(() => expect(sheet.findByTestId(row)).not.toBeNull());
+    await sheet.pressByTestIdAsync(row);
+    await sheet.pressByTestIdAsync('connect-key-sheet:use');
+}
+
 function accountCatalogWrites() {
     return account.home.requests.filter(request => request.path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 && request.input != null);
 }
@@ -414,7 +435,7 @@ describe('ProviderConnectionDetailScreen', () => {
         await account.restore({ serverIdentityId: 'srv_provider_detail', machines, waivedActions: [
             'providers.connections.update', 'providers.connections.enabled.set', 'providers.connections.delete',
             'providers.connections.duplicate', 'providers.connections.start_local',
-            'providers.probe', 'providers.usage.refresh',
+            'providers.probe', 'providers.usage.refresh', 'secrets.create',
         ] });
         await account.selectMachine(account.serverId, 'machine-a');
         foreignServerId = await account.addHome({ name: 'Other Provider Account', serverUrl: 'https://provider-detail-foreign.test',
@@ -4184,16 +4205,128 @@ describe('ProviderConnectionDetailScreen', () => {
             button?.props.onPress({ currentTarget: trigger });
         });
         const sheet = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props;
-        if (!sheet || typeof sheet !== 'object' || !('request' in sheet) || !('onResult' in sheet) || typeof sheet.onResult !== 'function')
-            throw new Error('Expected Provider Connect presentation');
-        // A suggested name lets a pasted key be saved without typing one.
-        expect(sheet.request).toMatchObject({ service: { kind: 'key', keyKind: 'apiKey', suggestedName: 'OpenRouter' },
-            bindingTarget: { kind: 'provider', contributionKey, slot: 'apiKey' } });
-        const onResult = sheet.onResult;
-        await act(async () => { onResult({ kind: 'selected', secretRef: ref }); });
+        expect(sheet).toMatchObject({ request: { service: { kind: 'key', keyKind: 'apiKey', suggestedName: 'OpenRouter' },
+            bindingTarget: { kind: 'provider', contributionKey, slot: 'apiKey' } } });
+        await selectProviderSavedKey(ref);
         await waitForHomeGovernance(() => expect(stored.catalog.secretBindingsByConnectionId[stored.catalog.connections[0]!.id]?.account?.apiKey).toBe(ref));
         expect(stored.writes).toBe(1);
         expect(stored.catalog.secretBindingsByConnectionId[stored.catalog.connections[0]!.id]?.byMachineId ?? {}).toEqual({});
+    });
+
+    it('waits for the replacement binding and retries it with the secret already created', async () => {
+        const { Modal } = await import('@/modal');
+        const receipt = createDeferred<void>();
+        const oldResourceId = 'previous-credential';
+        const oldRef = formatSharedSavedSecretRefV1(oldResourceId);
+        const ownerAccountId = 'provider-replacement-fixture';
+        const oldResource = {
+            resourceId: oldResourceId, encryptionMode: 'plain', recipientEnvelope: null,
+            storedContent: { t: 'plain', v: { v: 1, name: 'Previous key', kind: 'apiKey', value: 'previous-fixture' } },
+            entry: SavedSecretCatalogEntryV1Schema.parse({
+                ref: oldRef, source: 'shared_resource', relationship: 'owner', ownerAccountId, name: 'Previous key', kind: 'apiKey',
+                revision: 1, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+            }),
+        } as const;
+        installSavedSecretCatalogHttpBoundary({ home: account.home, serverId: account.serverId, resources: [oldResource] });
+        const createPath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'];
+        let replacementResource: Parameters<typeof installSavedSecretCatalogHttpBoundary>[0]['resources'][number] | undefined;
+        account.home.answer(account.serverId, `POST ${createPath}`, {
+            select: input => {
+                const created = SharedSavedSecretCreateInputV1Schema.parse(input);
+                replacementResource = {
+                    resourceId: created.resourceId, encryptionMode: created.encryptionMode, recipientEnvelope: null,
+                    storedContent: created.storedContent,
+                    entry: SavedSecretCatalogEntryV1Schema.parse({
+                        ref: formatSharedSavedSecretRefV1(created.resourceId), source: 'shared_resource', relationship: 'owner',
+                        ownerAccountId, name: created.displayName, kind: created.kind, revision: 1, materialStatus: 'ready',
+                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+                    }),
+                };
+                installSavedSecretCatalogHttpBoundary({
+                    home: account.home, serverId: account.serverId, resources: [oldResource, replacementResource],
+                });
+                return { body: { resourceId: created.resourceId, revision: 1 } };
+            },
+        });
+        state.connection = connection({ credential: { required: true, accountBound: true, boundMachineIds: [] } });
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a',
+            source: { kind: 'custom', template: buildCustomProviderTemplate({
+                ...createCustomProviderDraft('openai-responses'), name: 'Gateway', baseUrl: 'https://gateway.test/v1',
+                requiresApiKey: true, catalog: 'manual',
+            }) }, role: 'named', displayName: 'Gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 });
+        const stored = installProviderConnectionsCatalogHttpBoundary({
+            home: account.home, serverId: account.serverId,
+            catalog: ProviderConnectionsCatalogV1Schema.parse({
+                ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+                connections: [saved],
+                secretBindingsByConnectionId: { [saved.id]: { account: { apiKey: oldRef } } },
+                manualModelsByConnectionId: { [saved.id]: [{ id: 'gpt-5', addedAt: 1 }] },
+            }),
+        });
+        await enableDetailAccountConnection(stored);
+        const initial = { revision: stored.revision, catalog: stored.catalog };
+        const beforeReplace = accountCatalogWrites().length;
+        const replacementWrites = () => accountCatalogWrites().slice(beforeReplace);
+        const capture: { replacement?: typeof initial } = {};
+        account.home.answer(account.serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            select: value => {
+                if (replacementWrites().length === 1) {
+                    return { respondAfter: receipt.promise, status: 503, body: { error: 'database_transaction_timeout' } };
+                }
+                const mutation = ProviderConnectionsRowMutationV1Schema.parse(value);
+                if (mutation.content?.t !== 'plain') throw new Error('Expected the Account catalog write');
+                expect(mutation.expectedRevision).toBe(initial.revision);
+                const revision = initial.revision + 1;
+                capture.replacement = { revision, catalog: mutation.content.v };
+                return { body: { status: 'updated', revision, cursor: revision } };
+            },
+        });
+        vi.mocked(Modal.hide).mockClear();
+        const detail = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        const replace = 'provider-connection-account-api-key.choose';
+        await waitForHomeGovernance(() => expect(findComposite(detail, replace, 'disabled')?.props.disabled).toBe(false));
+        await act(async () => findComposite(detail, replace, 'onPress')?.props.onPress({
+            currentTarget: { measureInWindow: () => undefined },
+        }));
+        const sheet = await renderProviderKeySheet();
+        await waitForHomeGovernance(() => expect(sheet.findByTestId('connect-key-sheet:mode:new')).not.toBeNull());
+        await sheet.pressByTestIdAsync('connect-key-sheet:mode:new');
+        await act(async () => {
+            sheet.changeTextByTestId('saved-secret-create-name', 'Gateway replacement');
+            sheet.changeTextByTestId('saved-secret-create-value', 'gateway-replacement-fixture');
+        });
+        await sheet.pressByTestIdAsync('saved-secret-create-submit');
+        try {
+            await waitForHomeGovernance(() => expect(replacementWrites()).toHaveLength(1));
+            expect(Modal.hide).not.toHaveBeenCalled();
+        } finally {
+            receipt.resolve();
+        }
+        await waitForHomeGovernance(() => expect(sheet.getTextContent()).toContain('settingsProviders.errors.saveFailedDescription'));
+        expect(Modal.hide).not.toHaveBeenCalled();
+        const rejectedWrite = ProviderConnectionsRowMutationV1Schema.parse(replacementWrites()[0]?.input);
+        if (rejectedWrite.content?.t !== 'plain') throw new Error('Expected the Account catalog write');
+        const actualRef = rejectedWrite.content.v.secretBindingsByConnectionId[saved.id]?.account?.apiKey;
+        const creations = () => account.home.requests.filter(request => request.path === createPath && request.method === 'POST');
+        const originalSecret = SharedSavedSecretCreateInputV1Schema.parse(creations()[0]?.input);
+        expect(actualRef).toBe(formatSharedSavedSecretRefV1(originalSecret.resourceId));
+        expect(actualRef).not.toBe(oldRef);
+        expect(stored.catalog.secretBindingsByConnectionId[saved.id]?.account?.apiKey).toBe(oldRef);
+
+        await sheet.pressByTestIdAsync('connect-key-sheet:bind-retry');
+        await waitForHomeGovernance(() => expect(Modal.hide).toHaveBeenCalledOnce());
+        expect(capture.replacement?.catalog.secretBindingsByConnectionId[saved.id]?.account?.apiKey).toBe(actualRef);
+        expect(replacementWrites()).toHaveLength(2);
+        expect(creations()).toHaveLength(1);
+
+        const handoff = process.env.HAPPIER_TEST_PROVIDER_KEY_REPLACEMENT_HANDOFF;
+        if (handoff) {
+            const { writeFile } = await import('node:fs/promises');
+            await writeFile(handoff, JSON.stringify({
+                ownerAccountId, initial, replacement: capture.replacement, resources: [oldResource, replacementResource],
+            }, null, 2) + '\n');
+        }
     });
 
     it('offers separate same-source and custom duplication actions', async () => {
@@ -4479,9 +4612,9 @@ describe('ProviderConnectionDetailScreen', () => {
             installSavedSecretCatalogHttpBoundary({ home: account.home, serverId: account.serverId,
                 resources: ['account-key', 'machine-key', 'replacement-key'].map(resourceId => ({
                     resourceId, encryptionMode: 'plain', recipientEnvelope: null,
-                    storedContent: { t: 'plain', v: { v: 1, name: resourceId, kind: 'token', value: resourceId } },
+                    storedContent: { t: 'plain', v: { v: 1, name: resourceId, kind: 'apiKey', value: resourceId } },
                     entry: SavedSecretCatalogEntryV1Schema.parse({ ref: `happier:shared-secret:v1:${resourceId}`,
-                        source: 'shared_resource', relationship: 'owner', name: resourceId, kind: 'token',
+                        source: 'shared_resource', relationship: 'owner', name: resourceId, kind: 'apiKey',
                         revision: 1, materialStatus: 'ready',
                         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
                 })),
@@ -4502,10 +4635,8 @@ describe('ProviderConnectionDetailScreen', () => {
             expect(usageRequests()[0]?.payload).toEqual({ connectionId, machineId });
             await screen.pressByTestIdAsync(action);
             const sheet = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props;
-            if (!sheet || !('request' in sheet) || !('onResult' in sheet) || typeof sheet.onResult !== 'function')
-                throw new Error('Expected Provider Connect presentation');
-            const onResult = sheet.onResult;
-            await act(async () => { onResult({ kind: 'selected', secretRef: replacement }); });
+            expect(sheet).toMatchObject({ request: { current: rejected } });
+            await selectProviderSavedKey(replacement);
 
             const machineBinds = () => providerHarness.state.requests.filter(request =>
                 request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE
@@ -4519,7 +4650,6 @@ describe('ProviderConnectionDetailScreen', () => {
                     scope, credentialSlotId: slotId, savedSecretId: replacement,
                 });
             }
-            expect(sheet.request).toMatchObject({ current: rejected });
             expect(confirm).not.toHaveBeenCalled();
         });
 
@@ -4592,8 +4722,8 @@ describe('ProviderConnectionDetailScreen', () => {
             const ref = 'happier:shared-secret:v1:billing-key';
             installSavedSecretCatalogHttpBoundary({ home: account.home, serverId: account.serverId, resources: [{
                 resourceId: 'billing-key', encryptionMode: 'plain', recipientEnvelope: null,
-                storedContent: { t: 'plain', v: { v: 1, name: 'OpenRouter management', kind: 'token', value: 'private-key' } },
-                entry: SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', name: 'OpenRouter management', kind: 'token',
+                storedContent: { t: 'plain', v: { v: 1, name: 'OpenRouter management', kind: 'apiKey', value: 'private-key' } },
+                entry: SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', name: 'OpenRouter management', kind: 'apiKey',
                     revision: 1, materialStatus: 'ready',
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
             }] });
@@ -4613,13 +4743,7 @@ describe('ProviderConnectionDetailScreen', () => {
 
             await screen.pressByTestIdAsync('provider-connection-usage:billing-key:managementKey.choose');
             expect(vi.mocked(Modal.show)).toHaveBeenCalled();
-            const picker = vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as { props?: { onResult?: (result: { kind: 'selected'; secretRef: string }) => void } } | undefined;
-            const [{ refreshSavedSecretCatalog }, { storage }] = await Promise.all([
-                import('@/sync/engine/settings/savedSecretCatalogEngine'), import('@/sync/domains/state/storage')]);
-            const settingsScope = storage.getState().settingsScope;
-            if (!settingsScope) throw new Error('Expected the restored Account settings scope');
-            await act(async () => { await refreshSavedSecretCatalog(settingsScope); });
-            await act(async () => { picker?.props?.onResult?.({ kind: 'selected', secretRef: ref }); });
+            await selectProviderSavedKey(ref);
             const binds = () => providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE
                 && (request.payload as { action?: string }).action === 'bindSecret');
             const bound = () => [...binds().map(request => request.payload),
@@ -4680,8 +4804,8 @@ describe('ProviderConnectionDetailScreen', () => {
             const ref = 'happier:shared-secret:v1:api-key';
             installSavedSecretCatalogHttpBoundary({ home: account.home, serverId: account.serverId, resources: [{
                 resourceId: 'api-key', encryptionMode: 'plain', recipientEnvelope: null,
-                storedContent: { t: 'plain', v: { v: 1, name: 'OpenRouter key', kind: 'token', value: 'private-key' } },
-                entry: SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', name: 'OpenRouter key', kind: 'token',
+                storedContent: { t: 'plain', v: { v: 1, name: 'OpenRouter key', kind: 'apiKey', value: 'private-key' } },
+                entry: SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', name: 'OpenRouter key', kind: 'apiKey',
                     revision: 1, materialStatus: 'ready',
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
             }] });
@@ -4705,13 +4829,7 @@ describe('ProviderConnectionDetailScreen', () => {
             await screen.pressByTestIdAsync('provider-connection-usage:error:key-usage:action');
             expect(vi.mocked(Modal.show)).toHaveBeenCalledOnce();
             expect(usageRequests()).toHaveLength(2);
-            const picker = vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as { props?: { onResult?: (result: { kind: 'selected'; secretRef: string }) => void } } | undefined;
-            const [{ refreshSavedSecretCatalog }, { storage }] = await Promise.all([
-                import('@/sync/engine/settings/savedSecretCatalogEngine'), import('@/sync/domains/state/storage')]);
-            const settingsScope = storage.getState().settingsScope;
-            if (!settingsScope) throw new Error('Expected the restored Account settings scope');
-            await act(async () => { await refreshSavedSecretCatalog(settingsScope); });
-            await act(async () => { picker?.props?.onResult?.({ kind: 'selected', secretRef: ref }); });
+            await selectProviderSavedKey(ref);
             const binds = () => providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE
                 && (request.payload as { action?: string }).action === 'bindSecret');
             const bound = () => [...binds().map(request => request.payload),

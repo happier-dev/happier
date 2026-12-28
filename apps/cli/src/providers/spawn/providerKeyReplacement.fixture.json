@@ -1,0 +1,264 @@
+{
+  "ownerAccountId": "provider-replacement-fixture",
+  "initial": {
+    "revision": 2,
+    "catalog": {
+      "v": 1,
+      "connections": [
+        {
+          "v": 1,
+          "id": "pc_a",
+          "source": {
+            "kind": "custom",
+            "template": {
+              "v": 1,
+              "name": "Gateway",
+              "endpointTemplates": [
+                {
+                  "id": "openai-responses",
+                  "protocol": "openai-responses",
+                  "baseUrl": "https://gateway.test/v1",
+                  "capabilities": {
+                    "streaming": "unknown",
+                    "toolRoundTrips": "unknown",
+                    "statefulResponses": "unknown",
+                    "reasoningControls": "unknown"
+                  }
+                }
+              ],
+              "credential": {
+                "kind": "apiKey",
+                "slotId": "apiKey",
+                "required": true,
+                "transports": [
+                  {
+                    "id": "openai-responses-runtime",
+                    "protocols": [
+                      "openai-responses"
+                    ],
+                    "uses": [
+                      "runtime"
+                    ],
+                    "destination": {
+                      "kind": "httpHeader",
+                      "name": "authorization",
+                      "format": "bearer"
+                    }
+                  }
+                ]
+              },
+              "catalog": {
+                "source": "manual",
+                "manualModelPolicy": "allowed"
+              }
+            }
+          },
+          "role": "named",
+          "displayName": "Gateway",
+          "displayNameMode": "custom",
+          "deployment": {
+            "kind": "external"
+          },
+          "revision": 1,
+          "createdAt": 1,
+          "updatedAt": 1
+        }
+      ],
+      "connectionTombstones": [],
+      "accountGrants": [
+        {
+          "v": 1,
+          "connectionId": "pc_a",
+          "connectionSecurityFingerprint": "connection-security:v2:RPW5xqwT6mAVkw6HMXhwSEYynOAACMoY3dNw3D_MgO4",
+          "confirmedAt": 1798447166871
+        }
+      ],
+      "machineGrants": [],
+      "secretBindingsByConnectionId": {
+        "pc_a": {
+          "account": {
+            "apiKey": "happier:shared-secret:v1:previous-credential"
+          }
+        }
+      },
+      "manualModelsByConnectionId": {
+        "pc_a": [
+          {
+            "id": "gpt-5",
+            "addedAt": 1
+          }
+        ]
+      },
+      "modelVisibilityByRef": {},
+      "experimentalBindingConfirmations": []
+    }
+  },
+  "replacement": {
+    "revision": 3,
+    "catalog": {
+      "v": 1,
+      "connections": [
+        {
+          "v": 1,
+          "id": "pc_a",
+          "source": {
+            "kind": "custom",
+            "template": {
+              "v": 1,
+              "name": "Gateway",
+              "endpointTemplates": [
+                {
+                  "id": "openai-responses",
+                  "protocol": "openai-responses",
+                  "baseUrl": "https://gateway.test/v1",
+                  "capabilities": {
+                    "streaming": "unknown",
+                    "toolRoundTrips": "unknown",
+                    "statefulResponses": "unknown",
+                    "reasoningControls": "unknown"
+                  }
+                }
+              ],
+              "credential": {
+                "kind": "apiKey",
+                "slotId": "apiKey",
+                "required": true,
+                "transports": [
+                  {
+                    "id": "openai-responses-runtime",
+                    "protocols": [
+                      "openai-responses"
+                    ],
+                    "uses": [
+                      "runtime"
+                    ],
+                    "destination": {
+                      "kind": "httpHeader",
+                      "name": "authorization",
+                      "format": "bearer"
+                    }
+                  }
+                ]
+              },
+              "catalog": {
+                "source": "manual",
+                "manualModelPolicy": "allowed"
+              }
+            }
+          },
+          "role": "named",
+          "displayName": "Gateway",
+          "displayNameMode": "custom",
+          "deployment": {
+            "kind": "external"
+          },
+          "revision": 1,
+          "createdAt": 1,
+          "updatedAt": 1
+        }
+      ],
+      "connectionTombstones": [],
+      "accountGrants": [
+        {
+          "v": 1,
+          "connectionId": "pc_a",
+          "connectionSecurityFingerprint": "connection-security:v2:RPW5xqwT6mAVkw6HMXhwSEYynOAACMoY3dNw3D_MgO4",
+          "confirmedAt": 1798447166871
+        }
+      ],
+      "machineGrants": [],
+      "secretBindingsByConnectionId": {
+        "pc_a": {
+          "account": {
+            "apiKey": "happier:shared-secret:v1:3a460201-4803-4c1c-bc7f-9f30785a37ee"
+          }
+        }
+      },
+      "manualModelsByConnectionId": {
+        "pc_a": [
+          {
+            "id": "gpt-5",
+            "addedAt": 1
+          }
+        ]
+      },
+      "modelVisibilityByRef": {},
+      "experimentalBindingConfirmations": []
+    }
+  },
+  "resources": [
+    {
+      "resourceId": "previous-credential",
+      "encryptionMode": "plain",
+      "recipientEnvelope": null,
+      "storedContent": {
+        "t": "plain",
+        "v": {
+          "v": 1,
+          "name": "Previous key",
+          "kind": "apiKey",
+          "value": "previous-fixture"
+        }
+      },
+      "entry": {
+        "ref": "happier:shared-secret:v1:previous-credential",
+        "source": "shared_resource",
+        "relationship": "owner",
+        "name": "Previous key",
+        "kind": "apiKey",
+        "encryptionMode": null,
+        "owner": null,
+        "accessSources": [],
+        "audience": null,
+        "ownerAccountId": "provider-replacement-fixture",
+        "revision": 1,
+        "materialStatus": "ready",
+        "capabilities": {
+          "use": true,
+          "rename": true,
+          "rotate": true,
+          "manageAccess": true,
+          "delete": true
+        }
+      }
+    },
+    {
+      "resourceId": "3a460201-4803-4c1c-bc7f-9f30785a37ee",
+      "encryptionMode": "plain",
+      "recipientEnvelope": null,
+      "storedContent": {
+        "t": "plain",
+        "v": {
+          "v": 1,
+          "name": "Gateway replacement",
+          "kind": "apiKey",
+          "value": "gateway-replacement-fixture"
+        },
+        "storage": {
+          "kind": "value"
+        }
+      },
+      "entry": {
+        "ref": "happier:shared-secret:v1:3a460201-4803-4c1c-bc7f-9f30785a37ee",
+        "source": "shared_resource",
+        "relationship": "owner",
+        "name": "Gateway replacement",
+        "kind": "apiKey",
+        "encryptionMode": null,
+        "owner": null,
+        "accessSources": [],
+        "audience": null,
+        "ownerAccountId": "provider-replacement-fixture",
+        "revision": 1,
+        "materialStatus": "ready",
+        "capabilities": {
+          "use": true,
+          "rename": true,
+          "rotate": true,
+          "manageAccess": true,
+          "delete": true
+        }
+      }
+    }
+  ]
+}

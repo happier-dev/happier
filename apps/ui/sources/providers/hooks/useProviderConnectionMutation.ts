@@ -18,6 +18,7 @@ import type { ProviderTargetIntent } from './targetMachine';
 
 type ProviderConnectionMutationResult = Awaited<ReturnType<typeof MutateProviderConnection>> | null;
 type ProviderConnectionMutationOptions = Pick<UiActionOperation, 'confirmed' | 'presentUserConfirmation'> & Readonly<{
+    onFailure?: (error: ProviderErrorV1) => void;
     onSuccess?: (result: Extract<ProviderConnectionMutationResult, { status: 'success' }>) => void;
 }>;
 type ProviderConnectionExecutionTarget = Readonly<{ machineId: string; serverId: string }>;
@@ -148,6 +149,14 @@ export function useProviderConnectionMutation(input: Readonly<{
         options?: ProviderConnectionMutationOptions,
     ): Promise<ProviderConnectionMutationResult> => {
         const scope = boundScope;
+        const { onSuccess, onFailure, ...approval } = options ?? {};
+        const reportFailure = (error: ProviderErrorV1, retry?: () => Promise<void>, machineRevision?: number) => {
+            if (onFailure) {
+                onFailure(error);
+                return;
+            }
+            setFailure({ key, error, machineRevision, ...(retry ? providerRetryRecoveryForError(error, retry) : {}) });
+        };
         let parsedRequest: typeof request;
         let requiresMachine: boolean;
         try {
@@ -163,13 +172,7 @@ export function useProviderConnectionMutation(input: Readonly<{
                         ? { connectionId: request.connectionId }
                         : {}),
                 });
-                setFailure({
-                    key,
-                    error: nextError,
-                    ...providerRetryRecoveryForError(nextError, async () => {
-                        await run(request, key, options);
-                    }),
-                });
+                reportFailure(nextError, async () => { await run(request, key, options); });
             }
             return Promise.resolve(null);
         }
@@ -207,17 +210,14 @@ export function useProviderConnectionMutation(input: Readonly<{
                     // even when the selection has already moved on: a silently
                     // dropped destructive action is indistinguishable from one
                     // that succeeded.
-                    setFailure({ key, error: createProviderErrorV1('provider_authorization_changed', errorContext) });
+                    reportFailure(createProviderErrorV1('provider_authorization_changed', errorContext));
                     return null;
                 }
                 if (requiresMachine && !target) {
                     const error = createProviderErrorV1('provider_machine_unavailable', errorContext);
-                    setFailure({ ...failureScope, key, error, ...providerRetryRecoveryForError(error, async () => {
-                        await run(parsedRequest, key, options);
-                    }) });
+                    reportFailure(error, async () => { await run(parsedRequest, key, options); }, failureScope.machineRevision);
                     return null;
                 }
-                const { onSuccess, ...approval } = options ?? {};
                 let result: Awaited<ReturnType<typeof mutateProviderConnection>>;
                 try {
                     // Keep the credential-bound client that authored this callback.
@@ -238,26 +238,12 @@ export function useProviderConnectionMutation(input: Readonly<{
                         }
                         if (!isCurrentScope()) return null;
                     }
-                    setFailure({
-                        ...failureScope,
-                        key,
-                        error: nextError,
-                        ...providerRetryRecoveryForError(nextError, async () => {
-                            await run(parsedRequest, key, options);
-                        }),
-                    });
+                    reportFailure(nextError, async () => { await run(parsedRequest, key, options); }, failureScope.machineRevision);
                     return null;
                 }
                 if (!isCurrentScope()) return null;
                 if (result.status === 'error') {
-                    setFailure({
-                        ...failureScope,
-                        key,
-                        error: result.error,
-                        ...providerRetryRecoveryForError(result.error, async () => {
-                            await run(parsedRequest, key, options);
-                        }),
-                    });
+                    reportFailure(result.error, async () => { await run(parsedRequest, key, options); }, failureScope.machineRevision);
                     return result;
                 }
                 // Account receipts already publish the committed catalog and revision.
