@@ -165,7 +165,7 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
             resolve: ({ item, pointer, destination }) => {
                 const context = { ...latest.current.binding.getContext(), measuredPositions: measured.current };
                 let point: unknown = destination;
-                const key = workBoardCanvasKey(item, context.board);
+                const key = workBoardCanvasKey(item, context);
                 if (key && destination && !Array.isArray(destination) && typeof destination === 'object'
                     && 'kind' in destination && destination.kind === 'grid-step' && 'direction' in destination) {
                     const origin = context.board.positionsByItemRef[key] ?? measured.current.get(key);

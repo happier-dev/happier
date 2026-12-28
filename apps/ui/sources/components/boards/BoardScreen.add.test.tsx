@@ -156,6 +156,35 @@ it('downloads a Board as a PDF with the widget nobody scrolled to', async () => 
     } finally { await screen.dispose(); }
 });
 
+it.each(['edit', 'view'] as const)('uses the owner widget key when a person with %s access moves it by keyboard', async access => {
+    const widget = sharedTextWidget();
+    let key = '';
+    const screen = await mountBoard(undefined, undefined, undefined, true, widget, access, board => {
+        key = buildWorkBoardWidgetKeyV1(board.widgets![0]!.ref);
+        return { ...board, mode: 'canvas', positionsByItemRef: { [key]: { x: 48, y: 24 } } };
+    });
+    try {
+        await screen.expectReady(`board-canvas-widget:${key}`);
+        await screen.measure();
+        const gripId = `board-canvas-organize:${key}`;
+        await screen.expectReady(gripId, access === 'edit');
+        const grip = screen.find(gripId);
+        if (grip) {
+            grip.focus();
+            for (const movementKey of [' ', 'ArrowRight', 'Enter']) {
+                await act(async () => { grip.dispatchEvent(new KeyboardEvent('keydown', { key: movementKey, bubbles: true, cancelable: true })); });
+            }
+        }
+        await waitForHomeGovernance(() => {
+            const row = home!.boundary.read('qa43-board')!;
+            const body = decodePlainArtifactStoredContent(row.body) as { body: string };
+            const board = JSON.parse(body.body) as WorkBoardV1;
+            expect(Object.keys(board.positionsByItemRef)).toEqual([key]);
+            expect(board.positionsByItemRef[key]).toEqual(access === 'edit' ? { x: 72, y: 24 } : { x: 48, y: 24 });
+        });
+    } finally { await screen.dispose(); }
+});
+
 describe('What a person may do on a Board somebody shared with them', () => {
     const openMenu = async (screen: Awaited<ReturnType<typeof mountBoard>>, widget: WidgetDefinitionV1) => {
         await screen.expectReady(`board-widget:${widget.id}`);

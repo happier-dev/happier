@@ -58,7 +58,7 @@ import { BoardWidgetFilters } from './header/BoardWidgetFilters';
 import { countBoardCardsNeedingYou, describeBoardItemCount, describeBoardNeedYouCount, hasWorkBoardContent, type BoardCard } from './model/boardCards';
 import { describeBoardSources } from './model/boardSourcePresentation';
 import { resolveBoardPruneMembership, type BoardUndeterminedMembership } from './model/boardMembership';
-import { resolveWorkBoardAdd, resolveWorkBoardEntityDrop, workBoardWidgetSurface } from './model/workBoardEntityDrop';
+import { resolveWorkBoardAdd, resolveWorkBoardEntityDrop } from './model/workBoardEntityDrop';
 import { useWorkBoardEntityBinding } from './model/workBoardEntityBinding';
 import { widgetMovementRefused } from '@/sync/ops/actions/widgetEntityMovement';
 import { useBoardLiveCards } from './model/useBoardContent';
@@ -283,7 +283,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const saveState = useWorkBoardSaveState();
     const phone = useDeviceType() === 'phone';
     const mode = phone ? 'by_status' : board.mode;
-    const binding = useWorkBoardEntityBinding({ board, membership, isHomeMounted: homes.isHomeMounted }, routeFocused);
+    const binding = useWorkBoardEntityBinding({ board, membership, isHomeMounted: homes.isHomeMounted }, routeFocused, boardArtifact?.ownerAccountId ?? null);
     const sideChat = useSideChat();
     const recordRef = React.useMemo(() => ({ kind: 'workBoard', id: board.id }), [board.id]);
     const boardContext = React.useMemo(() => routeFocused && binding ? {
@@ -346,14 +346,11 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     }, [binding, canEdit, targetId, getBounds]);
 
     // ---- configured widgets (lab `dashboards` L1, G1): one writer, the Board's widget intents ----
-    const boardOwnerAccountId = boardArtifact?.ownerAccountId;
     const admittedViewer = binding?.scope;
     // Unknown until the Board's read settles; widgets arrive with that read, so unknown counts as shared.
     const boardOthersCanWrite = useWorkBoardOthersCanWrite(board.id) !== false;
     const widgetAudience = useWorkBoardWidgetAudience(board.id);
-    const widgetSurface = React.useMemo(() => admittedViewer && boardOwnerAccountId
-        ? workBoardWidgetSurface({ serverId: admittedViewer.serverId, accountId: boardOwnerAccountId }, board.id)
-        : null, [admittedViewer, board.id, boardOwnerAccountId]);
+    const widgetSurface = binding?.widgetSurface ?? null;
     const widgetInstances = React.useMemo(() => widgets.map(placement => placement.instance), [widgets]);
     /** Copies this device added: their arrival is no news, and only someone else's arrival offers Undo. */
     const ownAdds = React.useRef(new Set<string>());

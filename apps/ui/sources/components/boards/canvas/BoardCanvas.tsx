@@ -585,7 +585,7 @@ function CanvasSnapFeedback(props: Readonly<{
     if (!snapping || !selected?.item || selected.phase !== 'carrying' || props.binding.runtime.getPointer() === null
         || selected.admission?.status !== 'allowed') return null;
     const parsed = WorkBoardActionInputSchemasV1['boards.apply'].safeParse(selected.admission.effect.input);
-    const key = workBoardCanvasKey(selected.item, props.binding.getContext().board);
+    const key = workBoardCanvasKey(selected.item, props.binding.getContext());
     const member = props.members.find(member => member.key === key);
     const point = key && parsed.success && parsed.data.intent.kind === 'set_positions' ? parsed.data.intent.positionsByItemRef[key] : null;
     if (!point || !member) return null;

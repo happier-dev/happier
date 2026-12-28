@@ -65,7 +65,7 @@ describe('mounted Companion widget Action dependency', () => {
         const board = await workBoardArtifacts.readBoard('launch');
         if (!board) throw new Error('Expected the real WorkBoard');
         const admission = resolveWorkBoardEntityDrop({ item: { kind: 'home-section', scope, sectionId: instance.id },
-            context: { scope, board, membership: projectBoardMembership(board, { isHomeMounted: () => true, sections: {}, filtered: null }), isHomeMounted: () => true },
+            context: { scope, board, widgetSurface: workBoard, membership: projectBoardMembership(board, { isHomeMounted: () => true, sections: {}, filtered: null }), isHomeMounted: () => true },
             destination: null, canvasAvailable: false });
         expect(admission.status).toBe('allowed');
         if (admission.status !== 'allowed') throw new Error('Expected configured transfer');

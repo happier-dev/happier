@@ -18,6 +18,7 @@ import { machinePageHref } from '@/components/machines/page/machinePageHref';
 export type WorkBoardEntityContext = Readonly<{
     scope: EntityDragScopeV1;
     board: WorkBoardV1;
+    widgetSurface?: WidgetSurfaceRefV1 | null;
     membership: BoardMembership;
     isHomeMounted: (serverId: string) => boolean;
     /** Visit-local rectangles; only their XY coordinates may enter persisted layout. */
@@ -56,8 +57,9 @@ export function resolveWorkBoardEntityDrop(input: Readonly<{
     if (!entityDragScopesEqualV1(item.scope, context.scope)) return refused('board-scope-mismatch', t('entityDragDrop.surface.scopeMismatch'));
     const configuredRef = widgetEntitySourceRef(item);
     if (configuredRef && (item.kind !== 'work-board-widget' || item.boardId !== context.board.id)) {
+        if (!context.widgetSurface) return refused('widget_admission_unavailable', t('entityDragDrop.reasons.generic'));
         return { status: 'allowed', effect: { actionId: 'widgets.item.move', input: { ref: configuredRef,
-            to: { surface: workBoardWidgetSurface(context.scope, context.board.id), index: resolveWorkBoardItemOrderV1(context.board).length } },
+            to: { surface: context.widgetSurface, index: resolveWorkBoardItemOrderV1(context.board).length } },
             preview: { glyph: 'move', verb: t('entityDragDrop.organize.title'), target: context.board.name } } };
     }
     if (item.kind === 'session') {
@@ -76,7 +78,7 @@ export function resolveWorkBoardEntityDrop(input: Readonly<{
     // Live-work references copy membership; configured copies above delegate to the widget owner.
     if (item.kind === 'work-board-item' && item.boardId !== context.board.id) return resolveWorkBoardAdd(item.item, context);
     if (!input.canvasAvailable || context.board.mode !== 'canvas') return refused('board-canvas-unavailable', t('entityDragDrop.reasons.generic'));
-    const key = workBoardCanvasKey(item, context.board);
+    const key = workBoardCanvasKey(item, context);
     if (!key) return refused('board-item-gone', t('entityDragDrop.reasons.gone'));
     const keys = readWorkBoardCanvasKeys(context);
     if (!keys.includes(key)) return refused('board-item-gone', t('entityDragDrop.reasons.gone'));
@@ -118,10 +120,10 @@ export function readWorkBoardCanvasKeys(context: WorkBoardEntityContext): readon
 }
 
 /** The Canvas key a same-Board carry moves: a work card's ref key, or a widget placement's qualified key. */
-export function workBoardCanvasKey(item: EntityDragItemV1, board: WorkBoardV1): string | null {
+export function workBoardCanvasKey(item: EntityDragItemV1, { board, widgetSurface }: WorkBoardEntityContext): string | null {
     if (item.kind === 'work-board-item') return buildWorkBoardItemKeyV1(item.item);
-    if (item.kind === 'work-board-widget' && item.boardId === board.id) {
-        const placement = resolveWorkBoardWidgetPlacementV1(board, workBoardWidgetSurface(item.scope, item.boardId), item.instanceId);
+    if (item.kind === 'work-board-widget' && widgetSurface && item.boardId === board.id) {
+        const placement = resolveWorkBoardWidgetPlacementV1(board, widgetSurface, item.instanceId);
         return placement ? buildWorkBoardWidgetKeyV1(placement.ref) : null;
     }
     return null;

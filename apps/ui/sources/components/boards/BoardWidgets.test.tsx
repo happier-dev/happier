@@ -640,7 +640,7 @@ describe('WorkBoard widgets', () => {
 function canvasBinding(b: ReturnType<typeof boardStore>, commits: Record<string, { x: number; y: number }>[]): WorkBoardEntityBinding {
     const getContext = () => {
         const current = b.board();
-        return { scope, board: current, membership: projectBoardMembership(current, { isHomeMounted: () => true, sections: {}, filtered: null }), isHomeMounted: () => true };
+        return { scope, board: current, widgetSurface: surface, membership: projectBoardMembership(current, { isHomeMounted: () => true, sections: {}, filtered: null }), isHomeMounted: () => true };
     };
     const port = createWorkBoardUiActionPort(getContext, b.store.queue, b.store.readBoardAccess);
     return { runtime: createEntityDragDropRuntime(), scope, isCurrent: () => true, getContext, execute: async effect => {

@@ -3,7 +3,7 @@ import { applyWorkBoardIntentV1, createWorkBoardV1, buildWorkBoardItemKeyV1, bui
 import { createEntityDragDropRuntime, createEntityDragGestureAdapter } from '@/components/ui/treeDragDrop';
 import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoardArtifactBoundary';
 import { createWorkBoardAccountStore } from './workBoardAccountStore';
-import { createWorkBoardUiActionPort, resolveWorkBoardAdd, resolveWorkBoardEntityDrop, workBoardDragItem, type WorkBoardEntityContext } from './workBoardEntityDrop';
+import { createWorkBoardUiActionPort, resolveWorkBoardAdd, resolveWorkBoardEntityDrop, workBoardDragItem, workBoardWidgetSurface, type WorkBoardEntityContext } from './workBoardEntityDrop';
 import { projectBoardMembership } from './boardMembership';
 import { resolveBoardCardDrop } from './boardCanvasGeometry';
 import { admitWidgetActionSurfaceV1, readWidgetActionSurfacePortV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
@@ -13,7 +13,7 @@ const scope = { serverId: 'home-a', accountId: 'account-a' };
 const ref: BoardItemRefV1 = { kind: 'session', qualifiedId: { serverId: 'home-a', id: 's1' } };
 const key = buildWorkBoardItemKeyV1(ref);
 function context(board: WorkBoardV1): WorkBoardEntityContext {
-    return { scope, board, membership: projectBoardMembership(board, { isHomeMounted: () => true, sections: {}, filtered: null }), isHomeMounted: () => true };
+    return { scope, board, widgetSurface: workBoardWidgetSurface(scope, board.id), membership: projectBoardMembership(board, { isHomeMounted: () => true, sections: {}, filtered: null }), isHomeMounted: () => true };
 }
 
 describe('WorkBoard shared entity owner', () => {
