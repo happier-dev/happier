@@ -1266,7 +1266,11 @@ async function restoreTransportToActiveServer(
             // Complete exact descriptor discovery before reading Account data on a generation it can retire.
             const retire = () => discovery.abort();
             const nextDescriptorGeneration = (current: ReturnType<typeof getActiveServerSnapshot>) =>
-                current.serverId === snapshot.serverId && current.serverUrl === snapshot.serverUrl
+                current.serverId === snapshot.serverId
+                // A first descriptor may change the signed audience while the profile keeps
+                // the exact address that supplied it. The same restore can follow that generation.
+                && (current.serverUrl === snapshot.serverUrl
+                    || (!descriptor && current.selectedConnectionAddress === initialOrigin))
                 && current.generation === snapshot.generation + 1
                 && (getServerProfileById(current.serverId)?.homeConnectionDescriptor?.revision ?? 0) > (descriptor?.revision ?? 0);
             const unsubscribe = subscribeActiveServer(current => {
