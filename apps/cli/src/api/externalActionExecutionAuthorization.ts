@@ -41,7 +41,7 @@ import { actionInputValidationFailure } from '@happier-dev/protocol/actions/exec
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
-import { isMachineSetupPlanOrApplyActionIdV1, isManagedStartV1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedAccountNativeControlInvocationV1, managedAccountNativeReadEffectActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1, SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isMachineSetupPlanOrApplyActionIdV1, isManagedStartV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedAccountNativeControlInvocationV1, managedAccountNativeReadEffectActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1, SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readSessionAgentReadinessChildActionV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readReviewedMachineRpcChildFamilyV1,
   type ReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -118,7 +118,7 @@ import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareS
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, MachineAccessClassV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE, MachineAccessClassV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema, type WorkspaceSyncSourceWriterTargetRoutingV1,
@@ -1991,7 +1991,7 @@ async function prepareOriginalAccountAction(
     if (!await isCurrent()) return fail('requester_account_material_unavailable');
   }
   const stepReplay = workflow?.context.approvedActionReplay;
-  const workflowActionOrigin = workflow && workflowCaller?.kind === 'workflowRun'
+  const runActionOrigin = workflow && workflowCaller?.kind === 'workflowRun'
     ? { runId: workflowCaller.runId, requestId: input.requestId,
       ...(isDeploymentBackupEvidenceActionIdV1(input.actionId) && stepReplay?.artifactId
         && stepReplay.origin?.surface === 'agent' && stepReplay.origin.accountId === accountId
@@ -2004,12 +2004,13 @@ async function prepareOriginalAccountAction(
     installed: NonNullable<Awaited<ReturnType<typeof readInstalledPublication>>>;
     custodianAccountId: string;
   }> | undefined;
-  if (workflow && workflowActionOrigin
+  if (workflow && runActionOrigin
     && ((isDeploymentActionIdV1(actionId) || actionId === VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1)
       && doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: input.input, target: input.target })
       || actionId === 'machines.setup.apply' && MachineSetupApplyInputV1Schema.safeParse(input.input).success
-      // Somebody else's computer can't open this Account's content, so an encrypted Plan is sealed for that computer, as by hand.
-      || actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1 && mode.mode === 'e2ee')) {
+      // Somebody else's computer runs Plan only with this person's own context sealed for it, as by hand. A token's plain Plan brings none.
+      || actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1
+        && (mode.mode === 'e2ee' || !workflowBinding || 'authentication' in workflowBinding))) {
     // Leaf delivery needs this exact installation before selecting its envelope framing.
     if (workflowBinding && !('authentication' in workflowBinding)) return fail('admission_unavailable', 'dispatch.workflow_authentication');
     if (publisherAccountId !== accountId) return fail('requester_credential_disclosure_required');
@@ -2021,6 +2022,12 @@ async function prepareOriginalAccountAction(
       workflowRecipient = { installed, custodianAccountId: installed.access.custodian.accountId };
     }
   }
+  // Somebody else's computer can't read this person's Run or ask them. Their own computer has decided this exact Apply before
+  // it leaves, so the signed request names it as decided. What the person may do there, that computer still checks.
+  const workflowActionOrigin = runActionOrigin && !runActionOrigin.reviewedChild && actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
+    && workflowRecipient && workflowRecipient.custodianAccountId !== accountId
+    ? { ...runActionOrigin, reviewedChild: { actionId, role: actionId,
+      inputDigest: computeActionInputApprovalDigestV1(actionId, input.input) } } : runActionOrigin;
   const savedProviderDescribe = savedProviderDescribeTargetV1({ actionId, target: input.target, input: input.input });
   const controllerMaterial = (telemetryRead || encryptedRestrictedSpawn || encryptedForeignReview || foreign && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
     || workflowActionOrigin && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin }))
@@ -2310,6 +2317,7 @@ async function prepareOriginalAccountAction(
         ...(input.signal ? { signal: input.signal } : {}),
       }));
       if (!minted.ok) return { ...fail(minted.code),
+        ...(minted.failureCause?.errorCode === MACHINE_MANAGE_REQUIRED ? { error: MACHINE_MANAGE_REQUIRED_MESSAGE } : {}),
         ...(minted.details === undefined ? minted.diagnostic ? { details: minted.diagnostic } : {} : { details: minted.details }),
         ...(minted.requestId === undefined ? {} : { requestId: minted.requestId }),
         ...(minted.failureCause === undefined ? {} : { failureCause: minted.failureCause }) };

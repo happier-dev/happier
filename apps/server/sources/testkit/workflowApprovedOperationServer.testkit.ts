@@ -104,7 +104,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
     installedMachine?: Readonly<{ machineId: string; installation: MachineInstallationIdentityV1; happyHomeDir: string }>;
     deploymentTeamOwned?: boolean;
     requireE2ee?: boolean;
-    secondMachineOwner?: 'e2ee';
+    secondMachineOwner?: 'e2ee' | 'plain';
     readInstallationXWingPublicKey?(keys: tweetnacl.SignKeyPair): Promise<Uint8Array>;
     /** The owning client supplies codecs; Home stores only opaque Machine content. */
     e2ee?: Readonly<({ contentPublicKey: Uint8Array; accountScopedWriteV2At?: Date; settingsCiphertext?: string }
@@ -387,10 +387,12 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 signInId } });
             return { id: machine.id, accountId, installationId: machine.installationId!, keys, contentKey, token: machineToken };
         };
-        const secondOwner = input.secondMachineOwner ? await createEnrolledE2eeFixtureAccount() : null;
+        const secondOwner = input.secondMachineOwner === 'e2ee' ? await createEnrolledE2eeFixtureAccount() : null;
+        const secondOwnerId = secondOwner?.id ?? (input.secondMachineOwner === 'plain'
+            ? (await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' }, select: { id: true } })).id : null);
         const machines = await Promise.all((input.installedMachine ? ['installed'] : ['parent', 'first', 'second'])
-            .map((name, index) => secondOwner && index === 1
-                ? createFixtureMachine(name, secondOwner.id, undefined, input.e2ee, secondOwner)
+            .map((name, index) => secondOwnerId && index === 1
+                ? createFixtureMachine(name, secondOwnerId, undefined, input.e2ee, secondOwner)
                 : createFixtureMachine(name, account.id, input.installedMachine, input.e2ee)));
         const installedToken = input.installedMachine ? (machines[0]?.token ?? null) : null;
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });

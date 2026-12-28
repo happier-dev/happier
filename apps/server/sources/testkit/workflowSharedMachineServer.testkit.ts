@@ -17,12 +17,15 @@ import { startWorkflowApprovedOperationServer } from './workflowApprovedOperatio
 /** Existing real HTTP/auth/storage fixture, with the grant owned by Machine access. */
 export type WorkflowSharedMachineServerInput = Readonly<{
     encryptedGuest?: true;
+    /** One computer belongs to another plain Account. */
+    splitPlainOwners?: true;
     splitEncryptedOwners?: NonNullable<Parameters<typeof startWorkflowApprovedOperationServer>[0]>['e2ee'];
 }>;
 
 export async function startWorkflowSharedMachineServer(input: WorkflowSharedMachineServerInput = {}) {
     const server = await startWorkflowApprovedOperationServer({ workflowSessions: true,
-        ...(input.splitEncryptedOwners ? { e2ee: input.splitEncryptedOwners, secondMachineOwner: 'e2ee' } : {}) });
+        ...(input.splitEncryptedOwners ? { e2ee: input.splitEncryptedOwners, secondMachineOwner: 'e2ee' } : {}),
+        ...(input.splitPlainOwners ? { secondMachineOwner: 'plain' } : {}) });
     try {
         const encryptedGuest = input.encryptedGuest ? await createEnrolledE2eeFixtureAccount() : null;
         const guest = encryptedGuest ?? await db.account.create({ data: { encryptionMode: 'plain' } });

@@ -81,6 +81,10 @@ import { prepareInstalledRequesterAccountActionContext } from '../../../../apps/
 import { createCurrentMachineExecutionOriginContextResolver } from '../../../../apps/cli/src/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createDaemonExternalActionTargetResolver } from '../../../../apps/cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { registerExternalActionRpcHandler } from '../../../../apps/cli/src/rpc/handlers/externalAction';
+import { createMachineSetupApplyDispatcher } from '../../../../apps/cli/src/machines/setup/composeMachineSetup';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '../../../../apps/cli/src/testkit/actionTransportDeps';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { testAccountActionCustody } from '../../../../apps/cli/src/rpc/handlers/externalAction.testkit';
 import type { RpcHandler } from '../../../../apps/cli/src/api/rpc/types';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
@@ -420,8 +424,9 @@ it('preserves the typed refusal when a shared Workflow computer cannot prepare s
         state: 'interrupted', errorCode: 'account_storage_currentness_unavailable' })]);
 });
 
-it.each(['machines.setup.plan', 'machines.setup.apply'] as const)('runs an encrypted person’s %s step on another person’s computer that they manage', async actionId => {
-    const f = await fixture('e2ee', [], splitOwners());
+it.each([['e2ee', 'machines.setup.plan'], ['e2ee', 'machines.setup.apply'], ['plain', 'machines.setup.plan'], ['plain', 'machines.setup.apply']] as const)(
+    'on %s Accounts runs a person’s %s step on another person’s computer that they manage', async (mode, actionId) => {
+    const f = await fixture(mode, [], mode === 'e2ee' ? splitOwners() : 'plain');
     const target = f.server.machines[1]!;
     expect(target.accountId).not.toBe(f.server.accountId);
     await f.server.shareMachine(target.id, f.server.accountId, 'admin');
@@ -429,6 +434,15 @@ it.each(['machines.setup.plan', 'machines.setup.apply'] as const)('runs an encry
     expect(step.received, JSON.stringify(step)).toEqual([expect.objectContaining({ actionId, input: expect.objectContaining({ machineId: target.id }) })]);
     // Apply goes on as an operation on that computer; the read is complete with its answer.
     if (actionId === 'machines.setup.plan') expect(step.run, JSON.stringify(step)).toMatchObject({ state: 'succeeded' });
+});
+
+it.each(['e2ee', 'plain'] as const)('on %s Accounts says that a Setup step needs Manage once the person may only use the computer', async mode => {
+    const f = await fixture(mode, [], mode === 'e2ee' ? splitOwners() : 'plain');
+    const target = f.server.machines[1]!;
+    await f.server.shareMachine(target.id, f.server.accountId, 'view');
+    const step = await runOwnSetupStep(f, target, 'machines.setup.plan');
+    expect(step.received).toEqual([]);
+    expect(JSON.stringify(step.steps)).toContain(MACHINE_MANAGE_REQUIRED_MESSAGE);
 });
 
 it('tells an encrypted guest at the next Session step that the computer was taken away', async () => {
@@ -475,11 +489,20 @@ async function runOwnSetupStep(f: Awaited<ReturnType<typeof fixture>>, target: M
     const received: Array<{ actionId: string; input: unknown }> = [];
     let receive: RpcHandler | undefined;
     const targetCredentials: StoredCredentials = { token: target.token, encryption: null };
-    const executor: Parameters<typeof registerExternalActionRpcHandler>[1]['executor'] = { execute: async (id, input) => {
-        received.push({ actionId: id, input });
-        return { ok: true, result: id === 'machines.setup.plan' ? { desiredRevision: 0, sources: [{ kind: 'direct', setup: { items: [] } }], exclusions: [], support: [] }
-            : { operationId: randomUUID() } };
-    } };
+    // That computer decides the step itself: it can't read this person's Run, nor ask them.
+    const deps: ActionExecutorDeps = { ...createUnavailableActionTransportDeps(),
+        actionAutomations: createEmptyActionAutomationPort(target.accountId),
+        machineSetupPlan: async ({ input }) => {
+            received.push({ actionId: 'machines.setup.plan', input });
+            return { desiredRevision: 0, sources: [{ kind: 'direct', setup: { items: [] } }], exclusions: [], support: [] };
+        },
+        machineSetupApply: createMachineSetupApplyDispatcher({ readDeps: () => deps, localMachineId: target.id,
+            native: async ({ input }) => {
+                received.push({ actionId: 'machines.setup.apply', input });
+                return { operationId: randomUUID() };
+            },
+            compose: async () => { throw new Error('unexpected_combined_setup'); } }) };
+    const executor = createActionExecutor(deps);
     registerExternalActionRpcHandler({ registerHandler: (_method, handler) => { receive = handler; } }, {
         receivingCustody: testAccountActionCustody, machineId: target.id, currentServerId: server.homeId, currentServerHttpBaseUrl: server.baseUrl,
         resolveAccountId: async () => target.accountId, resolveInstallationId: () => target.installationId,
@@ -530,9 +553,10 @@ async function runOwnSetupStep(f: Awaited<ReturnType<typeof fixture>>, target: M
 }
 
 async function fixture(mode: 'plain' | 'e2ee' = 'plain', laterBlocks: WorkflowDefinitionV1['blocks'] = [],
-    splitEncryptedOwners?: WorkflowSharedMachineServerInput['splitEncryptedOwners']) {
+    secondOwner?: WorkflowSharedMachineServerInput['splitEncryptedOwners'] | 'plain') {
     const module = await import(serverTestkitPath) as { startWorkflowSharedMachineServer(input?: WorkflowSharedMachineServerInput): Promise<SharedServer> };
-    const server = await module.startWorkflowSharedMachineServer(mode === 'e2ee' ? { encryptedGuest: true, splitEncryptedOwners } : {});
+    const server = await module.startWorkflowSharedMachineServer(mode === 'e2ee' ? { encryptedGuest: true, ...(secondOwner === 'plain' ? {} : { splitEncryptedOwners: secondOwner }) }
+        : secondOwner === 'plain' ? { splitPlainOwners: true } : {});
     cleanups.push(() => server.close());
     const directory = await mkdtemp(join(tmpdir(), 'workflow-shared-machine-'));
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
