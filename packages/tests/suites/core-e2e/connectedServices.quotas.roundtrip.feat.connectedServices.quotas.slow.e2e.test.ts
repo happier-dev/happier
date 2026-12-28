@@ -1,21 +1,29 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 
 import {
   ProviderAccountUsageSnapshotV1Schema,
   buildProviderAccountUsageRecordId,
+  buildQualifiedPluginContributionKey,
   openProviderAccountUsageSnapshotCiphertext,
-  sealProviderAccountUsageSnapshotCiphertext,
+  sealProviderAccountUsageSnapshot,
   type ProviderAccountUsageRecordKeyV1,
 } from '@happier-dev/protocol';
+import {
+  QualifiedProviderAccountUsageRecordResponseV4Schema,
+  QualifiedProviderAccountUsageWriteSuccessV4Schema,
+  QualifiedProviderAccountUsageWriteV4Schema,
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
-
-const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
+import {
+  createConnectedServiceProfile,
+  resolveQualifiedConnectedAccountServiceForLegacyServiceId,
+} from '../../src/testkit/connectedServicesRecovery';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -39,11 +47,24 @@ describe('core e2e: connected services quotas sealed snapshot round-trip', () =>
     const serverBaseUrl = server.baseUrl;
     const auth = await createTestAuth(serverBaseUrl);
 
-    const secret = Uint8Array.from(randomBytes(32));
+    const material = { type: 'legacy' as const, secret: auth.accountSigningSeed };
+    const writePolicy = await readEncryptedAccountWritePolicy({ baseUrl: serverBaseUrl, token: auth.token });
+    const serviceId = 'openai-codex';
+    const profileId = 'work';
+    const providerAccountId = 'acct-quota-roundtrip';
+    const ref = { service: resolveQualifiedConnectedAccountServiceForLegacyServiceId(serviceId), accountId: profileId };
+    const source = { ref, bindingKind: 'account' as const };
+    const credentialRevision = await createConnectedServiceProfile({
+      fixture: { serverBaseUrl, auth, accountSecret: material.secret },
+      serviceId,
+      profileId,
+      providerEmail: 'user@example.test',
+      providerAccountId,
+    });
     const now = Date.now();
     const recordKey = {
-      providerId: 'openai-codex',
-      accountSubjectId: 'acct-quota-roundtrip',
+      providerId: buildQualifiedPluginContributionKey(ref.service),
+      accountSubjectId: providerAccountId,
       subjectKind: 'account',
       quotaScope: 'account',
     } satisfies ProviderAccountUsageRecordKeyV1;
@@ -76,50 +97,44 @@ describe('core e2e: connected services quotas sealed snapshot round-trip', () =>
       ],
     });
 
-    const ciphertext = sealProviderAccountUsageSnapshotCiphertext({ writePolicy: predecessorUsageWritePolicy,
-      material: { type: 'legacy', secret },
-      payload: snapshot,
-      randomBytes,
-    });
-
-    const put = await fetchJson<{ success?: boolean; error?: string }>(
-      `${serverBaseUrl}/v2/connect/provider-account-usage/${snapshot.recordId}`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${auth.token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          recordKey,
-          sealed: { format: 'account_scoped_v1', ciphertext },
-          metadata: { fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs, status: 'ok' },
-        }),
-        timeoutMs: 20_000,
-      },
-    );
-    expect(put.status).toBe(200);
-    expect(put.data?.success).toBe(true);
-
-    const get = await fetchJson<{
-      sealed: { format: 'account_scoped_v1'; ciphertext: string };
-      metadata: { fetchedAt: number; staleAfterMs: number; status: string };
-    }>(`${serverBaseUrl}/v2/connect/provider-account-usage/${snapshot.recordId}`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
-      },
+    const sealedPayload = sealProviderAccountUsageSnapshot({ writePolicy, material, snapshot, randomBytes });
+    const route = `${serverBaseUrl}/v4/connect/qualified/provider-account-usage`;
+    const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
+    const put = await fetchJson<unknown>(route, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(QualifiedProviderAccountUsageWriteV4Schema.parse({
+        source,
+        expectedCredentialRevision: credentialRevision,
+        expectedConfigurationRevision: null,
+        recordId: snapshot.recordId,
+        recordKey,
+        payloadMode: 'sealed_account_scoped_v1',
+        sealedPayload,
+        status: 'ok',
+        fetchedAt: snapshot.fetchedAtMs,
+        staleAfterMs: snapshot.staleAfterMs,
+      })),
       timeoutMs: 20_000,
     });
-
-    expect(get.status).toBe(200);
-    expect(get.data?.sealed?.ciphertext).toBe(ciphertext);
-
-    const opened = openProviderAccountUsageSnapshotCiphertext({
-      material: { type: 'legacy', secret },
-      ciphertext: get.data!.sealed.ciphertext,
+    expect(put.status).toBe(200);
+    expect(QualifiedProviderAccountUsageWriteSuccessV4Schema.parse(put.data)).toMatchObject({
+      success: true,
+      source: { status: 'linked' },
     });
+
+    const get = await fetchJson<unknown>(`${route}/record?${new URLSearchParams({ recordId: snapshot.recordId })}`, {
+      method: 'GET',
+      headers,
+      timeoutMs: 20_000,
+    });
+    expect(get.status).toBe(200);
+    const record = QualifiedProviderAccountUsageRecordResponseV4Schema.parse(get.data);
+    expect(record.sources).toContainEqual(source);
+    if (record.content.t !== 'encrypted') throw new Error('Expected the Home to return the sealed usage snapshot');
+    expect(record.content.c).toBe(sealedPayload.ciphertext);
+
+    const opened = openProviderAccountUsageSnapshotCiphertext({ material, ciphertext: record.content.c });
     expect(opened?.value).toEqual(snapshot);
   }, 240_000);
 });
