@@ -1386,7 +1386,7 @@ it.each([
             createdAt: 1, display: { name: 'Studio' } }]);
         content = <Dashboard />;
     } else if (host === 'Work Board') {
-        const scope: WidgetSurfaceRefV1 = { ...viewer, owner: { kind: 'workBoard', boardId: 'board' } };
+        const scope: WidgetSurfaceRefV1 = { serverId: viewer.serverId, accountId: 'board-owner', owner: { kind: 'workBoard', boardId: 'board' } };
         const placement = { kind: 'widget', ref: { surface: scope, instanceId: instance.id }, instance, size: 'medium' } as const;
         const board = WorkBoardV1Schema.parse({ ...createWorkBoardV1({ id: 'board', name: 'Work Board' }), widgets: [placement] });
         const persistence = createWorkBoardArtifactBoundary({ v: 1, boards: [board] });
@@ -1426,6 +1426,9 @@ it.each([
     </InjectedAuthProvider>);
     try {
         await act(async () => { await loadPluginUiHostSupport(); });
+        if (host === 'Work Board') {
+            await vi.waitFor(() => expect(screen.findAllByTestId('html-copy-frame').some(node => Boolean(node.props.engine)), screen.getTextContent()).toBe(true));
+        }
         if (host !== 'saved group') {
             const trigger = host === 'Project' ? 'dashboard.widget.reader.menuTrigger' : host === 'Work Board' ? 'reader.menu' : 'reader-actions';
             const entry = flow !== 'edit' ? 'addTo' : host === 'Session Board' ? 'edit-inputs' : 'editInputs';

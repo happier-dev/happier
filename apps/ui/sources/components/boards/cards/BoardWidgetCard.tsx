@@ -104,7 +104,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
     const surfaceContext = React.useMemo(() => widgetGroupSurfaceContext(NO_CONTEXT, props.boardContext, undefined, scope?.owner),
         [props.boardContext, scope?.owner]);
     const inputs = useWidgetInputsEditor({
-        instance, candidate, scope, context: surfaceContext, audience: props.audience ?? 'personal', othersCanWrite, setInputs, testID: props.testID,
+        instance, candidate, scope, admittedViewer, context: surfaceContext, audience: props.audience ?? 'personal', othersCanWrite, setInputs, testID: props.testID,
     });
     const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, othersCanWrite, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs,
         snapshotSlot: props.snapshotSlot, testID: props.testID });

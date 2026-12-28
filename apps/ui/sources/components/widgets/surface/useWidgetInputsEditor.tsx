@@ -15,6 +15,7 @@ import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { WidgetInputRepairOutcome } from '@/sync/domains/widgets/widgetBinding';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -73,6 +74,7 @@ export function useWidgetInputsEditor(input: Readonly<{
     instance: WidgetInstanceV1 | null;
     candidate: WidgetCandidate | null | undefined;
     scope: WidgetSurfaceRefV1 | null;
+    admittedViewer?: ServerAccountScope;
     context: WidgetSurfaceContext;
     /** Shared surfaces bind connections per viewer; personal ones keep what the person chose. */
     audience: 'personal' | 'shared';
@@ -114,7 +116,7 @@ export function useWidgetInputsEditor(input: Readonly<{
     }, [commands]);
     const editInputs = React.useMemo(() => (editable ? { onPress: show, binding } : undefined), [binding, editable, show]);
 
-    const { instance, scope, context, audience, setInputs, testID, patchInputs, othersCanWrite } = input;
+    const { instance, scope, admittedViewer, context, audience, setInputs, testID, patchInputs, othersCanWrite } = input;
     const groupRepair = React.useContext(WidgetGroupChildInputRepairContext);
     React.useEffect(() => {
         if (!editable || !groupRepair || groupRepair.childId !== instance?.id) return;
@@ -134,6 +136,7 @@ export function useWidgetInputsEditor(input: Readonly<{
             renderPreview: ({ draft }: Readonly<{ draft: WidgetSetupDraft }>) => (
                 <WidgetSetupPreview
                     scope={scope}
+                    admittedViewer={admittedViewer}
                     providedContext={widgetProvidedContext(context)}
                     projectContext={context.projectContext}
                     candidate={candidate!}
@@ -144,7 +147,7 @@ export function useWidgetInputsEditor(input: Readonly<{
                 />
             ),
         } : {}),
-    }), includeChangedPaths: patchInputs }), [audience, candidate, context, instance, othersCanWrite, patchInputs, scope, setInputs, testID]);
+    }), includeChangedPaths: patchInputs }), [admittedViewer, audience, candidate, context, instance, othersCanWrite, patchInputs, scope, setInputs, testID]);
 
     const sessionId = scope && (scope.owner.kind === 'sessionBoard' || scope.owner.kind === 'companion') ? scope.owner.sessionId : null;
     const popover = editable && open ? (

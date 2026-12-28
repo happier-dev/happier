@@ -12,6 +12,7 @@ import { WidgetSurface } from './WidgetSurface';
 import { widgetDefinitionOfCandidate } from './widgetSurfaceSetup';
 import { isPublicProfileWidgetSurfaceV1 } from '@happier-dev/protocol/widgets';
 import { PublicProfileWidgetPreviewBoundary } from '@/components/settings/account/publicProfile/PublicProfileWidgetSurface';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 
 /**
@@ -22,6 +23,7 @@ import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectW
  */
 export function WidgetSetupPreview(props: Readonly<{
     scope: WidgetSurfaceRefV1;
+    admittedViewer?: ServerAccountScope;
     providedContext: Readonly<Record<string, readonly JsonValue[]>>;
     projectContext?: ProjectWidgetAreaContextV1 | null;
     candidate: WidgetCandidate;
@@ -47,6 +49,7 @@ export function WidgetSetupPreview(props: Readonly<{
     const body = (
         <UsageWidgetBatchBoundary><WidgetSurface
             scope={props.scope}
+            admittedViewer={props.admittedViewer}
             providedContext={props.providedContext}
             projectContext={props.projectContext}
             descriptor={candidate}

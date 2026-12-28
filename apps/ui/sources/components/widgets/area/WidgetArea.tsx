@@ -922,7 +922,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
         t('widgetAdd.saveFailed'),
     ), [instance.id, write]);
     const edit = useWidgetInputsEditor({
-        instance, candidate, scope: surface, context: itemContext, audience: props.isShared ? 'shared' : 'personal',
+        instance, candidate, scope: surface, admittedViewer: props.admittedViewer ?? undefined, context: itemContext, audience: props.isShared ? 'shared' : 'personal',
         othersCanWrite: props.othersCanWrite,
         ...(props.canEdit ? { setInputs: saveInputs, patchInputs: true } : {}), testID,
     });
