@@ -701,15 +701,16 @@ describe('exact deployment source through the public port', () => {
         });
     });
 
-    it('refuses nonportable committed paths instead of deploying renamed files', async () => {
+    it.skipIf(process.platform === 'win32')('deploys committed names that begin or end with a space unchanged', async () => {
         await withCommittedSource(async source => {
             await writeFile(join(source.sourcePath, ' trailing '), 'must retain its exact name');
             git(source.sourcePath, ['add', '.']);
             git(source.sourcePath, ['commit', '--quiet', '-m', 'literal path']);
             const admitted = { ...source, commitSha: git(source.sourcePath, ['rev-parse', 'HEAD']) };
             const port = createDeploymentSourceMaterializationPort({ registry: createDeploymentGitRegistry(), async admit() { return admitted; } });
-            await expect(port.materialize(request)).rejects.toMatchObject({ code: 'unsupported' });
-            expect(await readdir(source.artifactDirectory)).toEqual([]);
+            const release = await port.materialize(request);
+            expect(await readdir(release.rootPath)).toContain(' trailing ');
+            await release.abort();
         });
     });
 
