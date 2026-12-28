@@ -165,10 +165,12 @@ export function useCollectionSavedViewsControl<T extends CollectionSavedViewItem
     return true;
   }, [onDelete, onUpdate, selected, selection.selectItem, setDraft]);
   const menuItems = React.useMemo(() => [...selection.items, ...operations], [operations, selection.items]);
-  const save = React.useCallback(() => { if (writable && draft === null) setDraft({ kind: 'create', label: '' }); }, [draft, setDraft, writable]);
+  const save = React.useCallback(() => { setDraft({ kind: 'create', label: '' }); }, [setDraft]);
+  const onSave = writable && draft === null ? save : undefined;
   const menu = React.useMemo((): CollectionFilterViews => ({
-    items: menuItems, radioGroups: selection.radioGroups, selectItem, onSave: save, modified,
-  }), [menuItems, modified, save, selectItem, selection.radioGroups]);
+    items: menuItems, radioGroups: selection.radioGroups, selectItem, modified,
+    ...(onSave === undefined ? {} : { onSave }),
+  }), [menuItems, modified, onSave, selectItem, selection.radioGroups]);
   const details = draft === null && notices == null ? null : <Stack gap="small">
     {draft === null ? null : <Row gap="small" wrap align="center">
       <TextField label={labels.name} value={draft.label} onChange={changeDraft} />

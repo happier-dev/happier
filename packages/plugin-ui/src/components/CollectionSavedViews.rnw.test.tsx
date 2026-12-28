@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import {
-  Button, CollectionFilterMenu, Dropdown, useCollectionConditionEditorLabels, useCollectionSavedViewsControl,
-  useCollectionSavedViewsSelection, type CollectionFilterViews,
+  Button, CollectionConditionTokens, CollectionFilterMenu, Dropdown, useCollectionConditionEditorLabels, useCollectionSavedViewsControl,
+  useCollectionSavedViewsSelection, type CollectionConditionModel, type CollectionFilterViews,
 } from '@happier-dev/plugin-ui/components';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 
@@ -154,6 +154,56 @@ describe('the public controlled collection saved-view presentation', () => {
     await press(fixture, 'menuitem', SAVE_VIEW);
     await press(fixture, 'button', 'Cancel');
     expect(writes).toEqual(['open', 'Mine', 'Mine']);
+  });
+
+  it('offers saving in the menu and token line only while a name draft can start', async () => {
+    const field = {
+      id: 'status', label: 'Status', icon: 'neutral', kind: 'set',
+      operators: ['is'], valueOptions: [{ value: 'open', label: 'Open' }],
+    } as const;
+    const model: CollectionConditionModel = {
+      rows: [{ id: 'status:is', fieldId: 'status', field, operator: 'is', values: ['open'], available: true }],
+      availableFields: [field],
+    };
+    function Surface() {
+      const [unavailable, setUnavailable] = React.useState(true);
+      const words = useCollectionConditionEditorLabels();
+      const { menu, details } = useCollectionSavedViewsControl({
+        scope: 'account-a',
+        items: [], selectedId: null, modified: true, labels, disabled: unavailable,
+        onSelect: () => undefined,
+        onCreate: async () => true,
+        onRename: async () => false,
+        onUpdate: () => undefined,
+        onDelete: () => undefined,
+      });
+      const filter = { model, labels: words, onChange: () => undefined, views: menu };
+      return <>
+        <CollectionFilterMenu trigger="funnel" filter={filter} />
+        <CollectionConditionTokens filter={filter} testIDPrefix="views" />
+        {details}
+        {unavailable && <Button title="Retry" onPress={() => setUnavailable(false)} />}
+      </>;
+    }
+    let fixture!: PluginUiTestkit;
+    await act(async () => { fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'view-recovery', mountNonce: 'view-recovery' },
+      authorPlugin: { id: 'happier.example', version: '0.0.0' },
+      surface: defineUiSurface(() => <Surface />), surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    }); });
+    mounted.push(fixture);
+    const openFilter = () => press(fixture, 'button', 'Filter');
+    expect.soft(await fixture.queryByRole('button', { name: 'Save as view' })).toBeUndefined();
+    await openFilter();
+    expect.soft(await fixture.queryByRole('menuitem', { name: SAVE_VIEW })).toBeUndefined();
+    await press(fixture, 'button', 'Retry');
+    await expect(fixture.getByRole('button', { name: 'Save as view' })).resolves.toBeDefined();
+    await press(fixture, 'menuitem', SAVE_VIEW);
+    await expect(fixture.getByRole('textbox', { name: 'Space name' })).resolves.toBeDefined();
+    expect.soft(await fixture.queryByRole('button', { name: 'Save as view' })).toBeUndefined();
+    await openFilter();
+    expect.soft(await fixture.queryByRole('menuitem', { name: SAVE_VIEW })).toBeUndefined();
   });
 
   it('retires a private name with its Account scope and ignores the retired submission settling later', async () => {
