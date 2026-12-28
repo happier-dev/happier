@@ -82,6 +82,7 @@ import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protoc
 import { storage } from '@/sync/domains/state/storageStore';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -5255,6 +5256,47 @@ it('keeps an outer-only V1 execution failure correlation after matching the resp
     expect(await execute()).toMatchObject({ ok: false, requestId: binding.requestId, errorCode: 'target_not_local' });
 });
 
+
+it.each([
+    { sourceMachineId: 'machine-1', correlated: true, sourceOffline: true },
+    { sourceMachineId: 'another-machine', correlated: true, sourceOffline: false },
+    { sourceMachineId: 'machine-1', correlated: false, sourceOffline: false },
+])('names the offline Copy once source only if the Home refused that computer ($sourceMachineId, $correlated)', async ({
+    sourceMachineId, correlated, sourceOffline,
+}) => {
+    if (!account) throw new Error('Expected captured Account');
+    const machineId = 'machine-1';
+    const homeId = binding.serverIdentityId;
+    const requestId = 'copy-workflow-start';
+    const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    const actionPath = `/v1/actions/${actionId}`;
+    const project = { machineId: sourceMachineId, directory: '/test-project', sessionPlacement: {
+        kind: 'preset' as const, homeId, presetId: 'cloud-preset', projectFiles: { kind: 'copy_once' as const },
+        projectFilesSource: { target: { serverId: homeId, machineId: sourceMachineId }, directory: '/test-project' },
+    } };
+    const controller = { machineId, installationId: 'installation-1' };
+    const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
+    homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+        const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        expect(request.machineId).toBe(machineId);
+        return { status: 409, body: { error: 'invalid_request', code: 'target_unavailable', diagnostic,
+            ...(correlated ? { requestId } : {}) } };
+    } });
+    const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain',
+        binding: { ...binding, actionId, requestId, target: { kind: 'machine', machineId, project: { ...project, machineId } } },
+        input: { runId: requestId, source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] },
+            input: [], result: { kind: 'text' },
+        }] } } },
+        machineCustody: { accountMode: 'plain', installationId: controller.installationId, custodian: { accountId: account.accountId } },
+        workflowPlacement: { workflowPreparation: { project, acquisition: { controller,
+            selection: { kind: 'preset', homeId, id: project.sessionPlacement.presetId, revision: 1 } } } } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+        details: sourceOffline
+            ? { code: 'target_unavailable', reason: 'workspace_unavailable', errorCode: WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 }
+            : diagnostic });
+    expect(homes.requestsFor(actionPath)).toHaveLength(0);
+});
 
 it.each([true, false])('keeps closed cause but binds encrypted diagnostic adoption to the issued request (%s)', async correlated => {
     const captured = await captureEncryptedActionHome(new Uint8Array(32).fill(13));

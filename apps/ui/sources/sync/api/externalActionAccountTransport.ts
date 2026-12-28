@@ -132,6 +132,8 @@ import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/t
 import { createPickedAccountStartReads } from '@/sync/ops/connectedAccounts/pickedAccountStartReads';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachineTargetV1Schema, type MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { prepareUiManagedWorkflowPlacement } from '@/sync/api/machines/managedPresetAcquireOrigin';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/useTargetSelection';
@@ -1388,6 +1390,20 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (params.deploymentReview && projected.errorCode === 'credential_scope_denied'
                 && readRecord(projected.details).deploymentReview === 'stale') {
                 return { ...failure('approval_stale'), effectAttempted: false };
+            }
+            // The Home already refused the receiving computer. Name it as the Copy once source
+            // only when the reviewed placement names that exact same computer on this Home.
+            if (params.workflowPlacement && projected.requestId === envelope.requestId
+                && refusal.data.error === 'invalid_request' && 'diagnostic' in refusal.data
+                && refusal.data.diagnostic?.reason === 'machine_offline') {
+                const source = readSessionProjectFilesCopySourceOperandV1({
+                    placement: params.workflowPlacement.workflowPreparation.project.sessionPlacement,
+                })?.input;
+                if (source?.serverId === binding.serverIdentityId && source.machineId === receivingMachineId) {
+                    return { ...projected, effectAttempted: false, details: {
+                        code: 'target_unavailable', reason: 'workspace_unavailable', errorCode: WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1,
+                    } };
+                }
             }
             return { ...projected, effectAttempted: false };
         }
