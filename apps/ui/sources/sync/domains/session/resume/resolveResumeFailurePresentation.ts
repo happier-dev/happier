@@ -3,6 +3,7 @@ import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SESSION_
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { writePersistedBackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isSessionNativeConversationUnreachable, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isMachineAgentStartRefusalCode, type MachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { resolveSessionSpawnNewConnectedAccountFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -16,7 +17,7 @@ export type ResumeFailurePresentation = Readonly<
     /** A Team requires another sign-in; the Team is named when the refusal names it. */
     | { kind: 'alert'; message: string; errorCode: 'team_authentication_required'; reasonCode?: undefined; recovery: 'team_sign_in'; signInTeamId: string | null }
     | { kind: 'directory_missing'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING }
-    | { kind: 'agent_setup'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT; failureCause?: SessionSpawnLaunchErrorV1['failureCause'] }
+    | { kind: 'agent_setup'; errorCode: MachineAgentStartRefusalCode; failureCause?: SessionSpawnLaunchErrorV1['failureCause'] }
     | { kind: 'plugin_disabled'; message: string; errorCode: 'plugin_disabled'; pluginId: string | null }
 >;
 
@@ -54,9 +55,11 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     const startupRecovery = presentSessionStartupFailureRecovery([cause, errorCode]);
     if (startupRecovery) return { kind: 'alert', message: startupRecovery.message,
         errorCode: cause || errorCode, recovery: startupRecovery.recovery };
-    if (cause === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT || errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT) {
+    const agentSetupCode = isMachineAgentStartRefusalCode(cause) ? cause
+        : isMachineAgentStartRefusalCode(errorCode) ? errorCode : null;
+    if (agentSetupCode) {
         const failureCause = detail?.kind === 'launch_error' ? detail.failureCause : undefined;
-        return { kind: 'agent_setup', errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
+        return { kind: 'agent_setup', errorCode: agentSetupCode,
             ...(failureCause && { failureCause }) };
     }
     if (errorCode === 'plugin_disabled') {

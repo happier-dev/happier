@@ -237,7 +237,6 @@ export function buildInactiveSessionResumeSnapshot(
           : {}),
         ...(runtimeIdentity.agentTarget ? { agentTarget: runtimeIdentity.agentTarget } : {}),
         ...(runtimeIdentity.backendTarget ? { backendTarget: runtimeIdentity.backendTarget } : {}),
-        approvedNewDirectoryCreation: directoryKind !== 'managed',
         ...(runtimeIdentity.runtimeDescriptorV1 ? { runtimeDescriptorV1: runtimeIdentity.runtimeDescriptorV1 } : {}),
         ...params.incomingOptions,
       },

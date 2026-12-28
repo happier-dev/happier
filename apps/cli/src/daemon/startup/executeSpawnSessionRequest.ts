@@ -1130,6 +1130,16 @@ export async function executeSpawnSessionRequest(
                 } } : {}),
             });
             if (!preparedAgentIsolationIdentity.ok) return await refuseSpawn(preparedAgentIsolationIdentity.result);
+            const reopeningSession = Boolean(normalizedExistingSessionId) && !options.freshSessionCreation;
+            const approvedNewDirectoryCreation = options.approvedNewDirectoryCreation ?? !reopeningSession;
+            const refuseDirectoryPreparation = (result: SpawnRefusal): Promise<SpawnSessionResult> =>
+                refuseSpawn(reopeningSession && result.type === 'requestToApproveDirectoryCreation'
+                    ? {
+                        type: 'error',
+                        errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING,
+                        errorMessage: 'The Session folder is missing.',
+                    }
+                    : result);
             let nativeDirectory: Extract<import('@/rpc/handlers/fileSystem/sessionDirectoryEffect').NativeSessionDirectoryResult, { ok: true }> | undefined;
             if (prepared.directoryKind !== 'managed' && preparedAgentIsolationIdentity.requesterNativeIdentity) {
                 if (!params.prepareNativeFilesystemEffect) throw new Error('Session native filesystem owner is unavailable');
@@ -1146,12 +1156,12 @@ export async function executeSpawnSessionRequest(
                         kind: 'session.directory.prepare', request: { directory: { kind: 'path', path: directory },
                             ...(options.checkoutCreationDraft ? { checkoutCreationDraft: options.checkoutCreationDraft } : {}),
                             ...(options.sessionCreationTag ? { sessionCreationTag: options.sessionCreationTag } : {}) },
-                        approvedNewDirectoryCreation: options.approvedNewDirectoryCreation ?? true,
+                        approvedNewDirectoryCreation,
                         ...(scm ? { scm: scm.effect } : {}),
                     }));
                     if (!target.ok) {
                         if (requesterAccountId) invalidateVerifiedAgentIsolationMemberReadiness({ accountId: requesterAccountId });
-                        return await refuseSpawn(target.result);
+                        return await refuseDirectoryPreparation(target.result);
                     }
                     nativeDirectory = target;
                     directory = target.directory;
@@ -1300,7 +1310,7 @@ export async function executeSpawnSessionRequest(
                 ? { ok: true as const, directoryCreated: managedDirectory.directoryCreated === true }
                 : await ensureSessionDirectory({
                     directory,
-                    approvedNewDirectoryCreation: options.approvedNewDirectoryCreation ?? true,
+                    approvedNewDirectoryCreation,
                 });
             if (!ensuredDirectory.ok) {
                 logger.debug(
@@ -1312,7 +1322,7 @@ export async function executeSpawnSessionRequest(
                         }
                         : { resultType: ensuredDirectory.response.type },
                 );
-                return await refuseSpawn(ensuredDirectory.response);
+                return await refuseDirectoryPreparation(ensuredDirectory.response);
             }
             const directoryCreated = ensuredDirectory.directoryCreated;
             const { controlPluginDevelopment } = params;

@@ -615,7 +615,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           targetMachineId: 'machine_target',
           negotiatedTransportStrategy: 'direct_peer',
           sourceSessionStorageMode: 'persisted',
-          targetPath: '/repo',
+          targetPath,
           endpointCandidates: [],
           handoffMetadataV2: {
             providerBundleTransferPublication: {
@@ -1243,6 +1243,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
 
   it('returns a prepare ack with a durable job id and exposes the final result through result-get', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-prepare-job-'));
+    const targetPath = join(activeServerDir, 'repo-copy');
 
     try {
       vi.resetModules();
@@ -1266,7 +1267,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           projectId: null,
         },
         resume: {
-          directory: '/repo-copy',
+          directory: targetPath,
           agent: 'claude' as const,
           resume: 'claude_session_target',
           transcriptStorage: 'persisted' as const,
@@ -1330,7 +1331,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
         targetMachineId: 'machine_target',
         negotiatedTransportStrategy: 'direct_peer',
         sourceSessionStorageMode: 'persisted',
-        targetPath: '/repo',
+        targetPath,
       });
 
       expect(prepareAck).toMatchObject({
@@ -1368,7 +1369,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           },
           remoteSessionId: 'claude_session_target',
           resume: {
-            directory: '/repo-copy',
+            directory: targetPath,
             agent: 'claude',
             resume: 'claude_session_target',
           },

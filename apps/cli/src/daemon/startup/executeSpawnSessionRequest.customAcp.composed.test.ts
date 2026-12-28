@@ -15,7 +15,7 @@ import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happie
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsRole.testkit';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import axios, { AxiosHeaders, type AxiosRequestConfig, type AxiosResponse } from 'axios';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -2485,7 +2485,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     'retained-requester-automatic-home-replaced-during-read-resume', 'retained-requester-automatic-home-replaced-in-hook-resume',
     'retained-requester-withdrawn-resume', 'retained-requester-foreign-home-resume', 'retained-requester-incomplete-resume',
     'retained-requester-same-bearer-unavailable-resume',
-    'delayed-local-stop-resume', 'stopped-before-restart', 'archive-during-explicit-resume',
+    'delayed-local-stop-resume', 'stopped-before-restart', 'missing-folder-resume', 'archive-during-explicit-resume',
     'signed-stop', 'stale-signed-stop', 'foreign-machine-stop', 'manager-child-resume', 'archived-before-launch',
     'automation-forged-resume', 'manager-not-parent-resume', 'manager-person-hold-resume', 'manager-settings-disabled-resume',
     'manager-approval-required-resume', 'manager-launch-failed-resume', 'manager-replaced-at-launch-resume',
@@ -2628,7 +2628,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
       } : {}),
     } as const;
     const owningMachineId = outcome === 'foreign-machine-stop' ? 'another-machine' : 'df38-machine';
-    const callerMetadata = { path: storage.home, machineId: owningMachineId,
+    const resumeDirectory = outcome === 'missing-folder-resume' ? join(storage.home, 'session-folder') : storage.home;
+    if (outcome === 'missing-folder-resume') await mkdir(resumeDirectory);
+    const callerMetadata = { path: resumeDirectory, machineId: owningMachineId,
       ...(outcome === 'signed-stop' || managerResume || outcome === 'automation-forged-resume' ? { sessionExplicitStopV1: sourceStop } : {}),
       ...(retainedDescriptor ? { runtimeDescriptorV1: retainedDescriptor,
         acpConfiguredBackendV1: buildAcpConfiguredBackendV1({ updatedAt: 1, backendId: 'alpha', title: 'alpha' }),
@@ -3022,7 +3024,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
       // A committed person Stop is authored through the existing requester
       // service. Only its remote machine transport is replaced at the boundary.
       const callerRow = row;
-      if (outcome === 'stopped-before-restart' || nativeResume && !automaticRetainedResume && outcome !== 'delayed-local-stop-resume') {
+      if (outcome === 'stopped-before-restart' || outcome === 'missing-folder-resume'
+        || nativeResume && !automaticRetainedResume && outcome !== 'delayed-local-stop-resume') {
         await requestSessionStop({ stopIntent: 'explicit_stop', credentials: storage.credentials, idOrPrefix: sessionId });
         const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(row.ownerMetadata);
         if (owner.t !== 'plain') throw new Error('Expected plain Stop owner metadata');
@@ -3030,6 +3033,19 @@ describe('Custom ACP fresh daemon launch composition', () => {
           sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(JSON.parse(row.metadata!)), ownerMetadata: owner.v,
         }));
         expect(heldStopBeforeResume).toMatchObject({ cause: 'explicit_stop' });
+      }
+      if (outcome === 'missing-folder-resume') {
+        await rename(resumeDirectory, join(storage.home, 'renamed-session-folder'));
+        const beforeLaunch = vi.fn(async () => false);
+        const result = await daemon.spawnSession({
+          directory: resumeDirectory, agentTarget: target, existingSessionId: sessionId,
+          executionAuthorization: { provenance: 'user_request', requestId: 'resume-missing-folder' },
+          beforeSessionRunnerLaunch: beforeLaunch,
+        });
+        await expect(lstat(resumeDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(result).toMatchObject({ type: 'error', errorCode: 'SESSION_DIRECTORY_MISSING' });
+        expect(beforeLaunch).not.toHaveBeenCalled();
+        return;
       }
       if (retainedSourceRefused) {
         // Invalidate only after the real admission/bind writer and explicit

@@ -489,6 +489,15 @@ export function projectHomeSessionInputReceipt(
             wakeFailureReceipt: receipt,
         };
     }
+    if ((receipt?.status === 'accepted' || receipt?.status === 'alreadyAccepted') && 'startFailure' in receipt && receipt.startFailure) {
+        return {
+            type: 'wake_failed',
+            persistence: 'pending',
+            localId: receipt.localId,
+            wake: { attempted: true, state: 'failed' },
+            errorDetail: receipt.startFailure,
+        };
+    }
     return receipt?.status === 'held' ? {
         type: 'wake_pending',
         persistence: 'pending',

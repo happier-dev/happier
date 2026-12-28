@@ -6,6 +6,7 @@ import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type Ac
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/spawnSession';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 export { readProjectSetupConsentHoldV1 as readWorkflowProjectSetupConsentHold } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -75,10 +76,13 @@ function classifyWorkflowSessionInputFailure(
   message: string,
 ): Extract<WorkflowSessionInputObservation, { kind: 'failed' | 'needs_attention' }> {
   const providerCode = ProviderErrorCodeV1Schema.safeParse(runtimeIssueV1?.code).data;
+  const launchCode = runtimeIssueV1?.source === 'dependency_failure'
+    ? SpawnSessionErrorCodeSchema.safeParse(runtimeIssueV1.code).data : undefined;
+  const code = providerCode ?? launchCode;
   return {
     kind: workflowRuntimeFailureKind(runtimeIssueV1),
-    code: providerCode ?? 'session_input_failed',
-    message: providerCode ? runtimeIssueV1?.sanitizedPreview ?? message : message,
+    code: code ?? 'session_input_failed',
+    message: code ? runtimeIssueV1?.sanitizedPreview ?? message : message,
     ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}),
   };
 }

@@ -50,6 +50,52 @@ vi.mock('node:child_process', async original => ({ ...await original<typeof impo
 }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); acl.clear(); });
 
+it('creates the chosen conversation-only destination before native import', async () => {
+  const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-new-destination-'));
+  const activePrepareJobs = new Map<string, Promise<void>>();
+  try {
+    const handoffId = 'conversation-only';
+    const targetPath = join(activeServerDir, 'new-folder');
+    const identity = { sessionId: 'moved-session', sourceMachineId: 'own-machine', targetMachineId: 'own-machine' };
+    const sourceExportStore = createSessionHandoffSourceExportStore({ activeServerDir });
+    const bundle = await sourceExportStore.writeAgentBundleFile({ handoffId,
+      agentBundle: { agentId: 'claude', remoteSessionId: 'native', transcriptBase64: 'e30K' } });
+    await sourceExportStore.save({ handoffId, ...identity, exportedAtMs: 1, agentBundle: bundle });
+    const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    let destinationAtImport: boolean | undefined;
+    const handler = createSessionHandoffPrepareTargetActionHandler({
+      prepareJobStore, sourceExportStore, activePrepareJobs, prepareTargetJobLeaseOwnerId: 'placement-test',
+      runtimeConfig: { activeServerDir },
+      // The provider requires its cwd before importing the native conversation.
+      importSessionBundle: async (_bundle, directory) => {
+        destinationAtImport = statSync(directory, { throwIfNoEntry: false })?.isDirectory() ?? false;
+        if (!destinationAtImport) throw new Error('The native import cwd is missing');
+        return {
+          remoteSessionId: 'native',
+          directSource: { kind: 'claudeConfig', configDir: null, projectId: null },
+          resume: { directory, agent: 'claude', resume: 'native', transcriptStorage: 'persisted',
+            approvedNewDirectoryCreation: true },
+        };
+      },
+    });
+    const prepare = await handler.handle({
+      handoffId, ...identity,
+      sourceSessionStorageMode: 'persisted', negotiatedTransportStrategy: 'direct_peer',
+      targetPath, workspaceAction: { kind: 'none' },
+    });
+    expect(prepare).toMatchObject({ handoffId, status: { status: 'pending' } });
+    await Promise.all(activePrepareJobs.values());
+    expect(destinationAtImport).toBe(true);
+    expect(await prepareJobStore.findByHandoffId(handoffId)).toMatchObject({
+      status: { status: 'ready_for_cutover' },
+      prepareTargetResult: { resume: { directory: targetPath, approvedNewDirectoryCreation: true } },
+    });
+  } finally {
+    await Promise.all(activePrepareJobs.values());
+    await rm(activeServerDir, { recursive: true, force: true });
+  }
+});
+
 it.skipIf(process.platform !== 'linux').each(['owner', 'guest', 'isolation-off'] as const)(
   'prepares a managed move through the installed Machine route (%s)', async mode => {
     const root = await mkdtemp(join(tmpdir(), 'handoff-machine-placement-'));

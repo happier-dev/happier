@@ -1,10 +1,12 @@
 import { rm } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { MACHINES_UNREACHABLE_CODES } from '@/daemon/peer/iroh/machineCarrier';
 import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
+import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
 import { SESSION_HANDOFF_GUEST_UNSUPPORTED, SessionHandoffTypedImportError, readSessionHandoffTypedImportFailureCode } from '../../../session/handoff/agentBundle/import';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { RuntimeDescriptorV1, SessionHandoffPrepareTargetFailure, SessionHandoffPrepareTargetRequest, SessionHandoffPrepareTargetResultGetSuccessResponse, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
@@ -90,7 +92,8 @@ function resolveTypedImportFailureMessage(
 
 function resolvePrepareTargetFailureCode(error: unknown): string | undefined {
   if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
-    && (error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING || error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required'
+    && (error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING || error.code === SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED
+      || error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required'
       || error.code === 'filesystem_identity_custody_unavailable'
       || MACHINES_UNREACHABLE_CODES.has(error.code)
       || error.code === SESSION_HANDOFF_GUEST_UNSUPPORTED || error.code === MACHINE_MANAGE_REQUIRED || error.code === 'transport_unavailable' || error.code === 'handoff_admission_mismatch')) {
@@ -281,6 +284,18 @@ export async function runSessionHandoffPrepareTargetJob(
           sessionRelativeCwd: workspace.sessionRelativeCwd,
           targetPath,
         });
+      } else if (!managedIdentity && !workspace && request.stateTransfer !== 'existing'
+        && params.memberImport?.workspaceRoot === undefined && isAbsolute(targetPath)) {
+        // The admitted move chose this destination. Native import may use it
+        // as its cwd before the approved resume reaches the spawn owner.
+        await assertPrepareJobNotCancelled();
+        const destination = await ensureSessionDirectory({ directory: targetPath, approvedNewDirectoryCreation: true });
+        if (!destination.ok) {
+          const { response } = destination;
+          throw Object.assign(new Error(response.type === 'error' ? response.errorMessage : 'The move destination is unavailable'), {
+            code: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
+          });
+        }
       }
       const importAsMember = async (memberImport: MemberSessionHandoffImport) => {
         const lifetime = new AbortController();

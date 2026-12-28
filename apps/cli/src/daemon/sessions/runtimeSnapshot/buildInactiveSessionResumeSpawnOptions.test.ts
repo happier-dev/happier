@@ -48,6 +48,15 @@ afterAll(async () => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('buildInactiveSessionResumeSpawnOptions', () => {
+  it('does not approve creating a path just because a stopped Session recorded it', () => {
+    const options = buildInactiveSessionResumeSpawnOptions({
+      sessionId: 'stopped-session', rawSession: {},
+      metadata: { machineId: 'machine-1', path: '/workspace/project', flavor: 'codex', codexSessionId: 'thread-1' },
+    });
+    expect(options).toMatchObject({ existingSessionId: 'stopped-session', directory: '/workspace/project' });
+    expect(options?.approvedNewDirectoryCreation).toBeUndefined();
+  });
+
   it('starts a released 0.2 Codex Session in which no permission mode was ever chosen', () => {
     // As CLI 0.2.28 stores it: the mode it started with, and zero for "never chosen".
     const options = buildInactiveSessionResumeSpawnOptions({

@@ -89,7 +89,7 @@ import {
   type TranscriptMessageLookupResult,
 } from '@/api/session/transcriptMessageLookup';
 import { isMachineCliSignIn, type StoredCredentials } from '@/persistence';
-import { normalizeSpawnSessionErrorDetail, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
@@ -672,6 +672,7 @@ type CurrentPromptDeliveryOutcome =
       runtimeIssueV1?: SessionRuntimeIssueV1;
     }>
   | Readonly<{ kind: 'rejected'; code: PreDispatchInputRejectionCodeV1 }>
+  | Readonly<{ kind: 'resume_failed'; issue: SessionRuntimeIssueV1 }>
   | Readonly<{ kind: 'cancelled' }>;
 
 type FulfilledReplyObservation = Readonly<{ kind: 'fulfilled'; outcome: SessionMessageReplyOutcomeV1 }>;
@@ -735,6 +736,19 @@ function projectBlockedPromptDelivery(
       settlementResult: projectTurnFailureSettlement({ kind: 'failed', runtimeIssueV1: inputDeliveryIssue }, localId),
     } : {}),
   };
+  return { result, sendResult };
+}
+
+function projectResumeFailedPromptDelivery(issue: SessionRuntimeIssueV1, localId: string, admitted?: SessionInputEnqueueResultV1) {
+  const message = issue.sanitizedPreview ?? 'The Session could not start.';
+  const admissionResult = admitted ?? { status: 'alreadyAccepted', localId } as const;
+  const sendResult: Extract<SendSessionMessageResult, { ok: false }> = {
+    ok: false, code: 'resume_failed', message, admissionResult,
+    ...(admissionResult.status === 'accepted' || admissionResult.status === 'alreadyAccepted'
+      ? { settlementResult: { status: 'failed', code: 'resume_failed', localId, admissionResult,
+        errorDetail: { kind: 'launch_error', code: issue.code, message } } } : {}),
+  };
+  const result: SessionInputResultV1 = { kind: 'failed', message, runtimeIssueV1: issue };
   return { result, sendResult };
 }
 
@@ -844,6 +858,9 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
           if (terminalReply?.observation.outcome.kind === 'failed') return terminalReply.observation;
         }
         return { kind: 'rejected', code: deliveryStatus.reason };
+      }
+      if (deliveryStatus?.status === 'discarded' && deliveryStatus.reason === 'resume_failed' && deliveryStatus.runtimeIssueV1) {
+        return { kind: 'resume_failed', issue: deliveryStatus.runtimeIssueV1 };
       }
       if (!terminalReply && deliveryStatus?.status === 'blocked'
         && deliveryStatus.reason === 'provider_rejected_before_acceptance') {
@@ -1627,6 +1644,11 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
     if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
     if (promptDelivery.kind === 'rejected') return { ok: false, code: promptDelivery.code };
+    if (promptDelivery.kind === 'resume_failed') {
+      const { result, sendResult } = projectResumeFailedPromptDelivery(promptDelivery.issue, localId);
+      return { ok: true, sessionId: sessionTarget.sessionId, localId, result,
+        ...(params.observeReply ? { blockedSend: sendResult } : {}) };
+    }
     if (promptDelivery.kind === 'fulfilled') {
       await observeSettledWorkflowTurn();
       const startupFailureMessage = params.includeStartupFailureMessage && !params.recipient
@@ -2809,19 +2831,26 @@ export async function sendSessionMessage(
         || resumeResult.failureCause?.phase === 'execution_authorization';
       const spawnRefused = resumeResult.spawnErrorCode !== undefined && !authorityRefused
         && resumeResult.code !== 'held_by_person' && resumeResult.code !== 'intent_changed' && resumeResult.code !== 'plugin_disabled' && resumeResult.code !== 'timeout';
+      const refusalCode = readSpawnSessionRefusalCode(resumeResult.errorDetail) ?? resumeResult.spawnErrorCode;
+      const missingPrerequisite = refusalCode === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+        || refusalCode === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING;
+      // The composer can keep the input for a person to repair and retry. A reply obligation must end.
+      const keepForRetry = missingPrerequisite && !params.wait && !replyIntent;
       // The Session's earlier runner is still ending or can't be reached: nothing refused this input.
       const earlierRunnerUnresolved = resumeResult.runtimeFailureReason === 'runner_presence_unproven'
         || resumeResult.runtimeFailureReason === 'rpc_failed' || resumeResult.runtimeFailureReason === 'rpc_method_unavailable';
-      const refusedResume = !informationDelivery && spawnRefused && !earlierRunnerUnresolved;
+      const settleResumeFailure = !informationDelivery && spawnRefused && !earlierRunnerUnresolved && !keepForRetry;
+      const startFailure = resumeResult.errorDetail
+        ?? { kind: 'launch_error' as const, code: refusalCode ?? resumeResult.code, message: resumeResult.message };
       if ((spawnRefused || authorityRefused) && !earlierRunnerUnresolved) await namedModel?.undo();
-      if (refusedResume || authorityRefused) {
+      if (settleResumeFailure || authorityRefused) {
         await settlePendingQueueV2ResumeFailure({
           token: params.credentials.token, sessionId, localId, ...(params.signal ? { signal: params.signal } : {}),
-          ...(refusedResume ? {
+          ...(settleResumeFailure ? {
             reason: 'resume_failed',
-            ...(resumeResult.errorDetail
+            ...(resumeResult.errorDetail || missingPrerequisite
               // The server stores this cause in plaintext: only the typed projection leaves the CLI.
-              ? { errorDetail: projectPendingDeliveryFailureCauseV1(resumeResult.errorDetail) } : {}),
+              ? { errorDetail: projectPendingDeliveryFailureCauseV1(startFailure) } : {}),
             ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
           } : { reason: 'session_input_target_unavailable' }),
         });
@@ -2831,12 +2860,10 @@ export async function sendSessionMessage(
           receiverDelivery: { disposition: 'hold', reason: resumeResult.code === 'held_by_person' ? 'explicit_stop' : 'receiver_unavailable' },
           receiverResumeFailure: resumeResult };
       }
-      const startFailure = resumeResult.errorDetail
-        ?? { kind: 'launch_error' as const, code: resumeResult.code, message: resumeResult.message };
       return {
         ...resumeResult,
         ...(admissionResult ? { admissionResult } : {}),
-        ...((params.wait === true || refusedResume)
+        ...(!keepForRetry && (params.wait === true || settleResumeFailure)
           && (spawnRefused || resumeResult.code === 'resume_failed')
           && admissionResult && (admissionResult.status === 'accepted' || admissionResult.status === 'alreadyAccepted')
           ? { settlementResult: { status: 'failed' as const, code: 'resume_failed' as const, localId, admissionResult,
@@ -2975,6 +3002,9 @@ export async function sendSessionMessage(
     }
     if (promptDelivery.kind === 'rejected') {
       return { ok: false, code: 'wait_failed', admissionResult: { status: 'rejected', code: promptDelivery.code } };
+    }
+    if (promptDelivery.kind === 'resume_failed') {
+      return projectResumeFailedPromptDelivery(promptDelivery.issue, localId, admissionResult).sendResult;
     }
     if (promptDelivery.kind === 'missing') {
       return {

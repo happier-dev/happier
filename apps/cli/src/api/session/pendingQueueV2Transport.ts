@@ -19,7 +19,9 @@ import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, AcceptedPendingSettlementRequestV1Schema, AcceptedPendingSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1';
 import { normalizePendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { PendingClaimCustodySchema, PendingDeliveryRecoveryV1Schema, type PendingClaimCustody, normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, type PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { PendingClaimCustodySchema, PendingDeliveryFailureV1Schema, PendingDeliveryRecoveryV1Schema, type PendingClaimCustody, normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, type PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { normalizePendingRequestedActionV1, PendingRequestedActionV1Schema, PendingResetStartSetInputV1Schema, SessionPendingActionSetResultV1Schema, type PendingRequestedActionV1, type PendingResetStartBindingV1, type PendingResetStartSetInputV1, type SessionPendingActionSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { PendingProviderActionSchema } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -480,13 +482,25 @@ function readResolvedLocalIds(value: unknown): string[] {
 }
 
 function readPendingDeliveryStatusFromRecord(record: Record<string, unknown>) {
-    return parsePendingDeliveryStatusV1(record.deliveryStatus)
+    const status = parsePendingDeliveryStatusV1(record.deliveryStatus)
         ?? normalizePendingDeliveryStatusV1({
             status: record.status,
             deliveryState: record.deliveryState,
             deliveryBlockedReason: record.deliveryBlockedReason,
             discardedReason: record.discardedReason,
         });
+    if (status.status !== 'discarded' || status.reason !== 'resume_failed' || status.runtimeIssueV1) return status;
+    const cause = PendingDeliveryFailureV1Schema.safeParse(record.failure).data?.errorDetail;
+    if (cause?.kind !== 'launch_error') return status;
+    const preview = cause.code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING ? 'The Session folder is missing.'
+        : cause.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING ? AGENT_CLI_MISSING_PREVIEW : undefined;
+    if (!preview) return status;
+    const discardedAt = typeof record.discardedAt === 'string' ? Date.parse(record.discardedAt) : record.discardedAt;
+    const occurredAt = typeof discardedAt === 'number' && discardedAt >= 0 && Number.isSafeInteger(discardedAt)
+        ? discardedAt : Date.now();
+    const runtimeIssueV1: SessionRuntimeIssueV1 = { v: 1, code: cause.code, source: 'dependency_failure',
+        scope: 'primary_session', status: 'failed', sanitizedPreview: preview, occurredAt };
+    return { ...status, runtimeIssueV1 };
 }
 
 function readPendingMaterializePayload(payload: unknown): PendingMaterializePayload {

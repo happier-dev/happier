@@ -2,7 +2,7 @@ import { installationRecipientAnswerFixture, installationRecipientFixture, insta
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AxiosError } from 'axios';
 
-import { sendSessionMessage } from './sendSessionMessage';
+import { sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
 import { projectDaemonSpawnUnavailable, projectSpawnValidationFailure, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import { createSessionStartupProjectSpawn } from '@/session/actions/lifecycle/sessionStartupProjectOperation';
@@ -24,7 +24,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createProductionWorkflowSessionStepExecutor } from '@/daemon/workflows/sessionStepExecutor';
-import { enqueueWorkflowSessionInput } from '@/daemon/workflows/stepExecution';
+import { classifyWorkflowSessionInputResult, enqueueWorkflowSessionInput, observeWorkflowSessionInputResult } from '@/daemon/workflows/stepExecution';
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { handleSessionCommand } from '@/cli/commands/session/handleSessionCommand';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
@@ -46,6 +46,14 @@ beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSee
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const sockets = vi.hoisted(() => ({ connect: vi.fn(), refuseMachineRpc: false }));
+const machine = vi.hoisted(() => ({ resume: null as null | { type: 'error'; errorCode: string; errorMessage: string } }));
+vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>();
+  return { ...actual, callMachineRpc: (request: Parameters<typeof actual.callMachineRpc>[0]) => {
+    if (machine.resume && request.method === RPC_METHODS.SPAWN_HAPPY_SESSION) return Promise.resolve(machine.resume);
+    return actual.callMachineRpc(request);
+  } };
+});
 vi.mock('@/api/client/credentialAxios', async importOriginal => {
   const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
   return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(),
@@ -94,6 +102,7 @@ beforeEach(() => {
   receiverMuteScopes = [];
   muteReadAvailable = true;
   sockets.refuseMachineRpc = false;
+  machine.resume = null;
   sockets.connect.mockReset();
   http.get.mockReset();
   http.post.mockReset();
@@ -1052,14 +1061,16 @@ it.each([
   expect(outcome).toMatchObject({ ok: true, result: { status: 'accepted', localId, startFailure: { kind: 'launch_error', code, message } } });
 });
 
-it.each(['SESSION_DIRECTORY_MISSING', 'SPAWN_FAILED'])('settles the carried input when Machine resume is refused with %s', async (errorCode) => {
-  const errorDetail = errorCode === 'SESSION_DIRECTORY_MISSING'
-    ? { kind: 'launch_error', code: errorCode } : undefined;
+it.each([
+  { errorCode: 'SESSION_DIRECTORY_MISSING', keepPending: true },
+  { errorCode: 'agent_cli_missing', keepPending: true },
+  { errorCode: 'SPAWN_FAILED', keepPending: false },
+])('keeps the carried input only for a recoverable prerequisite ($errorCode)', async ({ errorCode, keepPending }) => {
   let pendingCount = 0;
   http.post.mockImplementation(async (url: string, body: unknown) => {
     if (url.endsWith('/pending')) { pendingCount += 1; return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } }; }
     if (url.endsWith('/pending/resume-refusal-input/discard')) {
-      expect(body).toEqual({ reason: 'resume_failed', ...(errorDetail ? { errorDetail } : {}) });
+      expect(body).toEqual({ reason: 'resume_failed' });
       pendingCount -= 1;
       return { status: 200, data: { ok: true, pendingCount } };
     }
@@ -1073,11 +1084,53 @@ it.each(['SESSION_DIRECTORY_MISSING', 'SPAWN_FAILED'])('settles the carried inpu
   })).resolves.toMatchObject({
     ok: false, code: errorCode,
     admissionResult: { status: 'accepted', localId: 'resume-refusal-input' },
-    settlementResult: { status: 'failed', code: 'resume_failed', localId: 'resume-refusal-input',
-      ...(errorDetail ? { errorDetail } : {}) },
+    ...(keepPending
+      ? { startFailure: { kind: 'launch_error', code: errorCode } }
+      : { settlementResult: { status: 'failed', code: 'resume_failed', localId: 'resume-refusal-input' } }),
   });
   expect(machineResumeTransport).toHaveBeenCalledOnce();
-  expect(pendingCount).toBe(0);
+  expect(pendingCount).toBe(keepPending ? 1 : 0);
+});
+
+it.each(['SESSION_DIRECTORY_MISSING', 'agent_cli_missing'])('settles an existing-Session Workflow with the launch refusal %s', async errorCode => {
+  const workflow = { purpose: 'invocation', runId: 'workflow', invocationRecordId: 'step' } as const;
+  const localId = deriveWorkflowSessionInputLocalIdV2(workflow);
+  const credentials = { token: 'account-token', encryption: null };
+  machine.resume = { type: 'error', errorCode, errorMessage: 'The Machine refused to start the Session.' };
+  const socket = createApiSessionSocketStub({ connected: true });
+  sockets.connect.mockImplementation(() => ({ socket, transport: createSocketTransportAdapter(socket as never) }));
+  const readSession = http.get.getMockImplementation();
+  let discarded: unknown;
+  http.post.mockImplementation(async (url: string, body: unknown) => {
+    if (url.endsWith('/pending')) return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
+    if (!url.endsWith(`/pending/${encodeURIComponent(localId)}/discard`)) throw new Error(`Unexpected HTTP request: ${url}`);
+    expect(body).toMatchObject({ reason: 'resume_failed', errorDetail: { kind: 'launch_error', code: errorCode } });
+    const request = body as { reason: string; errorDetail: unknown };
+    discarded = { localId, createdAt: 2, discardedAt: 3, status: 'discarded', discardedReason: request.reason,
+      failure: { code: request.reason, errorDetail: request.errorDetail } };
+    return { status: 200, data: { ok: true, didUpdate: true } };
+  });
+  http.get.mockImplementation(async (url: string) => {
+    if (url.endsWith('/pending?includeDiscarded=true')) return { status: 200, data: { pending: discarded ? [discarded] : [] } };
+    if (url.endsWith(`/messages/by-local-id/${encodeURIComponent(localId)}`)) throw pendingHttpRefusal({ status: 404, error: 'message_not_found' });
+    if (url.includes('/messages/reply') && !url.endsWith('/messages/reply-capability')) {
+      throw pendingHttpRefusal({ status: 404, error: 'reply_not_found' });
+    }
+    return readSession?.(url);
+  });
+  const admitted = await enqueueWorkflowSessionInput({ credentials, sessionId, workflow, text: 'Continue',
+    machineAdmissionTransport: async () => ({ status: 'accepted', localId }) });
+  expect(admitted, JSON.stringify({ admitted, get: http.get.mock.calls.map(([url]) => url),
+    post: http.post.mock.calls.map(([url]) => url) })).toMatchObject({ status: 'accepted', localId });
+  const observed = await observeWorkflowSessionInputResult({ credentials, sessionId, localId, snapshotAtMs: Date.now() });
+  expect(observed.ok && classifyWorkflowSessionInputResult(observed.result)).toMatchObject({ kind: 'failed', code: errorCode });
+  await expect(waitForSessionInputResult({
+    credentials, idOrPrefix: sessionId, localId, observeReply: true,
+    observation: { kind: 'snapshot', atMs: Date.now() },
+  })).resolves.toMatchObject({ ok: true, blockedSend: {
+    settlementResult: { status: 'failed', code: 'resume_failed', errorDetail: { kind: 'launch_error', code: errorCode } },
+  } });
+  expect(discarded).toBeDefined();
 });
 
 it.each(['daemon_draining', 'daemon_shutting_down'] as const)('keeps an accepted input waiting when the daemon is replaced before it starts the Session (%s)', async code => {

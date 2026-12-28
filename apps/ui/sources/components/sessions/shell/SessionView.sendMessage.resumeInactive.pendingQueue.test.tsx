@@ -2998,6 +2998,34 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['failed', 'accepted'] as const)('shows missing Agent setup for a stopped Session with a %s receipt and retries the same input', async status => {
+        await stoppedSession();
+        setMachineOnline(true);
+        const cause = { kind: 'launch_error' as const, code: 'agent_cli_missing', message: 'Machine could not start the Agent' };
+        homeSendResult = localId => status === 'failed'
+            ? { status, code: 'resume_failed', localId, admissionResult: { status: 'accepted', localId }, errorDetail: cause }
+            : { status, localId, startFailure: cause };
+        const screen = await renderSessionView();
+        try {
+            await changeText(screen, 'Keep this input while I restore the Agent');
+            await send(screen);
+            const localId = await expectHomeSend({ message: 'Keep this input while I restore the Agent' });
+            await waitForSubmittedDraft(screen);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            await vi.waitFor(() => expect(modalMockState.current?.spies.alert.mock.calls.at(-1)?.[0])
+                .toBe('machineAgents.spawnCliMissing'));
+            if (status === 'failed') {
+                await publishDurablePendingState(durablePendingRow(localId, 'enqueue'), {
+                    requestId: localId, requestedAt: 200, status: 'failed', failureCode: 'runtime_start_failed',
+                });
+                resumeResponse = async () => ({ type: 'success', sessionId: 's1' });
+                await pressQueueLineAction(screen, 'session.pendingActivation.actions.resume');
+                await vi.waitFor(() => expect(resumeCalls().at(-1)?.payload).toMatchObject({ sessionId: 's1' }));
+            }
+            expect(homeSends).toHaveLength(1);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps accepted input and exposes the pool cause when its direct wake fails', async () => {
         storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'online_only' } });
         setMachineOnline(true);
