@@ -267,9 +267,9 @@ export const WorkflowPercentChangeConditionV1Schema = z.strictObject({
   ...workflowPercentChangePolicyShape,
 });
 
+const WorkflowThresholdConditionV1Schema = z.strictObject({ ...workflowMetricConditionShape, ...workflowThresholdPolicyShape });
 const workflowSeriesConditionSchemas = [
-  WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema,
-  z.strictObject({ ...workflowMetricConditionShape, ...workflowThresholdPolicyShape }),
+  WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema, WorkflowThresholdConditionV1Schema,
 ] as const;
 export const WorkflowSeriesConditionV1Schema = z.discriminatedUnion('kind', workflowSeriesConditionSchemas);
 export type WorkflowSeriesCondition = Readonly<z.infer<typeof WorkflowSeriesConditionV1Schema>>;
@@ -292,7 +292,26 @@ export type WorkflowCondition =
   | Readonly<{ kind: 'any'; conditions: readonly WorkflowCondition[] }>
   | Readonly<{ kind: 'not'; condition: WorkflowCondition }>;
 
-function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCondition> {
+function createWorkflowDraftSeriesConditionSchemas(emptyNumber: z.ZodMiniType<number>) {
+  const draftNumber = (schema: z.ZodMiniType<number>) => z.union([schema, emptyNumber]);
+  const changeFields = {
+    minAbsoluteChange: draftNumber(workflowMetricAnomalyPolicyShape.minAbsoluteChange),
+    minPercentChange: draftNumber(workflowMetricAnomalyPolicyShape.minPercentChange),
+  };
+  const cooldownMs = draftNumber(workflowMetricConditionShape.cooldownMs);
+  return [
+    z.extend(WorkflowMetricAnomalyConditionV1Schema, {
+      ...changeFields, cooldownMs, robustScoreThreshold: draftNumber(workflowMetricAnomalyPolicyShape.robustScoreThreshold),
+    }),
+    z.extend(WorkflowPercentChangeConditionV1Schema, {
+      ...changeFields, cooldownMs, percentThreshold: draftNumber(workflowPercentChangePolicyShape.percentThreshold),
+    }),
+    z.extend(WorkflowThresholdConditionV1Schema, { cooldownMs, threshold: draftNumber(workflowThresholdPolicyShape.threshold) }),
+  ] as const;
+}
+
+function createWorkflowConditionSchema(stored = false, emptyNumber?: z.ZodMiniType<number>): z.ZodMiniType<WorkflowCondition> {
+  const series = emptyNumber === undefined ? workflowSeriesConditionSchemas : createWorkflowDraftSeriesConditionSchemas(emptyNumber);
   const exists = z.strictObject({ kind: z.literal('exists'), value: WorkflowValueReferenceSchema });
   const compare = z.strictObject({
     kind: z.literal('compare'),
@@ -303,7 +322,7 @@ function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCo
   const all = z.strictObject({ kind: z.literal('all'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const any = z.strictObject({ kind: z.literal('any'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const not = z.strictObject({ kind: z.literal('not'), condition: z.unknown() });
-  const leaves = [exists, compare, ...workflowSeriesConditionSchemas] as const;
+  const leaves = [exists, compare, ...series] as const;
   const canonicalShallow = z.discriminatedUnion('kind', [...leaves, all, any, not]);
   const shallow = stored ? createStoredReadSchema(canonicalShallow) : canonicalShallow;
   // Conditions have no authored depth cap. Parse their recursive edges with an
@@ -371,6 +390,10 @@ function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCo
 
 export const WorkflowConditionSchema = defineStoredReadProjection(createWorkflowConditionSchema(),
   () => createWorkflowConditionSchema(true));
+
+export function createWorkflowDraftConditionSchema(emptyNumber: z.ZodMiniType<number>): z.ZodMiniType<WorkflowCondition> {
+  return createWorkflowConditionSchema(false, emptyNumber);
+}
 
 /**
  * Conversation continuity is authored separately from workspace continuity and

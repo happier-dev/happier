@@ -25,6 +25,7 @@ import {
   WorkflowAuthoredResultReferenceSchema,
   WorkflowBlockIdSchema,
   WorkflowConditionSchema,
+  createWorkflowDraftConditionSchema,
   WorkflowConversationSelectionSchema,
   WorkflowInputNameSchema,
   WorkflowResultPathSchema,
@@ -392,9 +393,11 @@ function canonicalFailureFields(): { onFailure: z.ZodMiniOptional<z.ZodMiniType<
 const RAW_TEMPLATE_INTERPOLATION_PATTERN = /\{\{/;
 
 // Only these typed draft number fields use NaN for an empty edit buffer. Native JSON writes it as null.
-const WorkflowDraftNumberSchema = lazyZodSchema(() => z.union([
-  z.number(), z.nan(), z.pipe(z.null(), z.transform(() => Number.NaN)),
+const WorkflowEmptyDraftNumberSchema = lazyZodSchema(() => z.union([
+  z.nan(), z.pipe(z.null(), z.transform(() => Number.NaN)),
 ]));
+const WorkflowDraftNumberSchema = lazyZodSchema(() => z.union([z.number(), WorkflowEmptyDraftNumberSchema]));
+const WorkflowDraftConditionSchema = lazyZodSchema(() => createWorkflowDraftConditionSchema(WorkflowEmptyDraftNumberSchema));
 
 function createWorkflowDecisionModeSchema(draft: boolean) {
   const choices = z.array(z.string().check(z.minLength(1)));
@@ -699,6 +702,7 @@ export const WorkflowEvaluateRepetitionFieldsSchema = lazyZodSchema(() => z.stri
 function createWorkflowRepetitionSchema(
   evaluator: z.ZodMiniType,
   maxIterations: z.ZodMiniType<WorkflowMaxIterationsV1> = WorkflowMaxIterationsV1Schema,
+  stopWhen = WorkflowConditionSchema,
 ) {
   return z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('count'), count: WorkflowValueReferenceSchema }),
@@ -712,7 +716,7 @@ function createWorkflowRepetitionSchema(
     z.strictObject({
       kind: z.literal('until'),
       maxIterations,
-      stopWhen: WorkflowConditionSchema,
+      stopWhen,
     }),
     lazyZodSchema(() => z.extend(WorkflowEvaluateRepetitionFieldsSchema, { evaluator, maxIterations })),
   ]);
@@ -859,7 +863,12 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
   const conditional = optionalIds ? workflowFieldsWithOptionalId(WorkflowIfBlockFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowIfBlockFieldsSchema;
   const group = optionalIds ? workflowFieldsWithOptionalId(WorkflowGroupFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowGroupFieldsSchema;
   const maxIterations = dialect === 'draft' ? WorkflowDraftMaxIterationsV1Schema : WorkflowMaxIterationsV1Schema;
-  const shallowFailure = workflowOnFailureFields(z.unknown());
+  const condition = dialect === 'draft' ? WorkflowDraftConditionSchema : WorkflowConditionSchema;
+  const onlyWhen = z.optional(condition);
+  const failureAndCondition = <TBlock extends z.ZodMiniType>(block: TBlock) => ({
+    ...workflowOnFailureFields(block), onlyWhen,
+  });
+  const shallowFailure = failureAndCondition(z.unknown());
   const shallowStep = replaceWorkflowChildFields(step, shallowFailure);
   const shallowAction = replaceWorkflowChildFields(action, shallowFailure);
   const canonicalShallow = z.discriminatedUnion('kind', [
@@ -869,12 +878,12 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
     replaceWorkflowChildFields(wait, shallowFailure),
     finish,
     replaceWorkflowChildFields(code, shallowFailure),
-    z.extend(parallel, { branches: z.array(z.extend(branch, { blocks: requiredBody(z.unknown()) })).check(z.minLength(1)) }),
-    replaceWorkflowChildFields(loop, { body: requiredBody(z.unknown()),
+    z.safeExtend(parallel, { onlyWhen, branches: z.array(z.extend(branch, { blocks: requiredBody(z.unknown()) })).check(z.minLength(1)) }),
+    replaceWorkflowChildFields(loop, { onlyWhen, body: requiredBody(z.unknown()),
       repetition: createWorkflowRepetitionSchema(z.discriminatedUnion('kind', [shallowStep, shallowAction])
-        .check(z.superRefine(refineWorkflowEvaluatorRunWhen)), maxIterations) }),
-    z.extend(conditional, { then: requiredBody(z.unknown()), otherwise: z._default(z.array(z.unknown()), []) }),
-    z.safeExtend(group, { body: requiredBody(z.unknown()), always: z.optional(z.array(z.unknown())) }),
+        .check(z.superRefine(refineWorkflowEvaluatorRunWhen)), maxIterations, condition) }),
+    z.safeExtend(conditional, { when: condition, then: requiredBody(z.unknown()), otherwise: z._default(z.array(z.unknown()), []) }),
+    z.safeExtend(group, { onlyWhen, body: requiredBody(z.unknown()), always: z.optional(z.array(z.unknown())) }),
   ]);
   const shallow = dialect === 'stored' ? createStoredReadSchema(canonicalShallow) : canonicalShallow;
   const schema = z.pipe(z.unknown(), z.transform((value, context): T => {
@@ -934,19 +943,19 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
   // derived from the same field owners and used only for JSON Schema projection,
   // never as a second runtime parser (the same bridge as internalProtocolZodAdapter).
   const projection = z.lazy(() => {
-    const handler = workflowOnFailureFields(schema);
+    const handler = failureAndCondition(schema);
     const projectedStep = replaceWorkflowChildFields(step, handler);
     const projectedAction = replaceWorkflowChildFields(action, handler);
     const shapes = [projectedStep, projectedAction, replaceWorkflowChildFields(workflow, handler), replaceWorkflowChildFields(wait, handler),
       finish, replaceWorkflowChildFields(code, handler),
-      z.extend(parallel, {
-        branches: z.array(z.extend(branch, { blocks: requiredBody(schema) })).check(z.minLength(1)),
+      z.safeExtend(parallel, {
+        onlyWhen, branches: z.array(z.extend(branch, { blocks: requiredBody(schema) })).check(z.minLength(1)),
       }),
-      replaceWorkflowChildFields(loop, { body: requiredBody(schema),
+      replaceWorkflowChildFields(loop, { onlyWhen, body: requiredBody(schema),
         repetition: createWorkflowRepetitionSchema(z.discriminatedUnion('kind', [projectedStep, projectedAction])
-          .check(z.superRefine(refineWorkflowEvaluatorRunWhen)), maxIterations) }),
-      z.extend(conditional, { then: requiredBody(schema), otherwise: z._default(z.array(schema), []) }),
-      z.safeExtend(group, { body: requiredBody(schema), always: z.optional(z.array(schema)) }),
+          .check(z.superRefine(refineWorkflowEvaluatorRunWhen)), maxIterations, condition) }),
+      z.safeExtend(conditional, { when: condition, then: requiredBody(schema), otherwise: z._default(z.array(schema), []) }),
+      z.safeExtend(group, { onlyWhen, body: requiredBody(schema), always: z.optional(z.array(schema)) }),
     ] as const;
     return allowShorthand ? z.union([z.string().check(z.minLength(1)), ...shapes]) : z.discriminatedUnion('kind', shapes);
   });

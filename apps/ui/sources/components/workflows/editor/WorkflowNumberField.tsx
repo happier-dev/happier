@@ -49,6 +49,20 @@ export function formatWorkflowTimeLimit(value: number | undefined): string {
         : formatAuthoredNumber(value);
 }
 
+export function useWorkflowNumberText<T>(value: T, valueMeant: (text: string) => T, formatValue: (value: T) => string) {
+    const [text, setText] = React.useState(() => formatValue(value));
+    // The draft is the source of truth; the typed text is kept only while it
+    // still means the draft's value, so an external change (undo, reopen)
+    // replaces it and an in-progress edit is never overwritten mid-keystroke.
+    const textRef = React.useRef(text);
+    textRef.current = text;
+    React.useEffect(() => {
+        if (Object.is(valueMeant(textRef.current), value)) return;
+        setText(formatValue(value));
+    }, [formatValue, value, valueMeant]);
+    return [text, setText] as const;
+}
+
 export function WorkflowNumberField(props: Readonly<{
     label: string;
     value: number | undefined;
@@ -83,16 +97,7 @@ export function WorkflowNumberField(props: Readonly<{
         const parsed = duration ? parseAuthoredDuration(candidate) : parseAuthoredNumber(candidate);
         return parsed === undefined && required === true ? Number.NaN : parsed;
     }, [duration, required]);
-    const [text, setText] = React.useState(() => formatValue(value));
-    // The draft is the source of truth; the typed text is kept only while it
-    // still means the draft's value, so an external change (undo, reopen)
-    // replaces it and an in-progress edit is never overwritten mid-keystroke.
-    const textRef = React.useRef(text);
-    textRef.current = text;
-    React.useEffect(() => {
-        if (Object.is(valueMeant(textRef.current), value)) return;
-        setText(formatValue(value));
-    }, [formatValue, value, valueMeant]);
+    const [text, setText] = useWorkflowNumberText(value, valueMeant, formatValue);
 
     const finite = props.format === 'finite';
     const invalid = !finite && value !== undefined && !isAuthoredPositiveInteger(value);

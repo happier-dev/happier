@@ -222,6 +222,51 @@ describe('building a condition as one sentence', () => {
         expect(changed.mock.lastCall?.[0]).toMatchObject({ right: { kind: 'literal', value: 12 } });
     });
 
+    it('keeps a partial decimal in a comparison and reopens its saved number after Undo', async () => {
+        const { useWorkflowEditorHistory } = await import('./useWorkflowEditorHistory');
+        const { WorkflowConditionSchema } = await import('@happier-dev/protocol/workflows/workflowReferenceV1');
+        const initial: WorkflowCondition = { kind: 'compare', operator: 'gt', left: { ...passed, path: ['tests'] },
+            right: { kind: 'literal', value: 0 } };
+        let value: WorkflowCondition = initial;
+        function Condition({ start }: { start: WorkflowCondition }) {
+            const [current, setCurrent] = React.useState(start);
+            const withCondition = (condition: WorkflowCondition) => ({ ...draft, blocks: draft.blocks.map(block =>
+                block.id === consumer.id ? { ...consumer, when: condition } : block) });
+            const history = useWorkflowEditorHistory('comparison', (snapshot: ReturnType<typeof withCondition>) => {
+                const restored = snapshot.blocks.find(block => block.id === consumer.id);
+                if (restored?.kind !== 'if') throw new Error('Missing comparison condition');
+                value = restored.when;
+                setCurrent(value);
+            });
+            return <>
+                <WorkflowConditionEditor label="If" condition={current} draft={draft} consumerBlockId={consumer.id}
+                    onChange={next => {
+                        if (next === undefined) return;
+                        history.record(withCondition(current), withCondition(next), 'comparison', true);
+                        value = next;
+                        setCurrent(next);
+                    }} testIDPrefix="cond" />
+                <Pressable testID="undo-comparison" onPress={history.controls.undo} />
+            </>;
+        }
+        const { Pressable } = await import('react-native');
+        const screen = await renderScreen(<Condition start={initial} />);
+        const text = () => screen.findHostByTestId('cond-right-literal')?.props.value;
+        const type = async (next: string) => { await act(async () => screen.changeTextByTestId('cond-right-literal', next)); };
+        await type('1');
+        await type(`${text()}.`);
+        expect(text()).toBe('1.');
+        await type(`${text()}5`);
+        expect(value).toMatchObject({ right: { kind: 'literal', value: 1.5 } });
+        await screen.pressByTestIdAsync('undo-comparison');
+        expect(text()).toBe('1');
+        await type('1.5');
+        const saved = WorkflowConditionSchema.parse(JSON.parse(JSON.stringify(value)));
+        await screen.unmount();
+        const reopened = await renderScreen(<Condition start={saved} />);
+        expect(reopened.findHostByTestId('cond-right-literal')?.props.value).toBe('1.5');
+    });
+
     it('text stays text, even when it looks like a number', async () => {
         const { screen, changed } = await render({ kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'branch' }, right: { kind: 'literal', value: '' } });
         await act(async () => screen.changeTextByTestId('cond-right-literal', '12'));

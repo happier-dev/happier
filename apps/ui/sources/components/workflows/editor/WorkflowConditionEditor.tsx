@@ -38,6 +38,7 @@ import { WorkflowQuietAction } from './WorkflowStepInspector';
 import { WorkflowValuePicker } from './WorkflowValuePicker';
 import { WorkflowEventValueContext } from './WorkflowEventValueContext';
 import { WorkflowAnomalyBacktest } from './WorkflowAnomalyBacktest';
+import { parseAuthoredNumber, useWorkflowNumberText } from './WorkflowNumberField';
 
 const GROUP_MODE_LABEL_KEYS = {
     all: 'workflows.condition.allOf',
@@ -73,16 +74,27 @@ const MINUTE_MS = 60_000;
 /** Where a new condition starts: the common cut for a robust score. */
 const USUAL_ANOMALY_SCORE = 3;
 
-function AnomalyNumber(props: Readonly<{ label: string; value: number | null; testID: string; allowNegative?: boolean; onChange(value: number | null): void }>) {
+function formatSeriesNumber(value: number): string {
+    return Number.isNaN(value) ? '' : String(value);
+}
+
+function AnomalyNumber(props: Readonly<{ label: string; value: number; testID: string; allowNegative?: boolean; onChange(value: number): void }>) {
+    const { allowNegative } = props;
+    const valueMeant = React.useCallback((text: string) => {
+        const value = parseAuthoredNumber(text);
+        if (value !== undefined && Number.isFinite(value) && (allowNegative || value >= 0)) return value;
+        return Number.NaN;
+    }, [allowNegative]);
+    const [text, setText] = useWorkflowNumberText(props.value, valueMeant, formatSeriesNumber);
     return <View style={workflowEditorStyles.conditionRule}>
         <Text style={workflowEditorStyles.conditionLead}>{props.label}</Text>
         <TextInput testID={props.testID}
             style={[workflowEditorStyles.inlineValue, workflowEditorStyles.conditionLiteral]}
             accessibilityLabel={props.label} keyboardType="decimal-pad"
-            defaultValue={props.value === null ? '' : String(props.value)}
-            onChangeText={(text) => {
-                const value = Number(text);
-                props.onChange(text.trim() && Number.isFinite(value) && (props.allowNegative || value >= 0) ? value : null);
+            value={text}
+            onChangeText={(next) => {
+                setText(next);
+                props.onChange(valueMeant(next));
             }} />
     </View>;
 }
@@ -102,9 +114,9 @@ function AnomalySeries(props: RuleContext & Readonly<{
 function ThresholdFields(props: Readonly<{
     testIDPrefix: string;
     direction: ThresholdDirection;
-    threshold: number | null;
+    threshold: number;
     onDirectionChange(direction: ThresholdDirection): void;
-    onThresholdChange(value: number | null): void;
+    onThresholdChange(value: number): void;
 }>) {
     return <>
         <SegmentedTabBar tabs={Object.entries(workflowThresholdDirectionLabels).map(([id, label]) => ({ id, label: t(label) }))}
@@ -120,9 +132,9 @@ function ThresholdFields(props: Readonly<{
 function PercentChangeFields(props: Readonly<{
     testIDPrefix: string;
     direction: PercentDirection;
-    threshold: number | null;
+    threshold: number;
     onDirectionChange(direction: PercentDirection): void;
-    onThresholdChange(value: number | null): void;
+    onThresholdChange(value: number): void;
 }>) {
     return <>
         <WorkflowFieldSelect testID={`${props.testIDPrefix}-percent-direction`}
@@ -145,12 +157,12 @@ function NewSeriesCondition(props: RuleContext & Readonly<{
 }>) {
     const { kind, testIDPrefix } = props;
     const [series, setSeries] = React.useState<WorkflowSeriesCondition['series'] | null>(null);
-    const [value, setValue] = React.useState<number | null>(kind === 'anomaly' ? USUAL_ANOMALY_SCORE : null);
+    const [value, setValue] = React.useState(kind === 'anomaly' ? USUAL_ANOMALY_SCORE : Number.NaN);
     const [thresholdDirection, setThresholdDirection] = React.useState<ThresholdDirection>('above');
     const [percentDirection, setPercentDirection] = React.useState<PercentDirection>('increase');
     const common = { series, seasonality: 'none', cooldownMs: 0 } as const;
     const minimums = { minAbsoluteChange: 0, minPercentChange: 0 };
-    const condition: WorkflowSeriesCondition | null = series === null || value === null ? null
+    const condition: WorkflowSeriesCondition | null = series === null || !Number.isFinite(value) ? null
         : kind === 'threshold' ? { ...common, series, kind, direction: thresholdDirection, threshold: value }
         : kind === 'percent_change' ? { ...common, series, ...minimums, kind, direction: percentDirection, percentThreshold: value }
         : { ...common, series, ...minimums, kind, robustScoreThreshold: value };
@@ -161,7 +173,7 @@ function NewSeriesCondition(props: RuleContext & Readonly<{
             : kind === 'percent_change' ? <PercentChangeFields testIDPrefix={testIDPrefix} direction={percentDirection} threshold={value}
                 onDirectionChange={setPercentDirection} onThresholdChange={setValue} />
             : <>
-                <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={USUAL_ANOMALY_SCORE} onChange={setValue}
+                <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={value} onChange={setValue}
                     testID={`${testIDPrefix}-anomaly-score`} />
                 <Text style={workflowEditorStyles.metaText}>{t('workflows.condition.anomalyScoreHint')}</Text>
             </>}
@@ -213,23 +225,36 @@ function ConditionComparedValue(props: RuleContext & Readonly<{
         </>;
     }
     return <>
-        <TextInput
-            testID={`${props.testID}-literal`}
-            style={[workflowEditorStyles.inlineValue, workflowEditorStyles.conditionLiteral]}
-            value={literalText(right.value)}
-            placeholder={t('workflows.condition.literalPlaceholder')}
-            accessibilityLabel={t('workflows.condition.valuePlaceholder')}
-            keyboardType={facts.type === 'number' ? 'numeric' : 'default'}
-            onChangeText={(text) => {
-                if (facts.type === 'number' && text.trim().length > 0 && Number.isFinite(Number(text))) {
-                    props.onChange({ kind: 'literal', value: Number(text) });
-                    return;
-                }
-                props.onChange({ kind: 'literal', value: text });
-            }}
-        />
+        <ConditionLiteralInput value={right.value} numeric={facts.type === 'number'}
+            onChange={(value) => props.onChange({ kind: 'literal', value })} testID={`${props.testID}-literal`} />
         {swap}
     </>;
+}
+
+type ConditionLiteral = Extract<WorkflowValueReference, { kind: 'literal' }>['value'];
+
+function ConditionLiteralInput(props: Readonly<{
+    value: ConditionLiteral;
+    numeric: boolean;
+    onChange(value: ConditionLiteral): void;
+    testID: string;
+}>) {
+    const { numeric } = props;
+    const valueMeant = React.useCallback((next: string) => {
+        const value = numeric ? parseAuthoredNumber(next) : undefined;
+        return value !== undefined && Number.isFinite(value) ? value : next;
+    }, [numeric]);
+    const [text, setText] = useWorkflowNumberText<ConditionLiteral>(props.value, valueMeant, literalText);
+    return <TextInput testID={props.testID}
+        style={[workflowEditorStyles.inlineValue, workflowEditorStyles.conditionLiteral]}
+        value={text}
+        placeholder={t('workflows.condition.literalPlaceholder')}
+        accessibilityLabel={t('workflows.condition.valuePlaceholder')}
+        keyboardType={numeric ? 'numeric' : 'default'}
+        onChangeText={(next) => {
+            setText(next);
+            props.onChange(valueMeant(next));
+        }} />;
 }
 
 /** A compared value is usually typed; comparing to another value stays one quiet press away. */
@@ -275,20 +300,20 @@ function ConditionRule(props: RuleContext & Readonly<{
             {condition.kind === 'threshold' ? <ThresholdFields testIDPrefix={props.testIDPrefix}
                 direction={condition.direction} threshold={condition.threshold}
                 onDirectionChange={(direction) => props.onChange({ ...condition, direction })}
-                onThresholdChange={(threshold) => { if (threshold !== null) props.onChange({ ...condition, threshold }); }} /> : <>
+                onThresholdChange={(threshold) => props.onChange({ ...condition, threshold })} /> : <>
                 {condition.kind === 'anomaly' ? (
                     <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={condition.robustScoreThreshold}
                         testID={`${props.testIDPrefix}-anomaly-score`}
-                        onChange={(robustScoreThreshold) => { if (robustScoreThreshold !== null) props.onChange({ ...condition, robustScoreThreshold }); }} />
+                        onChange={(score) => props.onChange({ ...condition, robustScoreThreshold: score })} />
                 ) : <PercentChangeFields testIDPrefix={props.testIDPrefix} direction={condition.direction} threshold={condition.percentThreshold}
                     onDirectionChange={(direction) => props.onChange({ ...condition, direction })}
-                    onThresholdChange={(percentThreshold) => { if (percentThreshold !== null) props.onChange({ ...condition, percentThreshold }); }} />}
+                    onThresholdChange={(threshold) => props.onChange({ ...condition, percentThreshold: threshold })} />}
                 <AnomalyNumber label={t('workflows.condition.anomalyMinAbsolute')} value={condition.minAbsoluteChange}
                     testID={`${props.testIDPrefix}-anomaly-min-absolute`}
-                    onChange={(minAbsoluteChange) => { if (minAbsoluteChange !== null) props.onChange({ ...condition, minAbsoluteChange }); }} />
+                    onChange={(minimum) => props.onChange({ ...condition, minAbsoluteChange: minimum })} />
                 <AnomalyNumber label={t('workflows.condition.anomalyMinPercent')} value={condition.minPercentChange}
                     testID={`${props.testIDPrefix}-anomaly-min-percent`}
-                    onChange={(minPercentChange) => { if (minPercentChange !== null) props.onChange({ ...condition, minPercentChange }); }} />
+                    onChange={(minimum) => props.onChange({ ...condition, minPercentChange: minimum })} />
                 <WorkflowFieldSelect testID={`${props.testIDPrefix}-anomaly-seasonality`}
                     label={t('workflows.condition.anomalySeasonality')}
                     items={Object.entries(seasonality).map(([id, key]) => ({ id, title: t(key) }))}
@@ -299,9 +324,8 @@ function ConditionRule(props: RuleContext & Readonly<{
             </>}
             <AnomalyNumber label={t('workflows.condition.anomalyCooldownMinutes')} value={condition.cooldownMs / MINUTE_MS}
                 testID={`${props.testIDPrefix}-anomaly-cooldown`} onChange={(minutes) => {
-                    if (minutes === null) return;
                     const cooldownMs = Math.round(minutes * MINUTE_MS);
-                    if (Number.isSafeInteger(cooldownMs)) props.onChange({ ...condition, cooldownMs });
+                    props.onChange({ ...condition, cooldownMs: Number.isSafeInteger(cooldownMs) ? cooldownMs : Number.NaN });
                 }} />
             <Text style={workflowEditorStyles.metaText}>{t('workflows.condition.anomalyCooldownNote')}</Text>
             <WorkflowAnomalyBacktest condition={condition} draft={props.draft} testID={`${props.testIDPrefix}-preview-anomaly`} />

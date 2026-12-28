@@ -191,6 +191,14 @@ it.each([
     { kind: 'one Score bound', unfinished: decision({ kind: 'score', min: 0, max: Number.NaN }),
         corrected: decision({ kind: 'score', min: 0, max: 10 }), path: '/blocks/0/decisionMode/max' },
     { kind: 'a cleared loop bound', unfinished: loop(Number.NaN), corrected: loop(2), path: '/blocks/0/repetition/maxIterations' },
+    { kind: 'a cleared condition limit', unfinished: {
+        ...decision({ kind: 'yesno' }), onlyWhen: {
+            kind: 'not', condition: {
+                kind: 'threshold', direction: 'below', threshold: Number.NaN, seasonality: 'none', cooldownMs: 0,
+                series: { kind: 'result', producer: { blockId: 'earlier', scope: { kind: 'current' } }, path: [] },
+            },
+        },
+    } satisfies WorkflowBlock, corrected: decision({ kind: 'yesno' }), path: '/blocks/0/onlyWhen/condition/threshold' },
 ])('recovers unrelated edits beside $kind and still requires a repair', async ({ unfinished, corrected, path }) => {
     const original = deviceDraft('Triage');
     const draft = { ...original, snapshot: {

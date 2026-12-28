@@ -1761,7 +1761,7 @@ describe('editor workflow composer', () => {
         }
         const reopened = await open();
         try {
-            expect(reopened.findByTestId(`${prefix}-threshold-value`)?.props.defaultValue).toBe('50');
+            expect(reopened.findByTestId(`${prefix}-threshold-value`)?.props.value).toBe('50');
             expect(reopened.getTextContent()).toContain('workflows.bi.scheduledAbove');
             expect(reopened.findByTestId(`${prefix}-anomaly-score`)).toBeNull();
             expect(reopened.findByTestId(`${prefix}-anomaly-min-absolute`)).toBeNull();
@@ -1770,6 +1770,69 @@ describe('editor workflow composer', () => {
             expect(reopened.findByTestId(`${prefix}-preview-anomaly`)).not.toBeNull();
         } finally {
             await reopened.unmount();
+        }
+    });
+
+    it.each([
+        { kind: 'threshold' as const, direction: 'above' as const, threshold: 50, field: 'threshold-value', completed: '-5',
+            saved: { direction: 'below', threshold: -5 } },
+        { kind: 'percent_change' as const, direction: 'increase' as const, percentThreshold: 25, minAbsoluteChange: 0, minPercentChange: 0,
+            field: 'percent-threshold', completed: '12.5', saved: { percentThreshold: 12.5 } },
+        { kind: 'anomaly' as const, robustScoreThreshold: 3, minAbsoluteChange: 0, minPercentChange: 0,
+            field: 'anomaly-score', completed: '2.5', saved: { robustScoreThreshold: 2.5 } },
+    ])('refuses to save a cleared or unfinished $kind limit after leaving the field', async ({ field, completed, saved, ...limit }) => {
+        const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
+        const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/invocation');
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { WorkflowBlockListEditor } = await import('../editor/WorkflowBlockListEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000076';
+        const onlyWhen = { ...limit, series: { kind: 'result' as const, producer: { blockId: 'series', scope: { kind: 'current' as const } }, path: [] },
+            seasonality: 'none' as const, cooldownMs: 0 };
+        await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({ blocks: [
+            { kind: 'action', id: 'series', actionId: formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1),
+                input: { viewRef: { kind: 'literal', value: { artifactId: 'query-time-view', revision: { headerVersion: 1, bodyVersion: 1 } } },
+                    range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 } } },
+            { kind: 'action', id: 'notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, onlyWhen,
+                input: { message: { kind: 'literal', value: 'Average query time is high' } } },
+        ] }));
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findAllByType(WorkflowBlockListEditor).length).toBeGreaterThan(0));
+            await act(async () => screen.findAllByType(WorkflowBlockListEditor)[0]!.props.onCustomize('notice', React.createRef()));
+            await screen.pressByTestIdAsync('workflow-editor-inspector-only-when');
+            const prefix = 'workflow-editor-inspector-condition';
+            const fieldId = `${prefix}-${field}`;
+            const type = (text: string) => act(async () => screen.changeTextByTestId(fieldId, text));
+            const blur = () => act(async () => screen.findHostByTestId(fieldId)?.props.onBlur?.({ nativeEvent: {} }));
+            await type('');
+            await blur();
+            if (onlyWhen.kind === 'threshold') await screen.pressByTestIdAsync(`${prefix}-threshold-direction:below`);
+            else await act(async () => {
+                const body = screen.findByType(WorkflowEditorBody);
+                body.props.onChange({ ...body.props.draftStore.get(), name: 'Changed title' });
+            });
+            const actions = screen.findByType(WorkflowEditorBody).props.mountedDraftActions!;
+            for (const unfinished of ['', '-']) {
+                await type(unfinished);
+                await blur();
+                await act(async () => {
+                    expect(await actions.execute('workflow.authoring.draft.save', {})).toMatchObject({ status: 'refused' });
+                });
+                expect(definitionWrites()).toHaveLength(0);
+                expect(screen.findHostByTestId(fieldId)?.props.value).toBe(unfinished);
+            }
+            await type(completed);
+            await blur();
+            await act(async () => {
+                expect(await actions.execute('workflow.authoring.draft.save', {})).toMatchObject({ status: 'applied' });
+            });
+            await waitForHomeGovernance(() => expect(definitionWrites()).toHaveLength(1));
+            const definition = await getWorkflowDefinition({ definitionId });
+            expect(definition.definition.blocks[1]).toMatchObject({ onlyWhen: { kind: onlyWhen.kind, ...saved } });
+        } finally {
+            await screen.unmount();
         }
     });
 
