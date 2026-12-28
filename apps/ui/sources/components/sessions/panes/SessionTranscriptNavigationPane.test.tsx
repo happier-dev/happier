@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { invokeTestInstanceHandler, renderScreen, createSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit';
+import { invokeTestInstanceHandler, renderScreen, createRootLayoutFeaturesResponse, createSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit';
 import { installNavigationCommonModuleMocks } from '@/components/ui/navigation/navigationTestHelpers';
 import type { Message } from "@happier-dev/session-core/messages";
 
@@ -49,17 +49,8 @@ installNavigationCommonModuleMocks({
     typography: async () => vi.importActual('@/constants/Typography'),
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock({
-            FlatList: ({ data, renderItem, keyExtractor, ...rest }: any) => React.createElement(
-                'FlatList',
-                { ...rest, data },
-                (data ?? []).map((item: any, index: number) => React.createElement(
-                    React.Fragment,
-                    { key: keyExtractor ? keyExtractor(item, index) : String(index) },
-                    renderItem?.({ item, index }),
-                )),
-            ),
-        });
+        const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+        return createReactNativeWebMock(createCapturingFlatListMock().module);
     },
     storage: async (importOriginal) => importOriginal(),
 });
@@ -67,7 +58,12 @@ installNavigationCommonModuleMocks({
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 const { installSessionPaneRuntimeTestHarness } = await import('./sessionPaneRuntimeTestHarness');
 const { storage } = await import('@/sync/domains/state/storage');
-const runtime = installSessionPaneRuntimeTestHarness({ sessionId: 'session-1' });
+const request = vi.fn<(url: RequestInfo | URL) => Promise<Response | undefined>>();
+const runtime = installSessionPaneRuntimeTestHarness({
+    sessionId: 'session-1',
+    features: () => createRootLayoutFeaturesResponse({ capabilities: { session: { messages: { role: true, turns: true } } } }),
+    request: async (url) => await request(url) ?? null,
+});
 
 const ENTRY_TEST_ID = 'nav-entry:session-1:user-turn:3';
 
@@ -107,6 +103,9 @@ async function flushDeferredJump() {
 
 describe('SessionTranscriptNavigationPane', () => {
     beforeEach(async () => {
+        request.mockReset();
+        const { resetUserMessageHistoryRemoteEntriesForTests } = await import('@/hooks/session/useUserMessageHistory');
+        resetUserMessageHistoryRemoteEntriesForTests();
         seedTranscript();
         const { transcriptNavigationPaneStore } = await import('@/components/sessions/transcript/navigation/transcriptNavigationPaneStore');
         transcriptNavigationPaneStore.set('session-1', null);
@@ -124,6 +123,69 @@ describe('SessionTranscriptNavigationPane', () => {
         expect(screen.findByTestId(ENTRY_TEST_ID)).toBeTruthy();
         expect(screen.getTextContent()).toContain('Set up the project');
         expect(screen.getTextContent()).toContain('Run the tests');
+    });
+
+    it('loads older approval and failure facts after the outline reaches its beginning', async () => {
+        const { SessionTranscriptNavigationPane } = await import('./SessionTranscriptNavigationPane');
+        const { SessionMessagesPageV1Schema } = await import('@happier-dev/protocol');
+        const { sync } = await import('@/sync/sync');
+        storage.setState({
+            sessions: { 'session-1': createSessionFixture({ id: 'session-1', serverId: runtime.serverId, seq: 6 }) },
+            sessionMessages: {},
+        });
+        const prompt = (seq: number, text: string) => ({
+            id: `prompt-${seq}`, seq, localId: null, createdAt: seq * 1000,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+        });
+        const tool = (seq: number, data: object) => ({
+            id: `tool-${seq}`, seq, localId: null, createdAt: seq * 1000,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'test-agent', data } } },
+        });
+        const turn = (seq: number, text: string) => {
+            const callId = `call-${seq}`;
+            return [
+                tool(seq + 2, {
+                    type: 'tool-result', callId, output: 'Failed', isError: true,
+                    permissions: { result: 'approved', date: (seq + 2) * 1000 },
+                }),
+                tool(seq + 1, { type: 'tool-call', callId, name: 'Bash', input: { command: 'sample' } }),
+                prompt(seq, text),
+            ];
+        };
+        request.mockImplementation(async (url) => {
+            const path = new URL(String(url));
+            if (path.pathname !== '/v1/sessions/session-1/messages') return undefined;
+            const outline = path.searchParams.get('projection') === 'turns';
+            const older = path.searchParams.has('beforeSeq');
+            return Response.json(SessionMessagesPageV1Schema.parse({
+                messages: outline ? [prompt(1, 'Older prompt')] : older ? turn(1, 'Older prompt') : turn(4, 'Recent prompt'),
+                hasMore: !outline && !older,
+                nextBeforeSeq: !outline && !older ? 4 : null,
+            }));
+        });
+        expect(await sync.ensureSessionVisibleForMessageRoute('session-1', {
+            serverId: runtime.serverId, forceRefresh: true, awaitMessageHydration: true,
+        })).toMatchObject({ kind: 'available' });
+
+        const screen = await renderScreen(<runtime.Wrapper><SessionTranscriptNavigationPane sessionId="session-1" testIDPrefix="nav" /></runtime.Wrapper>);
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toContain('Older prompt');
+            expect(screen.findByTestId('nav-load-earlier')).toBeNull();
+        });
+        await screen.pressByTestIdAsync('nav-filter:approvals');
+        expect(screen.findByTestId('nav-partial-action'), screen.getTextContent()).toBeTruthy();
+        await screen.pressByTestIdAsync('nav-filter:errors');
+        expect(screen.findByTestId('nav-partial-action'), screen.getTextContent()).toBeTruthy();
+        await screen.pressByTestIdAsync('nav-partial-action');
+
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toContain('Older prompt');
+            expect(screen.findByTestId('nav-filter-end')).toBeTruthy();
+        });
+        await screen.pressByTestIdAsync('nav-filter:approvals');
+        expect(screen.getTextContent()).toContain('Older prompt');
+        expect(screen.findByTestId('nav-filter-end')).toBeTruthy();
+        expect(screen.findByTestId('nav-partial-action')).toBeNull();
     });
 
     it('filters Questions to the current Session and jumps to its transcript without offering an answer form', async () => {

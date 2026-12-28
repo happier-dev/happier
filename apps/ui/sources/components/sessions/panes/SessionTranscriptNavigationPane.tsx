@@ -140,6 +140,7 @@ function SessionTranscriptNavigationPaneContent(props: SessionTranscriptNavigati
     const sessionId = props.sessionId;
     const onRevealTranscript = props.onRevealTranscript;
     const {
+        hasEarlierTranscript,
         historyComplete,
         isLoaded,
         requestEarlierHistory,
@@ -166,17 +167,17 @@ function SessionTranscriptNavigationPaneContent(props: SessionTranscriptNavigati
         ));
     }, [onRevealTranscript, sessionId]);
 
-    // "Load earlier turns": the next remote history page lists earlier turns, and the next
-    // transcript page makes their facts (tools, approvals, failures) known.
+    // The outline and transcript can reach the session's start on different pages.
+    const loadOlder = source.history.loadOlder;
     const handleLoadEarlier = React.useCallback(() => {
-        if (loadingEarlier || source.history.loadOlder === null) return;
-        requestEarlierHistory();
+        if (loadingEarlier || !loadOlder) return;
+        if (!historyComplete) requestEarlierHistory();
         setLoadingEarlier(true);
         fireAndForget(
-            source.history.loadOlder().finally(() => setLoadingEarlier(false)),
+            loadOlder().finally(() => setLoadingEarlier(false)),
             { tag: 'SessionTranscriptNavigationPane.loadEarlier' },
         );
-    }, [loadingEarlier, requestEarlierHistory, source]);
+    }, [historyComplete, loadOlder, loadingEarlier, requestEarlierHistory]);
 
     return (
         <View testID={`${testIDPrefix}-pane`} style={styles.pane}>
@@ -187,7 +188,8 @@ function SessionTranscriptNavigationPaneContent(props: SessionTranscriptNavigati
                 visibleEntryIds={visibleEntryIds}
                 machineName={machineName}
                 historyComplete={historyComplete}
-                onLoadEarlier={handleLoadEarlier}
+                hasEarlierTranscript={hasEarlierTranscript}
+                onLoadEarlier={loadOlder ? handleLoadEarlier : undefined}
                 loadingEarlier={loadingEarlier}
                 sessionStart={sessionStart}
                 onEntryPress={handleEntryPress}

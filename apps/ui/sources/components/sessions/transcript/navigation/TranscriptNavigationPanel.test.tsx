@@ -222,6 +222,22 @@ describe('TranscriptNavigationPanel', () => {
         expect(screen.findByTestId('nav-entry:turn-1')).toBeNull();
         expect(screen.findByTestId('nav-partial')).toBeTruthy();
         expect(screen.getTextContent()).toContain('session.transcriptNavigation.loadEarlierTurns');
+
+        standardCleanup();
+        const unavailable = await renderScreen(
+            <TranscriptNavigationPanel
+                sessionId="s1"
+                entries={[...ENTRIES, failed]}
+                activeEntryId={null}
+                historyComplete
+                hasEarlierTranscript
+                onEntryPress={() => {}}
+                testIDPrefix="nav"
+            />,
+        );
+        await unavailable.pressByTestIdAsync('nav-filter:errors');
+        expect(unavailable.findByTestId('nav-partial')).toBeTruthy();
+        expect(unavailable.getTextContent()).not.toContain('session.transcriptNavigation.loadEarlierTurns');
     });
 
     it('switches between All and Pinned with the filter row', async () => {

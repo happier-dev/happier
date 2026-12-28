@@ -34,6 +34,7 @@ export type TranscriptNavigationPanelProps = Readonly<{
     newestTurn?: TranscriptNavigationNewestTurnState;
     /** Every earlier turn is listed: filters are complete and the list ends at the session start. */
     historyComplete?: boolean;
+    hasEarlierTranscript?: boolean;
     /** The reader's "Load earlier turns". */
     onLoadEarlier?: () => void;
     loadingEarlier?: boolean;
@@ -115,11 +116,13 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
     const [filter, setFilter] = React.useState<TranscriptNavigationFilter>('all');
     const testIDPrefix = defaultTestIDPrefix(props.testIDPrefix);
     const historyComplete = props.historyComplete === true;
+    const hasEarlierTranscript = props.hasEarlierTranscript ?? !historyComplete;
+    const factsHistoryComplete = historyComplete && !hasEarlierTranscript;
     const summary = React.useMemo(() => summarizeTranscriptNavigationEntries(props.entries), [props.entries]);
     const entries = React.useMemo(() => filterTranscriptNavigationEntries(props.entries, filter), [filter, props.entries]);
     const partial = React.useMemo(
-        () => isTranscriptNavigationFilterPartial({ entries: props.entries, filter, historyComplete }),
-        [filter, historyComplete, props.entries],
+        () => isTranscriptNavigationFilterPartial({ entries: props.entries, filter, historyComplete: factsHistoryComplete }),
+        [factsHistoryComplete, filter, props.entries],
     );
     const showAll = React.useCallback(() => setFilter('all'), []);
 
@@ -146,6 +149,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
     // erase a list the reader is already using.
     const showLoading = props.isLoading === true && props.entries.length === 0;
     const onLoadEarlier = props.onLoadEarlier;
+    const canLoadEarlier = filter === 'all' ? !historyComplete : hasEarlierTranscript;
 
     const footer = React.useMemo(() => {
         if (props.loadingEarlier) {
@@ -158,7 +162,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
                 />
             );
         }
-        const loadEarlier = onLoadEarlier && !historyComplete
+        const loadEarlier = onLoadEarlier && canLoadEarlier
             ? { label: t('session.transcriptNavigation.loadEarlierTurns'), onPress: onLoadEarlier }
             : undefined;
         if (filter === 'approvals' || filter === 'errors') {
@@ -199,7 +203,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
             );
         }
         return null;
-    }, [filter, historyComplete, onLoadEarlier, partial, props.loadingEarlier, showAll, summary.counts, testIDPrefix]);
+    }, [canLoadEarlier, filter, onLoadEarlier, partial, props.loadingEarlier, showAll, summary.counts, testIDPrefix]);
 
     const renderBody = () => {
         if (showLoading) {

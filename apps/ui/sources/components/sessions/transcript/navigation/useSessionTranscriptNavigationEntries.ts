@@ -37,6 +37,7 @@ export type SessionTranscriptNavigationEntriesState = Readonly<{
     transcriptNavigationEntries: readonly TranscriptNavigationEntry[];
     /** The remote history reached the session's start: no earlier turn exists that is not listed. */
     historyComplete: boolean;
+    hasEarlierTranscript: boolean;
     /** Asks the history owner for its next earlier page (the reader's "Load earlier turns"). */
     requestEarlierHistory: () => void;
 }>;
@@ -231,6 +232,7 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
         togglePersistedSessionMessagePin,
         transcriptNavigationEntries,
         historyComplete: transcriptHistory.isLoaded && (!transcriptHistory.hasOlder || !remoteHistoryHasMore),
+        hasEarlierTranscript: transcriptHistory.isLoaded && transcriptHistory.hasOlder,
         requestEarlierHistory: requestRemoteHistoryNextPage,
     };
 }
