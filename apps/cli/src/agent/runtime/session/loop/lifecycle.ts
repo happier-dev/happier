@@ -541,7 +541,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     if (!isTerminalSessionTurnMutationAction(mutation.action)) {
       return params.session.enqueueSessionTurnMutation?.(mutation);
     }
-    const endEventNumber = 'turnId' in mutation
+    const endEventNumber = mutation.turnId !== undefined
       ? runtimeTranscriptStateByTurnId.get(mutation.turnId)?.endEventNumber ?? Infinity : Infinity;
     const projectionsBeforeTerminalMutation = [...pendingRuntimeTranscriptProjections]
       .flatMap(([projection, eventNumber]) => eventNumber <= endEventNumber ? [projection] : []);
@@ -564,7 +564,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       let transcriptAdmissionFailure: RuntimeTranscriptRequiredAdmissionError | null = null;
       try {
         await Promise.all(projectionsBeforeTerminalMutation);
-        if ('turnId' in mutation) {
+        if (mutation.turnId !== undefined) {
           const earlierFailure = runtimeTranscriptStateByTurnId.get(mutation.turnId)?.failure;
           if (earlierFailure) throw earlierFailure;
         }
@@ -590,7 +590,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         transcriptAdmissionFailure = null;
       }
       try {
-        const turnState = 'turnId' in mutation ? readTurnTranscriptState(mutation.turnId) : null;
+        const turnState = mutation.turnId !== undefined ? readTurnTranscriptState(mutation.turnId) : null;
         if (mutation.action === 'fail') {
           // History consumes the lifecycle's enriched issue, after preceding
           // transcript output settles, including failures without a native event.
@@ -622,7 +622,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           .map(localId => pendingInputSettlementsByLocalId.get(localId)));
         // Resolve only acknowledged rows after prior transcript projections.
         // Native acceptance can precede both begin-marker admission and HTTP ACKs.
-        const userMessageSeqs = 'turnId' in mutation
+        const userMessageSeqs = mutation.turnId !== undefined
           ? [...new Set([...readTurnTranscriptState(mutation.turnId).userLocalIds]
               .map(localId => params.session.getCommittedUserMessageSeq?.(localId))
               .filter((seq): seq is number => typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0))]
@@ -644,7 +644,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         const endSeqInclusive = mutation.action === 'fail' ? failureMessageSeq ?? null
           : ownedSequences.length > 0 ? Math.max(...ownedSequences) : null;
         // Terminal mutations are turn-scoped; Session-scoped session_opened never anchors a turn.
-        if ('turnId' in mutation
+        if (mutation.turnId !== undefined
           && (transcriptAdmissionFailure || mutation.action === 'fail' || mutation.action === 'cancel' || mutation.action === 'wait')
           && (mutation.action === 'fail' || startSeqInclusive !== undefined || finalAssistantMessageSeq !== null)) {
           await enqueueTerminalMutation({
@@ -690,7 +690,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         }
         if ((mutation.action === 'fail' || mutation.action === 'cancel') && turnState?.terminalSourceMessage) {
           const marker = turnState.terminalSourceMessage;
-          const settledTurn = 'turnId' in mutation
+          const settledTurn = mutation.turnId !== undefined
             ? { id: mutation.turnId, status: mutation.action === 'fail' ? 'failed' as const : 'cancelled' as const } : null;
           const notifyTerminalOriginal = async (original: Readonly<{ localId: string; committedSequence: number }>) => {
             try {
@@ -716,7 +716,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               .catch(() => undefined);
           }
         }
-        if ('turnId' in mutation) {
+        if (mutation.turnId !== undefined) {
           retireTurnTranscriptState(mutation.turnId);
         }
         if (terminalStatusOverride) return { terminalStatusOverride };
