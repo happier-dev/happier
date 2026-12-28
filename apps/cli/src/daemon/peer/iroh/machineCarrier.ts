@@ -101,8 +101,8 @@ export function readExpectedMachineEndpoint(
         || (!credentials.encryption && readRestrictedMachineCredentialScope(credentials.token))) return endpointId;
 
     const facts = { accountId: actingAccountId, machineId: publication.id, endpointId };
-    if (activeKeys && endpointProof && 'installationSignature' in endpointProof) {
-        const contentRoot = resolveCliAccountScopedCryptoMaterial(activeKeys, 'exclude')?.contentRoot;
+    if (endpointProof && 'installationSignature' in endpointProof) {
+        const contentRoot = activeKeys && resolveCliAccountScopedCryptoMaterial(activeKeys, 'exclude')?.contentRoot;
         const recipient = contentRoot && homeId && readOwnMachineRecipientV1({
             homeId, accountId: actingAccountId, contentRoot,
             machine: { id: publication.id, ...publication.installation },
