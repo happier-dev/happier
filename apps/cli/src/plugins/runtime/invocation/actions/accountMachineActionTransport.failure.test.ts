@@ -16,6 +16,11 @@ import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services
 
 // HTTP is the system boundary; exact-Machine admission and RPC disposition remain real.
 const httpGet = vi.hoisted(() => vi.fn());
+const sourceRuntimeArgs = [
+  '--conditions=happier-source', '--import',
+  fileURLToPath(new URL('../../../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
+];
+
 vi.mock('axios', async importOriginal => {
   const actual = await importOriginal<typeof import('axios')>();
   return { ...actual, default: Object.assign(actual.default, { get: httpGet }) };
@@ -49,7 +54,7 @@ describe('Account Machine Action failure cause', () => {
     await once(http, 'listening');
     const address = http.address();
     if (!address || typeof address === 'string') throw new Error('Missing fixture Home address');
-    const child = spawn(process.execPath, ['--import', 'tsx',
+    const child = spawn(process.execPath, [...sourceRuntimeArgs,
       fileURLToPath(new URL('./accountMachineActionTransport.cancel.child.ts', import.meta.url)),
       `http://127.0.0.1:${address.port}`, 'finite'], { cwd: fileURLToPath(new URL('../../../../..', import.meta.url)),
       env: { ...process.env, HAPPIER_SOCKET_FORCE_WEBSOCKET: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -64,8 +69,8 @@ describe('Account Machine Action failure cause', () => {
         homeResponded.promise,
         closed.then(([code]) => { throw new Error(`Caller ${callerPid} exited before Home responded (${code}): ${stderr}\n${stdout}`); }),
       ]);
-      await vi.waitFor(() => expect(child.exitCode, `caller ${callerPid}: ${stderr}\n${stdout}`).toBe(outcome === 'ready' ? 0 : 1));
-      await closed;
+      const [code] = await closed;
+      expect(code, `caller ${callerPid}: ${stderr}\n${stdout}`).toBe(outcome === 'ready' ? 0 : 1);
       expect(JSON.parse(stdout), stdout).toMatchObject(outcome === 'ready' ? { ok: true } : {
         ok: false,
         errorCode: outcome === 'closed' ? 'socket_disconnected_before_connect' : 'identity_mismatch',
@@ -103,7 +108,7 @@ describe('Account Machine Action failure cause', () => {
     await once(http, 'listening');
     const address = http.address();
     if (!address || typeof address === 'string') throw new Error('Missing fixture Home address');
-    const child = spawn(process.execPath, ['--import', 'tsx',
+    const child = spawn(process.execPath, [...sourceRuntimeArgs,
       fileURLToPath(new URL('./accountMachineActionTransport.cancel.child.ts', import.meta.url)),
       `http://127.0.0.1:${address.port}`, mode], { cwd: fileURLToPath(new URL('../../../../..', import.meta.url)),
       stdio: ['ignore', 'pipe', 'pipe'] });
@@ -113,17 +118,17 @@ describe('Account Machine Action failure cause', () => {
     child.stderr.on('data', chunk => { stderr += String(chunk); });
     child.once('error', issued.reject);
     child.once('exit', () => { if (!finish) issued.reject(new Error(`Caller exited before dispatch: ${stderr}\n${stdout}`)); });
-    const exited = once(child, 'exit');
+    const closed = once(child, 'close');
     try {
       await issued.promise;
       child.kill('SIGINT');
-      await vi.waitFor(() => expect(stdout, stderr).toContain('"cancelled"'));
+      const [code] = await closed;
+      expect(code, stderr).toBe(0);
       expect(JSON.parse(stdout)).toMatchObject({ ok: false, errorCode: 'cancelled', details: { outcome: 'unknown' } });
-      await vi.waitFor(() => expect(child.exitCode, stderr).toBe(0));
       expect(acknowledged).toBe(false);
     } finally {
       if (child.exitCode === null) child.kill('SIGTERM');
-      await exited;
+      await closed;
       finish?.();
       await new Promise<void>(resolve => home.close(() => resolve()));
     }
