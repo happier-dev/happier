@@ -286,9 +286,11 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   folder with such a person records them, also when the Home already lists them.
 - **Below somebody else's folder** the press records, besides the link, exactly the people it
   names as new (`shown` in the entry). The Home says so with `insideOthersFolder`, which
-  covers parent folders the person can't see, and lists the people in `accessGained`,
-  calculated from the same audiences that decide whose keys it asks for. The App names
-  them in its question before a move that takes access away, otherwise in the notice after the
+  covers parent folders the person can't see. The preview and move result both list the newly
+  eligible people the mover can see in `accessGained`. People who get in only through a
+  parent folder the mover can't see are not named and not recorded; they get their key when
+  somebody who can see them shares the item or folder with them. The App names the listed people
+  in its question before a move that takes access away, otherwise in the notice after the
   move, and records only the ones its preview had; an Action result and the CLI name them
   afterwards. They leave the record when the item or folder
   leaves. What the owner recorded for a folder changes only when they share that folder.

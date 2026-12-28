@@ -222,7 +222,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect(editorBatchHint.json()).toEqual({ items: [{ artifactId: folderOnly.id, success: true }] });
             const readerBatchHint = await request(reader, 'POST', '/v1/artifacts/query-hints/batch', batchHintPayload);
             expect(readerBatchHint.statusCode, readerBatchHint.body).toBe(200);
-            expect(readerBatchHint.json()).toEqual({ items: [{ artifactId: folderOnly.id, success: false, error: 'Artifact not found' }] });
+            expect(readerBatchHint.json()).toEqual({ items: [{ artifactId: folderOnly.id, success: false, error: 'artifact_view_only' }] });
             expect((await move(folderOnly.id, null)).statusCode).toBe(200);
             const listFolder = (actor: { id: string }, folderId: string) =>
                 request(actor, 'GET', `/v1/artifacts?sharedFolderId=${encodeURIComponent(folderId)}&kinds=${encodeURIComponent(JSON.stringify(['markdown']))}`);
@@ -304,13 +304,13 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
                 authentication: createPresentUserSessionAccessAuthentication(), discussionId: opened.value.discussion.id },
             doc))).toEqual({ ok: false, error: 'doc_edit_proposal_edit_access_required' });
             expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: reader.id, artifactId: item.id,
-                body: { bytes: plain({ body: 'Changed' }), expectedVersion: 1 } }))).toEqual({ ok: false, error: 'not-found' });
+                body: { bytes: plain({ body: 'Changed' }), expectedVersion: 1 } }))).toEqual({ ok: false, error: 'artifact_view_only' });
             const upload = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
                 headers: { 'x-test-user-id': reader.id, 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
                 payload: Buffer.from(encodeArtifactUploadFrameV1({ kind: 'update', artifactId: item.id, blobId: randomUUID(),
                     body: encodePlainArtifactStoredContent({ body: 'Changed' }), expectedBodyVersion: 1 }, { t: 'plain', v: 'YmxvYg==' })),
             });
-            expect(upload.statusCode, upload.body).toBe(404);
+            expect(upload.statusCode, upload.body).toBe(403);
 
             const expectRefusedEverywhere = async (actor: { id: string }) => {
                 expect((await exact(actor)).statusCode).toBe(404);
@@ -396,6 +396,51 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             await db.artifactSharedFolderGrant.create({ data: { folderId: folder.id, principalKind: 'account', accountId: admin!.id,
                 accessLevel: 'view', createdByAccountId: owner!.id } });
             expect(await preview(admin!)).toMatchObject({ currentFolderId: folder.id, ...named });
+        });
+    });
+
+    it('reports the same visible people in the preview and success of each move', async () => {
+        const [owner, mover, visible, hidden] = await Promise.all(Array.from({ length: 4 }, () =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const team = await db.team.create({ data: { name: 'Private readers', memberships: { create: [
+            { accountId: owner!.id, role: 'owner' }, { accountId: hidden!.id, role: 'member' },
+        ] } } });
+        const parent = await db.artifactSharedFolder.create({ data: { accountId: owner!.id, name: 'Shared drafts' } });
+        const folder = await db.artifactSharedFolder.create({ data: { accountId: mover!.id, name: 'Drafts' } });
+        await db.artifactSharedFolderGrant.createMany({ data: [
+            { folderId: parent.id, principalKind: 'account', accountId: mover!.id, accessLevel: 'edit', createdByAccountId: owner!.id },
+            { folderId: parent.id, principalKind: 'account', accountId: visible!.id, accessLevel: 'view', createdByAccountId: owner!.id },
+            { folderId: parent.id, principalKind: 'team', teamId: team.id, accessLevel: 'view', createdByAccountId: owner!.id },
+        ] });
+        const kind = BOT_TEMPLATE_ARTIFACT_KIND_V1;
+        const plain = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const item = await db.artifact.create({ data: { id: randomUUID(), accountId: owner!.id,
+            kind: deriveArtifactStoredKindV1({ kind }), header: plain({ kind, title: 'Draft' }), body: plain({ body: 'Draft' }),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1 } });
+        await db.artifactGrant.create({ data: { artifactId: item.id, principalKind: 'account', accountId: mover!.id,
+            accessLevel: 'admin', createdByAccountId: owner!.id } });
+
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const headers = (id: string) => ({ 'x-test-user-id': id,
+                'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) });
+            const move = async (method: 'POST' | 'PUT', url: string, payload: object) => {
+                const response = await app.inject({ method, url, headers: headers(mover!.id), payload });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json<{ accessGained?: { accountId: string; displayName: string | null }[] }>().accessGained;
+            };
+            const parentUrl = `/v1/artifact-folders/${folder.id}/parent`;
+            const placementUrl = `/v1/artifacts/${item.id}/folder`;
+            const folderPreview = await move('POST', parentUrl, { parentId: parent.id });
+            const itemPreview = await move('POST', placementUrl + '/preview?includeAccessDowngrade=1', { folderId: parent.id });
+            const folderResult = await move('PUT', parentUrl, { parentId: parent.id });
+            const itemResult = await move('PUT', placementUrl, { folderId: parent.id });
+            expect(folderPreview?.map(person => person.accountId)).toEqual(expect.arrayContaining([owner!.id, visible!.id]));
+            expect(itemPreview).toEqual([{ accountId: visible!.id, displayName: null }]);
+            expect(folderPreview?.map(person => person.accountId)).not.toContain(hidden!.id);
+            expect({ folder: folderResult, item: itemResult }).toEqual({ folder: folderPreview, item: itemPreview });
+
+            const delivered = await app.inject({ method: 'GET', url: `/v1/artifacts/${item.id}`, headers: headers(hidden!.id) });
+            expect(delivered.statusCode, delivered.body).toBe(200);
         });
     });
 

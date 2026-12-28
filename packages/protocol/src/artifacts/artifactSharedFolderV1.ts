@@ -68,7 +68,7 @@ export const ArtifactSharedFolderReparentResponseV1Schema = lazyZodSchema(() => 
 
 const placementAudience = lazyZodSchema(() => z.strictObject({ accountId: id, displayName: z.nullable(z.string()) }));
 export type ArtifactSharedFolderPersonV1 = z.infer<typeof placementAudience>;
-/** Everybody who can open an item now and couldn't before, also through a parent folder the caller can't see. */
+/** Newly eligible people the mover can see, using the same audience projection as the preview. */
 const accessGained = lazyZodSchema(() => z.optional(z.array(placementAudience)));
 /** The Home lists them for the folder, but the owner's record doesn't name them. They wait until the owner shares the item or the folder with them. */
 const accessWaiting = accessGained;
