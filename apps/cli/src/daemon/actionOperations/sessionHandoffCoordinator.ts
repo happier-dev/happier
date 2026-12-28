@@ -570,7 +570,7 @@ export async function coordinateTrackedSessionHandoff(
     }
   };
 
-  const cleanupSource = async (): Promise<Failure | null> => {
+  const cleanupSource = async () => {
     try {
       publishPhase(input.publishOwnerUpdate, 'cleaning_source', 'Cleaning up source');
       const cleanup = await input.cleanupSource({
@@ -580,22 +580,24 @@ export async function coordinateTrackedSessionHandoff(
       }, completionSignal);
       const cleanupFailure = readFailure(cleanup, 'session_handoff_source_cleanup_failed');
       const cleanupResponse = SessionHandoffCommitResponseSchema.safeParse(cleanup);
-      return cleanupFailure ?? (!cleanupResponse.success
-        ? {
-            ok: false,
-            errorCode: 'session_handoff_source_cleanup_invalid',
-            error: 'session_handoff_source_cleanup_invalid',
-          }
-        : null);
+      if (cleanupFailure || !cleanupResponse.success) {
+        return {
+          code: 'source_cleanup_failed',
+          message: cleanupFailure?.error ?? 'session_handoff_source_cleanup_invalid',
+        };
+      }
+      return cleanupResponse.data.warning;
     } catch (error) {
       // Source cleanup is an idempotent source-side commit. Its failure is
       // cleanup debt and never aborts the already committed target.
-      return readThrownFailure(error, 'session_handoff_source_cleanup_failed');
+      return {
+        code: 'source_cleanup_failed',
+        message: readThrownFailure(error, 'session_handoff_source_cleanup_failed').error,
+      };
     }
   };
   const [workspace, cleanupWarning] = await Promise.all([commitWorkspace(), cleanupSource()]);
-  // Workspace cleanup debt belongs to the workspace outcome; the top-level
-  // warning stays the source-cleanup owner so neither is reported as the other.
+  const warning = cleanupWarning ?? committedResponse.data.warning;
   committedWorkspaceOutcome = usesManagedSeed
     ? { kind: 'copied', operationId: workspaceOperationId }
     : buildWorkspaceOutcome(
@@ -609,14 +611,7 @@ export async function coordinateTrackedSessionHandoff(
       handoffId,
       status: committedResponse.data.status,
       workspace: committedWorkspaceOutcome,
-      ...(cleanupWarning
-        ? {
-            warning: {
-              code: 'source_cleanup_failed',
-              message: cleanupWarning.error,
-            },
-          }
-        : {}),
+      ...(warning ? { warning } : {}),
     },
   };
   } catch (error) {

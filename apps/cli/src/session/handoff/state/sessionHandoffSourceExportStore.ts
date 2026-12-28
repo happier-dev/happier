@@ -398,3 +398,23 @@ export function createSessionHandoffSourceExportStore(input: Readonly<{ activeSe
 
   };
 }
+
+/** The terminal RPC result survives cleanup; the store keeps its retryable record. */
+export async function releaseSettledSessionHandoffExport(input: Readonly<{
+  sourceExportStore: Pick<ReturnType<typeof createSessionHandoffSourceExportStore>, 'releaseTransferFiles'>;
+  handoffId: string;
+  clearHandoffExport?: (transferId: string) => void;
+  preserveRequesterSessionCustody: boolean;
+}>) {
+  try {
+    input.clearHandoffExport?.(buildSessionHandoffAgentBundleTransferId(input.handoffId));
+    await input.sourceExportStore.releaseTransferFiles(input.handoffId, {
+      preserveRequesterSessionCustody: input.preserveRequesterSessionCustody,
+    });
+    return {};
+  } catch {
+    const message = 'Could not release the session handoff transfer files or credentials.';
+    logger.warnLocalFile('[Session handoff] ' + message);
+    return { warning: { code: 'source_cleanup_failed', message } };
+  }
+}

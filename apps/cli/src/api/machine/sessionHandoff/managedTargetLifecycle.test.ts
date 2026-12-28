@@ -1,9 +1,10 @@
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
+import { createExternalSessionOperationExclusion, type ExternalSessionOperationClaim } from '@/session/external/operationExclusion';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
@@ -15,13 +16,71 @@ import { registerMachineSessionHandoffRpcHandlers } from './handlers';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
-import { SessionHandoffCommitResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
+import { SessionHandoffCommitResponseSchema, SessionHandoffStartResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
 
 describe('managed handoff target lifecycle', () => {
+  it.each([
+    { method: RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3, input: { mode: 'source_cleanup' }, settled: 'completed' },
+    { method: RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3, input: { reason: 'cancel handoff' }, settled: 'aborted' },
+  ])('returns $settled when transfer files could not be removed', async ({ method, input, settled }) => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-cleanup-'));
+    const sessionId = `c${'a'.repeat(24)}`;
+    const exclusion = createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'source-handoff-cleanup' });
+    const acquireNext = () => exclusion.acquire({
+      kind: 'materialize', sessionId, requestId: 'next', sourceIdentity: 'source', sourceGeneration: 'one',
+    });
+    let nextClaim: ExternalSessionOperationClaim | undefined;
+    try {
+      const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+      const manager = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source', encryptionMode: 'plain',
+        authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
+      const features = FeaturesResponseSchema.parse({
+        features: { sessions: { enabled: true, handoff: { enabled: true } }, machines: {
+          enabled: true, transfer: { enabled: true, directPeer: { enabled: true }, serverRouted: { enabled: true } },
+        } },
+        capabilities: {},
+      });
+      registerMachineSessionHandoffRpcHandlers({
+        rpcHandlerManager: manager, localMachineId: 'source', runtimeConfig: { activeServerDir },
+        sessionOperationExclusion: exclusion,
+        loadSessionMetadata: async () => ({ machineId: 'source', path: activeServerDir }),
+        resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }),
+        stopSessionForHandoff: async () => 'stopped',
+        exportSessionBundle: async () => ({ targetPath: activeServerDir, agentBundle: {
+          agentId: 'claude', remoteSessionId: 'native-source', transcriptBase64: 'e30K',
+        } }),
+      });
+      const started = await manager.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, {
+        sessionId, sourceMachineId: 'source', targetMachineId: 'target', sessionStorageMode: 'persisted',
+        preferredTransportStrategies: ['direct_peer', 'server_routed_stream'], negotiatedTransportStrategy: 'direct_peer',
+      }, { verifiedPeerAuthority: 'present_user' });
+      const { handoffId } = SessionHandoffStartResponseSchema.parse(started);
+      const conflict = await acquireNext();
+      expect(conflict.status).toBe('conflict');
+      const blockedFile = join(activeServerDir, 'session-handoff', handoffId, 'agent-bundle.bin');
+      // Obstruct the real transfer artifact after the source has exported it.
+      await rm(blockedFile);
+      await mkdir(blockedFile);
+      const invoke = () => manager.invokeLocal(method, { handoffId, ...input });
+      const result = await invoke();
+      const status = (await store.findByHandoffId(handoffId))?.status;
+      expect(status?.status).toBe(settled);
+      expect(result).toMatchObject({ handoffId, status, warning: { code: 'source_cleanup_failed' } });
+      await rm(blockedFile, { recursive: true });
+      const next = await acquireNext();
+      expect(next.status).toBe('acquired');
+      if (next.status === 'acquired') nextClaim = next.claim;
+      await expect(invoke()).resolves.toEqual({ handoffId, status });
+    } finally {
+      await nextClaim?.release();
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
   it('settles only the exact admitted member handoff when the target phase omits Session and continuation', async () => {
     const sessionId = `c${'a'.repeat(24)}`;
     const session = await createProjectSessionRuntimeFixture({ accountId: 'requester', boundSessionId: sessionId,

@@ -6,8 +6,7 @@ import {
   type SessionHandoffPrepareTargetJobRecord,
   type SessionHandoffPrepareTargetJobRecordInput,
 } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
-import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
-import { buildSessionHandoffAgentBundleTransferId } from '../../../session/handoff/agentBundle/transferPublication';
+import { createSessionHandoffSourceExportStore, releaseSettledSessionHandoffExport } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 import { createManagedSessionDirectories } from '../../../session/creation/managedSessionDirectories';
 import { tryAcquireSessionHandoffPrepareTargetJobLease, releaseSessionHandoffPrepareTargetJobLease } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobLease';
 import { configuration } from '@/configuration';
@@ -186,11 +185,13 @@ export function createSessionHandoffAbortActionHandler(
       }));
       status.jobId = jobId;
     }
-    clearHandoffExport?.(buildSessionHandoffAgentBundleTransferId(parsed.data.handoffId));
-    await sourceExportStore.releaseTransferFiles(parsed.data.handoffId, {
+    const cleanup = await releaseSettledSessionHandoffExport({
+      sourceExportStore,
+      handoffId: parsed.data.handoffId,
+      clearHandoffExport,
       preserveRequesterSessionCustody: persistedJob?.schemaVersion === 2 && persistedJob.recordKind === 'prepared_target'
         && persistedJob.resume.status === 'preexisting_unowned',
     });
-    return { handoffId: parsed.data.handoffId, status };
+    return { handoffId: parsed.data.handoffId, status, ...cleanup };
   };
 }

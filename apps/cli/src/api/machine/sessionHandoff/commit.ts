@@ -6,8 +6,7 @@ import {
   type SessionHandoffPrepareTargetJobRecord,
   type SessionHandoffPrepareTargetJobRecordInput,
 } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
-import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
-import { buildSessionHandoffAgentBundleTransferId } from '../../../session/handoff/agentBundle/transferPublication';
+import { createSessionHandoffSourceExportStore, releaseSettledSessionHandoffExport } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 import { createManagedSessionDirectories } from '../../../session/creation/managedSessionDirectories';
 
 import { hasUnsupportedWorkspaceAction, workspaceSyncUpdateRequired } from './workspaceSyncGuard';
@@ -185,8 +184,12 @@ export function createSessionHandoffCommitActionHandler(
       }));
       status.jobId = jobId;
     }
-    clearHandoffExport?.(buildSessionHandoffAgentBundleTransferId(parsed.data.handoffId));
-    await sourceExportStore.releaseTransferFiles(parsed.data.handoffId, { preserveRequesterSessionCustody: mode === 'target' });
-    return { handoffId: parsed.data.handoffId, status };
+    const cleanup = await releaseSettledSessionHandoffExport({
+      sourceExportStore,
+      handoffId: parsed.data.handoffId,
+      clearHandoffExport,
+      preserveRequesterSessionCustody: mode === 'target',
+    });
+    return { handoffId: parsed.data.handoffId, status, ...cleanup };
   };
 }
