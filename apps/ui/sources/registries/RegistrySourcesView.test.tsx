@@ -242,11 +242,12 @@ describe('RegistrySourcesView through real registry Actions', () => {
     });
 
     it.each([
-        ['https://fixture-user:fixture-password@registry.acme.test/catalog.json', 'capabilities.registries.add.credentialsInLink'],
-        ['http://registry.acme.test/catalog.json?qa=jop84', 'promptLibrary.registriesStatus.invalidSource'],
-    ])('shows the registry URL refusal for %s and recovers with an accepted link', async (refusedUrl, reason) => {
-        // A company catalog on its own network, without a certificate.
-        const url = 'http://registry.acme.test/catalog.json';
+        ['http://registry.acme.test/catalog.json', 'https://fixture-user:fixture-password@registry.acme.test/catalog.json', 'capabilities.registries.add.credentialsInLink'],
+        ['http://registry.acme.test/catalog.json', 'http://registry.acme.test/catalog.json?qa=jop84', 'promptLibrary.registriesStatus.invalidSource'],
+        ['http://catalog/catalog.json'],
+        ['http://localhost:3000/catalog.json'],
+        ['http://[::1]:3000/catalog.json'],
+    ])('detects and adds catalog %s after any URL refusal', async (url, refusedUrl, reason) => {
         const { home } = await createRegistrySourcesUiHome('detect-url-refusal', {
             external: async candidate => candidate === url || candidate === `${url}?qa=jop84`
                 ? Response.json(MarketplaceIndexSourceSnapshotV1Schema.parse({
@@ -264,9 +265,11 @@ describe('RegistrySourcesView through real registry Actions', () => {
                 await React.act(async () => { await vi.runOnlyPendingTimersAsync(); });
             } finally { vi.useRealTimers(); }
         }
-        await detect(refusedUrl);
-        await waitForHomeGovernance(() => expect(fieldError()).toBe(reason));
-        expect(screen.findByTestId('registries:add:submit')?.props.disabled).toBe(true);
+        if (refusedUrl) {
+            await detect(refusedUrl);
+            await waitForHomeGovernance(() => expect(fieldError()).toBe(reason));
+            expect(screen.findByTestId('registries:add:submit')?.props.disabled).toBe(true);
+        }
         await detect(url);
         await waitForHomeGovernance(() => expect(screen.findByTestId('registries:add:submit')?.props.disabled).toBe(false));
         expect(fieldError()).toBeNull();

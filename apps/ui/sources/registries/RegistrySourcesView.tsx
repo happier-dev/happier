@@ -745,7 +745,7 @@ function unsupportedCopy(
   }
 }
 function looksLikeLink(value: string): boolean {
-  return /^https?:\/\/[^\s/]+\.[^\s/]+/.test(value.trim());
+  return /^https?:\/\/[^\s/?#]+/i.test(value.trim());
 }
 
 /** Typing settles before the link is checked (one detect per pause, never per keystroke). */

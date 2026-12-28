@@ -85,7 +85,9 @@ the source using the ref before writing the row; clients delegate that operation
 through the existing authenticated Action transport, not a fetch request carrying
 credentials or a caller-supplied source list.
 
-The registry request validator requires HTTPS links without embedded credentials.
+The Add form accepts HTTP and HTTPS registry links without embedded credentials.
+Hosts can be domain names, single-label names such as `localhost`, or IP
+addresses. Put IPv6 addresses in brackets, as in `http://[::1]:3000/catalog.json`.
 Its typed input refusal passes through the Action failure projection to the Add
 form's existing registry presenter, so these refusals explain how to correct the
 link separately from a source that could not be reached.
