@@ -514,6 +514,34 @@ describe('PromptDocEditorScreen', () => {
     expect(screen.findByTestId('promptDoc.tags')?.props.value).toBe('draft, tags');
   });
 
+  it('follows a peer folder move after a reverted folder edit and retains dirty fields on save', async () => {
+    await home([{ key: 'folders', value: { v: 1, folders: [
+      { id: 'ops', name: 'Ops' }, { id: 'draft', name: 'Draft folder' }, { id: 'peer', name: 'Peer folder' },
+    ] } }]);
+    const id = await createPromptDoc({ title: 'Original', markdown: 'Original', folderId: 'ops' });
+    const screen = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
+    await vi.waitFor(() => expect(folderItem(screen)?.props.detail).toBe('Ops'));
+    await pickFolder(screen, 'draft');
+    await pickFolder(screen, 'ops');
+    await act(async () => {
+      screen.changeTextByTestId('promptDoc.title', 'Local title');
+      screen.changeTextByTestId('promptDoc.tags', 'local');
+    });
+    const folders = catalog.read('folders');
+    if (folders.key !== 'folders') throw new Error('Wrong domain');
+    const { writePromptLibraryRecord } = await import('@/sync/api/account/apiPromptLibraryCatalog');
+    const scope = storage.getState().profileScope!;
+    await act(async () => { await writePromptLibraryRecord(scope, { expectedRevision: catalog.revision('folders'),
+      record: { key: 'folders', value: { ...folders.value, artifactHeadersById: { [id]: { folderId: 'peer' } } } } }); });
+    await vi.waitFor(() => expect(folderItem(screen)?.props.detail).toBe('Peer folder'));
+    expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Local title');
+    await screen.pressByTestIdAsync('promptDoc.save');
+    await vi.waitFor(() => expect(catalog.read('folders').value).toMatchObject({
+      artifactHeadersById: { [id]: { folderId: 'peer', tags: ['local'] } },
+    }));
+    expect(navigation.preventRemove).toBe(false);
+  });
+
   it('edits the explicitly selected Home while a different Home is active', async () => {
     const f = await home();
     const id = await createPromptDoc({ title: 'Selected Home', markdown: 'Selected instructions' });
@@ -536,7 +564,7 @@ describe('PromptDocEditorScreen', () => {
     expect(storage.getState().artifacts[id]).toBeUndefined();
   });
 
-  it('loads the current document, keeps a conflicted draft and uses the accepted revision for repeated saves', async () => {
+  it.each(['untouched', 'edited'] as const)('reviews a peer rename with an %s local title after repeated saves', async localTitle => {
     const f = await home();
     const id = await createPromptDoc({ title: 'Original', markdown: 'Original' });
     const original = f.boundary.read(id)!;
@@ -566,7 +594,10 @@ describe('PromptDocEditorScreen', () => {
     await vi.waitFor(async () => { await flushHookEffects(); expect(navigation.preventRemove).toBe(false); });
     const second = f.boundary.read(id)!;
     expect(second.headerVersion).toBeGreaterThan(first.headerVersion);
-    await act(async () => { screen.changeTextByTestId('promptDoc.title', 'Retained draft'); });
+    await act(async () => {
+      screen.findAllByType('TextInput').find(node => node.props.multiline === true)?.props.onChangeText('Retained draft');
+      if (localTitle === 'edited') screen.changeTextByTestId('promptDoc.title', 'Local rename');
+    });
     const concurrentWrite = await f.boundary.handle(`/v1/artifacts/${id}`, { method: 'POST', body: JSON.stringify({
       header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Concurrent' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Concurrent', createdAtMs: 1, updatedAtMs: 2 }) }),
@@ -582,7 +613,7 @@ describe('PromptDocEditorScreen', () => {
     await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('promptDoc.conflict')).toBeTruthy(); });
     expect(modal.alert).not.toHaveBeenCalled();
     expect(JSON.parse(f.boundary.readPlainBody(id)!)).toMatchObject({ markdown: 'Concurrent' });
-    expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Retained draft');
+    expect(screen.findByType(MarkdownCodeEditorField).props.value).toBe('Retained draft');
     expect(screen.findByTestId('promptDoc.save')?.props.disabled).toBe(false);
     // Saving again before reviewing the current version never overwrites it.
     await screen.pressByTestIdAsync('promptDoc.save');
@@ -592,9 +623,14 @@ describe('PromptDocEditorScreen', () => {
     // Reviewing shows the current version against the retained draft; the next save is an informed one.
     await screen.pressByTestIdAsync('promptDoc.conflict.line-action');
     await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('promptDoc.conflict.current')).toBeTruthy(); });
-    expect(screen.findByTestId('promptDoc.title')?.props.value).toBe('Retained draft');
+    const expectedTitle = localTitle === 'edited' ? 'Local rename' : 'Concurrent';
+    expect(screen.findByTestId('promptDoc.title')?.props.value).toBe(expectedTitle);
+    expect(screen.findByTestId('promptDoc.conflict.current')?.findAll(node => node.props.children === 'Concurrent').length)
+      .toBeGreaterThan(0);
+    expect(screen.findByType(MarkdownCodeEditorField).props.value).toBe('Retained draft');
     await screen.pressByTestIdAsync('promptDoc.save');
-    await vi.waitFor(async () => { await flushHookEffects(); expect(JSON.parse(f.boundary.readPlainBody(id)!)).toMatchObject({ markdown: 'Current' }); });
+    await vi.waitFor(async () => { await flushHookEffects(); expect(JSON.parse(f.boundary.readPlainBody(id)!)).toMatchObject({ markdown: 'Retained draft' }); });
+    expect(decodePlainArtifactStoredContent(f.boundary.read(id)!.header)).toMatchObject({ title: expectedTitle });
     await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('promptDoc.conflict')).toBeFalsy(); });
     expect(modal.alert).not.toHaveBeenCalled();
   });

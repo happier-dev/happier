@@ -5,8 +5,7 @@ export type PromptEditorDraftField<T> = Readonly<{
     setValue: (next: T) => void;
     setPristineValue: (next: T) => void;
     applyExternalValue: (next: T, options?: Readonly<{ preserveDirty?: boolean }>) => void;
-    resetDirty: () => void;
-    isDirty: () => boolean;
+    acknowledgeValue: (saved: T, submitted?: T) => void;
     /** Whether the value differs from the last pristine value (the saved one), for a Save that waits for a change. */
     changed: boolean;
 }>;
@@ -21,35 +20,31 @@ export type PromptEditorDraftField<T> = Readonly<{
  * editor surface to replace its document and can move the caret back to the top.
  */
 export function usePromptEditorDraftField<T>(initialValue: T): PromptEditorDraftField<T> {
-    const [value, setValueState] = React.useState<T>(initialValue);
-    const [pristine, setPristine] = React.useState<T>(initialValue);
-    const dirtyRef = React.useRef(false);
+    const [field, setField] = React.useState({ value: initialValue, pristine: initialValue });
+    const { value, pristine } = field;
 
     const setValue = React.useCallback((next: T) => {
-        dirtyRef.current = true;
-        setValueState(next);
-    }, []);
-
-    const setPristineValue = React.useCallback((next: T) => {
-        dirtyRef.current = false;
-        setValueState(next);
-        setPristine(next);
+        setField(current => Object.is(current.value, next) ? current : { ...current, value: next });
     }, []);
 
     const applyExternalValue = React.useCallback((next: T, options?: Readonly<{ preserveDirty?: boolean }>) => {
-        setPristine(next);
-        if (options?.preserveDirty === true && dirtyRef.current) {
-            return;
-        }
-        dirtyRef.current = false;
-        setValueState(next);
+        setField(current => {
+            const value = options?.preserveDirty === true && !Object.is(current.value, current.pristine)
+                ? current.value : next;
+            return Object.is(current.value, value) && Object.is(current.pristine, next)
+                ? current : { value, pristine: next };
+        });
     }, []);
 
-    const resetDirty = React.useCallback(() => {
-        dirtyRef.current = false;
-    }, []);
+    const setPristineValue = React.useCallback((next: T) => applyExternalValue(next), [applyExternalValue]);
 
-    const isDirty = React.useCallback(() => dirtyRef.current, []);
+    const acknowledgeValue = React.useCallback((saved: T, submitted: T = saved) => {
+        setField(current => {
+            const value = Object.is(current.value, submitted) ? saved : current.value;
+            return Object.is(current.value, value) && Object.is(current.pristine, saved)
+                ? current : { value, pristine: saved };
+        });
+    }, []);
 
     return React.useMemo(
         () => ({
@@ -57,10 +52,9 @@ export function usePromptEditorDraftField<T>(initialValue: T): PromptEditorDraft
             setValue,
             setPristineValue,
             applyExternalValue,
-            resetDirty,
-            isDirty,
+            acknowledgeValue,
             changed: !Object.is(value, pristine),
         }),
-        [applyExternalValue, isDirty, pristine, resetDirty, setPristineValue, setValue, value],
+        [acknowledgeValue, applyExternalValue, pristine, setPristineValue, setValue, value],
     );
 }
