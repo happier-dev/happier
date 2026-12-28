@@ -29,7 +29,7 @@ import { resolveSessionTargetWorkspaceTransfer } from '@/daemon/sessions/session
 import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, projectSessionTargetLaunchFailure, restoreSessionTargetRelay } from './prepareSessionTargetPlacement';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents';
+import { resolveAgentCliManagedCommandPathForRuntime, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 
 /**
  * The spawn owner places a Session on a managed target: the target's custody is
@@ -1084,7 +1084,7 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         { os: 'linux', failure: 'workspace', samePlatform: false },
         { os: 'linux', failure: 'release', samePlatform: false },
         { os: 'linux', failure: null, samePlatform: true },
-    ] as const)('overlaps Copy once with a staged $os release ($samePlatform same platform, $failure failure)', async ({ os, failure, samePlatform }, context) => {
+    ] as const)('overlaps Copy once with a staged $os release ($samePlatform same platform, $failure failure)', { timeout: 60_000 }, async ({ os, failure, samePlatform }, context) => {
         if (samePlatform && process.platform !== 'linux') context.skip();
         const { guest, target, channels } = await localGuest();
         const { mkdir: mkdirAsync, readFile: readFileAsync, writeFile: writeFileAsync } = await import('node:fs/promises');
@@ -1099,11 +1099,11 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
             { archivePath: 'resources/helper', destinationPath: 'resources/helper' },
         ];
         const runtimeSpec = { id: 'fakerel', title: 'Fake release CLI', binaryName: 'fakerel', knownUserBinDirSuffixes: null,
-            sourcePreferenceDefault: 'system-first' as const, manualInstallKind: null, manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
-            managedInstall: { kind: 'github_release_binary' as const, githubRepo: 'example/fakerel', releaseTag: samePlatform ? undefined : 'v1', binaryName: 'fakerel',
+            sourcePreferenceDefault: 'system-first', manualInstallKind: 'none', manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
+            managedInstall: { kind: 'github_release_binary', githubRepo: 'example/fakerel', releaseTag: samePlatform ? undefined : 'v1', binaryName: 'fakerel',
                 assetNameByPlatform: { darwin: { arm64: 'fakerel-aarch64-apple-darwin.tar.gz', x64: 'fakerel-x86_64-apple-darwin.tar.gz' }, win32: { arm64: 'w-a', x64: 'w-x' },
                     linux: { arm64: 'fakerel-aarch64-unknown-linux-musl.tar.gz', x64: 'fakerel-x86_64-unknown-linux-musl.tar.gz' } },
-                archiveEntriesByPlatform: { win32: [], linux: archiveEntries, darwin: archiveEntries } } };
+                archiveEntriesByPlatform: { win32: [], linux: archiveEntries, darwin: archiveEntries } } } satisfies AgentCliRuntimeDescriptor;
         // Only GitHub (release listing, asset download) is the boundary; selection, staging, promotion are the installer's own.
         const downloads: string[] = [];
         const downloadStarted = createDeferred<string>();
@@ -1221,7 +1221,7 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
             await expect(readFileAsync(direct.executables[command]!)).resolves.toEqual(incumbent);
             expect(downloads).toHaveLength(1);
         }
-    }, 60_000);
+    });
 
     it('reads the Agent\'s declared auth files and install recipe from the leased catalog; a nested auth path (Muse `muse/auth.json`) crosses alone', async () => {
         const { guest, target } = await localGuest();

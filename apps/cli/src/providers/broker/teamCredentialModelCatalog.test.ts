@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
-
 import {
   createTeamCredentialExternalModelCatalog,
   createTeamCredentialModelCatalogResolver,
+  type TeamCredentialSourceCatalogRow,
 } from './teamCredentialModelCatalog';
 
 const application = {
@@ -21,7 +20,7 @@ function row(input: Readonly<{
   modelId: string;
   aliases?: readonly string[];
   sourceRevision?: string;
-}>): TeamCredentialProviderModelCatalogEntryV1 {
+}>): TeamCredentialSourceCatalogRow {
   return {
     selection: {
       kind: 'team_credential_provider_model',

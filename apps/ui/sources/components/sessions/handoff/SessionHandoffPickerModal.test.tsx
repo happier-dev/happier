@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { computeWorkspaceSyncPolicyDigest} from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { createInlinePopoverModuleMock } from '@/dev/testkit/mocks/popover';
 import { createAccountTokenForTests, createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -1144,11 +1145,13 @@ describe('SessionHandoffPickerModal', () => {
 
         const inputId = 'path-selection-list:header:input';
         if (typed) await act(async () => { screen.changeTextByTestId(inputId, target(typed)); });
-        const start = () => findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start')!;
+        const start = readRecord(findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start')?.props);
         expect(screen.findByTestId(inputId)?.props.value).toBe(filled ? target(filled) : typed ? target(typed) : '');
-        expect(start().props.disabled).toBe(action === null);
+        expect(start.disabled).toBe(action === null);
         if (!action) return;
-        await act(async () => { await (start().props as { onPress: () => unknown }).onPress(); });
+        const { onPress } = start;
+        if (typeof onPress !== 'function') throw new Error('Expected the handoff start handler');
+        await act(async () => { await onPress(); });
         expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({
             targetMachineId: 'machine_target',
             targetPath: target((filled ?? typed)!),

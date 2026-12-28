@@ -157,7 +157,7 @@ const machine = {
 
 describe('managed creation presentation', () => {
   it('shows only the current replacement joining while Rebuild enrolls it', async () => {
-    const predecessor = { ...machine, enrolledMachineId: 'old-guest', bootstrapInstalled: true };
+    const predecessor = { ...machine, enrolledMachineId: 'old-guest', bootstrapInstalled: true } satisfies ManagedMachineFullV1;
     const newGuestId = 'new-guest';
     const newResource = { ...machine.resource, value: { nativeId: 'replacement-container' } };
     let retained: ManagedMachineFullV1 = predecessor;

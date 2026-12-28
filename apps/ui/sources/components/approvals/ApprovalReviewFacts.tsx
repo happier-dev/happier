@@ -3,7 +3,7 @@ import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accou
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { DeploymentRailpackReviewFacts } from '@/components/projects/deployments/DeploymentRailpackReviewFacts';
-import type { ApprovalRequest, ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { ApprovalRequest, StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { MachineDeploymentReferencesResultV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
@@ -98,7 +98,7 @@ export type ApprovalReviewFactsInput = Readonly<{
   authoredCompose?: string;
   status?: ApprovalRequest['status'];
   execution?: ApprovalRequest['execution'];
-  executionOriginV1?: ApprovalRequestV2['executionOriginV1'];
+  executionOriginV1?: StoredApprovalRequestV2['executionOriginV1'];
   serverId: string | null;
   testID: string;
 }>;

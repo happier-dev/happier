@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 
 const probe = vi.hoisted(() => ({ width: 390 }));
@@ -67,7 +68,7 @@ it.each([1440, 390])('shows the configured Docker image in the Presets list at %
         retentionCapabilities: { supportedIntents: ['delete'] }, retention: { kind: 'until-delete' },
         wakeOnAcceptedMessage: false, prices: [],
         nativeFacts: { image: { id: image, title: image } },
-    } as const;
+    } satisfies ManagedConfigurationFactsV1;
     const row = { serverId: 'home-a', presetId: 'docker', title: 'Docker', audience: 'Yours',
         preset: { ...opened, reviewedFacts } };
     const screen = await renderScreen(<MachinePresetsPage grouped={false} activeServerId="home-a"
