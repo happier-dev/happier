@@ -989,7 +989,7 @@ export const en = {
         confirmingWaitDetails: 'Checking that this step is still waiting for your answer…',
         evidenceStale: 'Showing the last known details. Happier could not confirm they are current.',
         pauseAtBoundary: 'Pause after this step',
-        pausePending: 'Finishing current work, then pausing.',
+        pausePending: 'Current work finishes before the Run pauses, including replies to messages already sent to a Session.',
         paused: 'No new work starts until you resume.',
         resume: 'Resume',
         runAgain: 'Run workflow again',

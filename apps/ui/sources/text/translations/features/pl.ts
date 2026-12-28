@@ -25977,7 +25977,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         confirmingWaitDetails: "Sprawdzanie, czy ten krok nadal czeka na Twoją odpowiedź…",
         evidenceStale: 'Pokazujemy ostatnie znane szczegóły. Happier nie mógł potwierdzić, że są aktualne.',
         pauseAtBoundary: 'Wstrzymaj po tym kroku',
-        pausePending: 'Kończy bieżącą pracę, a potem się wstrzymuje.',
+        pausePending: 'Uruchomienie wstrzyma się po zakończeniu bieżącej pracy, w tym po otrzymaniu odpowiedzi na wiadomości już wysłane do sesji.',
         paused: 'Nowa praca nie zacznie się, dopóki nie wznowisz.',
         resume: 'Wznów',
         runAgain: 'Uruchom przepływ pracy ponownie',

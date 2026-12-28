@@ -25934,7 +25934,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         confirmingWaitDetails: "A verificar se este passo ainda aguarda a tua resposta…",
         evidenceStale: 'Mostrando os últimos detalhes conhecidos. O Happier não conseguiu confirmar se estão atuais.',
         pauseAtBoundary: 'Pausar após esta etapa',
-        pausePending: 'Terminando o trabalho atual e depois pausando.',
+        pausePending: 'A execução é pausada quando o trabalho atual termina, incluindo as respostas às mensagens já enviadas a uma sessão.',
         paused: 'Nenhum trabalho novo começa até retomar.',
         resume: 'Retomar',
         runAgain: 'Executar o fluxo de trabalho novamente',

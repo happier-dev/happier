@@ -1807,9 +1807,9 @@ development source, returning results to that Session is opt-in on the trigger;
 keeping an origin for steps or context does not enable result return by itself.
 
 A step can choose `origin_session` to work in the Session that started the Run.
-It waits behind user input and is checked again before dispatch, so a paused or
-cancelled step cannot start from an old queued offer. This is separate from a
-Channel conversation's reply handoff.
+On a Machine Session, an offer waits behind user input and is checked again
+before dispatch, so a paused or cancelled step cannot start from an old offer.
+This is separate from a Channel conversation's reply handoff.
 
 In development Workflow definitions, `until` and `evaluate` loops accept a
 positive whole-number round limit or a reference to a declared number input.
@@ -1948,11 +1948,12 @@ remain, the Run reads **Waiting for your review** and releases its worker slot;
 request and from recovery of an interrupted execution. Typing in a conversation
 does not accept a held result.
 
-**Pause after this step** closes admission while accepted work settles. A manually
-paused Run stays paused after **Use this result**. You can request generation
-while paused, but it starts only after **Resume** and the worker's current
-authority and continuation checks. **Stop** cancels the Run rather than accepting
-its holds.
+**Pause after this step** closes admission while accepted work settles. A Home
+Session can still answer a message the Run already sent, and the next step waits
+for **Resume**. A manually paused Run stays paused after **Use this result**.
+You can request generation while paused, but it starts only after **Resume** and
+the worker's current authority and continuation checks. **Stop** cancels the Run
+rather than accepting its holds.
 
 ### Team visibility
 

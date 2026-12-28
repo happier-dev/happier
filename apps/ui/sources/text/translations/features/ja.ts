@@ -25885,7 +25885,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         confirmingWaitDetails: "このステップがまだ回答を待っているか確認しています…",
         evidenceStale: '最後に確認できた詳細を表示しています。Happier は最新かどうかを確認できませんでした。',
         pauseAtBoundary: 'このステップの後で一時停止',
-        pausePending: '現在の作業を終えてから一時停止します。',
+        pausePending: 'セッションに送信済みのメッセージへの返信を含め、現在の作業が完了してから実行を一時停止します。',
         paused: '再開するまで新しい作業は始まりません。',
         resume: '再開',
         runAgain: 'ワークフローをもう一度実行',

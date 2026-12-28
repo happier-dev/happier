@@ -89,6 +89,7 @@ import {
   type WorkflowRunEncryptionV1,
   type WorkflowActionLeafV1,
   deriveWorkflowSessionInputLocalIdV2,
+  WorkflowRunHomeOriginInputV1Schema,
   accountSettingsParse,
   createActionExecutor,
   AutomationRunCauseSchema,
@@ -2407,6 +2408,105 @@ describe('production workflow coordinator', () => {
       signal: controller.signal })).resolves.toMatchObject({ state: 'succeeded' });
     expect(inputs).toHaveLength(2);
     expect(new Set(inputs).size).toBe(2);
+  });
+
+  it('finishes the Home Session reply before pausing the next step', async () => {
+    const sessionId = 'session-1';
+    const origin = { kind: 'direct', originSessionId: sessionId } as const;
+    const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+    const firstAnswer = 'answer from the first step';
+    const firstInputObserved = Promise.withResolvers<void>();
+    const releaseFirstAnswer = Promise.withResolvers<void>();
+    const definition: WorkflowDefinitionV1 = {
+      version: 1,
+      inputs: [],
+      defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+        conversation: { kind: 'origin_session' },
+      },
+      blocks: [
+        { ...onlyStep, id: 'first', document: { ...onlyStep.document, text: 'first message' } },
+        { ...onlyStep, id: 'next', document: { ...onlyStep.document, text: 'use the previous answer' },
+          input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }] },
+      ],
+    };
+    const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
+      source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+      origin, authorization: { principal: { kind: 'host' } },
+    }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+    if (!admitted.ok) throw new Error(admitted.error.code);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: admitted.snapshot,
+    }));
+    const boundary = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin, acceptedEnvelope });
+    const submissions: { invocationRecordId: string; localId: string; text: string }[] = [];
+    const coordinate = createProductionWorkflowRunCoordinator({
+      token: 'token', accountId, machineId,
+      storage: {
+        observeChanges: boundary.observeChanges,
+        execute: async operation => {
+          if (operation.operation !== 'origin-input.home') return boundary.execute(operation);
+          expect(operation.runId).toBe(runId);
+          expect(operation.cancel).toBeUndefined();
+          if (operation.input === undefined) return { kind: 'home', sessionId };
+          const input = WorkflowRunHomeOriginInputV1Schema.parse(operation.input);
+          const localId = deriveWorkflowSessionInputLocalIdV2({
+            purpose: 'invocation', runId, invocationRecordId: input.invocationRecordId,
+          });
+          submissions.push({ invocationRecordId: input.invocationRecordId, localId, text: input.text });
+          return { kind: 'input', sessionId, result: { status: 'accepted', localId } };
+        },
+      },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'present_user', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      execution: productionExecution({
+        enqueue: async () => { throw new Error('Home sends its own input'); },
+        observe: async ({ sessionId: observedSessionId, localId, observeThroughHomeReplyWait, onInputMaterialized, signal }) => {
+          expect(observedSessionId).toBe(sessionId);
+          expect(observeThroughHomeReplyWait).toBe(true);
+          expect(submissions.at(-1)?.localId).toBe(localId);
+          await onInputMaterialized?.(Date.now());
+          const observingFirst = submissions.length === 1;
+          if (observingFirst) {
+            firstInputObserved.resolve();
+            await releaseFirstAnswer.promise;
+          }
+          if (signal?.aborted) return { ok: false, code: 'cancelled' };
+          return { ok: true, sessionId, localId,
+            result: { kind: 'final_text', text: observingFirst ? firstAnswer : 'workflow finished' } };
+        },
+      }),
+    });
+    const request = { runId, attempt: 0, acceptedEnvelope, accountCurrentness: witness, signal: new AbortController().signal };
+    const running = coordinate({ ...request, expectedRevision: boundary.run().revision });
+    try {
+      await Promise.race([
+        firstInputObserved.promise,
+        running.then(outcome => { throw new Error(`The Run settled before the first reply: ${outcome.state}`); }),
+      ]);
+      await boundary.execute({ operation: 'pause', runId, expectedRevision: boundary.run().revision });
+      expect(boundary.run().state).toBe('pause_requested');
+      expect(submissions).toEqual([expect.objectContaining({ text: 'first message' })]);
+    } finally {
+      releaseFirstAnswer.resolve();
+    }
+    await expect(running).resolves.toMatchObject({ state: 'paused' });
+    expect(boundary.run().state).toBe('paused');
+    expect(boundary.rowById(submissions[0]!.invocationRecordId)?.index.lifecycle).toBe('completed');
+    expect(submissions).toHaveLength(1);
+
+    await boundary.execute({ operation: 'resume', runId, expectedRevision: boundary.run().revision });
+    const resumedRevision = boundary.run().revision;
+    await expect(coordinate({ ...request, expectedRevision: resumedRevision, workflowResumeRequestedRevision: resumedRevision }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect(submissions).toEqual([
+      expect.objectContaining({ text: 'first message' }),
+      expect.objectContaining({ text: expect.stringContaining(firstAnswer) }),
+    ]);
+    expect(submissions[1]!.localId).not.toBe(submissions[0]!.localId);
   });
 
   it('continues the existing boundary past an observed completed native input without replaying it', async () => {

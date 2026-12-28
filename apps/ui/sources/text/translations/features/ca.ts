@@ -25966,7 +25966,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         confirmingWaitDetails: "S’està comprovant si aquest pas encara espera la teva resposta…",
         evidenceStale: 'Es mostren els darrers detalls coneguts. Happier no ha pogut confirmar que siguin actuals.',
         pauseAtBoundary: 'Fes una pausa després d’aquest pas',
-        pausePending: 'Acaba la feina en curs i després es posa en pausa.',
+        pausePending: 'La feina en curs acaba abans que l’execució es posi en pausa, incloses les respostes als missatges ja enviats a una sessió.',
         paused: 'No comença cap feina nova fins que reprenguis.',
         resume: 'Reprèn',
         runAgain: 'Torna a executar el flux de treball',
