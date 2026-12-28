@@ -170,7 +170,8 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
                         const [{ restoreOwnServerTemporaryDomainsForHost }, { readEnvironmentDomainsForHost }] = await Promise.all([
                             import('./ownServerTemporaryDomainRoutes'), import('./ownServerDomainActions')]);
                         await restoreOwnServerTemporaryDomainsForHost({ acquirePluginRuntimeRegistryLease, signal: input.signal }, {
-                            serverId: homeServerIdentityId, environmentId: environment.id, machineId: input.machineId, installationId: input.installationId,
+                            serverId: homeServerIdentityId, environmentId: environment.id, environmentOwner: environment.owner,
+                            machineId: input.machineId, installationId: input.installationId,
                             domains: readEnvironmentDomainsForHost(environment.id, context, { serverId: input.serverId, storage: deploymentAction! }), open });
                     })().catch(error => {
                         if (!input.signal.aborted) logger.warnLocalFile('[Deployment] Private addresses are not served again', {

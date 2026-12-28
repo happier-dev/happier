@@ -525,7 +525,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
                 owner: fixture.registry.projectManagedServices, homeServerIdentityId: identity.homeServerIdentityId,
                 installationId: installation.installationId, privateKey: installationKeys.secretKey });
         },
-        sourcePath: source.rootPath, workerSourcePath, sourceDeploymentId, openedReceiptArtifacts, environmentRevision: environment.revision,
+        sourcePath: source.rootPath, workerSourcePath, sourceDeploymentId, openedReceiptArtifacts, environmentRevision: environment.revision, credentials,
         listMachine: (readable = true) => runtime.execute({ actionId: 'machines.services.list', input: target, context,
             canReadEnvironments: async ids => new Set(readable ? ids : []) }),
         get inventoryReads() { return inventoryReads; },
@@ -594,8 +594,9 @@ describe('retained Environment service recovery on first use', () => {
     });
 
     it.each(['its service runs again', 'a new container serves it', 'Happier starts again', 'another app took its port',
-        'it is removed while Happier starts'] as const)('keeps a Tailscale address when %s', async kase => {
-        const fixture = await createRestartedEnvironmentFixture('running', 'plain', undefined, true, false,
+        'it is removed while Happier starts', 'the saved address lacks account authorship'] as const)('restores a Tailscale address when appropriate (%s)', async kase => {
+        const lacksAuthorship = kase === 'the saved address lacks account authorship';
+        const fixture = await createRestartedEnvironmentFixture('running', lacksAuthorship ? 'e2ee' : 'plain', undefined, true, false,
             'app', [], false, false, { host: '127.0.0.1', port: '25432' });
         const serverId = fixture.homeServerIdentityId;
         const { environmentId, machineId, installationId } = fixture.readInput;
@@ -615,6 +616,7 @@ describe('retained Environment service recovery on first use', () => {
                 ...(actionId === 'deployments.domains.add' ? { origin: { provider, target: { service: 'app', containerPort: 5432 } } } : {}),
             }), signal);
         // The Home's saved address, read by the restarted daemon.
+        const warnings = vi.mocked(logger.warnLocalFile);
         const readHome = vi.mocked(axios.request).getMockImplementation()!;
         const domain = { v: 1, id: domainId, environmentId, targetLinkId: fixture.targetLinkId, revision: 1, state: 'active',
             contentArtifactId: 'tailnet-content', contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'owner',
@@ -632,11 +634,15 @@ describe('retained Environment service recovery on first use', () => {
             stdio: 'ignore', env: { PATH: process.env.PATH, HAPPIER_PROCESS_OWNER: ownerTag(id) } });
         const leftovers = kase === 'Happier starts again' && process.platform === 'linux' ? [leave(domainId), leave('another-address')] : [];
         let leftoverRanAtOpen: boolean | undefined;
+        const restoredKey = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials: fixture.credentials,
+            mode: lacksAuthorship ? 'e2ee' : 'plain' });
+        const encode = (value: unknown) => restoredKey.mode === 'plain' ? encodePlainArtifactStoredContent(value)
+            : encodeBase64(encryptWithDataKey(value, restoredKey.dataKey));
         vi.mocked(axios.get).mockImplementation(async (url, options) => new URL(url).pathname === '/v1/artifacts/tailnet-content'
             ? (reading.resolve(), await answered.promise, { status: 200, data: { id: 'tailnet-content', ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
-                encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-                header: encodePlainArtifactStoredContent({ kind: 'deployment-domain.v1', title: 'Domain' }),
-                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ hostname: address, target: { service: 'app', containerPort: 5432 },
+                encryptionMode: restoredKey.mode, dataEncryptionKey: restoredKey.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encode({ kind: 'deployment-domain.v1', title: 'Domain', environmentId }),
+                body: encode({ body: JSON.stringify({ hostname: address, target: { service: 'app', containerPort: 5432 },
                     ingress: { provider, config: { machineId }, credentialRefs: [] },
                     providerObservation: { v: 1, state: 'active', hostname: address, dns: [] },
                     temporaryProviderObservation: { audience: 'tailnet', testOnly: false } }) }),
@@ -670,6 +676,16 @@ describe('retained Environment service recovery on first use', () => {
                 await new Promise(resolve => setTimeout(resolve, 500));
                 await expect(run('deployments.domains.verify')).resolves.toEqual({ kind: 'stopped', reason: 'connector_not_running' });
                 expect(native).not.toHaveBeenCalled();
+                return;
+            }
+            if (lacksAuthorship) {
+                const refusal = () => warnings.mock.calls.some(([, detail]) => {
+                    const fields = detail as { domainId?: string; failureCause?: { errorCode?: string } } | undefined;
+                    return fields?.domainId === domainId && fields.failureCause?.errorCode === 'saved_content_authorship_required';
+                });
+                await vi.waitFor(() => expect(refusal() || native.mock.calls.length > 0).toBe(true));
+                expect(native.mock.calls.length).toBe(0);
+                expect(refusal()).toBe(true);
                 return;
             }
             // It comes back by itself: nobody asks about it first.

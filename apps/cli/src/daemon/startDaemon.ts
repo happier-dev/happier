@@ -2788,7 +2788,7 @@ export async function startDaemon(
             runtime, resolveTrustRoots: resolvePeerMediationTrustRoots,
             readAccountProofKeys: async signal => {
               const caller = requester ? requester.bootstrap.credentials : credentials;
-              const mode = requester?.bootstrap.accountEncryptionMode ?? await readProviderBrokerAccountMode(signal);
+              const mode = requester ? requester.bootstrap.accountEncryptionMode : await readProviderBrokerAccountMode(signal);
               const active = mode === 'e2ee' ? await readCliInstalledActiveAccountKeys(caller) : undefined;
               return active ? resolveAccountProofKeys(active) : {};
             },

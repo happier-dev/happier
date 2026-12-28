@@ -1129,6 +1129,11 @@ export function createAccountArtifactStore(params: Readonly<{
       ? withResourceContentRoot(encryption, root => deriveAccountApprovalDataKeyV1(root, artifactId))
       : undefined;
   };
+  const matchesApprovalDataKey = (dataKey: Uint8Array, expected: Uint8Array | undefined) => {
+    if (!expected) return false;
+    try { return timingSafeEqual(dataKey, expected); }
+    finally { expected.fill(0); }
+  };
   let carriedAskExpectation = params.reviewKey?.expected;
   // A computer that can seal to the person but not open their items keeps the keys of the questions it is waiting on.
   const ownQuestions = new Map<string, Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string }>>();
@@ -1280,11 +1285,12 @@ export function createAccountArtifactStore(params: Readonly<{
    * they are resealed to the owner's current key first, and the write continues with the new copies. Reads never do this.
    */
   const openStoredForWrite = async <T extends StoredArtifact>(stored: T, options?: Readonly<{ signal?: AbortSignal;
-    authorizationHeaders?: ArtifactRequestAuthorizationHeaders; allowHostedDeploymentRead?: boolean }>): Promise<Readonly<{ stored: T; codec: Codec }>> => {
+    authorizationHeaders?: ArtifactRequestAuthorizationHeaders; allowHostedDeploymentRead?: boolean }>,
+    predecessorHistory?: ResourceDataKeyHistory): Promise<Readonly<{ stored: T; codec: Codec }>> => {
     try { return { stored, codec: await openStored(stored, undefined, options) }; }
     catch (error) {
       if (!(error instanceof ArtifactEncryptionMaterialUnavailableError) || stored.access !== 'owner' || stored.encryptionMode !== 'e2ee') throw error;
-      return await withPredecessorHistory(options, async history => {
+      const refreshFromHistory = async (history: ResourceDataKeyHistory) => {
         // A history that can't be read leaves the key unopened, so the write or share keeps that refusal.
         const opened = await Promise.all([openStored(stored, undefined, options, undefined, history), openProvenanceCodec(stored, history)])
           .catch(() => null);
@@ -1323,7 +1329,8 @@ export function createAccountArtifactStore(params: Readonly<{
         });
         return { stored: { ...stored, dataEncryptionKey, ...(provenanceEnvelope ? { provenanceDataEncryptionKey: provenanceEnvelope } : {}) },
           codec: { ...codecForArtifactDataKey(dataKey, dataEncryptionKey), ...(authoredBy ? { ownCopyPurpose: purpose } : {}) } };
-      });
+      };
+      return predecessorHistory ? refreshFromHistory(predecessorHistory) : withPredecessorHistory(options, refreshFromHistory);
     }
   };
   /** An owner's own save says whose item it is; a header made before that field gets it with the next save. */
@@ -1831,14 +1838,19 @@ export function createAccountArtifactStore(params: Readonly<{
     timing: Parameters<typeof projectHeaderPage>[2], readAccountMode?: Parameters<typeof projectHeaderPage>[3]) =>
     withPredecessorHistory(options, history => projectHeaderPage(rows, options, timing, readAccountMode, history));
   /** The admitted editor reuses the item's data key for content. Delivery still requires a current copy. */
-  const withContentEditHistory = <T>(stored: StoredArtifact, options: Parameters<typeof openStoredForWrite>[1],
-    use: (history?: ResourceDataKeyHistory) => Promise<T>): Promise<T> =>
-    stored.access !== 'owner' && stored.encryptionMode === 'e2ee' && hasResourceAccessLevelV1(stored.access, 'edit')
-      && readAccountE2eeCustody(params.credentials ?? contentCredentials) === 'active' ? withPredecessorHistory(options, use) : use();
+  const withContentEditHistory = <T>(stored: StoredArtifact,
+    options: Parameters<typeof openStoredForWrite>[1] & (Pick<UpdateReadOptions, 'requireAccountApprovalKey'> | undefined),
+    use: (history?: ResourceDataKeyHistory) => Promise<T>): Promise<T> => {
+    const needsHistory = stored.encryptionMode === 'e2ee' && (stored.access === 'owner'
+      ? options?.requireAccountApprovalKey === true
+      : hasResourceAccessLevelV1(stored.access, 'edit')
+        && readAccountE2eeCustody(params.credentials ?? contentCredentials) === 'active');
+    return needsHistory ? withPredecessorHistory(options, use) : use();
+  };
   const openContentEditBasis = (stored: StoredArtifact, options: Parameters<typeof openStoredForWrite>[1],
-    history?: ResourceDataKeyHistory) => history
+    history?: ResourceDataKeyHistory) => history && stored.access !== 'owner'
     ? openStored(stored, undefined, options, undefined, history).then(codec => ({ stored, codec }))
-    : openStoredForWrite(stored, options);
+    : openStoredForWrite(stored, options, history);
   const prepareUpdateContent = async (input: UpdateInput, storedBasis?: StoredArtifact, openedCodec?: Codec) => {
     input.signal?.throwIfAborted();
     if (input.memoryDecisionSource && typeof input.body !== 'string')
@@ -2126,12 +2138,10 @@ export function createAccountArtifactStore(params: Readonly<{
       if (options?.requireAccountApprovalKey && codec.mode === 'plain') {
         admitOwnItemPlainMode({ own: true, custody: readAccountE2eeCustody(params.credentials ?? contentCredentials) });
       } else if (options?.requireAccountApprovalKey && codec.mode === 'e2ee') {
-        const expected = deriveApprovalDataKey(artifactId);
-        if (!expected) return null;
-        try {
-          if (!timingSafeEqual(codec.dataKey, expected)) return null;
-        } finally {
-          expected.fill(0);
+        if (!matchesApprovalDataKey(codec.dataKey, deriveApprovalDataKey(artifactId))) {
+          const retained = await history?.read();
+          if (!retained?.predecessorContentRoots.some(root =>
+            matchesApprovalDataKey(codec.dataKey, deriveAccountApprovalDataKeyV1(root, artifactId)))) return null;
         }
       }
       const artifact = await projectStoredArtifact(stored, options, codec, history);

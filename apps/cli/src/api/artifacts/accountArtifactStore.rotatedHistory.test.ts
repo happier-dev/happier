@@ -3,6 +3,8 @@ import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/arti
 import { EMPTY_ITEM_SHARE_AUDIENCE_V1, editSharedFolderV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { resolveArtifactDataKeyPurposeV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -134,6 +136,41 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
     };
     return { ...f, artifacts, artifactId, otherId, carol, openAs, original: { encryption: { type: 'legacy' as const, secret: f.account.original } } };
   }
+
+  it('admits a saved approval result with its historical Account key and reads history only when needed', async () => {
+    await withTempDir('rotated-approval-result-', async home => {
+      const fixture = await pairedHome(home);
+      const artifacts = createKeepingArtifactHome(accountId, {});
+      fixture.boundary.artifacts = artifacts;
+      const request = ApprovalRequestV2Schema.parse({
+        v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 2,
+        createdBy: { surface: 'agent', sessionId: 'session' }, requestedSurface: 'agent',
+        approval: { flow: 'deferred', result: 'required' },
+        actionId: 'session.title.set', actionArgs: { sessionId: 'session', title: 'Reviewed' }, summary: 'Set title',
+        decision: { kind: 'approve', decidedAtMs: 1, authority: 'present_user' },
+        execution: { executedAtMs: 2, ok: true, result: { ok: true } },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', accountId,
+          serverId: homeId, serverIdentityId: homeId, sessionId: 'session', machineId: 'machine',
+          caller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+          actionId: 'session.title.set', requestId: 'request' },
+      });
+      const body = JSON.stringify(request);
+      const header = buildApprovalRequestArtifactHeaderV1(request);
+      fixture.boundary.currentness = fixture.account.originalCurrentness;
+      await fixture.originalStore.create({ artifactId: 'before', header, body });
+      fixture.boundary.currentness = fixture.account.currentness;
+      const reader = fixture.store(fixture.withoutOriginal);
+      await reader.create({ artifactId: 'after', header, body });
+      const readForPublication = (id: string) => reader.readForUpdate(id, {
+        prepareRecipients: false, requireAccountApprovalKey: true,
+      });
+      expect(await readForPublication('after')).toMatchObject({ artifact: { body } });
+      expect(fixture.boundary.historyReads).toBe(0);
+
+      expect(await readForPublication('before')).toMatchObject({ artifact: { body } });
+      expect(fixture.boundary.historyReads).toBe(1);
+    });
+  });
 
   it('restores, accepts proposals, and opens a first comment on shared Documents with retained keys', async () => {
     await withTempDir('rotated-shared-document-', async home => {
