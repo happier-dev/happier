@@ -2154,10 +2154,10 @@ function useBindingDetail(bindingId: string | null, revision: number): BindingDe
   const execute = readAction.execute;
   React.useEffect(() => {
     if (!canRead || bindingId === null) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setState((current) => current.kind === 'error' ? { kind: 'loading' } : current);
-    void execute({ bindingId }).then((settled) => {
-      if (cancelled) return;
+    void execute({ bindingId }, { signal: controller.signal }).then((settled) => {
+      if (controller.signal.aborted) return;
       // A withdrawn mount or an overlapping read is still in flight.
       if (settled.status === 'pending' || settled.status === 'idle') return;
       if (settled.status !== 'success') {
@@ -2169,9 +2169,9 @@ function useBindingDetail(bindingId: string | null, revision: number): BindingDe
         ? { kind: 'ready', binding: detail.data.binding }
         : { kind: 'error', retry });
     }).catch(() => {
-      if (!cancelled) setState({ kind: 'error', retry });
+      if (!controller.signal.aborted) setState({ kind: 'error', retry });
     });
-    return () => { cancelled = true; };
+    return () => controller.abort();
     // The summary revision is the reread trigger after an edit elsewhere.
   }, [attempt, bindingId, canRead, execute, retry, revision]);
   return state;

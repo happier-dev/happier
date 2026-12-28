@@ -7991,6 +7991,65 @@ describe('Channels thread router conversation', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('shows current routes when the router changes while its detail is loading', async () => {
+    const resource = (revision: number, label: string, digestDigit: string) => jsonResource({
+      bindings: [{
+        bindingId: 'router-1',
+        revision,
+        connectionId: 'connection-1',
+        endpoint: { audience: 'direct', label },
+        target: { kind: 'threadRouter', summary: 'threadRouter' },
+        inputMode: 'allAllowedMessages',
+        deliveryMode: 'none',
+        approval: { kind: 'notApplicable' },
+        enabled: true,
+        deletionState: 'none',
+      }],
+    }, digestDigit);
+    let summary = resource(1, 'Original router', 'b');
+    let settleFirst!: (result: JsonValue) => void;
+    const first = new Promise<JsonValue>(resolve => { settleFirst = resolve; });
+    const original = ConversationBindingReadResultV1Schema.parse({ kind: 'ready', revision: 1, binding: routerBinding });
+    const updated = ConversationBindingReadResultV1Schema.parse({
+      kind: 'ready', revision: 2,
+      binding: { ...routerBinding, target: { ...routerBinding.target,
+        principalGroups: [{ id: 'dispatch', principalIds: ['anna@batiplus.ch'] }],
+        routes: [{ ...routerBinding.target.routes[0], when: { group: 'dispatch', forwarded: true } }],
+      } },
+    });
+    let detailReads = 0;
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-router-live-read', mountNonce: 'fixture-router-live-read' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(), subPath: 'router-1', adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        executeAction: async ({ action, input }) => {
+          expect(action).toBe(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead);
+          expect(input).toEqual({ bindingId: 'router-1' });
+          detailReads += 1;
+          return detailReads === 1 ? first : updated;
+        },
+        readResource: bindingResourceReader(() => summary),
+        watchResource: () => ({ digest: summary.digest }),
+      },
+    });
+
+    try {
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Reading routes…'));
+      await vi.waitFor(() => expect(detailReads).toBe(1));
+      summary = resource(2, 'Updated router', 'd');
+      await act(async () => { fixture.invalidateResource(BINDINGS_RESOURCE, summary.digest); });
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Updated router'));
+      await act(async () => { settleFirst(original); });
+      await vi.waitFor(() => expect(document.body.textContent).toContain('People in dispatch, forwarded mail'));
+      expect(document.body.textContent).not.toContain('People in sales, forwarded mail');
+    } finally {
+      settleFirst(original);
+      await fixture.dispose();
+    }
+  });
+
   it('shows a split Team model and preserves it when editing a route recipe through the host selector', async () => {
     type ServerStartDraft = Extract<SelectActionInputResult, { kind: 'serverStartDraft' }>['draft'];
     const recipe = {
