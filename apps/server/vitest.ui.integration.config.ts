@@ -29,6 +29,7 @@ export default defineConfig({
     ] },
     test: {
         ...uiConfig.test,
+        setupFiles: [...uiConfig.test.setupFiles, './sources/testkit/sqliteMacos13Setup.ts'],
         fileParallelism: false,
         include: appHarnessSpecs,
         exclude: [],

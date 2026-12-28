@@ -38,6 +38,11 @@ export function sqlTimestampParam(
     return sql.sql`${date}`;
 }
 
+/** Convert a SQLite UTC text DateTime to the millisecond form Prisma stores. */
+export function sqliteDateTimeMilliseconds(value: ReturnType<typeof prismaRuntime.sql>) {
+    return prismaRuntime.sql`CAST(round((julianday(${value}) - 2440587.5) * 86400000) AS INTEGER)`;
+}
+
 export function storedDateTimestamp(date: Date | bigint | number | string): number {
     return new Date(typeof date === 'bigint' ? Number(date) : date).getTime();
 }

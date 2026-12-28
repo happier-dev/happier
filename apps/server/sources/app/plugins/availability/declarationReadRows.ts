@@ -36,8 +36,8 @@ function mysqlReleaseLessDeclarationIdentitySql() {
 }
 
 /**
- * SQLite form of the same storage projection (JSON text column, read once as
- * JSONB). Machine entries are addressed through the root document so that any
+ * SQLite form of the same storage projection. Machine entries are addressed
+ * through the root JSON document so that any
  * element type projects like PostgreSQL's `->` (non-objects yield null fields).
  */
 function sqliteReleaseLessDeclarationIdentitySql() {
@@ -64,7 +64,7 @@ function sqliteReleaseLessDeclarationIdentitySql() {
                     FROM (SELECT key FROM json_each(d.v, '$.machines') ORDER BY key) e)
                 ELSE NULL END))
         FROM (SELECT CASE WHEN json_valid(i."releaseLessDeclaration") AND json_type(i."releaseLessDeclaration") = 'object'
-            THEN jsonb(i."releaseLessDeclaration") ELSE jsonb('{}') END AS v) d
+            THEN json(i."releaseLessDeclaration") ELSE json('{}') END AS v) d
     )`;
 }
 
@@ -188,7 +188,7 @@ export async function readSelectedDeclarationManifestsTx(tx: Tx, accountId: stri
                     WHEN '3' THEN q.v -> (q.request ->> '$.manifestsPath')
                     ELSE q.v -> (q.request ->> '$.bodyPath') END AS manifest
             FROM (SELECT r.value AS request, i."accountId", i."pluginId", CASE WHEN json_valid(i."releaseLessDeclaration")
-                    THEN jsonb(i."releaseLessDeclaration") ELSE jsonb('null') END AS v
+                    THEN json(i."releaseLessDeclaration") ELSE json('null') END AS v
                 FROM json_each(${requests}) r
                 JOIN "AccountPluginIntent" i ON i."accountId" = ${accountId} AND i."pluginId" = r.value ->> '$.pluginId') q
             LEFT JOIN "AccountPluginDeclarationBody" b ON b."accountId" = q."accountId" AND b."pluginId" = q."pluginId"
