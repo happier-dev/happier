@@ -121,8 +121,11 @@ export class AcpAgentPeer {
     }
     // Keep diagnostic identity alongside prose, without retaining arbitrary
     // provider payloads (request bodies, headers or credential material).
+    const reason = typeof data === 'string' ? data.trim()
+      : (typeof dataRecord?.details === 'string' ? dataRecord.details.trim() : '')
+        || (typeof dataRecord?.message === 'string' ? dataRecord.message.trim() : '');
     const rawDetails = [
-      typeof dataRecord?.details === 'string' ? dataRecord.details.trim() : '',
+      reason,
       ...(['service', 'errorName'] as const).flatMap((key) => {
         const value = dataRecord?.[key];
         return typeof value === 'string' && value.trim() ? [`${key}=${value.trim()}`] : [];
@@ -144,8 +147,8 @@ export class AcpAgentPeer {
       } : {}),
     };
     let safeError = error as Error & { data?: unknown };
-    if (dataRecord) {
-      // Retain normalized limit facts, never arbitrary provider payload fields.
+    if (dataRecord || typeof data === 'string') {
+      // Retain normalized limit facts and redacted details.
       try {
         safeError.data = sanitizedData;
       } catch {
