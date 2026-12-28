@@ -475,14 +475,13 @@ function formatRecentMessages(sessionId: SessionAddress | string, messages: Mess
             break;
         }
     }
-    const startIndex = Math.max(0, sorted.length - resolved.voiceRecentMessagesCount);
     const formatted: string[] = [];
-    for (let index = startIndex; index < sorted.length; index += 1) {
+    for (let index = sorted.length - 1; index >= 0 && formatted.length < resolved.voiceRecentMessagesCount; index -= 1) {
         const line = formatMessageWithResolvedPrefs(sorted[index]!, resolved, sessionRestart);
         if (line) formatted.push(line);
     }
     if (formatted.length === 0) return null;
-    return `Recent messages in ${formatSessionReference(sessionId, resolved)}\n\n${formatted.join('\n\n')}`;
+    return `Recent messages in ${formatSessionReference(sessionId, resolved)}\n\n${formatted.reverse().join('\n\n')}`;
 }
 
 //

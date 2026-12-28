@@ -215,8 +215,10 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
     // explicit End/provider-selection authority. Home cannot be rebuilt from
     // a session id, including when two Homes contain that same id.
     let recoveryBinding: VoiceRecoveryBinding | null = null;
-    // Requested Start while the preceding explicit Stop still owns physical cleanup.
-    let pendingStart: (VoiceRecoveryBinding & { muteChoice?: MuteChoice }) | null = null;
+    let pendingStart: (VoiceRecoveryBinding & (
+        | { waitingFor: 'activation'; muteChoice?: MuteChoice }
+        | { waitingFor: 'retirement'; muteChoice?: never }
+    )) | null = null;
     let retirementFailure: VoiceSessionSnapshot | null = null;
     let retiringAttempt = deps?.retiringAttempt ?? null;
     let publishedSnapshot = retiringAttempt ? createDisconnectedSnapshot() : getVoiceSessionSnapshot();
@@ -1081,7 +1083,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         const activation = !failure && !adapter && providerId && providerId !== 'off'
             ? getCurrentAppShellVoiceProviderActivation(providerId) ?? deps?.activateProvider?.(providerId) : null;
         if (activation && providerId && providerId !== 'off') {
-            const request = { providerId, conversationSelection, startMuted, muteChoice,
+            const request = { waitingFor: 'activation' as const, providerId, conversationSelection, startMuted, muteChoice,
                 sessionId: sessionId.trim() || VOICE_AGENT_GLOBAL_SESSION_ID, requestedTargetSessionAddress };
             pendingStart = request;
             publishSnapshot();
@@ -1186,8 +1188,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         if (!pendingStart) return false;
         const request = pendingStart;
         pendingStart = null;
-        const { muteChoice, ...binding } = request;
-        recoveryBinding = muteChoice ? { ...binding, startMuted: muteChoice.userMuted } : request;
+        // A preceding Stop can still report a refusal after the queued Start is cancelled.
+        recoveryBinding = request.waitingFor === 'retirement' ? request : null;
         retirementFailure = null;
         deps?.cancelRetiringAttempt?.();
         for (const stop of adapterStopPromises.values()) {
@@ -1207,7 +1209,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         if (retiringAttempt) retiringStops.push(retiringAttempt);
         if (retiringStops.length > 0) {
             if (configuredProviderId === null || configuredProviderId === 'off') return;
-            const request: VoiceRecoveryBinding = {
+            const request = {
+                waitingFor: 'retirement' as const,
                 conversationSelection,
                 startMuted,
                 providerId: configuredProviderId,

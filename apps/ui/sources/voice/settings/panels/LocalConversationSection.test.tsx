@@ -40,6 +40,8 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
+import { getVoiceContributedSettingsDeclarations, voiceSettingsDeclarationRegistry } from '@/voice/settings/voiceContributedSettingsDeclarations';
+import { getVoiceContributedSettingRefs } from '@/voice/settings/useVoiceContributedSettingRefs';
 import { resetDynamicModelProbeCacheForTests } from '@/sync/domains/models/dynamicModelProbeCache';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { refreshAuthenticatedServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -558,6 +560,32 @@ describe('LocalConversationSection', () => {
     expect(bar?.props.activeTabId).toBe(stage);
     expect(screen.findAll((node) => typeof node.type === 'string' && node.props.nativeID === `setting-${VOICE_CONVERSATIONS_SETTINGS.settings[id].anchor}`).length
       + screen.findAllHostsByTestId('settings.voice.searchPrerequisite').length).toBeGreaterThan(0);
+    expect(setVoice).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['happier.voice.google/google-cloud-tts', 'speakingRate', 'hear', 'speak'],
+    ['happier.voice.google/gemini-stt', 'language', 'think', 'hear'],
+  ] as const)('opens the prerequisite for an unselected speech setting %s %s', async (providerId, field, from, to) => {
+    const LocalConversationSection = await loadLocalConversationSection();
+    const declarations = getVoiceContributedSettingsDeclarations(voiceSettingsDeclarationRegistry)
+      .filter(page => page.pageId === 'voiceConversations');
+    const setting = getVoiceContributedSettingRefs(declarations, providerId)
+      .find(ref => ref.anchor.endsWith(`.${field}`))!;
+    const voice = createLocalConversationVoice();
+    const setVoice = vi.fn();
+    const render = () => <LocalConversationSection voice={voice} setVoice={setVoice} />;
+    const screen = await renderSettingsView(render());
+    await chooseStage(screen, from);
+    routeParams.value = { setting: setting.anchor };
+    await act(async () => screen.update(render()));
+    const activeTab = () => screen.findAll((node) => node.props?.testIDPrefix === 'settings.voice.local.stage'
+      && Array.isArray(node.props?.tabs))[0]?.props.activeTabId;
+    expect(activeTab()).toBe(to);
+    expect(screen.findAllHostsByTestId('settings.voice.searchPrerequisite')).toHaveLength(1);
+    expect(screen.findAllByProps({ nativeID: `setting-${setting.anchor}` }).length).toBeGreaterThan(0);
+    await chooseStage(screen, from);
+    expect(activeTab()).toBe(from);
     expect(setVoice).not.toHaveBeenCalled();
   });
 

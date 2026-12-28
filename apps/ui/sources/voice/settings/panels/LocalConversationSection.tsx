@@ -69,7 +69,9 @@ import { projectVoiceStackPrivacy } from '@/voice/settings/projectVoicePrivacyPa
 import { buildLocalVoiceConversationSteps } from '@/voice/settings/pipeline/voicePipelineSteps';
 import type { VoiceSettingsPipelineStep } from '@/voice/settings/projectVoiceSettingsPipeline';
 import { projectVoiceConfiguredAgentTarget } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
-import { getVoiceContributedSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
+import { getVoiceSpeechStageSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
+import { useLocalSttProviderSpecs } from './localStt/providers/registry';
+import { useLocalTtsProviderSpecs } from './localTts/providers/registry';
 import { voiceSettingsDeclarationRegistry } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -145,11 +147,19 @@ function LocalStackPanel(props: LocalConversationSectionProps) {
   const declarations = useVoiceContributedSettingsDeclarations('voiceConversations');
 
   // Search opens the stage that holds the requested setting; otherwise the stage is this view's own choice.
-  const speakSettings = React.useMemo(() => [...VOICE_LOCAL_TTS_SETTINGS, ...getVoiceContributedSettingRefs(declarations, cfg.tts.provider)],
-    [declarations, cfg.tts.provider]);
+  const sttSpecs = useLocalSttProviderSpecs();
+  const ttsSpecs = useLocalTtsProviderSpecs();
+  const hearSettings = React.useMemo(() => [
+    ...VOICE_LOCAL_STT_SETTINGS, ...VOICE_HEAR_SETTINGS,
+    ...sttSpecs.flatMap(spec => getVoiceSpeechStageSettingRefs(declarations, spec.id, cfg.stt.provider, cfg.tts.provider)),
+  ], [cfg.stt.provider, cfg.tts.provider, declarations, sttSpecs]);
+  const speakSettings = React.useMemo(() => [
+    ...VOICE_LOCAL_TTS_SETTINGS,
+    ...ttsSpecs.flatMap(spec => getVoiceSpeechStageSettingRefs(declarations, spec.id, cfg.tts.provider, cfg.stt.provider)),
+  ], [cfg.stt.provider, cfg.tts.provider, declarations, ttsSpecs]);
   const thinkRequested = useSettingRevealRequested(THINK_SETTINGS);
   const speakRequested = useSettingRevealRequested(speakSettings);
-  const hearRequested = useSettingRevealRequested([...VOICE_LOCAL_STT_SETTINGS, ...VOICE_HEAR_SETTINGS]);
+  const hearRequested = useSettingRevealRequested(hearSettings);
   const requestedStage: Stage | null = thinkRequested ? 'think' : speakRequested ? 'speak' : hearRequested ? 'hear' : null;
   const [stage, setStage] = React.useState<Stage>(requestedStage ?? 'hear');
   React.useEffect(() => { if (requestedStage) setStage(requestedStage); }, [requestedStage]);

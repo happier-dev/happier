@@ -1296,6 +1296,40 @@ describe('createVoiceSessionLifecycleController', () => {
         } finally { await fixture.dispose(); }
     });
 
+    it('ends a cold Start while provider activation is pending without offering Retry', async () => {
+        const registering = createDeferred<void>();
+        const releaseRegistration = createDeferred<void>();
+        let registered = false;
+        const fixture = await createActualLifecycle({
+            activation: {
+                isRegistered: () => registered,
+                activate: async () => {
+                    registering.resolve();
+                    await releaseRegistration.promise;
+                    registered = true;
+                },
+            },
+        });
+        const starting = fixture.lifecycle.toggle(fixture.target);
+        try {
+            await registering.promise;
+            const connecting = fixture.lifecycle.getSnapshot();
+            expect(connecting).toMatchObject({ status: 'connecting', canStop: true });
+            await fixture.lifecycle.stop(connecting.sessionId!);
+            expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+            expect(fixture.lifecycle.getSnapshot().errorRecoveryAction).toBeUndefined();
+            releaseRegistration.resolve();
+            await starting;
+            expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+            expect(fixture.lifecycle.getSnapshot().errorRecoveryAction).toBeUndefined();
+            expect(fixture.browser.peers).toHaveLength(0);
+        } finally {
+            releaseRegistration.resolve();
+            await starting;
+            await fixture.dispose();
+        }
+    });
+
     it('applies the last mute press at the microphone when replacement waits for provider activation', async () => {
         const registering = createDeferred<void>();
         const releaseRegistration = createDeferred<void>();
@@ -1545,7 +1579,11 @@ describe('createVoiceSessionLifecycleController', () => {
             } finally { acknowledgeEnqueue.resolve(); await controller.dispose(); await committing?.catch(() => undefined); }
         });
 
-        it.each([429, 503])('retains the cause when the previous provider Stop refuses with status %s', async status => {
+        it.each([
+            { status: 429, endQueuedStart: false },
+            { status: 503, endQueuedStart: false },
+            { status: 503, endQueuedStart: true },
+        ])('retains the cause when the previous Stop refuses with $status (End queued Start: $endQueuedStart)', async ({ status, endQueuedStart }) => {
             const state = await getStorage();
             const settings = state.getState().settings;
             state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
@@ -1578,6 +1616,7 @@ describe('createVoiceSessionLifecycleController', () => {
                 const stopping = controller.stop('s1').catch(error => error);
                 await cleanupStarted.promise;
                 const starting = controller.toggle(target);
+                if (endQueuedStart) await controller.stop('s1');
                 const refusal = Object.assign(new Error('recording_cleanup_failed'), { failureCause });
                 cleanup.reject(refusal);
                 expect(await stopping).toBe(refusal);
