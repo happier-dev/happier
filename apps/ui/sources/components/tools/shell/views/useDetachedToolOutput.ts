@@ -43,9 +43,10 @@ function releaseEntry(sessionKey: string, session: SessionCache, key: string, en
 }
 
 function outputKey(scope: ServerAccountScope, sessionId: string, tool: ToolCall): string | null {
-    if (tool.toolOutputAvailability?.status !== 'available' || !tool.toolOutputMessageId) return null;
+    const toolUseId = tool.sourceToolId ?? tool.id;
+    if (tool.toolOutputAvailability?.status !== 'available' || !tool.toolOutputMessageId || !toolUseId) return null;
     return serverAccountScopedResourceKey(scope, sessionId,
-        tool.toolOutputMessageId, tool.sourceToolId ?? tool.id, String(tool.toolOutputUpdatedAt ?? ''));
+        tool.toolOutputMessageId, toolUseId, String(tool.toolOutputUpdatedAt ?? ''));
 }
 
 function publish(session: SessionCache, entry: Entry, loadedChanged: boolean) {
@@ -103,7 +104,7 @@ export function useDetachedToolOutput(source: SessionTranscriptSource, tool: Too
     const cached = React.useSyncExternalStore(subscribe, snapshot, snapshot);
 
     React.useEffect(() => {
-        if (!demand || !key || !sessionKey || !viewerScope || !messageId || !loadToolOutput) return;
+        if (!demand || !key || !sessionKey || !viewerScope || !messageId || !toolUseId || !loadToolOutput) return;
         const session = getSession(sessionKey);
         const entry = getEntry(session, key);
         if (!entry.read) {
