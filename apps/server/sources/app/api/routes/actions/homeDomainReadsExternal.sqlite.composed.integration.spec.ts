@@ -2094,7 +2094,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const frame = JSON.stringify({ runId: stream[1], status: 'FINISHED', text: `reply from ${stream[1]} and ${canary}` });
                 return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
             }
-            if (url.pathname === agentPath + '/usage') return Response.json({ runs: [] });
+            if (url.pathname === agentPath + '/usage') return Response.json({
+                runs: branch === 'startup' ? [{
+                    id: url.searchParams.get('runId'),
+                    usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 10 },
+                }] : [],
+            });
             if (url.pathname === agentPath + '/runs') return Response.json({ runs: [] });
             if (url.pathname === agentPath) return Response.json({ id: vendorAgentId });
             return new Response(null, { status: 404 });
@@ -3153,6 +3158,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return;
             }
             if (branch === 'startup' || branch === 'default' || branch === 'saved_default' || branch === 'empty_default') {
+                if (branch === 'startup') {
+                    await expect(db.usageEvent.count({ where: { sessionId } })).resolves.toBe(0);
+                    expect(vendorRequests.filter(path => path === agentPath + '/usage')).toHaveLength(0);
+                }
                 expect(vendorSubmissions).toHaveLength(1);
                 expect(usedOwnerCredential.length).toBeGreaterThan(0);
                 expect(usedOwnerCredential.every(Boolean)).toBe(true);

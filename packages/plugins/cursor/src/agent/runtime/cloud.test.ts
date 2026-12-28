@@ -207,7 +207,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
           return { kind: 'httpHeaders', headers: { authorization: currentAccount.accountId } };
         },
       } } : {}) },
-      session: { id: 'session', services: { modes, inputFiles, ...(pool ? { auth: { services: {
+      session: { id: 'session', services: { modes, inputFiles, observesTurnUsage: true, ...(pool ? { auth: { services: {
         async refreshRuntimeAuth({ classification }: { classification: { profileId: string; kind: string } }) {
           refusedAccounts.push(classification.profileId);
           accountRefusals.push(classification.kind);

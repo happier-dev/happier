@@ -3415,7 +3415,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     beforeToolExecution: toolName => beforeToolExecution?.(toolName),
                     toolsDelivery: resolveAgentToolsDelivery(identity.agentId, params.agent.catalogEntry ?? null),
                     subagents: readAgentSessionSubagentObservationPublisher(services),
-                }), nativeLaunch,
+                }), nativeLaunch, observesTurnUsage: true as const,
                 ...(adoptsHeldAgent ? { adoptsHeldAgent: true as const }
                     // A new Session started under remote control gets its first prompt through
                     // this host (the same starting-mode rule as its startup presentation).

@@ -747,6 +747,8 @@ export type AgentSessionSubagentObservationPublisher = Readonly<{
 export type AgentSessionHostServices = Readonly<{
   /** Optional, content-free Session progress detail through the existing awareness publication. */
   publishWorkStatus?(status: SessionRuntimeWorkStatusV1 | null): void;
+  /** The host consumes turn usage observations for this Session. */
+  observesTurnUsage?: true;
   nativeLaunch?: AgentNativeLaunchQualifier;
   /**
    * Present when the host starts this new Session under remote control: its first

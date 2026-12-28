@@ -119,9 +119,9 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   const { http, logger, connectedAccounts } = context.services;
   const { purpose } = CURSOR_CLOUD_SESSION_PURPOSE;
   const namedAccount = request.connectedAccounts?.some(selection => selection.purpose === purpose);
-  const { inputFiles, modes } = context.session.services;
+  const { inputFiles, modes, observesTurnUsage } = context.session.services;
   const cloudHttp = createCursorCloudHttp(http);
-  const turn = createCloudTurnRuntime(request, context.signal, 'supported', { inputFiles });
+  const turn = createCloudTurnRuntime(request, context.signal, observesTurnUsage ? 'supported' : 'unsupported', { inputFiles });
   const { emit, stamp } = turn;
   const { explicitTurnCancellationSupported: _, ...runtime } = turn.runtime;
   let running: { stream: AbortController; lastReadTextLength: number } | undefined;
@@ -209,7 +209,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     return readTerminalRun(current.status, current.result, current.git);
   }
 
-  async function finishRun(run: Run, end: TerminalRun, credential?: PoolCredential) {
+  function finishRun(run: Run, end: TerminalRun, credential?: PoolCredential) {
     if (run.ended) return;
     run.ended = true;
     if (run === latestRun) running?.stream.abort();
@@ -230,12 +230,16 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         ? 'The Cursor Cloud run expired.'
         : failure || 'The Cursor Cloud run failed. Open the Agent in Cursor for details.'), ...scope });
     }
-    // The reading that found the end stops with its turn; the usage belongs to the Session.
+    if (observesTurnUsage) void readRunUsage(run, credential);
+  }
+
+  async function readRunUsage(run: Run, credential?: PoolCredential) {
+    // Usage belongs to the finished run and can arrive while a later turn is active.
     const signal = turn.signalFor();
     try {
       const client = credential?.client ?? cloudHttp;
       const tokens = readUsage(await client.json('GET', cursorCloudAgentPath(run.agentId) + '/usage?' + new URLSearchParams({ runId: run.id }), signal), run.id);
-      if (tokens) emit({ kind: 'usage-observed', source: 'provider', scope: 'turn_delta', observationId: run.id, tokens, turnId,
+      if (tokens) emit({ kind: 'usage-observed', source: 'provider', scope: 'turn_delta', observationId: run.id, tokens, turnId: run.turnId,
         accounting: { nativeSessionId: run.agentId, inferenceId: run.id, inputIncludesCache: false } });
     } catch (error) {
       if (isPluginError(error)) await leaveRefusedKey(credential, error.details, signal, true);
@@ -299,7 +303,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         if (response.status === 409) {
           // A conflict alone cannot end the local turn or stop its reader.
           const end = run.ended ? null : await readRunEnd(run, signal, credential);
-          if (end) await finishRun(run, end, credential);
+          if (end) finishRun(run, end, credential);
           return run.ended ? { status: 'requested', turnId } : { status: 'unavailable', diagnostic: unconfirmed };
         }
         try {
@@ -340,7 +344,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         const end = await readRunEnd(target, signal, credential);
         turn.readingAnswered();
         if (run) {
-          if (end) await finishRun(run, end, credential);
+          if (end) finishRun(run, end, credential);
           return nothingNew;
         }
         if (!end?.text) return { status: 'unavailable', diagnostic: historyUnavailable };
@@ -498,7 +502,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           // Not ended, or no answer now: the host's readings go on with this run.
           end = await readRunEnd(observed, signal, credential).catch(() => null);
         }
-        if (end) await finishRun(observed, end, credential);
+        if (end) finishRun(observed, end, credential);
       } catch (error) {
         if (error instanceof AgentInputImageUnavailableError) return reject(error.toSendResult().diagnostic);
         const failure = diagnostic(error, problem('custody_unknown', 'Check the Cursor Cloud Agent before sending this message again.'));
