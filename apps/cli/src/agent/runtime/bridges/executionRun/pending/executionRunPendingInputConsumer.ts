@@ -84,7 +84,7 @@ export type ExecutionRunPendingInputConsumerOptions = Readonly<{
      * The Run lifecycle owner may open the Run again for a refused message instead of settling the refusal.
      * It calls `release` once it does; the reopened Run then claims that message again, before any later one.
      */
-    reopenForInput?: (refused: Readonly<{ localId: string; diagnostic: PluginDiagnosticData; release: () => void }>) => Promise<boolean>;
+    reopenForInput?: (refused: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }>, release: () => void) => Promise<boolean>;
     /** The Run lifecycle owner observes a proven refusal; unknown effects never enter this path. */
     onInputRejectedBeforeEffect?: (outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }>) => Promise<void>;
 }>;
@@ -221,11 +221,22 @@ export function createExecutionRunPendingInputConsumer(
         }
     };
 
+    const settleProviderOutcome = async (outcome: SessionProviderInputOutcome): Promise<void> => {
+        const { localId } = outcome;
+        const entry = admitted.get(localId);
+        if (outcome.kind === 'rejected_before_effect' && entry && entry.input.pendingProviderAction !== 'steer'
+            && !disposed && options.isCurrent()
+            && await options.reopenForInput?.(outcome, () => {
+                for (const undelivered of [localId, ...claimed.splice(0).map(entry => entry.input.localId!)]) port.releaseUndeliveredInput(undelivered);
+            })) return;
+        await settleAcceptance(localId, outcome);
+    };
+
     const unsubscribeOutcomes = options.delivery.subscribeProviderInputOutcomes?.((outcome) => {
         if (disposed || !options.isCurrent() || !admitted.has(outcome.localId)) return;
         if (outcome.kind === 'accepted') takenByAgent.add(outcome.localId);
         if (options.homeRefused?.aborted) acceptWithoutHome();
-        void settleAcceptance(outcome.localId, outcome).catch((error) => {
+        void settleProviderOutcome(outcome).catch((error) => {
             logger.debug('[executionRunPendingInput] settlement remains unresolved', error);
         });
     });
@@ -276,11 +287,7 @@ export function createExecutionRunPendingInputConsumer(
             return;
         }
         if (outcome.status === 'rejected_before_effect') {
-            if (outcome.reason === 'provider_unavailable_before_acceptance' && !disposed && options.isCurrent()
-                && await options.reopenForInput?.({ localId, diagnostic: outcome.diagnostic, release: () => {
-                    for (const undelivered of [localId, ...claimed.splice(0).map(entry => entry.input.localId!)]) port.releaseUndeliveredInput(undelivered);
-                } })) return;
-            await settleAcceptance(localId, {
+            await settleProviderOutcome({
                 kind: 'rejected_before_effect',
                 localId,
                 userMessageSeq: null,

@@ -1525,9 +1525,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           logger.warn('[EXECUTION RUN] The reason of a refused message could not be written', { runId });
         });
       },
-      reopenForInput: async ({ localId, diagnostic, release }) => !bounded
-        && (diagnostic.code === EXECUTION_RUN_ACCOUNTS_CHANGED || diagnostic.code === 'provider_endpoint_unauthorized')
-        && params.reopenedForInput !== localId && await this.reopenRunWithCurrentAccounts(runId, controller, localId, release),
+      reopenForInput: async ({ localId, diagnostic, reason }, release) => !bounded
+        && params.reopenedForInput !== localId
+        && ((reason === 'provider_unavailable_before_acceptance'
+          && (diagnostic.code === EXECUTION_RUN_ACCOUNTS_CHANGED || diagnostic.code === 'provider_endpoint_unauthorized'))
+          || (reason === 'provider_rejected_before_acceptance' && diagnostic.code === 'provider_endpoint_unauthorized'))
+        && await this.reopenRunWithCurrentAccounts(runId, controller, localId, release),
       onInputRejectedBeforeEffect: async (outcome) => {
         // A one-shot Run's loop settles its own turns.
         if (bounded) return;
