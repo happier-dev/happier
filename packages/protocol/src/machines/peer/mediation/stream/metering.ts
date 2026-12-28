@@ -1,5 +1,4 @@
 import {
-  getMachineLiveStreamPayloadDecodedByteLength,
   type MachineLiveStreamCapsV1,
   type MachineLiveStreamFrameV1,
   type MachineLiveStreamWireFrameV1,
@@ -29,7 +28,8 @@ type FrameSample = Readonly<{
   mediaFrame: boolean;
 }>;
 
-type MeterFrame = Pick<MachineLiveStreamFrameV1, 'payloadKind' | 'payloadBase64'>;
+// Callers meter frames whose size was checked at ingress by the frame schema.
+type MeterFrame = Pick<MachineLiveStreamFrameV1, 'payloadKind' | 'payloadSizeBytes'>;
 
 function sumRecent(samples: readonly FrameSample[], nowMs: number): Readonly<{ bytes: number; frames: number }> {
   const windowStartMs = nowMs - 999;
@@ -67,7 +67,7 @@ export function createMachineLiveStreamMeter(input: Readonly<{
   };
 
   const checkFrame = (frame: MeterFrame, nowMs: number): MachineLiveStreamMeterResult => {
-    const frameBytes = getMachineLiveStreamPayloadDecodedByteLength(frame.payloadBase64);
+    const frameBytes = frame.payloadSizeBytes;
     if (typeof input.caps.maxFrameBytes === 'number' && frameBytes > input.caps.maxFrameBytes) {
       return { ok: false, reasonCode: 'max_frame_bytes_exceeded', metering: snapshot(nowMs) };
     }

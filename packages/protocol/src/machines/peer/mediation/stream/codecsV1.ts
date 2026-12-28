@@ -1,17 +1,28 @@
 import { lazyZodSchema } from '../../../../lazyZodSchema.js';
 import { z } from '../../../../zodRuntimePolicy.js';
 
-import { readCanonicalPaddedBase64DecodedLength } from '../../../../crypto/base64.js';
+import { getValidatedPaddedBase64DecodedLength, readCanonicalPaddedBase64DecodedLength } from '../../../../crypto/base64.js';
 
 const PositiveIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
 const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
-const Base64Schema = lazyZodSchema(() => z.string().check(z.superRefine((value, context) => {
+export const MachineLiveStreamBase64PayloadSchema = lazyZodSchema(() => z.string().check(z.superRefine((value, context) => {
   if (readCanonicalPaddedBase64DecodedLength(value) !== null) return;
   context.addIssue({
     code: "custom",
     message: 'Invalid base64 payload',
   });
 })));
+
+export function getMachineLiveStreamPayloadSizeAfterBase64Check(
+  encoded: string,
+  issues: z.core.$RefinementCtx['issues'],
+  field: 'payloadBase64' | 'payload',
+): number {
+  // The field check has already validated the alphabet and padding. Preserve
+  // the size issue reported alongside an invalid Base64 field.
+  if (issues.some((issue) => issue.code === 'custom' && issue.path?.[0] === field)) return 0;
+  return getValidatedPaddedBase64DecodedLength(encoded);
+}
 
 export function getMachineLiveStreamPayloadDecodedByteLength(payloadBase64: string): number {
   return readCanonicalPaddedBase64DecodedLength(payloadBase64) ?? 0;
@@ -65,7 +76,7 @@ export const MachineLiveStreamPayloadV2Schema = lazyZodSchema(() => z.looseObjec
     codecId: MachineLiveStreamCodecIdV1Schema,
     payloadKind: z.enum(['image_frame', 'mjpeg_frame', 'h264_avcc']),
     payloadEncoding: z.literal('binary_base64'),
-    payloadBase64: Base64Schema,
+    payloadBase64: MachineLiveStreamBase64PayloadSchema,
     payloadSizeBytes: NonNegativeIntSchema,
     keyframe: z.optional(z.boolean()),
     width: z.optional(PositiveIntSchema),
@@ -75,7 +86,7 @@ export const MachineLiveStreamPayloadV2Schema = lazyZodSchema(() => z.looseObjec
     pixelRatio: z.optional(z.number().check(z.positive())),
     droppedFrames: z.optional(NonNegativeIntSchema),
   }).check(z.superRefine((payload, ctx) => {
-    const decodedBytes = getMachineLiveStreamPayloadDecodedByteLength(payload.payloadBase64);
+    const decodedBytes = getMachineLiveStreamPayloadSizeAfterBase64Check(payload.payloadBase64, ctx.issues, 'payloadBase64');
     if (decodedBytes !== payload.payloadSizeBytes) {
       ctx.addIssue({
         code: "custom",

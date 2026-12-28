@@ -6,7 +6,6 @@ import type {
     MachineLiveStreamRouteKindV1,
 } from '@happier-dev/protocol';
 import { createMachineLiveStreamMeter } from '@happier-dev/protocol/machines/peer/mediation/stream/metering';
-import { getMachineLiveStreamPayloadDecodedByteLength } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { MachineLiveStreamControlV1Schema, MachineLiveStreamFrameV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
 
@@ -107,7 +106,7 @@ export function startMachineLiveStreamFramePump(_input: Readonly<{
                 return { ok: false, reasonCode: 'non_monotonic_sequence' };
             }
 
-            const frameBytes = getMachineLiveStreamPayloadDecodedByteLength(frame.payloadBase64);
+            const frameBytes = frame.payloadSizeBytes;
             if (windowFrames <= 0 || windowBytes < frameBytes) {
                 _input.emitReceipt(createReceipt({
                     id: PEER_MEDIATION_RECEIPTS.streamPaused,

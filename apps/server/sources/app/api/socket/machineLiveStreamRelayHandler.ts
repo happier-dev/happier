@@ -440,11 +440,6 @@ function getFrameBytes(frame: MachineLiveStreamFrameV1): number {
     return frame.payloadSizeBytes;
 }
 
-// Meter opaque wire bytes without decrypting them; metadata is not image cadence.
-function meterFrame(frame: MachineLiveStreamFrameV1) {
-    return { payloadKind: frame.payloadKind, payloadBase64: frame.payload.t === 'plain' ? frame.payload.v : frame.payload.c };
-}
-
 function fromBase64Url(value: string): Uint8Array | null {
     try {
         return Buffer.from(value, 'base64url');
@@ -787,7 +782,7 @@ function drainRelayQueue(input: Readonly<{
             const frameBytes = getFrameBytes(nextFrame);
             if (frameBytes > input.state.availableWindowBytes) return;
             // Decide and record the aggregate/time budget once at its forwarding effect.
-            const recorded = input.state.meter.recordFrame(meterFrame(nextFrame), input.nowMs);
+            const recorded = input.state.meter.recordFrame(nextFrame, input.nowMs);
             if (!recorded.ok) {
                 input.onCapFailure(nextFrame, recorded.reasonCode);
                 return;
