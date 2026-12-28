@@ -125,17 +125,20 @@ export function createCliSessionLifecycleActionDeps(
       if (!transport.ok) {
         return { ok: false, errorCode: transport.code, error: transport.code };
       }
-      let admittedReplacement: AdmittedResumeReplacement | undefined;
+      const direct = params.machineActionDirectTargetTransport;
       if (resumeRequest) {
         const request = SessionResumeRequestV1Schema.safeParse(resumeRequest);
-        const direct = params.machineActionDirectTargetTransport;
         if (!request.success || request.data.sessionId !== transport.sessionId || !direct) {
           return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
         }
+      }
+      const replacement = transport.rawSession.replacementContinuation;
+      let admittedReplacement: AdmittedResumeReplacement | undefined;
+      // Pending Resume carries just the Session and request IDs. The same signed root admits its replacement.
+      if (direct && (resumeRequest || (replacement && context?.externalActionExecutionAuthorization))) {
         const machineId = normalizeStringValue(transport.rawSession.machineId)
           ?? normalizeStringValue(readTransportSessionOwnerMetadata(transport, context)?.machineId);
         if (direct.machineId !== machineId) {
-          const replacement = transport.rawSession.replacementContinuation;
           const receivingContext: RpcActionExecutorContext | undefined = context;
           const verified = receivingContext?.verifiedExternalActionRequester?.authorization;
           const binding = verified?.binding;

@@ -11,7 +11,6 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { resolveSessionAutoResumeAdmissionV1, writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
-import { projectSettledSessionInputMeta, readSessionInputRequest, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { sessionPendingRoutes } from '../../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { sessionRoutes } from '../../../../../server/sources/app/api/routes/session/sessionRoutes';
@@ -735,7 +734,12 @@ it.each([
     { mode: 'e2ee', opened: 'before', succeeds: false, sendAgain: false },
     { mode: 'e2ee', opened: 'after', succeeds: false, sendAgain: false },
     { mode: 'plain', opened: 'after', succeeds: true, sendAgain: false },
-] as const)('hands the first App Send to the replacement or Continue with history ($mode, opened $opened Rebuild, succeeds $succeeds, Send again $sendAgain)', async ({ mode, opened, succeeds, sendAgain }) => {
+    { mode: 'e2ee', opened: 'after', succeeds: true, sendAgain: false },
+    { mode: 'plain', opened: 'after', succeeds: true, sendAgain: false, resumeWaiting: true },
+    { mode: 'e2ee', opened: 'after', succeeds: true, sendAgain: false, resumeWaiting: true },
+] as const)('hands the first App Send to the replacement or Continue with history ($mode, opened $opened Rebuild, succeeds $succeeds, Send again $sendAgain, Resume waiting $resumeWaiting)', async scenario => {
+    const { mode, opened, succeeds, sendAgain } = scenario;
+    const resumeWaiting = 'resumeWaiting' in scenario;
     const { submitAppSessionComposerMessage } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
     const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
     const { captureLazyActionAccountContext } = await import('./actionAccountContext');
@@ -787,7 +791,7 @@ it.each([
     } });
     const former = await createMachine(false);
     const successorKey = tweetnacl.sign.keyPair();
-    const successor = await createMachine(true, successorKey);
+    const successor = await createMachine(!resumeWaiting, successorKey);
     const controller = await createMachine(true);
     const provider = { pluginId: 'fixture.compute', localId: 'vm' };
     const managed = await db.managedMachine.create({ data: {
@@ -799,19 +803,28 @@ it.each([
         desired: 'rebuild', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
         observation: { observedAt: Date.now(), availability: 'present', power: 'running', storage: 'retained' },
     } });
+    const directory = await mkdtemp(join(tmpdir(), 'rebuild-private-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
     const sessionId = randomUUID();
     const stored = buildSessionMetadataEnvelopeCreateFields({
         credentials: { token, encryption: cliEncryption },
         writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
         accountEncryptionMode: mode, preparedFinalSessionId: sessionId,
         ...(mode === 'e2ee' ? { storedContentMode: mode, encryptionKey: secret, encryptionVariant: 'legacy' } : { storedContentMode: mode }),
-        metadata: createTestMetadata({ machineId: former.id, path: tmpdir(), flavor: 'pi', piSessionId: randomUUID(),
+        metadata: createTestMetadata({ machineId: former.id, path: directory, flavor: 'pi', piSessionId: randomUUID(),
             runtimeDescriptorV1: { v: 1, agentId: 'pi', agent: {} } }),
         agentState: null,
     });
     const daemonToken = await createAccountTokenForTests(account.id, { kind: 'terminal', authority: 'account_automation' });
     const credentials = { token: daemonToken, encryption: cliEncryption };
     const app = createAuthenticatedTestApp({ authentication: 'real' });
+    const machineReadsDuringDispatch: Array<{ path: string; status: number }> = [];
+    let dispatching = false;
+    app.addHook('onResponse', async (request, reply) => {
+        if (dispatching && request.method === 'GET' && request.url.startsWith('/v1/machines/')) {
+            machineReadsDuringDispatch.push({ path: request.url, status: reply.statusCode });
+        }
+    });
     sessionRoutes(app);
     sessionPendingRoutes(app);
     machinesRoutes(app);
@@ -833,9 +846,14 @@ it.each([
     const forwardRpc: import('../../../../../server/sources/app/api/socket/externalActionDispatcher').ExternalActionForwardRpcCall =
         async ({ callParams, authorization, admittedMachineTarget, machineAdmission }) => {
             forwards.push(admittedMachineTarget.machineId);
-            const result = await runWithServerHttpBaseUrl(origin, () =>
-                handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!(callParams, { authorization, machineAdmission }));
-            return { ok: true, result };
+            dispatching = true;
+            try {
+                const result = await runWithServerHttpBaseUrl(origin, () =>
+                    handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!(callParams, { authorization, machineAdmission }));
+                return { ok: true, result };
+            } finally {
+                dispatching = false;
+            }
         };
     registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io, forwardRpc }) });
     const origin = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -864,14 +882,85 @@ it.each([
     const historyCode = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
     const localId = randomUUID();
     const text = 'Continue on the replacement';
+    const deliverToAgent = vi.fn<(input: { localId: string | null | undefined; text: string }) => void>();
+    const { registerMachineSpawnSessionNonceRpcHandlers } = await import('../../../../../cli/src/api/machine/rpcHandlers.spawnSessionNonce');
+    let readyNonce: string | undefined;
+    const readReadySession = vi.fn(async (nonce: string) => nonce === readyNonce
+        ? { status: 'success' as const, sessionId } : { status: 'not_found' as const });
+    registerMachineSpawnSessionNonceRpcHandlers({
+        rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
+        resolveSpawnSessionByNonce: readReadySession,
+    });
+
+    async function runReadyReplacement() {
+        const { resolveExistingSessionAttachContext } = await import('../../../../../cli/src/daemon/sessionEncryption/resolveExistingSessionAttachContext');
+        const attach = await resolveExistingSessionAttachContext({ token: daemonToken, sessionId, credentials, accountEncryptionMode: mode });
+        expect(attach).toMatchObject({
+            ok: true, attachPayload: { encryptionMode: mode },
+            metadata: { machineId: former.id },
+            replacementContinuation: { status: 'resume', machineId: successor.id, installationId: successor.installationId },
+        });
+        if (!attach.ok || !attach.metadata) throw new Error('The replacement could not attach the existing Session');
+        const attachPayload = attach.attachPayload;
+        const row = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+        expect(row).toMatchObject({ runtimeMachineTarget: { machineId: former.id } });
+        await db.accessKey.create({ data: { accountId: account.id, sessionId, machineId: successor.id, data: 'test-key' } });
+        const [{ ApiSessionClient }, { createSessionScopedSocketConnection }, { createInitialHostRuntimeActivityMutation }] = await Promise.all([
+            import('../../../../../cli/src/api/session/sessionClient'),
+            import('../../../../../cli/src/api/session/sockets'),
+            import('../../../../../cli/src/agent/runtime/session/activity/createHostRuntimeActivityProjection'),
+        ]);
+        const client = new ApiSessionClient(daemonToken, {
+            id: sessionId, seq: row.seq, metadata: attach.metadata, metadataVersion: row.metadataVersion,
+            agentState: null, agentStateVersion: row.agentStateVersion,
+            pendingCount: row.pendingCount, pendingBlockedCount: row.pendingBlockedCount, pendingVersion: row.pendingVersion,
+            ...(attachPayload.encryptionMode === 'e2ee'
+                ? { encryptionMode: 'e2ee', encryptionKey: Buffer.from(attachPayload.encryptionKeyBase64, 'base64'),
+                    encryptionVariant: attachPayload.encryptionVariant }
+                : { encryptionMode: 'plain' }),
+        }, {
+            localMachineId: successor.id, durableMutationDeliveryInitiallyActive: false,
+            metadataAuthority: { kind: 'owner', credentials },
+            initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
+                sessionId, agentRuntimeApplicability: 'not_applicable',
+            })],
+            transport: { serverId, serverUrl: origin,
+                createSessionSocketTransport: binding => createSessionScopedSocketConnection({ ...binding, token: daemonToken, serverUrl: origin }),
+            },
+        });
+        try {
+            expect(await client.claimCurrentSessionPublisherAuthorityForStartup()).toMatchObject({ status: 'claimed' });
+            expect(await db.session.findUnique({ where: { id: sessionId }, select: { runtimeMachineTarget: true } }))
+                .toMatchObject({ runtimeMachineTarget: { machineId: successor.id, installationId: successor.installationId } });
+            await client.activateDurableMutationDelivery();
+            client.onUserMessage(input => { deliverToAgent({ localId: input.localId, text: input.content.text }); });
+            const claim = () => client.materializeNextPendingMessageSafely({ deliveryTiming: 'after_foreground_ready' });
+            expect(await claim()).toMatchObject({ type: 'materialized', localId });
+            expect(deliverToAgent).toHaveBeenCalledExactlyOnceWith({ localId, text });
+            await client.observeProviderInputSettlement({ kind: 'accepted', localId, userMessageSeq: null });
+            expect(client.getCommittedUserMessageSeq(localId)).toBeGreaterThan(0);
+            expect(await claim()).toEqual({ type: 'no_pending' });
+        } finally {
+            await client.close();
+        }
+    }
+
     const spawn = vi.fn(async (method: string, request: unknown) => {
-        expect(request).toMatchObject({ type: 'resume-session', sessionId, executionAuthorization: { requestId: localId } });
+        if (method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) return handlers.get(method)!(request);
+        expect(request).toMatchObject({ type: 'resume-session', sessionId, directory,
+            spawnNonce: expect.any(String), executionAuthorization: { requestId: localId } });
         expect([RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE]).toContain(method);
         const pending = await db.sessionPendingMessage.findUnique({
             where: { sessionId_localId: { sessionId, localId } },
         });
         expect(pending).toMatchObject({ status: 'queued', localId });
-        if (succeeds) return { type: 'success', sessionId };
+        if (succeeds) {
+            // The child process boundary uses the same attach and Home publisher transports as a runner.
+            const spawnNonce = (request as { spawnNonce: string }).spawnNonce;
+            await runReadyReplacement();
+            readyNonce = spawnNonce;
+            return { type: 'success', spawnNonce, sessionIdStatus: 'pending' };
+        }
         return buildChildExitBeforeWebhookFailure({ pid: 123, code: 1, signal: null,
             failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', code: historyCode },
         });
@@ -955,9 +1044,9 @@ it.each([
     onTestFinished(() => scope.dispose());
     const load = () => runWithServerRequestAuthorityForServerAccountScope({ scope: scope.accountLifetime.scope, activeRequest: scope.request },
         authority => readMachineControlTargetForSessionAuthority({ authority, sessionId }));
-    const publish = (replaced: boolean) => publishMachineInventoryForTest({ serverId, accountId: account.id }, [
+    const publish = (replaced: boolean, replacementOnline = !resumeWaiting) => publishMachineInventoryForTest({ serverId, accountId: account.id }, [
         createMachineFixture({ id: former.id, active: false, ...(replaced ? { replacedByMachineId: successor.id } : {}) }),
-        createMachineFixture({ id: successor.id, active: true, activeAt: Date.now() }),
+        createMachineFixture({ id: successor.id, active: replacementOnline, activeAt: replacementOnline ? Date.now() : 0 }),
     ]);
     await publish(false);
     const before = opened === 'before' ? (await load()).session : undefined;
@@ -983,42 +1072,34 @@ it.each([
         configuredMode: 'server_pending', sessionInactiveResumePolicy: 'online_only', callerSurface: 'session_composer',
         resumeCapabilityOptions: { accountSettings: storage.getState().settings },
     });
-    const result = await submit();
+    const resumeFromPending = async () => {
+        expect(await submit()).toMatchObject({ persistence: 'pending', localId });
+        expect(forwards).toEqual([]);
+        await sync.fetchPendingMessages(sessionId, scope.accountLifetime.scope, undefined, {
+            invalidateSnapshot: true, accountLifetime: scope.accountLifetime,
+        });
+        expect(storage.getState().sessionPending[sessionId]?.messages).toMatchObject([{ localId, source: 'server_pending' }]);
+        await db.machine.update({ where: { id: successor.id }, data: { active: true, lastActiveAt: new Date() } });
+        await publish(true, true);
+        const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+        return createFrontDoorActionExecute()('session.open', { sessionId, serverId, intent: 'resume' }, {
+            serverId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: localId,
+        });
+    };
+    expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
+    const result = resumeWaiting ? await resumeFromPending() : await submit();
+    expect(machineReadsDuringDispatch.filter(read => read.path.split('?')[0] === `/v1/machines/${former.id}`),
+        JSON.stringify(result)).toEqual([]);
     expect(forwards, JSON.stringify(result)).toEqual([successor.id]);
     if (succeeds) {
-        expect(result, JSON.stringify(result)).toMatchObject({ type: 'success', persistence: 'pending', localId });
-        const { createSessionPublisherPresence } = await import('../../../../../server/sources/app/presence/sessionPublisherPresence');
-        const { materializeNextPendingMessage, settlePendingInputAdmission, resolveAcceptedPendingDelivery } =
-            await import('../../../../../server/sources/app/session/pending/pendingMessageService');
-        await db.accessKey.create({ data: { accountId: account.id, sessionId, machineId: successor.id, data: 'test-key' } });
-        const publisher = createSessionPublisherPresence();
-        const socket = {};
-        expect(await publisher.registerPublisher({ socket, binding: { accountId: account.id, sessionId, machineId: successor.id },
-            completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).toMatchObject({ status: 'registered' });
-        await publisher.runAsCurrentPublisher({ socket, operation: async publisherAuthority => {
-            const owner = { actorUserId: account.id, sessionId, publisherAuthority };
-            const claim = () => materializeNextPendingMessage({ ...owner, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
-            const claimed = await claim();
-            expect(claimed).toMatchObject({ ok: true, didMaterialize: true, message: { localId, content: { t: 'plain', v: { content: { text } } } } });
-            if (!claimed.ok || !claimed.didMaterialize) throw new Error('The replacement did not claim the first Send');
-            const { content, inputAdmissionReceipt } = claimed.message;
-            const record = content.t === 'plain' ? content.v : null;
-            if (!inputAdmissionReceipt || !record || typeof record !== 'object' || !('meta' in record)
-                || !record.meta || typeof record.meta !== 'object' || Array.isArray(record.meta)) {
-                throw new Error('The replacement did not receive a protected Plain input');
-            }
-            const request = readSessionInputRequest(record.meta, 'stored');
-            if (!request) throw new Error('The replacement did not receive a stored input request');
-            const authority = settleSessionInputRequest({
-                request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default',
-            });
-            const meta = projectSettledSessionInputMeta({ meta: record.meta, request, authority, inputAdmissionReceipt });
-            expect(await settlePendingInputAdmission({ ...owner, localId,
-                decision: { kind: 'admit', finalContent: { t: 'plain', v: { ...record, meta } } },
-            })).toMatchObject({ ok: true, result: { status: 'accepted' } });
-            expect(await resolveAcceptedPendingDelivery({ ...owner, localId })).toMatchObject({ ok: true, didResolve: true });
-            expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
-        } });
+        expect(result, JSON.stringify(result)).toMatchObject(resumeWaiting
+            ? { ok: true, result: { status: 'opened', sessionId } }
+            : { type: 'success', persistence: 'pending', localId });
+        expect(spawn.mock.calls.map(([method]) => method)).toEqual([
+            RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE,
+        ]);
+        expect(readReadySession.mock.calls.map(([nonce]) => nonce)).toEqual([readyNonce]);
+        expect(deliverToAgent).toHaveBeenCalledExactlyOnceWith({ localId, text });
         expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
         expect(await db.sessionMessage.count({ where: { sessionId, localId } })).toBe(1);
         return;

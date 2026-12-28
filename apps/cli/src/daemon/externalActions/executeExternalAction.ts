@@ -70,6 +70,7 @@ import { admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpaw
 
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
 import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isHeadlessSessionOpenResumeInputV1 } from '@happier-dev/protocol/actions/sessionOpenDestination';
 import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import { SessionRunnerRuntimeRefreshActionInputV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { refuseExternalActionEnvelope, type StrictOpenPhase } from './externalActionEnvelopeRefusal';
@@ -1131,10 +1132,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     && !sessionActionOrigin && !workflowActionOrigin
     && root && root.accountId === input.currentAccountId && root.accountId === root.custodianAccountId
     && root.target.kind === 'machine' && root.target.machineId === input.currentMachineId
-    && reconciliation.target?.kind === 'session'
-    ? SessionResumeRequestV1Schema.safeParse(readRecord(decodedInput).resumeRequest) : null;
-  const signedResumeTarget = selectedResume?.success && reconciliation.target?.kind === 'session'
-    && selectedResume.data.sessionId === reconciliation.target.sessionId ? reconciliation.target : undefined;
+    && reconciliation.target?.kind === 'session' ? reconciliation.target : undefined;
+  const resumeRequest = selectedResume && readRecord(decodedInput).resumeRequest;
+  const explicitResume = resumeRequest === undefined ? undefined : SessionResumeRequestV1Schema.safeParse(resumeRequest);
+  const signedResumeTarget = selectedResume && (resumeRequest === undefined
+    ? isHeadlessSessionOpenResumeInputV1(decodedInput)
+    : explicitResume?.success && explicitResume.data.sessionId === selectedResume.sessionId) ? selectedResume : undefined;
   // The final target resolver is deliberately after parsed-input reconciliation
   // so an explicit or input-derived Session is proved current immediately
   // before the canonical Action executor runs.
