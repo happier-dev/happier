@@ -8,7 +8,6 @@ import {
   getAgentCore,
   getAgentResumeConfig,
   getProviderCliInstallGuideUrl,
-  getProviderCliManualInstallSummaryLines,
   isBundledAgentId,
   resolveAgentIdFromSessionMetadata,
   resolveSessionMetadataAgentIdentity,
@@ -57,7 +56,6 @@ describe('open agent identity', () => {
   it('derives no bundled CLI install facts for a non-bundled agent', () => {
     expect(getAgentCliBinaryNames(EXTERNAL_AGENT_ID)).toEqual([]);
     expect(getProviderCliInstallGuideUrl(EXTERNAL_AGENT_ID)).toBeNull();
-    expect(getProviderCliManualInstallSummaryLines(EXTERNAL_AGENT_ID)).toEqual([]);
   });
 
   it('keeps a declared non-bundled agent identity intact through session-metadata resolution', () => {
