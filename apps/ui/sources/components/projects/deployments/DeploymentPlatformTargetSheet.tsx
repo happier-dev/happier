@@ -63,6 +63,7 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { findSoleEligibleOption } from '@/components/ui/selectionList/findSoleEligibleOption';
 import { readDeploymentTargetCreateRecoveryV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
+import type { DeployWhereChosenAccount } from './DeployWherePlaceFooter';
 import { useEnvironmentName } from './useEnvironmentName';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -298,8 +299,8 @@ export function DeploymentPlatformTargetEditor(
      * only what a press leaves (recovery, link outcome) for `renderSetup`.
      */
     placeSlot?: HappierNodeOutlet;
-    /** The connected account this editor deploys as (chosen, or preselected as the only one), for the host's Where line. */
-    onAccountChange?: (account: QualifiedConnectedAccountRef | null) => void;
+    /** This editor's credential choice for the host's Where line. */
+    onAccountChange?: (selection: DeployWhereChosenAccount | null) => void;
     /**
      * Host-held delivery (Git integration or Upload): Deploy an app's Setup draws the choice on its "Your code" card
      * (lab dt11/dt12), so the editor neither draws nor asks for it and every draft it builds carries this method.
@@ -466,7 +467,13 @@ export function DeploymentPlatformTargetEditor(
     React.useState<AgentConnectedAccountPurposeTeamResourceDefault | null>(null);
   const selectedCredentialRef = platformTargetCredentialRef(account, teamResource);
   const { onAccountChange } = props;
-  React.useEffect(() => { onAccountChange?.(account); }, [onAccountChange, account]);
+  const editorTargetKey = target?.key;
+  const choseTeam = teamResource !== null;
+  React.useEffect(() => {
+    onAccountChange?.(editorTargetKey === undefined ? null : choseTeam
+      ? { targetKey: editorTargetKey, team: true }
+      : { targetKey: editorTargetKey, account });
+  }, [onAccountChange, editorTargetKey, account, choseTeam]);
   React.useEffect(() => () => onAccountChange?.(null), [onAccountChange]);
   const [savedHostedCredential, setHostedCredential] = React.useState<DeploymentHostedCredentialPin | null>(null);
   const hostedCredential = installedGrant?.credential ?? savedHostedCredential;

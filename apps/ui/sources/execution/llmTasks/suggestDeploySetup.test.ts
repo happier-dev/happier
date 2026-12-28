@@ -178,6 +178,53 @@ it('observes the same Suggest Run after the initial observation times out', asyn
     }
 });
 
+it('settles an observed Suggest Run when its bound Machine disconnects', async () => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { createMachineFixture } = await import('@/dev/testkit');
+    const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
+    const { publishMachineActivity } = await import('@/sync/domains/machines/machineActivity');
+    const address = { serverId: 'home', machineId: 'ready' };
+    const priorStorage = storage.getState();
+    const activeAt = Date.now();
+    storage.getState().applyMachines(['ready', 'unused'].map(id => createMachineFixture({ id, active: true, activeAt })),
+        true, { sourceServerId: address.serverId });
+    const bound = resolveServerScopedMachine(storage.getState(), address.serverId, address.machineId)!;
+    const unrelated = resolveServerScopedMachine(storage.getState(), address.serverId, 'unused')!;
+    const disconnect = (machine: typeof bound) => publishMachineActivity(machine, { active: false, activeAt: activeAt + 1 }, []);
+    const controller = new AbortController();
+    const settled = terminal({ recommendations: [recommendation] });
+    let offline = false;
+    const read = vi.fn(async () => offline
+        ? { ok: false as const, errorCode: 'MACHINE_RPC_UNREACHABLE', error: 'Machine disconnected' }
+        : { run: { ...settled.run, status: 'running' as const, finishedAtMs: undefined } });
+    execute.mockImplementation(createActionExecutor(createActionExecutorBoundaryFixture({
+        agentsModelsList: async () => ({ items: [], llmTaskRunner: { ok: true, source: 'auto', runner } }),
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: address.machineId }),
+        executionRunStart: async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }),
+        executionRunWait: async () => ({ ok: true, status: 'running', disposition: 'observation_timeout',
+            runId: 'run_1', timeoutMs: 12_000, observedAtMs: 13_000, deadlineAtMs: 13_000 }),
+        executionRunGet: read,
+    })).execute);
+    const result = suggestDeploySetup({ serverId: address.serverId, description: 'Bakery',
+        catalog: { ...catalog, machines: catalog.machines.filter(machine => machine.machineId === address.machineId) },
+        signal: controller.signal });
+    try {
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+        disconnect(unrelated);
+        expect(read).toHaveBeenCalledTimes(1);
+        offline = true;
+        disconnect(bound);
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+        await expect(result).resolves.toMatchObject({ kind: 'failed', stage: 'run',
+            code: 'MACHINE_RPC_UNREACHABLE', runId: 'run_1' });
+        expect(execute.mock.calls.filter(row => row[0] === 'execution.run.start')).toHaveLength(1);
+    } finally {
+        controller.abort();
+        await result;
+        storage.setState(priorStorage, true);
+    }
+});
+
 it('reads one catalog for a question round and reuses it for the answered run', async () => {
     const questions = { kind: 'questions', questions: [{ id: 'purpose', type: 'text', prompt: 'What should visitors do?' },
         { id: 'size', type: 'singleChoice', prompt: 'How big?', choices: [{ id: 'small' }] }] };
@@ -276,8 +323,8 @@ it('surfaces an explicit no-tools refusal through the existing per-Machine repai
     expect(execute.mock.calls.map(row => row[0])).toEqual(['agents.models.list']);
 });
 
-it.each(['stopped', 'succeeded', 'failed'] as const)(
-    'settles the accepted run once even when Stop is refused (%s)', async (status) => {
+it.each(['stopped', 'succeeded', 'failed', 'already_finished'] as const)(
+    'settles the accepted run once after a Stop request (%s)', async (status) => {
     const abort = new AbortController();
     let stops = 0;
     const resolvedRunner = { ...runner, permissionMode: 'no_tools' } as const;
@@ -285,8 +332,12 @@ it.each(['stopped', 'succeeded', 'failed'] as const)(
         agentsModelsList: async () => ({ items: [], llmTaskRunner: { ok: true, source: 'explicit', runner: resolvedRunner } }),
         executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
         executionRunStart: async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }),
-        executionRunStop: async () => { stops++; return status === 'stopped'
-            ? { ok: true } : { ok: false, errorCode: 'stop_refused', error: 'Stop refused' }; },
+        executionRunStop: async () => {
+            stops++;
+            if (status === 'stopped') return { ok: true };
+            if (status === 'already_finished') return { ok: true, outcome: 'already_finished', status: 'succeeded' };
+            return { ok: false, errorCode: 'stop_refused', error: 'Stop refused' };
+        },
         executionRunWait: async () => {
             const result = terminal({ recommendations: [recommendation] });
             return status === 'failed'
@@ -299,7 +350,7 @@ it.each(['stopped', 'succeeded', 'failed'] as const)(
     expect(await suggestDeploySetup({ serverId: 'home', description: 'Bakery',
         catalog: { ...catalog, machines: catalog.machines.filter(machine => machine.machineId === 'ready') }, choice: runner, signal: abort.signal,
         onProgress: event => { if (event.kind === 'run') abort.abort(); } })).toMatchObject(status === 'stopped' ? { kind: 'stopped' }
-            : status === 'succeeded' ? { kind: 'recommendations', recommendations: [expect.objectContaining({ title: recommendation.title })] }
+            : status === 'succeeded' || status === 'already_finished' ? { kind: 'recommendations', recommendations: [expect.objectContaining({ title: recommendation.title })] }
             : { kind: 'failed', code: 'permission_denied', stage: 'run', runner: resolvedRunner });
     expect(stops).toBe(1);
     expect(execute.mock.calls.filter(row => row[0] === 'deployments.suggestions.check')).toHaveLength(0);

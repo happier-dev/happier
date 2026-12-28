@@ -78,15 +78,18 @@ export function DeployWherePlatformFooter(
 /** What a Where row needs to name its account: the place, its service and its declared plans. */
 export type DeployWhereAccountTarget = Pick<DeploymentPlatformTarget, 'key' | 'service' | 'plans'>;
 
-/** The account the chosen platform's editor deploys as, as that editor reports it (`onAccountChange`). */
-export type DeployWhereChosenAccount = Readonly<{ targetKey: string; account: QualifiedConnectedAccountRef | null }>;
+/** The chosen platform editor's account selection for the Where row. */
+export type DeployWhereChosenAccount = Readonly<{ targetKey: string } & (
+  | { account: QualifiedConnectedAccountRef | null; team?: never }
+  | { account?: never; team: true }
+)>;
 
 /**
  * Each platform's line on Deploy an app's Where (lab deploy-flow-final-1203 f-c7–c9, "fathom · Hobby"): the account it
  * deploys as, named as its picker names it, with the plan it reports. For the chosen platform that is the editor's own
  * account (the one owner of that choice); before it has one, and for the other rows, it is the account the editor would
- * preselect: the requester's only account for that service. With several and none chosen, the row names none. Only the
- * signed-in Account's own connected accounts are read. Plans are one read each while shown.
+ * preselect: the requester's only account for that service. A Team selection or several unchosen accounts leaves the
+ * platform's own line. Only the signed-in Account's own connected accounts are read. Plans are one read each while shown.
  */
 export function useDeployWhereAccountLines(
   lifetime: ServerAccountScopeLifetime | null,
@@ -96,15 +99,17 @@ export function useDeployWhereAccountLines(
   const held = useStorage((state) => readRequesterAccounts(state, lifetime) ?? NO_PROFILE_ACCOUNTS, inventoryKeys);
   const targetsId = targets.map((target) => target.key).join('\n');
   const chosenKey = chosen?.targetKey ?? null;
+  const chosenTeam = chosen?.team === true;
   const chosenId = chosen?.account ? `${buildQualifiedPluginContributionKey(chosen.account.service)}#${chosen.account.accountId}` : null;
   const matched = React.useMemo(() => targets.map((target) => {
+    if (target.key === chosenKey && chosenTeam) return null;
     const forService = serviceAccounts(held, target.service);
     if (target.key === chosenKey && chosenId !== null) {
       return forService.find((account) => `${buildQualifiedPluginContributionKey(account.ref.service)}#${account.ref.accountId}` === chosenId) ?? null;
     }
     return forService.length === 1 ? forService[0]! : null;
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `targetsId` names `targets`.
-  }), [targetsId, held, chosenKey, chosenId]);
+  }), [targetsId, held, chosenKey, chosenTeam, chosenId]);
   const names = useConnectedAccountTargetLabels(matched);
   const refs = React.useMemo(() => matched.flatMap((account) => (account ? [account.ref] : [])), [matched]);
   const snapshots = useQualifiedConnectedAccountQuotaSnapshots(refs);

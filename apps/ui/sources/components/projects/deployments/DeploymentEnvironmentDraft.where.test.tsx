@@ -478,6 +478,14 @@ describe('Deploy an app: a platform is chosen with its account and resource on W
         const aliceRef = { service: DEPLOYMENT_TARGETS_TEST_SERVICE, accountId: 'alice-cloud' };
         await act(async () => choosers()[0]!.props.onChange({ kind: 'account', account: aliceRef }, null));
         await settle(() => expect(rowLine()).toBe('Alice Cloud'));
+        await act(async () => storage.setState({ profile: AccountProfileSchema.parse({ id: 'alice',
+          connectedAccountsV4: [connectedAccount('alice-cloud', 'Alice Cloud')] }) }));
+        await act(async () => choosers()[0]!.props.onChange(null, {
+          teamId: 'team-acme', selection: { source: 'team_resource', resourceId: 'resource-pool', deliveryMode: 'brokered' },
+        }));
+        await settle(() => expect(rowLine() ?? '').not.toContain('Alice Cloud'));
+        await act(async () => choosers()[0]!.props.onChange({ kind: 'account', account: aliceRef }, null));
+        await settle(() => expect(rowLine()).toBe('Alice Cloud'));
         const fields = () => screen.findAllByType(ActionInputFields);
         const patch = async (value: Record<string, unknown>) => act(async () => fields()[0]!.props.onPatch(value));
         let profileWholeWakes = 0;

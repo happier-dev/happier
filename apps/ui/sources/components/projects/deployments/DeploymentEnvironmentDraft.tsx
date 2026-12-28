@@ -47,13 +47,12 @@ import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
 import { formatContentDigestPrefix } from '@/utils/formatContentDigestPrefix';
 import { ProjectRefSelect } from '@/components/projects/ProjectRefSelect';
 import { rememberDeployTargetLastUsed, useDeployTargetLastUsed } from '@/sync/domains/state/deployTargetUiState';
-import { DeployMachineGlyph, DeployPlatformAccountValue, DeployWherePlatformFooter, useDeployWhereAccountLines } from './DeployWherePlaceFooter';
+import { DeployMachineGlyph, DeployPlatformAccountValue, DeployWherePlatformFooter, useDeployWhereAccountLines, type DeployWhereChosenAccount } from './DeployWherePlaceFooter';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import { DeploymentFirstDeployCard, deploymentFirstDeployFooter, type DeploymentFirstDeployFramedHead, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
 import { readDeployReviewNews, type DeployReviewFact } from './deploymentSetupDeployReview';
 import { useEnvironmentRecord } from './useEnvironmentName';
-import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { projectSourceRepositoryFacts } from '@/components/projects/sources/projectSourceRepositoryFacts';
 import { persistPastedRepositorySource } from '@/components/projects/sources/persistPastedRepositorySource';
@@ -671,7 +670,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // the Draft's own Where list never sits inside the editor and keeps its rows, focus and state across choices.
     const [platformPlaceSlot] = React.useState(createHappierNodeOutlet);
     // The account the mounted platform editor deploys as (its own choice), so that row's line names the same account.
-    const [platformChosenAccount, setPlatformChosenAccount] = React.useState<QualifiedConnectedAccountRef | null>(null);
+    const [platformChosenAccount, setPlatformChosenAccount] = React.useState<DeployWhereChosenAccount | null>(null);
     // Once Setup shows the place (it asked again), it stays for that Setup visit (F2: a Check never takes it away).
     const [placeLatchedOnSetup, setPlaceLatchedOnSetup] = React.useState(false);
     // The sheet's own answer to "is the person making a new resource": Setup's press keeps that name while the new
@@ -870,7 +869,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const offeredPlatformTargets = platformTargets.filter(target => offeredTargetIds.includes(target.key));
     // Each offered platform's row says who it would deploy as (lab f-c7–c9); a page draft has no such rows.
     const whereAccountLines = useDeployWhereAccountLines(props.lifetime ?? null, stepped ? offeredPlatformTargets : NO_PLATFORM_TARGETS,
-      platformTarget ? { targetKey: platformTarget.key, account: platformChosenAccount } : null);
+      platformChosenAccount?.targetKey === platformTarget?.key ? platformChosenAccount : null);
     const onPlatform = explicitPlatformTarget !== undefined || platformTarget !== null;
     const nativeData = !onPlatform && nativeCopySource?.environment.projectSourceId === sourceId
       ? deploymentCopyRestoreDatabases(nativeCopySource) : [];

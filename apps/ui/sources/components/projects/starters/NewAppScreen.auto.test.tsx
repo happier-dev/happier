@@ -452,6 +452,41 @@ it('Stop ends the accepted run once and returns to the description, kept (journe
   }
 });
 
+it('keeps observing when Stop reports that the run already finished', async () => {
+  let release: (() => void) | undefined;
+  let stops = 0;
+  suggestionBoundary({
+    executionRunWait: () => new Promise(resolve => {
+      release = () => resolve({ ok: true, status: 'succeeded', result: terminal({ recommendations: [recommendation] }) });
+    }),
+    executionRunStop: async () => {
+      stops++;
+      return { ok: true, outcome: 'already_finished', status: 'succeeded' };
+    },
+  });
+  const { fixture, screen } = await openDescribe('auto-stop-finished');
+  try {
+    await enterAutoDescription(screen);
+    await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A booking page'));
+    await screen.pressByTestIdAsync('newApp.auto.suggest');
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('newApp.auto.runsOn')).toBeTruthy();
+      expect(release).toBeDefined();
+    });
+    await screen.pressByTestIdAsync('newApp.auto.stop');
+    await waitForHomeGovernance(() => expect(stops).toBe(1));
+    expect(screen.findByTestId('newApp.auto.runsOn')).toBeTruthy();
+    await act(async () => release?.());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.recommendations')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(recommendation.title);
+  } finally {
+    release?.();
+    await screen.unmount();
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
 it('a refused Stop keeps the run on screen with the refusal and Retry; it never claims it stopped (journey-deploy F1 Stop)', async () => {
   let release: (() => void) | null = null;
   let refuse = true;

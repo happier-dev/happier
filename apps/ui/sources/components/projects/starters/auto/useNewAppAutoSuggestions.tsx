@@ -122,6 +122,7 @@ export function useNewAppAutoSuggestions(
     void requestStop().then((result) => {
       if (!result || abort.current !== controller) return;
       if (result.ok) {
+        if (result.outcome === 'already_finished') return;
         abort.current = null;
         runStop.current = null;
         controller.abort();

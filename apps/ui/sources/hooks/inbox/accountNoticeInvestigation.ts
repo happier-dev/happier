@@ -79,8 +79,9 @@ export function createAccountNoticeInvestigation(input: Readonly<{
         const execution = context(options);
         const contribution = input.binding !== undefined ? input.binding
             : input.readBinding ? await input.readBinding(options?.signal)
-                : command.kind === 'readAgentActions' ? await waitForFailureActionsBinding(input.scope, options?.signal)
-                : readFailureActionsBinding(input.scope);
+                : command.kind === 'readAgentActions' || command.kind === 'readLinkedSession'
+                    ? await waitForFailureActionsBinding(input.scope, options?.signal)
+                    : readFailureActionsBinding(input.scope);
         if (options?.signal?.aborted || !await execution.verifyMachineAdmissionCurrent()) return unavailable();
         if (!contribution) return { ok: false, errorCode: 'failure_actions_unavailable', error: 'failure_actions_unavailable' } as const;
         const result = await input.execute('action.invoke', {
