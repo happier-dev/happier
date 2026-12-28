@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import { bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1, isDatabaseQueryAnalyticsViewV1,
-    resolveHostedDatabaseViewDeliveryProjectionV1, resolveHostedProductAnalyticsViewDeliveryProjectionV1,
+    resolveAnalyticsViewAlertSeriesV1, resolveHostedDatabaseViewDeliveryProjectionV1, resolveHostedProductAnalyticsViewDeliveryProjectionV1,
     type AnalyticsViewHostedDatabaseSourceV1Schema, type SavedAnalyticsViewV1,
     type SavedDatabaseQueryReadResultV1 } from '@happier-dev/database-protocol/v1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -89,6 +89,10 @@ export function bindHostedDataViewBrokerSource(view: SavedAnalyticsViewV1, enrol
     }> = {}): BrokerSource {
     const { target, binding } = enrollment;
     if (view.access !== 'owner' || view.ownerAccountId !== binding.accountId) brokerRefusal('data_view_access_denied');
+    if (series?.kind === 'alert') {
+        const eligibility = resolveAnalyticsViewAlertSeriesV1(view);
+        if (!eligibility.ok) brokerRefusal(eligibility.code);
+    }
     if (!isDatabaseQueryAnalyticsViewV1(view)) {
         const { query, collectorMachineId } = view.source;
         if (target.kind !== 'analytics_view' || receipt || savedQuery || collectorMachineId

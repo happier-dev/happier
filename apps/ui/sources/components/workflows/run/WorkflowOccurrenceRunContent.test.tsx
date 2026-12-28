@@ -1009,6 +1009,26 @@ describe('canonical Run page occurrence target', () => {
         })).toThrow('broker_scope_mismatch');
     });
 
+    it('refuses to bind an alert to a breakdown View during arming', async () => {
+        const { bindHostedDataViewBrokerSource } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+        const { encodeAnalyticsViewArtifact, openAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
+        const enrollment = { v: 1, binding: { homeId: RUN_HOME_IDENTITY, accountId: 'account-a', brokerId: 'private-broker',
+            tenantId: 'tenant', projectId: 'project', resourceId: 'broker:analytics-prod', resourceRevision: 1 },
+        target: { kind: 'analytics_view', environmentId: 'analytics-prod' }, accountSigningPublicKey: 'fixture-key',
+        wrappingKey: { keyId: 'broker-key', publicKey: 'fixture-key' }, proofLifetimeMs: 30_000,
+        } as const satisfies Parameters<typeof bindHostedDataViewBrokerSource>[1];
+        const query = { operation: 'breakdown', input: { serverId: RUN_HOME_IDENTITY, environmentId: 'analytics-prod',
+            since: 0, until: 7_200_000, dimension: { kind: 'path' }, limit: 3 } } as const;
+        const view = openAnalyticsViewArtifact({ ...encodeAnalyticsViewArtifact({ title: 'Top pages',
+            source: { kind: 'product-analytics', query }, presentation: { kind: 'chart', measure: 'events' } }),
+        artifactId: 'view-pages', ownerAccountId: 'account-a', access: 'owner', publicAudience: 'none',
+        revision: { headerVersion: 1, bodyVersion: 2 } });
+        expect(bindHostedDataViewBrokerSource(view, enrollment, { series: { kind: 'digest' } }))
+            .toMatchObject({ kind: 'analytics_view', definition: query });
+        expect(() => bindHostedDataViewBrokerSource(view, enrollment, { series: { kind: 'alert', seasonality: 'weekday' } }))
+            .toThrow(expect.objectContaining({ code: 'series_unavailable' }));
+    });
+
     it.each(['e2ee', 'plain'] as const)('sends an installed %s signature covering the concrete funnel, schedule and trigger revision', async mode => {
         const { Platform } = await import('react-native');
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');

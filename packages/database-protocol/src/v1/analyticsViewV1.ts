@@ -163,6 +163,21 @@ export function isDatabaseQueryAnalyticsViewV1<View extends AnalyticsViewDefinit
     return view.source.kind === 'database-query';
 }
 
+/** Resolve the period of a View that can supply an alert series. */
+export function resolveAnalyticsViewAlertSeriesV1(view: AnalyticsViewDefinitionV1) {
+    if (isDatabaseQueryAnalyticsViewV1(view)) {
+        const series = view.presentation.series;
+        return series === undefined
+            ? { ok: false, code: 'period_measure_mapping_required' } as const
+            : { ok: true, granularity: series.granularity } as const;
+    }
+    const { query } = view.source;
+    const bucketMs = query.operation === 'breakdown' ? undefined : query.input.bucketMs;
+    return bucketMs === undefined
+        ? { ok: false, code: 'series_unavailable' } as const
+        : { ok: true, granularity: bucketMs } as const;
+}
+
 /** Pin the exact displayed data at SQL publication and when signing or renewing delivery. */
 export function resolveHostedDatabaseViewDeliveryProjectionV1(
     view: Extract<SavedAnalyticsViewV1, { source: { kind: 'database-query' } }>,

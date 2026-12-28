@@ -5,6 +5,7 @@ import {
     SAVED_DATABASE_QUERY_READ_ACTION_V1,
     SavedDatabaseQueryReadResultV1Schema,
     openAnalyticsViewArtifact,
+    resolveAnalyticsViewAlertSeriesV1,
     resolveAnalyticsViewHostedSourceV1,
     type AnalyticsViewHostedConsentInputV1,
     type AnalyticsViewUpdateInputV1,
@@ -28,7 +29,7 @@ import { PrivateBrokerDataViewEnrollmentPackageV1Schema, type PrivateBrokerDataV
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { deriveWorkflowObservationTriggerIdentityV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { workflowSeriesConditionBacktestPolicy, type WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
+import { workflowSeriesConditionBacktestPolicy } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { acquireCurrentContributedAction, resolveCurrentContributedAction } from '@/components/appShell/currentUiContext/contributedActionInvocation';
@@ -103,16 +104,10 @@ async function readViewArtifact(artifactId: string, operation: ViewOperation) {
 
 /** The exact View version and period length an alert reads its numbers from; refuses a View without numbers over time. */
 export async function readDataViewSeriesSource(artifactId: string, operation: ViewOperation) {
-    const { source, presentation, revision } = openAnalyticsViewArtifact(await readViewArtifact(artifactId, operation));
-    let granularity: WorkflowAnomalyBacktestInputV1['granularity'];
-    if (source.kind === 'database-query') {
-        if (!('series' in presentation) || !presentation.series) brokerRefusal('period_measure_mapping_required');
-        granularity = presentation.series.granularity;
-    } else {
-        if (source.query.operation === 'breakdown' || source.query.input.bucketMs === undefined) brokerRefusal('series_unavailable');
-        granularity = source.query.input.bucketMs;
-    }
-    return { viewRef: { artifactId, revision }, granularity, sourceKind: source.kind };
+    const view = openAnalyticsViewArtifact(await readViewArtifact(artifactId, operation));
+    const series = resolveAnalyticsViewAlertSeriesV1(view);
+    if (!series.ok) brokerRefusal(series.code);
+    return { viewRef: { artifactId, revision: view.revision }, granularity: series.granularity, sourceKind: view.source.kind };
 }
 
 export async function readHostedDataViewBacktestInput(artifactId: string, condition: WorkflowSeriesCondition,

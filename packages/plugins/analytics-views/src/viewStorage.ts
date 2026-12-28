@@ -1,5 +1,6 @@
 import {
-    bindSavedDatabaseQueryParametersV1, resolveAnalyticsViewHostedSourceV1, resolveHostedDatabaseViewDeliveryProjectionV1,
+    bindSavedDatabaseQueryParametersV1, resolveAnalyticsViewAlertSeriesV1, resolveAnalyticsViewHostedSourceV1,
+    resolveHostedDatabaseViewDeliveryProjectionV1,
     resolveHostedProductAnalyticsViewDeliveryProjectionV1,
     type AnalyticsViewHostedDatabaseSourceV1Schema, type DatabaseConnectionSavedSecretReadResultV1Schema,
     type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
@@ -139,6 +140,10 @@ export async function consentToHostedAnalyticsView(
     }
     if (source.kind === 'database_query' && !consent.cloudMayReadDatabaseLogin) {
         throw new PluginError({ code: 'data_view_consent_required' });
+    }
+    if (deliveryIntent === 'alert') {
+        const series = resolveAnalyticsViewAlertSeriesV1(current);
+        if (!series.ok) throw new PluginError({ code: series.code });
     }
     const databaseView = isDatabaseQueryAnalyticsViewV1(current);
     const projection = databaseView ? resolveHostedDatabaseViewDeliveryProjectionV1(current, deliveryIntent) : {};

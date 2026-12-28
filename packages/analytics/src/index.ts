@@ -3,7 +3,7 @@ import {
   browserReferrerHost,
   campaignKeys,
   campaignLabel,
-  pageviewPath,
+  readPageviewAttribution,
   sanitizeAnalyticsCampaignLabel,
 } from './attribution.js';
 
@@ -18,6 +18,9 @@ export type AnalyticsEventPayload = Readonly<{
   name: string;
   path?: string;
   referrer?: string;
+  utm_source?: string;
+  utm_medium?: string;
+  utm_campaign?: string;
   actorId?: string;
   serviceName?: string;
   serviceVersion?: string;
@@ -305,20 +308,21 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     name: string,
     actorId?: string,
     properties?: AnalyticsProperties,
-    extra?: Readonly<{ path?: string; referrer?: string }>,
+    extra?: Pick<AnalyticsEventPayload, 'path' | 'referrer' | 'utm_source' | 'utm_medium' | 'utm_campaign' | 'properties'>,
   ): boolean {
     if (trackingDisabled() || !name || queue.length >= maxBuffered) return false;
+    const { properties: campaignDetails, ...fields } = extra ?? {};
     const scalars = extractScalars({ ...properties, ...options.metadata });
+    const eventProperties = campaignDetails ? { ...campaignDetails, ...scalars } : scalars;
     const at = Date.now();
     const id = globalThis.crypto?.randomUUID?.() ?? `${at}-${Math.random()}-${Math.random()}`;
     queue.push({
       id, at, name,
-      ...(extra?.path !== undefined ? { path: extra.path } : {}),
-      ...(extra?.referrer !== undefined ? { referrer: extra.referrer } : {}),
+      ...fields,
       ...(actorId !== undefined ? { actorId } : {}),
       ...(options.serviceName ? { serviceName: options.serviceName } : {}),
       ...(options.serviceVersion ? { serviceVersion: options.serviceVersion } : {}),
-      ...(scalars ? { properties: scalars } : {}),
+      ...(eventProperties ? { properties: eventProperties } : {}),
     });
     if (!inFlight) {
       if (queue.length >= batchSize) void flush();
@@ -370,10 +374,13 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   return {
     capture: (name, properties, event) => void enqueue(name, event?.actorId ?? distinctId, properties),
     pageview(path, properties) {
-      const resolvedPath = pageviewPath(path, typeof location === 'undefined' ? undefined : location);
+      const { pathname, campaign } = readPageviewAttribution(path, typeof location === 'undefined' ? undefined : location, !hasPageview);
+      const { utm_source, utm_medium, utm_campaign, ...details } = campaign ?? {};
       const referrer = hasPageview ? undefined : browserReferrerHost(browserDocument?.referrer);
       const attributes = hasPageview ? { ...properties, navigationType: 'spa' } : properties;
-      if (enqueue('$pageview', distinctId, attributes, { path: resolvedPath, referrer }) && browserDocument) {
+      if (enqueue('$pageview', distinctId, attributes, { path: pathname, referrer, utm_source, utm_medium, utm_campaign,
+        ...(Object.keys(details).length ? { properties: details } : {}),
+      }) && browserDocument) {
         hasPageview = true;
       }
     },

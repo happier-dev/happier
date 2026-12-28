@@ -266,9 +266,9 @@ describe('browser analytics', () => {
       await client.flush();
       expect(events).toEqual([
         { id: expect.any(String), at: expect.any(Number), name: '$pageview',
-          path: '/landing?utm_source=campaign&utm_medium=social&utm_campaign=launch&utm_content=hero&utm_term=two+words',
-          referrer: 'referrer.example.test' },
-        { id: expect.any(String), at: expect.any(Number), name: '$pageview', path: '/next?utm_content=article', properties: { navigationType: 'spa' } },
+          path: '/landing', utm_source: 'campaign', utm_medium: 'social', utm_campaign: 'launch',
+          referrer: 'referrer.example.test', properties: { utm_content: 'hero', utm_term: 'two words' } },
+        { id: expect.any(String), at: expect.any(Number), name: '$pageview', path: '/next', properties: { navigationType: 'spa' } },
         { id: expect.any(String), at: expect.any(Number), name: '$pageview', path: '/last', properties: { navigationType: 'spa' } },
       ]);
     } finally { client.dispose(); vi.unstubAllGlobals(); }
@@ -285,8 +285,8 @@ describe('browser analytics', () => {
       await client.flush();
       expect(events).toEqual([{
         id: expect.any(String), at: expect.any(Number), name: '$pageview',
-        path: '/landing?utm_source=campaign&utm_medium=social&utm_campaign=launch&utm_content=hero&utm_term=two+words',
-        referrer: 'referrer.example.test',
+        path: '/landing', utm_source: 'campaign', utm_medium: 'social', utm_campaign: 'launch',
+        referrer: 'referrer.example.test', properties: { utm_content: 'hero', utm_term: 'two words' },
       }]);
     } finally { client.dispose(); vi.unstubAllGlobals(); }
   });
@@ -316,10 +316,10 @@ describe('browser analytics', () => {
       expect(transport === 'fetch' ? fetch : sendBeacon).toHaveBeenCalledTimes(1);
       expect(events).toEqual([
         { id: expect.any(String), at: expect.any(Number), name: '$pageview',
-          path: '/landing?utm_source=linkedin&utm_campaign=launch-1-43', referrer: 'referrer.example.test',
+          path: '/landing', utm_source: 'linkedin', utm_campaign: 'launch-1-43', referrer: 'referrer.example.test',
           properties: { placement: 'header' } },
         { id: expect.any(String), at: expect.any(Number), name: '$pageview',
-          path: '/next?utm_term=two+words', properties: { navigationType: 'spa' } },
+          path: '/next', properties: { navigationType: 'spa' } },
       ]);
     } finally { client.dispose(); vi.unstubAllGlobals(); }
   });
@@ -430,12 +430,12 @@ describe('browser analytics', () => {
       expect(events).toHaveLength(2);
       expect(events[0]).toMatchObject({
         name: '$pageview',
-        path: '/landing?utm_source=newsletter&utm_campaign=launch',
+        path: '/landing', utm_source: 'newsletter', utm_campaign: 'launch',
         referrer: 'referrer.example.test',
       });
       expect(events[1]).toMatchObject({
         name: '$pageview',
-        path: '/pricing?utm_source=ignored',
+        path: '/pricing',
         properties: expect.objectContaining({ navigationType: 'spa' }),
       });
       expect(events[1].referrer).toBeUndefined();
