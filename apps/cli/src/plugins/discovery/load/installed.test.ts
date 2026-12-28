@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import * as os from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -12,6 +13,9 @@ import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/curr
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { admitLocalSettingsDeclarations } from '@/plugins/settings/localSettingsContributions';
 import { readInstalledPluginCatalog } from '@/plugins/projection/catalog/installed';
+
+vi.mock('node:os', { spy: true });
+vi.mock('node:fs/promises', async importOriginal => ({ ...await importOriginal<typeof import('node:fs/promises')>() }));
 
 describe('retained Settings declarations', () => {
   it('keeps healthy installed contributions and exposes skipped-declaration diagnostics', async () => {
@@ -160,6 +164,68 @@ async function writeStandaloneManifest(manifestPath: string, pluginId: string): 
 }
 
 describe('loadInstalledPlugins', () => {
+  it.each([
+    { surface: 'runtime', emulateWindows: false },
+    { surface: 'installed list', emulateWindows: false },
+    { surface: 'runtime', emulateWindows: true },
+    { surface: 'installed list', emulateWindows: true },
+  ])('keeps a healthy linked plugin in $surface with a file in place of another build folder (Windows errors: $emulateWindows)', async ({
+    surface, emulateWindows,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-installed-build-layout-'));
+    const happyHomeDir = join(directory, 'home');
+    const healthy = 'acme.healthy';
+    const broken = 'acme.invalid-build';
+    try {
+      for (const pluginId of [healthy, broken]) {
+        const pluginRoot = join(directory, pluginId);
+        await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
+        await mkdir(join(pluginRoot, 'src'));
+        await writeFile(join(pluginRoot, 'src', 'daemon.ts'), 'export function activate() {}');
+        await writeFile(join(pluginRoot, '.happier-plugin', 'plugin.json'), JSON.stringify(createPluginManifestV2Fixture({
+          id: pluginId, entrypoints: { daemon: './dist/output/daemon.mjs', development: './src/daemon.ts' },
+        })));
+        if (pluginId === broken) await writeFile(join(pluginRoot, 'dist'), 'This is a file.');
+        await seedCurrentLocalPathPluginFixture({ happyHomeDir, pluginRoot, pluginId, manifestVersion: '1.0.0', devWatch: true });
+      }
+      const { realpath: actualRealpath, stat: actualStat } =
+        await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+      // Windows can report ENOENT for each descendant of the file.
+      const translate = (path: unknown, error: unknown) => {
+        if (String(path).includes(join('dist', 'output'))
+            && (error as NodeJS.ErrnoException).code === 'ENOTDIR') {
+          throw Object.assign(new Error('Path not found'), { code: 'ENOENT' });
+        }
+        throw error;
+      };
+      const platform = emulateWindows ? vi.spyOn(os, 'platform').mockReturnValue('win32') : null;
+      const canonicalize = emulateWindows ? vi.spyOn(fs, 'realpath').mockImplementation(async (...args) =>
+        actualRealpath(...args).catch(error => translate(args[0], error))) : null;
+      const stat = emulateWindows ? vi.spyOn(fs, 'stat').mockImplementation(async (...args) =>
+        actualStat(...args).catch(error => translate(args[0], error))) : null;
+      try {
+        if (surface === 'runtime') {
+          const loaded = await loadInstalledPlugins({ happyHomeDir });
+          expect(loaded.loadedPlugins).toMatchObject([{ pluginId: healthy, daemonEntryPath: null,
+            devDaemonEntryPath: expect.stringMatching(/src[/\\]daemon\.ts$/) }]);
+          expect(loaded.diagnosticsByPluginId[broken]).toMatchObject([{ code: 'plugin_source_kind_unsupported' }]);
+        } else {
+          const entries = await readInstalledPluginCatalog({ happyHomeDir });
+          expect(entries).toMatchObject([
+            { pluginId: healthy, diagnostics: [] },
+            { pluginId: broken, diagnostics: [{ code: 'plugin_source_kind_unsupported' }] },
+          ]);
+        }
+      } finally {
+        stat?.mockRestore();
+        canonicalize?.mockRestore();
+        platform?.mockRestore();
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(['activation', 'catalog'] as const)('starts independent %s source reads in one wave', async (surface) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-installed-wave-'));
     const pluginIds = ['acme.first', 'acme.second', 'acme.disabled'];

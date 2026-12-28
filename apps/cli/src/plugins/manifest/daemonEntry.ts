@@ -1,8 +1,10 @@
 import { realpath, stat } from 'node:fs/promises';
-import { extname } from 'node:path';
+import { platform } from 'node:os';
+import { dirname, extname } from 'node:path';
 
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
+import { findPhysicalAncestor } from '@/utils/path/physicalAncestorPath';
 import { resolvePortablePluginRelativePath } from './portableRelativePath';
 import type { CanonicalPluginManifest } from './types';
 
@@ -71,46 +73,47 @@ async function resolveEntrypointPath(params: Readonly<{
     };
   }
 
-  const canonicalResolvedPath = await resolveCanonicalExistingPath(resolvedPath);
-  const containmentPath = canonicalResolvedPath ?? resolvedPath;
-  if (!isCanonicalAbsolutePathInsideRoot(params.pluginRootPath, containmentPath)) {
-    return {
-      ok: false,
-      diagnostic: {
-        code: 'plugin_manifest_semantic_invalid',
-        message: `Plugin ${params.label} '${params.entry}' escapes the plugin root`,
-      },
-    };
-  }
-
-  let daemonEntryStats: Awaited<ReturnType<typeof stat>>;
+  let containmentPath = resolvedPath;
   try {
-    daemonEntryStats = await stat(containmentPath);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code === 'ENOENT') {
+    containmentPath = (await resolveCanonicalExistingPath(resolvedPath)) ?? resolvedPath;
+    if (!isCanonicalAbsolutePathInsideRoot(params.pluginRootPath, containmentPath)) {
       return {
         ok: false,
         diagnostic: {
-          code: 'plugin_source_missing',
-          message: `Plugin ${params.label} does not exist: ${containmentPath}`,
+          code: 'plugin_manifest_semantic_invalid',
+          message: `Plugin ${params.label} '${params.entry}' escapes the plugin root`,
         },
       };
     }
-    throw error;
+    if ((await stat(containmentPath)).isFile()) {
+      return { ok: true, entryPath: containmentPath };
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT') {
+      // Windows can report ENOENT when an entrypoint's ancestor is a file.
+      const ancestor = platform() === 'win32' ? await findPhysicalAncestor(dirname(containmentPath)) : null;
+      if (!ancestor || (await stat(ancestor.physicalAncestor)).isDirectory()) {
+        return {
+          ok: false,
+          diagnostic: {
+            code: 'plugin_source_missing',
+            message: `Plugin ${params.label} does not exist: ${containmentPath}`,
+          },
+        };
+      }
+    } else if (code !== 'ENOTDIR') {
+      throw error;
+    }
   }
 
-  if (!daemonEntryStats.isFile()) {
-    return {
-      ok: false,
-      diagnostic: {
-        code: 'plugin_source_kind_unsupported',
-        message: `Plugin ${params.label} must resolve to a file: ${containmentPath}`,
-      },
-    };
-  }
-
-  return { ok: true, entryPath: containmentPath };
+  return {
+    ok: false,
+    diagnostic: {
+      code: 'plugin_source_kind_unsupported',
+      message: `Plugin ${params.label} must resolve to a file: ${containmentPath}`,
+    },
+  };
 }
 
 export async function resolvePluginDaemonEntryPath(params: Readonly<{

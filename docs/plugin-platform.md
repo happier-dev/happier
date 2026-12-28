@@ -626,6 +626,9 @@ Standalone archives do not establish npm scope ownership.
 Cold startup, registry preparation and prepared-registry adoption share the
 readiness owner in `apps/cli/src/plugins/runtime/reload/readiness.ts`. An activation,
 source or trust failure makes that plugin unavailable with its diagnostic code.
+A file in place of a directory along a daemon entrypoint path reports
+`plugin_source_kind_unsupported` for that plugin. A linked plugin with a valid
+development entrypoint can still load before its production build exists.
 The manifest reference resolver identifies and excludes its dependent plugins,
 including transitive dependents, through the existing manifest admission exclusion
 and activation-failure projections. The admission exclusion also marks dependents
