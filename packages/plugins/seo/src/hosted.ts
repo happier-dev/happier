@@ -3,7 +3,7 @@ import { crawlSite as crawlHtml, MAX_SITEMAP_PAGES, type CrawlPageBudget } from 
 export { MAX_CRAWL_CONCURRENCY, MAX_SITEMAP_PAGES } from './crawler.js';
 import { httpUrl } from './sites.js';
 
-export { projectHostedBingObservation } from './searchPerformance.js';
+export { projectHostedBingObservation, readReplacedTransferredGscRows } from './searchPerformance.js';
 export { auditCrawl } from './audit.js';
 export { fetchHostedGscSync, hostedGscSyncSnapshotSchema, projectSearchDecayNotice, queryPageDimensions, readHostedGscDeployDays,
     readHostedGscSyncBasis, type HostedGscSyncBasis } from './gsc.js';

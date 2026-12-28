@@ -245,12 +245,12 @@ export async function readAuditSnapshot(siteId: string, db: DaemonDatabase, sign
 export type CloudHistoryReader = Pick<NonNullable<PluginAccountActionContext['services']['growthPlacement']>, 'listSiteRows'>;
 
 export async function listCloudHistory(service: CloudHistoryReader, siteId: string, kind: GrowthRow['kind'],
-    signal: AbortSignal, idPrefix?: string) {
+    signal: AbortSignal | undefined, idPrefix?: string) {
     const rows: GrowthRow[] = [];
     const take = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
     let afterId: string | undefined;
     for (;;) {
-        const page = await service.listSiteRows(siteId, kind, { take, afterId, idPrefix }, { signal });
+        const page = await service.listSiteRows(siteId, kind, { take, afterId, idPrefix }, signal ? { signal } : undefined);
         rows.push(...page);
         if (page.length < take) return rows;
         afterId = page.at(-1)?.id;

@@ -212,15 +212,17 @@ function readNativeGscJointDimensions(service: CloudHistoryReader, siteId: strin
 type GscWindows = Awaited<ReturnType<typeof readNativeGscWindows>>;
 
 async function readNativeGscDimensions(service: CloudHistoryReader, siteId: string, property: string,
-    signal: AbortSignal, projection: 'full' | 'keywords') {
+    signal: AbortSignal, projection: 'report' | 'dashboard' | 'keywords') {
     const windows = await readNativeGscWindows(service, siteId, property, signal);
     if (!windows.current) {
         const prefix = projection === 'keywords' ? growthGscLegacyDimensionRowPrefix(property, 'query') : undefined;
         return { windows, rows: await listNativeGscRows(service, siteId, 'gscDimension', signal, prefix) };
     }
     const [queries, pages, joint] = await Promise.all([
-        readNativeQueryDimensions(service, siteId, property, windows.current, signal),
-        projection === 'full' ? readNativeGscPageWindow(service, siteId, property, windows.current, signal) : [],
+        projection === 'report'
+            ? listNativeGscRows(service, siteId, 'gscDimension', signal, growthGscDimensionRowPrefix(property, 'query'))
+            : readNativeQueryDimensions(service, siteId, property, windows.current, signal),
+        projection !== 'keywords' ? readNativeGscPageWindow(service, siteId, property, windows.current, signal) : [],
         windows.joint ? readNativeGscJointDimensions(service, siteId, property, windows.joint, signal) : [],
     ]);
     return { windows, rows: [...queries, ...pages, ...joint] };
@@ -270,6 +272,21 @@ export async function cloudSearchTransferFilter(
         return row.siteId !== site.id || row.source !== 'gsc' || (row.property !== property && row.property !== '')
             || !isSupersededByNativeGscWindow(row.dimension, windows);
     };
+}
+
+export async function readReplacedTransferredGscRows(
+    service: CloudHistoryReader, siteId: string, property: string, window: GrowthGscWindow,
+    replacesJoint: boolean, deployPageWindows: readonly GrowthGscWindow[],
+) {
+    const windows = { current: window, joint: replacesJoint ? window : null };
+    const rows = await Promise.all([property, ''].map(storedProperty =>
+        listCloudHistory(service, siteId, 'seoHistory', undefined, transferPrefix('search_dimensions', siteId, 'gsc', storedProperty))));
+    return rows.flat().filter(item => {
+        const row = transferredDimension(item);
+        return row.siteId === siteId && row.source === 'gsc' && (row.property === property || row.property === '')
+            && (isSupersededByNativeGscWindow(row.dimension, windows)
+                || (row.dimension.dimension === 'page' && deployPageWindows.some(period => matchesGscWindow(row.dimension, period))));
+    });
 }
 
 function transferredDay(item: Awaited<ReturnType<typeof listCloudHistory>>[number]) {
@@ -338,15 +355,15 @@ export async function readCloudSearchHistory(
     site: Pick<Site, 'id' | 'gscProperty' | 'bingProperty'>,
     source: Source,
     signal: AbortSignal,
-    projection: 'full' | 'daily' = 'full',
+    projection: 'report' | 'dashboard' | 'daily' = 'dashboard',
 ) {
     const property = searchProperty(site, source);
-    const includeDimensions = projection === 'full';
+    const includeDimensions = projection !== 'daily';
     const [dayRows, importedDimensions, nativeDays, nativeDimensions] = await Promise.all([
         listCloudHistory(service, site.id, 'seoHistory', signal, transferPrefix('search_daily', site.id, source)),
         includeDimensions ? readTransferredSearchDimensions(service, site.id, source, property ?? '', signal) : [],
         source === 'gsc' ? listNativeGscRows(service, site.id, 'gscDay', signal) : [],
-        source === 'gsc' && property && includeDimensions ? readNativeGscDimensions(service, site.id, property, signal, 'full') : noNativeDimensions,
+        source === 'gsc' && property && includeDimensions ? readNativeGscDimensions(service, site.id, property, signal, projection) : noNativeDimensions,
     ]);
     const importedDays = dayRows.map(transferredDay);
     const storageProperty = source === 'gsc' && !importedDays.some(row => row.property === property)
@@ -436,7 +453,7 @@ export async function reportPlacedSearchPerformance(input: SearchReportInput, co
     const { value: site } = await readSite(input.siteId, context);
     const { service, placement } = await readHistoryPlacement(input.siteId, context);
     if (growthPlacementHasCloudHistory(placement)) {
-        const report = await readCloudSearchHistory(service, site, input.source, context.signal);
+        const report = await readCloudSearchHistory(service, site, input.source, context.signal, 'report');
         const { startDate, endDate } = input;
         return { source: report.source, property: report.property,
             daily: report.daily.filter(row => (!startDate || row.date >= startDate) && (!endDate || row.date <= endDate)),

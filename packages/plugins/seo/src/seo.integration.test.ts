@@ -2886,6 +2886,7 @@ describe('SEO backend with SQLite and HTTP', () => {
         expect(priorReport).toMatchObject({ dimensions: [
             { dimension: 'query', key: 'growth', windowStart: prior.startDate, windowEnd: prior.endDate,
                 clicks: 4, impressions: 32, position: 11 },
+            { dimension: 'query', key: 'growth', windowStart: prior.endDate, position: 1 },
             { dimension: 'query', key: 'retained-prior-term', windowEnd: prior.endDate, clicks: 3 },
         ] });
         const dashboard = await host.invokeAction(SEO_ACTION_IDS.gscReport, { siteId: site.id },
@@ -2896,6 +2897,32 @@ describe('SEO backend with SQLite and HTTP', () => {
             opportunities: { strikingDistance: hasCurrent ? [expect.objectContaining({ key: 'growth', position: 8 })] : [] },
         });
         expect(searchRequests).toHaveLength(0);
+    });
+
+    it('includes retained intermediate query observations in a date-bounded Cloud search report', async () => {
+        const property = 'https://search-window.example/';
+        const current = { windowStart: '2026-11-08', windowEnd: '2026-12-05' };
+        const middle = { windowStart: '2026-10-12', windowEnd: '2026-11-08' };
+        const prior = { windowStart: '2026-10-11', windowEnd: '2026-11-07' };
+        const { machine, cloud, rows, placementService } = movableHistoryFixture();
+        const { site, action } = await hostFixture(property, { growthPlacementService: placementService });
+        const move = (destination: typeof cloud | typeof machine) => action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination });
+        await expect(move(cloud)).resolves.toMatchObject({ placement: cloud });
+        rows.push(
+            { kind: 'site', id: growthGscSyncStateRowId(property),
+                value: { property, latestFinalDate: current.windowEnd, ...current, syncedAt: 123 } },
+            ...([['current', current], ['middle', middle], ['prior', prior]] as const).map(([key, window]) => ({
+                kind: 'gscDimension' as const, id: growthGscDimensionRowId(growthGscDimensionRowPrefix(property, 'query', window), key),
+                value: { property, dimension: 'query', key, ...window, clicks: 4, impressions: 20, ctr: 0.2, position: 4, syncedAt: 123 },
+            })),
+        );
+        const report = () => action(SEO_ACTION_IDS.searchReport, {
+            siteId: site.id, source: 'gsc', startDate: '2026-10-12', endDate: '2026-10-12',
+        });
+        const before = await report();
+        expect(before).toMatchObject({ dimensions: [{ key: 'middle', ...middle }, { key: 'prior', ...prior }] });
+        await expect(move(machine)).resolves.toMatchObject({ placement: machine });
+        await expect(report()).resolves.toEqual(before);
     });
 
     it('keeps the same migrated prior Search Console query in Keywords and Search Report after moving to Cloud', async () => {

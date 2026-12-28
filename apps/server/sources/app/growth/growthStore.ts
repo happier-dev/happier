@@ -38,6 +38,7 @@ import {
     type GrowthSiteEraseResult,
     type GrowthSiteRowsSelection,
 } from '@happier-dev/protocol/growth/growthPlacementV1';
+import { readReplacedTransferredGscRows } from '@happier-dev/plugins-seo/hosted';
 import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import {
     growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
@@ -845,7 +846,11 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 OR: [...prefixes].map(prefix => ({ key: { startsWith: dimensionKey(prefix) } })),
             }, select: { key: true, value: true } });
             const retainedFrom = previousGrowthGscWindow(window).windowStart;
-            const removedDimensions = new Set<string>();
+            const transferred = await readReplacedTransferredGscRows({
+                listSiteRows: (id, kind, page) => listInTx(tx, historyKindPrefix(id, kind), page),
+            }, siteId, property, window, queryPages !== undefined, deployWindows.map(observation => observation.window));
+            const transferPrefix = historyKindPrefix(siteId, 'seoHistory');
+            const removedDimensions = new Set(transferred.map(row => historyKey(transferPrefix, row.id)));
             for (const stored of previousDimensions) {
                 const { key } = stored;
                 const row = decodeHistoryRow(stored);
