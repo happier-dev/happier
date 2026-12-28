@@ -264,14 +264,10 @@ to demonstrate a typed unavailable platform admission. This remains Developer
 Preview documentation: the source test and loaded development-runtime lifecycle
 gate must pass before it can be treated as shipped availability.
 
-The Composer portion of `definition.ts` uses the one nested `composer` map and
-all four public helper families. `references.review-references` returns one
-bounded, cancellable review focus through the public registration API.
-`attachments.review-label` is a minimal structural JSON attachment with no
-picker, control, runtime callback, binary content, content handle, or media
-identifier. `attachments.review-evidence` and
-`controls.add-review-evidence` demonstrate a declared picker, while
-`regions.review-context` reuses the existing renderer chain after the Composer.
+The Composer portion of `definition.ts` uses the nested `composer` map.
+`references.review-references` returns one bounded, cancellable review focus
+through the public registration API. `attachments.review-label` declares a
+structural JSON attachment with a single string field.
 The dedicated `review-text-viewer` destination accepts only a host-issued opaque
 `workspaceFile` launch reference, then calls
 `statOpenableContent` followed by one revision-bound, 64 KB

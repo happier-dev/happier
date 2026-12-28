@@ -1,9 +1,7 @@
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/plugin-sdk/ui';
 import {
     defineComposerAttachment,
-    defineComposerControl,
     defineComposerReference,
-    defineComposerRegion,
     defineUiSurfaceDefinition,
     type DefinePluginInput,
 } from '@happier-dev/plugin-sdk';
@@ -336,42 +334,6 @@ export const publicAuthoringDefinition: PublicAuthoringDefinition = {
                 value: defineProtocolObject({
                     label: defineProtocolString(),
                 }, { policy: 'closed' }),
-            }),
-            'review-evidence': defineComposerAttachment({
-                title: 'Review evidence',
-                icon: 'file',
-                cardinality: 'many',
-                value: defineProtocolObject({
-                    summary: defineProtocolString(),
-                    source: defineProtocolString().optional(),
-                }, { policy: 'closed' }),
-                picker: {
-                    renderer: 'review-native',
-                    fallbackRenderers: ['review-web'],
-                },
-            }),
-        },
-        controls: {
-            'add-review-evidence': defineComposerControl({
-                label: 'Add review evidence',
-                icon: 'file',
-                scopes: ['workflowAuthoring'],
-                interaction: {
-                    kind: 'attachmentPicker',
-                    attachment: 'review-evidence',
-                    presentation: 'popover',
-                    layout: 'list',
-                },
-            }),
-        },
-        regions: {
-            'review-context': defineComposerRegion({
-                placement: 'afterComposer',
-                renderer: {
-                    renderer: 'review-native',
-                    fallbackRenderers: ['review-web'],
-                },
-                scopes: ['workflowAuthoring'],
             }),
         },
     },

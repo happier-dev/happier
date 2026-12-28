@@ -878,10 +878,10 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
             const laneChildren = laneNode.childNodeIds;
             return (
               <View key={laneNodeId} style={{ width: laneExtent.l + laneExtent.r }}>
-                <View style={{ height: S.drop }}>
+                <View style={{ minHeight: S.drop }}>
                   {spineLine(laneExtent.l, { top: head.turns(laneXs[index]!) ? radius : 0, bottom: 0 })}
                   {captioned ? (
-                    <View style={[spineStyles.laneLabel, { left: laneExtent.l + 16 - theme.spacing.small, maxWidth: laneExtent.r + S.laneGap / 2 }]}>
+                    <View style={[spineStyles.laneLabel, { marginLeft: laneExtent.l + 16 - theme.spacing.small, maxWidth: laneExtent.r + S.laneGap / 2 }]}>
                       {nodeItem(laneNode, { presentation: lanePresentation, rowWidth: null, inLane: true })}
                     </View>
                   ) : null}
@@ -1046,7 +1046,7 @@ function createWorkMapSpineStyles(theme: HappierWorkTheme) {
       borderWidth: 1, borderStyle: 'dashed', borderColor: ink,
     } satisfies ViewStyle,
     lanes: { flexDirection: 'row', alignItems: 'stretch', gap: S.laneGap } satisfies ViewStyle,
-    laneLabel: { position: 'absolute', top: 0 } satisfies ViewStyle,
+    laneLabel: { alignSelf: 'flex-start' } satisfies ViewStyle,
     laneRest: { flexGrow: 1, minHeight: 0 } satisfies ViewStyle,
     // Right-aligned in the room left of the spine, sitting on the bus, so its words never wrap against a lane.
     busLabel: { position: 'absolute', bottom: '100%', flexDirection: 'row', justifyContent: 'flex-end' } satisfies ViewStyle,

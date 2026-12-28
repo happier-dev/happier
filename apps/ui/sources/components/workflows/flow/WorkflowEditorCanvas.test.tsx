@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { renderScreen } from '@/dev/testkit';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { WorkflowDraftBlockSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { Icon } from '@/components/ui/icons/Icon';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
@@ -428,6 +429,31 @@ describe('workflow canvas authoring', () => {
     expect(slot('gate#then-0')).not.toBeNull();
     expect(slot('gate#then-1')).toBeNull();
     expect(slot('gate#otherwise-1')).not.toBeNull();
+  });
+
+  it.each([false, true])('offers insertion before Always and the evaluator, and inside Always (populated: %s)', async (populated) => {
+    const body = populated ? [wait('review')] : [];
+    const authored = { version: 1 as const, inputs: [], defaults: {}, blocks: [
+      { kind: 'group', id: 'group', body },
+      {
+        kind: 'loop', id: 'loop', body: populated ? [wait('prepare')] : [],
+        repetition: {
+          kind: 'evaluate', maxIterations: 3, history: 'latest',
+          evaluator: {
+            kind: 'step', id: 'judge', document: { text: 'Is the draft ready?', references: [], attachments: [] },
+            input: [], result: { kind: 'decision', decisions: ['continue', 'stop'] },
+          },
+        },
+      },
+    ].map(block => WorkflowDraftBlockSchema.parse(block)) };
+    const { screen } = await renderCanvas(null, undefined, undefined, undefined, authored, { editableLists: true });
+    const slot = (id: string) => screen.findByTestId(`canvas-slot-${id}`);
+    expect(slot(`group-${body.length}`)).not.toBeNull();
+    expect(slot(`loop-${body.length}`)).not.toBeNull();
+    expect(slot('group#always-0')).not.toBeNull();
+    expect.soft(slot(`group-${body.length + 1}`) !== null, 'after Always').toBe(false);
+    expect.soft(slot(`loop-${body.length + 1}`) !== null, 'after the evaluator').toBe(false);
+    await screen.unmount();
   });
 
   it('says a configured retry apart from any observed attempt', async () => {

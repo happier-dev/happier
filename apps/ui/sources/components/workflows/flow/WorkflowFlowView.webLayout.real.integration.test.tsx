@@ -426,11 +426,12 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
             document: { text: name, references: [], attachments: [] }, input: [], result: { kind: 'text' }, ...extra });
         const notify = (id: string, name: string): WorkflowBlock => ({ kind: 'action', id, name, actionId: 'notifications.notify_me',
             input: { title: { kind: 'literal', value: name }, message: { kind: 'literal', value: name } } });
+        const notesLane = 'Draft release notes and verify the change log against all published version tags';
         const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
             step('fetch', 'Fetch release board', { onFailure: { then: 'stop', steps: [notify('notify', 'Notify me')] } }),
             step('extract', 'Extract cards'),
             { kind: 'parallel', id: 'lanes', failurePolicy: 'collect_outcomes', branches: [
-                { id: 'notes', name: 'Release notes', blocks: [step('draft', 'Draft release notes')] },
+                { id: 'notes', name: notesLane, blocks: [step('draft', 'Draft release notes')] },
                 { id: 'ci', name: 'CI', blocks: [step('check', 'Check CI on main', {
                     onFailure: { then: 'continue', steps: [notify('tell', 'Tell #release CI is unknown')] } })] },
             ] },
@@ -475,7 +476,12 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
         const check = layout.rect('flow-node-check');
         expect(draft.width).toBeCloseTo(264, 0);
         expect(check.left - draft.right, JSON.stringify({ draft, check })).toBeGreaterThanOrEqual(24);
-        expect(Math.abs(check.top - draft.top)).toBeLessThanOrEqual(1);
+        const [notesCaption] = layout.textRects(notesLane);
+        const [ciCaption] = layout.textRects('CI');
+        expect(notesCaption?.textFragments?.length ?? 0).toBeGreaterThanOrEqual(3);
+        expect(notesCaption!.bottom).toBeLessThanOrEqual(draft.top);
+        expect(ciCaption!.bottom).toBeLessThanOrEqual(check.top);
+        expect(draft.top).toBeGreaterThan(check.top);
         // A step's own error branch is drawn to the right of its step, level with it, not under it.
         for (const [owner, handler] of [['fetch', 'notify'], ['check', 'tell']] as const) {
             const card = layout.rect(`flow-node-${owner}`);
