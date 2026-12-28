@@ -852,6 +852,17 @@ it.each(['image default', 'font face'] as const)('guards the existing media newl
     expect(await readFile(join(root, ref.path))).not.toEqual(original);
 });
 
+it('keeps named checkout layers when a hand-written comment precedes the frame', async () => {
+    const { port } = await checkout();
+    const file = (await seed(port)).frames.Frame!.file;
+    const path = join(root, folder, file);
+    await writeFile(path, '<!-- work in progress -->\n' + await readFile(path, 'utf8'));
+
+    const opened = await openDesignRepoWork(port, ref);
+    expect(opened.work.frames.Frame?.layerTree).toEqual(work.frames.Frame!.layerTree);
+    expect(opened.diagnostics).toContainEqual(expect.objectContaining({ code: 'unsupported_markup', file, line: 1 }));
+});
+
 it('preserves unconfirmed repo operands while saving clean edits and the explicitly confirmed frame', async () => {
     const io = await checkout();
     const manifest = await seed(io.port);

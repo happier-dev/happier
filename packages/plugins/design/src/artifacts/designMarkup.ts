@@ -423,7 +423,7 @@ type MarkupImport = Readonly<{
 export function importDesignHtml(html: string, options?: MarkupImport): DesignLayerTreeV1 {
     const refuse = () => { throw new Error('Paste or import requires safe HTML or SVG.'); };
     const repo = options?.repo;
-    const repoDocument = repo && /^\s*<div\b[^>]*\bdata-design-repo-frame\s*=\s*(?:""|'')(?=\s|>)/iu.test(html);
+    const repoDocument = repo && /^\s*(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<div\b[^>]*\bdata-design-repo-frame\s*=\s*(?:""|'')(?=\s|>)/iu.test(html);
     const svgIssue = options?.svgIssue;
     const document = repoDocument ? parseDesignRepoDocument(html)
         : svgIssue ? parseDesignSvgDocument(html) : parseDocument(html, { withStartIndices: repo !== undefined });
@@ -442,9 +442,11 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
     };
     let roots = svgIssue ? [readDesignSvgRoot(document)] : document.children;
     if (repoDocument && repo) {
-        const meaningful = roots.filter(node => node.type !== 'text' || node.data.trim() !== '');
+        const ordinaryComment = (node: (typeof roots)[number]) => node.type === 'comment' && !node.data.startsWith(repoTextPrefix);
+        const meaningful = roots.filter(node => !ordinaryComment(node) && (node.type !== 'text' || node.data.trim() !== ''));
         const wrapper = meaningful[0];
         if (meaningful.length === 1 && wrapper?.type === 'tag' && wrapper.name === 'div' && wrapper.attribs[repoFrameAttribute] === '') {
+            for (const node of roots) if (ordinaryComment(node)) report(node, 'Unsupported comment.');
             for (const name of Object.keys(wrapper.attribs)) {
                 if (name !== repoFrameAttribute && name !== 'style') report(wrapper, `Unsupported frame attribute ${name}.`);
             }
