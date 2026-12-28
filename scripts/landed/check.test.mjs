@@ -718,19 +718,22 @@ test('a test file whose own command fails is named with what that command said, 
   assert.doesNotMatch(text, /secret|10\.0\.0\.7/u);
 });
 
-test('ordinary tests of several packages share two runs', async t => {
+test('ordinary tests of many packages share four runs', async t => {
   const { repo, write, commit, file, tests } = await repositoryWithTests(t);
   file('one', "it('is one', () => expect(value).toBe(1));");
   write('packages/b/package.json', JSON.stringify({ name: 'b' }));
   write('packages/b/vitest.config.ts', 'export default {};\n');
   write('packages/b/src/two.test.ts', "import { expect, it } from 'vitest';\nit('is two', () => expect(1).toBe(2));\n");
-  write('packages/c/package.json', JSON.stringify({ name: 'c' }));
-  write('packages/c/vitest.config.ts', 'export default {};\n');
-  write('packages/c/src/three.test.ts', "import { it } from 'vitest';\nit('is three', () => {});\n");
+  const others = ['c', 'd', 'e', 'f'].map(name => {
+    write(`packages/${name}/package.json`, JSON.stringify({ name }));
+    write(`packages/${name}/vitest.config.ts`, 'export default {};\n');
+    write(`packages/${name}/src/other.test.ts`, "import { it } from 'vitest';\nit('is there', () => {});\n");
+    return `packages/${name}/src/other.test.ts`;
+  });
   commit('test: add one in each', 'TWO');
   const { failures, ran } = await tests();
-  assert.deepEqual([Object.keys(failures), Object.keys(ran).sort()], [['packages/b/src/two.test.ts is two'], ['packages/a/src/one.test.ts', 'packages/b/src/two.test.ts', 'packages/c/src/three.test.ts']]);
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\nrun\n');
+  assert.deepEqual([Object.keys(failures), Object.keys(ran).sort()], [['packages/b/src/two.test.ts is two'], ['packages/a/src/one.test.ts', 'packages/b/src/two.test.ts', ...others]]);
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(4));
 });
 
 test('a round takes the tests of Runs, the last landed files and some of the oldest, the others keep their turn through a restart', async t => {
@@ -944,12 +947,12 @@ test('runs changed Stack and repository Node tests in the ordinary batch and ret
     assert.equal(first.open[interrupted].next, 'round');
   }
   assert.equal(first.open[integration].next, 'change');
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\nrun\n');
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(3));
 
   const retried = await tests();
   assert.deepEqual(Object.keys(retried.failures), [`${stack} is red`]);
   assert.equal(retried.ran[unfinished], undefined);
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\nrun\nrun\n');
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(4));
   const askedAgain = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1);
   for (const retried of [stack, cut, unfinished]) assert.ok(askedAgain.includes(retried.replace('apps/stack/', '')));
   for (const excluded of [tooling, integration]) assert.ok(!askedAgain.includes(excluded));
