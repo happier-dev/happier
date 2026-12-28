@@ -2669,7 +2669,9 @@ describe('local voice engine agent behavior', () => {
         { by: 'voice', phase: 'speaking', command: 'Pause' },
         { by: 'tap', phase: 'speaking', command: 'Pause' },
         { by: 'tap', phase: 'preparing', command: 'Pause' },
-    ] as const)('gives the person the shared Browser during $phase for $command by $by', async ({ by, phase, command }) => {
+        { by: 'voice', phase: 'preparing', command: 'Pause', idleAccess: 'watch' },
+        { by: 'voice', phase: 'preparing', command: 'Pause', idleAccess: 'use' },
+    ] as const)('handles the shared Browser during $phase for $command by $by ($idleAccess)', async ({ by, phase, command, idleAccess }) => {
         const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
         const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
         const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
@@ -2714,7 +2716,7 @@ describe('local voice engine agent behavior', () => {
                 machineId: 'machine', processingDestination: 'Local conversation',
                 listViews: () => [view], readView: () => view,
             }, mounted.signal);
-            expect(picker?.disclose({ key: view.key, access: 'use' })?.share()).toBe(true);
+            expect(picker?.disclose({ key: view.key, access: idleAccess ?? 'use' })?.share()).toBe(true);
             const selection = feature.readVoiceVisualSelection(getVoiceSessionAttemptId()!);
             if (!selection) throw new Error('Expected the shared Browser');
             const holds: Array<'paused' | 'taken' | null> = [];
@@ -2738,6 +2740,18 @@ describe('local voice engine agent behavior', () => {
                 emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'Fill in the date field', confidence: 0.9 }] });
                 await reachedModel.promise;
                 await vi.waitFor(() => expect(speechRecStart.mock.calls.length).toBeGreaterThan(1));
+
+                if (idleAccess) {
+                    await vi.waitFor(() => expect(lifecycle.getSnapshot().mode).toBe('thinking'));
+                    const beforePause = speechRecStart.mock.calls.length;
+                    emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: command, confidence: 0.9 }] });
+                    await vi.waitFor(() => expect(speechRecStart.mock.calls.length).toBeGreaterThan(beforePause));
+                    expect(cancelTurnRpc).not.toHaveBeenCalled();
+                    emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'Stop', confidence: 0.9 }] });
+                    await vi.waitFor(() => expect(cancelTurnRpc).toHaveBeenCalledOnce());
+                    expect(startTurnRpc).toHaveBeenCalledOnce();
+                    return;
+                }
 
                 const execute = feature.bindMountedBrowserTools(selection, async () => {
                     reachedBrowser.resolve();

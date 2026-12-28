@@ -6,6 +6,7 @@ import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSes
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
+import { runtimeFailureDiagnosticLocalId, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import {
   localVoiceAgentRpc,
@@ -1322,7 +1323,7 @@ describe('local voice engine stop', () => {
     });
   });
 
-  it('cancels an in-flight turn while keeping the conversation connected', async () => {
+  it.each(['cancel', 'input rejection'] as const)('settles an in-flight Direct turn on %s and stays connected', async outcome => {
     const storage = await getStorage();
     storage.__setState({
       settings: {
@@ -1368,14 +1369,31 @@ describe('local voice engine stop', () => {
     const observedStates: string[] = [];
     const unsubscribe = useVoiceConversationRuntimeStore.subscribe(({ snapshot }) => observedStates.push(snapshot.state));
     try {
-      const abortPromise = abortLocalVoiceTurn('s1');
-      expect(getVoiceConversationRuntimeSnapshot()).toMatchObject({
-        controlSessionId: 's1',
-        state: 'connected',
-        error: null,
-      });
-
-      await abortPromise;
+      if (outcome === 'input rejection') {
+        const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+        const { readRuntimeIssueMessageMeta } = await import('@/components/sessions/transcript/events/runtimeIssueMessage');
+        const inputId = localVoicePendingEnqueue.mock.lastCall?.[0].body.localId;
+        if (typeof inputId !== 'string') throw new Error('Expected an acknowledged Voice input id');
+        const issue = SessionRuntimeIssueV1Schema.parse({
+          v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure',
+          code: 'plugin_mcp_preparation_unavailable', occurredAt: 1, inputRejected: true,
+        });
+        const publishRejection = (id: string) => publishLocalVoiceAssistantMessage({
+          sessionId: 's1', id, localId: runtimeFailureDiagnosticLocalId(id),
+          text: 'The Agent rejected the input.', meta: { source: 'runtime', runtimeIssueV1: issue },
+        });
+        await publishRejection('another-input');
+        await vi.waitFor(() => expect(readStoredSessionMessages(storage.getState(), 's1')
+          .some(row => row.localId === runtimeFailureDiagnosticLocalId('another-input'))).toBe(true));
+        expect(getVoiceConversationRuntimeSnapshot().state).toBe('thinking');
+        await publishRejection(inputId);
+        await vi.waitFor(() => expect(getVoiceConversationRuntimeSnapshot().state).toBe('connected'));
+        const row = readStoredSessionMessages(storage.getState(), 's1').find(message => message.localId === runtimeFailureDiagnosticLocalId(inputId));
+        expect(readRuntimeIssueMessageMeta(row?.meta)).toEqual(issue);
+        expect(expoSpeechSpeak).not.toHaveBeenCalled();
+      } else {
+        await abortLocalVoiceTurn('s1');
+      }
       await stopPromise;
 
       expect(getVoiceConversationRuntimeSnapshot()).toMatchObject({
@@ -1387,6 +1405,8 @@ describe('local voice engine stop', () => {
       expect(observedStates).not.toContain('disconnected');
     } finally {
       unsubscribe();
+      await abortLocalVoiceTurn('s1');
+      await stopPromise;
     }
   });
 

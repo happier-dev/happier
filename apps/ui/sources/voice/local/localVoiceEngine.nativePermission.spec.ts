@@ -627,6 +627,7 @@ describe('native Voice permission input', () => {
     { label: 'No followed by lost transport', enabled: true, answer: 'No.', approved: false, end: false, replaceRequest: false, turnError: 'target_unavailable', continues: false },
     { label: 'an ordinary turn', enabled: true, answer: '', approved: null, end: false, replaceRequest: false },
     { label: 'an empty native follow-up', enabled: true, answer: '', approved: null, end: false, replaceRequest: false, emptyFollowUp: true },
+    { label: 'a text-only prompt during an empty native turn', enabled: true, answer: 'Yes.', approved: null, end: false, replaceRequest: false },
     { label: 'provider quota before tools', enabled: true, answer: '', approved: null, end: false, replaceRequest: false, turnError: 'usage_limit', providerFailure: true },
     { label: 'End before provider quota settles', enabled: true, answer: '', approved: null, end: true, replaceRequest: false, turnError: 'usage_limit', providerFailure: true },
     { label: 'approval opt-out', enabled: false, answer: 'Yes, allow it.', approved: null, end: false, replaceRequest: false },
@@ -638,6 +639,7 @@ describe('native Voice permission input', () => {
     { label: 'End', enabled: true, answer: '', approved: null, end: true, replaceRequest: false },
     { label: 'a replacement request while ASR is pending', enabled: true, answer: 'Yes.', approved: null, end: false, replaceRequest: true },
   ])('reads a native permission aloud and respects $label', async ({ label, enabled, preferenceAfterAdmission, answer, approved, end, replaceRequest, turnError, continues, endAfterResponse, providerFailure, delegated, carrierSettled, responseFailure, uiAnswer, retarget, replacedReadout, emptyFollowUp, startedReadout, nonStreaming, readoutCompleteBeforeFinal, readoutFailure, syncedResult, nativeOffer, nativeStop, run111, run120, readyOnly, resultPrivacyOff, stoppedReady, ordinaryQuestion, continuedQuestion, typedQuestion }) => {
+    const textOnly = label === 'a text-only prompt during an empty native turn';
     const quotaRetryAtMs = Date.now() + 60 * 60 * 1000;
     const offeredChoices = run120 ? run120Choices : run111 ? run111Choices : nativeStop ? run107Choices : codexChoices;
     const storage = await getStorage();
@@ -650,7 +652,7 @@ describe('native Voice permission input', () => {
       providers: { ...state.settings.voice.providers, local_conversation: { schemaVersion: 1,
         config: { ...config, conversationMode: 'agent', agent: { ...config.agent, prewarmOnConnect: false },
           streaming: { ...config.streaming, enabled: !nonStreaming },
-          tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } },
+          tts: { ...config.tts, provider: 'device', autoSpeakReplies: !textOnly } },
       } },
     } } });
     const asrStarted = createDeferred<void>();
@@ -676,6 +678,7 @@ describe('native Voice permission input', () => {
     sessionRpcWithServerScope.mockImplementation(async request => {
       if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
         await waiting.promise;
+        if (textOnly) return { streamId: 'stream-1', events: [], nextCursor: 0, done: true };
         if (streamError) {
           const errorCode = streamError;
           streamError = undefined;
@@ -888,6 +891,28 @@ describe('native Voice permission input', () => {
           } } : { tool: 'Write', arguments: { file_path: '/tmp/native-voice-test' } }), createdAt: Date.now(),
             ...(nativeOffer ? { nativeChoices: { ...offeredChoices, choices: [...offeredChoices.choices] } } : {}) } } },
       });
+      if (textOnly) {
+        const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+        const prompts = () => readStoredSessionMessages(storage.getState(), carrierId)
+          .filter(message => message.kind === 'agent-text' && message.text.includes('permission'));
+        await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+        waiting.resolve();
+        await submitted;
+        expect(prompts()).toHaveLength(1);
+        expect(lifecycle.getSnapshot()).toMatchObject({ mode: 'listening', canCommitInput: true });
+
+        const { File } = await import('expo-file-system');
+        const uri = 'file:///tmp/native-voice-text-only-answer.m4a';
+        new File(uri).writeSync(new Uint8Array([1, 2, 3]));
+        setRecorderUri(uri);
+        expect(await executeVoiceConversationAction('ui.voice_global.turn_control', { expectedAttempt, control: 'commit_input' }, { navigate() {} }))
+          .toMatchObject({ status: 'completed' });
+        expect(prompts()).toHaveLength(1);
+        expect(expoSpeechSpeak).not.toHaveBeenCalled();
+        expect(sessionRpcWithServerScope.mock.calls.some(([request]) => request.method === RPC_METHODS.SESSION_PERMISSION_RESPOND)).toBe(false);
+        expect(storage.getState().sessions[actualRequestSessionId]?.agentState?.requests?.['native-write']).toBeDefined();
+        return;
+      }
       if (retarget) {
         const { voiceConversationBindingResolver } = await import('@/voice/binding/VoiceConversationBindingResolver');
         const { resolveVoiceContextSessionFromState } = await import('@/voice/context/resolveVoiceContextSession');

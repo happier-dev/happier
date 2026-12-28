@@ -45,7 +45,7 @@ export function createNativeVoicePermissionInput(params: Readonly<{
   signal: AbortSignal;
   readVoiceAgentHandle: () => VoiceAgentHandle | undefined;
   isConversationTurnPending: () => boolean;
-  readOut: (text: string, listen: boolean, isCurrent: () => boolean, onStarted: () => void) => Promise<void>;
+  readOut: (text: string, listen: boolean, isCurrent: () => boolean, onStarted: () => void, onTextOnly: () => void) => Promise<void>;
   commitTranscript: (text: string, localId: string) => Promise<void>;
   onResponding: () => void;
   onResponseSettled: (result: SettledPermission | Readonly<{ ok: false; error: unknown }>) => Promise<void>;
@@ -124,7 +124,8 @@ export function createNativeVoicePermissionInput(params: Readonly<{
     const played = listen ? ledger.reserveReadout(requestKey(selected.address, selected.request.id)) : null;
     const presentation = params.readOut(text, listen,
       () => !disposed && !params.signal.aborted && prompt === selected,
-      () => { played?.(); selected.ready = listen; selected.needsReadout = false; }).finally(() => {
+      () => { played?.(); selected.ready = listen; selected.needsReadout = false; },
+      () => { selected.needsReadout = false; }).finally(() => {
       if (reading === presentation) reading = null;
       if (!disposed) observe();
     });
@@ -207,8 +208,8 @@ export function createNativeVoicePermissionInput(params: Readonly<{
       if (disposed || params.signal.aborted) return false;
       if (reading) {
         await reading;
-        // A UI answer can retire the prompt during readout; its caller then owns listening rearm.
-        return prompt !== null;
+        // The caller rearms after a text-only prompt or a prompt retired by a UI answer.
+        return Boolean(prompt?.ready || prompt?.needsReadout);
       }
       if (!prompt?.needsReadout) return false;
       const prefs = getVoiceContextFormatterPrefs({ settings: storage.getState().settings, sessionAddress: prompt.address,
@@ -217,7 +218,7 @@ export function createNativeVoicePermissionInput(params: Readonly<{
       // A genuine playback interruption can still leave the request unheard.
       // Re-present it at the turn's existing settlement.
       await presentPrompt(prompt);
-      return prompt !== null;
+      return Boolean(prompt?.ready || prompt?.needsReadout);
     },
     captureResponse(speechTurnSeq) {
       const selected = prompt;

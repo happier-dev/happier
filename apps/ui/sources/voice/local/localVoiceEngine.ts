@@ -821,6 +821,9 @@ async function controlSpokenSharedWork(
   if (control === 'continue') {
     return await shared.feature.controlSharedWork(control, { continueOnlyIfHeld: true }) === true;
   }
+  if (control === 'pause' && !shared.computer) {
+    return await shared.feature.controlSharedWork(control) === true;
+  }
   fireAndForget(shared.feature.controlSharedWork(control), { tag: 'localVoiceEngine.holdSharedWork' });
   return true;
 }
@@ -922,9 +925,9 @@ function handleRuntimeOwnedEndpointSignal(signal: TurnEndpointSignal): boolean {
     && isEndpointDrivenCaptureProvider(provider) && !captureAttempt.toComposer && !activeNativePermissionInput?.canAccept()
     && isDirectedVoiceSharedWorkControl(control)) {
     fireAndForget((async () => {
-      if (!await controlSpokenSharedWork(admission, captureAttempt, control)) return;
-      if (control === 'continue') await discardAndRestartEndpointCapture(admission, captureAttempt, provider);
-      else await interruptForSharedWorkControl(admission, captureAttempt, provider);
+      const controlled = await controlSpokenSharedWork(admission, captureAttempt, control);
+      if (controlled && control !== 'continue') await interruptForSharedWorkControl(admission, captureAttempt, provider);
+      else await discardAndRestartEndpointCapture(admission, captureAttempt, provider);
     })(), { tag: 'localVoiceEngine.endpointSharedWorkControl' });
     return true;
   }
@@ -1169,7 +1172,8 @@ function startNativePermissionInput(admission: LocalVoiceCaptureAdmission, captu
     signal: admission.captureAbortController.signal,
     readVoiceAgentHandle: () => voiceAgentSessions.readVoiceAgentHandle(sessionId),
     isConversationTurnPending: () => activeTurnAbortSessionId === sessionId,
-    readOut: (text, listen, isCurrent, onStarted) => readNativeTurnMessage(admission, captureAttempt, text, listen, isCurrent, onStarted),
+    readOut: (text, listen, isCurrent, onStarted, onTextOnly) =>
+      readNativeTurnMessage(admission, captureAttempt, text, listen, isCurrent, onStarted, undefined, onTextOnly),
     commitTranscript: (text, localId) => voiceAgentSessions.commitUserTranscript(sessionId, text, localId),
     onResponding: () => voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId }),
     onResponseSettled: async result => {
