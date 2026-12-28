@@ -1,3 +1,4 @@
+import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import type {
   PromptLibraryArtifactStore,
   PromptLibraryStoredArtifact,
@@ -266,11 +267,26 @@ export function createUiPromptLibraryArtifactStore(
     create: async ({ creationSource, ...input }) => {
       throwIfAborted(input.signal);
       if (creationSource !== undefined) {
-        if (!account) throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
-        const { accountMode, encryption } = await account.resolveAccountEncryption(input.signal);
-        if (accountMode === 'e2ee' && !encryption) throw Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' });
-        const identity = deriveAccountPrivateArtifactCreateIdentityV1(account.accountId, creationSource,
-          accountMode === 'e2ee' && encryption ? encryption.getContentPrivateKey() : null);
+        if (!account) throw artifactContentUnavailable();
+        const identity = await withActionAccountRequestSignal(account, input.signal, async signal => {
+          const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
+          if (accountMode === 'plain') return deriveAccountPrivateArtifactCreateIdentityV1(account.accountId, creationSource, null);
+          if (!encryption) throw artifactContentUnavailable();
+          const readHistory = encryption.createAccountContentHistoryReader(signal);
+          if (!readHistory) {
+            return deriveAccountPrivateArtifactCreateIdentityV1(account.accountId, creationSource, encryption.getContentPrivateKey());
+          }
+          // Copy IDs keep their original key across recovery-key replacement. The current Artifact codec still owns writes.
+          const history = await readHistory();
+          try {
+            account.assertCurrent();
+            throwIfAborted(signal);
+            if (!history) throw artifactContentUnavailable();
+            return deriveAccountPrivateArtifactCreateIdentityV1(account.accountId, creationSource, history.legacyContentKey);
+          } finally {
+            clearRecoverySelectedResealHistory(history);
+          }
+        });
         const created = await account.createArtifactDocument({ ...input, ...identity });
         return { artifactId: created.artifactId, revision: created.revision, acknowledgedBody: created.artifact.body };
       }
