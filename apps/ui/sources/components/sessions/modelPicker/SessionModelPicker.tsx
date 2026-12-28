@@ -943,7 +943,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 description: sharedReason
                     ? option.source?.label
                     : joinHappierFacts(option.source?.label, option.unavailableReason) || option.description,
-                descriptionLines: undefined,
+                // Why it can't be chosen here is the point of the row, also on a phone.
+                descriptionLines: option.refusedHere ? 0 : undefined,
                 ...(option.source ? { source: { ...option.source, inDescription: true } } : {}),
             }),
         });
