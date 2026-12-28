@@ -125,7 +125,15 @@ async function fetchWorkspaceRepositoryDirectoryEntries(input: Readonly<{
     input.signal?.throwIfAborted();
     if (departures !== readHomeAccountDepartures(input.scope.serverId)) return { ok: false, error: 'unknown_error' };
     if (!response.success) {
-        return { ok: false, error: response.error || 'unknown_error', ...(response.errorCode ? { errorCode: response.errorCode } : {}) };
+        const directoryMissing = response.errorCode === 'ENOENT' || response.errorCode === 'ENOTDIR';
+        if (directoryMissing) {
+            clearWorkspaceRepositoryDirectoryCacheEntries({ workspaceCacheKey, directoryPath: input.directoryPath });
+        }
+        return {
+            ok: false, error: response.error || 'unknown_error',
+            ...(response.errorCode ? { errorCode: response.errorCode } : {}),
+            ...(directoryMissing ? { directoryMissing: true } : {}),
+        };
     }
 
     const entries: RepositoryDirectoryEntry[] = [];

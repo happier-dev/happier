@@ -51,7 +51,7 @@ function toLazyLoadResult(directoryPath: string, result: ListRepositoryDirectory
     if (!result.ok) {
         // The computer's typed cause names the state (a stopped workspace with Start, no access); its message carries raw paths.
         // The checkout's own folder missing is not the same as a folder inside it.
-        const rootMissing = directoryPath === '' && (result.errorCode === 'ENOENT' || result.errorCode === 'ENOTDIR');
+        const rootMissing = directoryPath === '' && result.directoryMissing;
         return { ...result, error: rootMissing ? 'root_not_found' : result.errorCode ?? result.error };
     }
     return {
@@ -146,7 +146,7 @@ export function useWorkspaceRepositoryTreeBrowser(input: Readonly<{
         scopeKey: treeKey,
         enabled: input.enabled,
         retainNodesWhenDisabled: true,
-        reuseCachedRootOnEntry: true,
+        revalidateCachedRootOnEntry: true,
         rootDirectoryPath,
         expandedPaths: input.expandedPaths,
         onExpandedPathsChange: input.onExpandedPathsChange,

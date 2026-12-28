@@ -1,10 +1,11 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createReducer } from '@happier-dev/session-core/reducer';
-import { createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { addFolderListingHomeForTests } from '@/dev/testkit/harness/folderListingHome';
+import { useFolderGalleryModel } from './gallery/useFolderGalleryModel';
 import { useWorkspaceRepositoryTreeBrowser } from './useWorkspaceRepositoryTreeBrowser';
 import { clearCachedWorkspaceRepositoryDirectoryEntries } from '@/sync/domains/workspaces/files/workspaceRepositoryDirectory';
 import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
@@ -53,6 +54,58 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
         expectListing(offline.getCurrent().nodes);
         await offline.unmount();
         clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey });
+    });
+
+    it('keeps known Files and Media through an offline open and a refused background read', async () => {
+        const scope = { serverId: 'srv_reload_home', machineId: 'listing-machine', rootPath: '/cached-media' };
+        const open = (online: boolean) => renderHook(() => ({
+            files: useWorkspaceRepositoryTreeBrowser({ scope, enabled: online }),
+            media: useFolderGalleryModel({ scope, folderPath: '', enabled: true, online }),
+        }));
+        directoryRpc.mockResolvedValue({
+            success: true, truncated: false, entries: [{ name: 'photo.png', type: 'file' }],
+        });
+        const first = await open(true);
+        await waitForHomeGovernance(() => {
+            expect(first.getCurrent().files.nodes.map(node => node.path)).toEqual(['photo.png']);
+            expect(first.getCurrent().media.items).toHaveLength(1);
+        });
+        await first.unmount();
+
+        directoryRpc.mockClear();
+        const offline = await open(false);
+        expect(offline.getCurrent().files.nodes.map(node => node.path)).toEqual(['photo.png']);
+        expect(offline.getCurrent().media.items).toHaveLength(1);
+        expect(offline.getCurrent().media.stale).toBe(true);
+        expect(directoryRpc).not.toHaveBeenCalled();
+        await offline.unmount();
+
+        const refused = createDeferred<{ success: false; errorCode: string; error: string }>();
+        directoryRpc.mockReturnValue(refused.promise);
+        const reopened = await open(true);
+        await waitForHomeGovernance(() => expect(directoryRpc).toHaveBeenCalledTimes(1));
+        expect(reopened.getCurrent().files.rootLoading).toBe(false);
+        expect(reopened.getCurrent().media.loading).toBe(false);
+        await act(async () => refused.resolve({ success: false, errorCode: 'EACCES', error: 'Permission denied' }));
+        expect(reopened.getCurrent().files.nodes.map(node => node.path)).toEqual(['photo.png']);
+        expect(reopened.getCurrent().files.rootError).toBeNull();
+        expect(reopened.getCurrent().media.items).toHaveLength(1);
+        expect(reopened.getCurrent().media.failure).toBeNull();
+        await reopened.unmount();
+
+        directoryRpc.mockResolvedValue({ success: false, errorCode: 'ENOENT', error: 'Folder removed' });
+        const gone = await open(true);
+        await waitForHomeGovernance(() => {
+            expect(gone.getCurrent().files.rootError).toBe('root_not_found');
+            expect(gone.getCurrent().files.nodes).toEqual([]);
+            expect(gone.getCurrent().media.failure).toMatchObject({ errorCode: 'ENOENT' });
+            expect(gone.getCurrent().media.items).toEqual([]);
+        });
+        await gone.unmount();
+        const offlineAfterRemoval = await open(false);
+        expect(offlineAfterRemoval.getCurrent().files.nodes).toEqual([]);
+        expect(offlineAfterRemoval.getCurrent().media.items).toEqual([]);
+        await offlineAfterRemoval.unmount();
     });
 
     it.each([

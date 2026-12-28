@@ -868,15 +868,18 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
                             mode="absolute-overlay"
                             testID={resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-rightpanel-surface-files')}
                         >
-                            <React.Suspense fallback={<PaneLoadingFallback />}>
-                                <SessionBrowseFilesSurface
-                                    scopeId={props.scopeId}
-                                    sessionId={props.sessionId}
-                                    serverId={props.paneSurfaceScope?.serverId ?? parseSessionPaneScopeId(props.scopeId)?.address?.serverId}
-                                    onOpenFile={openFileInDetails}
-                                    onOpenFilePinned={openFileInDetailsPinned}
-                                />
-                            </React.Suspense>
+                            {/* Closing the sidebar pauses Files effects and keeps its view state for reopening. */}
+                            <React.Activity mode={!inSessionColumn && props.presentation !== 'screen' && scopeState?.right.isOpen === false ? 'hidden' : 'visible'}>
+                                <React.Suspense fallback={<PaneLoadingFallback />}>
+                                    <SessionBrowseFilesSurface
+                                        scopeId={props.scopeId}
+                                        sessionId={props.sessionId}
+                                        serverId={props.paneSurfaceScope?.serverId ?? parseSessionPaneScopeId(props.scopeId)?.address?.serverId}
+                                        onOpenFile={openFileInDetails}
+                                        onOpenFilePinned={openFileInDetailsPinned}
+                                    />
+                                </React.Suspense>
+                            </React.Activity>
                         </SessionRetainedPane>
                         {availableTabIds.has('problems') ? (
                             <SessionRetainedPane tabId="problems" isActive={activeTab === 'problems'} mode="absolute-overlay">
