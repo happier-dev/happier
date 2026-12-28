@@ -57,6 +57,29 @@ describe('Details tab group transitions', () => {
         const returned = applyDetailsTabPresentation(next, 'file:a', null);
         expect(returned.groupsById['group:1'].tabKeys).toEqual(['file:a', 'file:b']);
     });
+    it('moves a preview past a placed preview while replacing the local one', () => {
+        let state = createAppPaneState({ maxScopesInMemory: 3 });
+        const scopeId = 'scope';
+        const openPreview = (name: string) => {
+            state = appPaneReduce(state, { type: 'openDetailsTab', scopeId, openAs: 'preview',
+                tab: { key: `file:${name}`, kind: 'file', title: name, resource: { path: name } } });
+        };
+        openPreview('placed');
+        state = appPaneReduce(state, { type: 'setDetailsTabPresentation', scopeId, tabKey: 'file:placed', presentation: { windowId: 'recipient' } });
+        openPreview('local');
+        state = appPaneReduce(state, { type: 'splitDetailsGroup', scopeId, groupId: 'group:1', axis: 'vertical' });
+        openPreview('moving');
+        state = appPaneReduce(state, { type: 'setDetailsTabState', scopeId, tabKey: 'file:placed', nextState: { scroll: 17 } });
+        state = appPaneReduce(state, { type: 'setDetailsTabState', scopeId, tabKey: 'file:moving', nextState: { scroll: 29 } });
+
+        state = appPaneReduce(state, { type: 'moveDetailsTabToGroup', scopeId, tabKey: 'file:moving', targetGroupId: 'group:1' });
+        expect(state.scopes[scopeId].details.tabsByKey['file:placed']?.presentation).toEqual({ windowId: 'recipient' });
+        expect(state.scopes[scopeId].details.tabsByKey['file:local']).toBeUndefined();
+        state = appPaneReduce(state, { type: 'setDetailsTabPresentation', scopeId, tabKey: 'file:placed', presentation: null });
+        const details = state.scopes[scopeId].details;
+        expect(buildDetailsWorkspaceStateView(details).tabs.map(tab => tab.key)).toEqual(['file:placed', 'file:moving']);
+        expect(details.tabState).toEqual({ 'file:placed': { scroll: 17 }, 'file:moving': { scroll: 29 } });
+    });
     it('follows a viewer replacement through its existing original-file restoration identity', () => {
         const original = applyDetailsTabPresentation(openFile(createEmptyPaneDetailsState(), 'a'), 'file:a', { windowId: 'window-a' });
         const replaced = applyReplaceDetailsTab(original, { tabKey: 'file:a', tab: { key: 'viewer:a', kind: 'plugin', title: 'Viewer',

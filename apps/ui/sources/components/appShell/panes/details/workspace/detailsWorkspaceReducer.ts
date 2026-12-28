@@ -156,6 +156,11 @@ function withFocusedGroup(details: PaneDetailsState, targetGroupId?: string | nu
                 ?? ROOT_GROUP_ID;
 }
 
+function asDestinationGroupTab(tab: DetailsTabState): ReturnType<typeof asGroupTab> {
+    const groupTab = asGroupTab(tab);
+    return tab.presentation ? { ...groupTab, preview: false } : groupTab;
+}
+
 function removePreviewTabsFromGroup(
     details: PaneDetailsState,
     groupId: string,
@@ -181,7 +186,7 @@ function removePreviewTabsFromGroup(
         const id = group.tabKeys[index]!;
         const tab = getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, id);
         if (!tab) continue;
-        groupTabs[id] = tab.presentation ? { ...asGroupTab(tab), preview: false } : asGroupTab(tab);
+        groupTabs[id] = asDestinationGroupTab(tab);
     }
     const previewResult = removeGroupPreviewTabs(asTabGroup(group), groupTabs, exceptTabKey);
     const removedKeys = previewResult.removedTabIds;
@@ -772,7 +777,7 @@ export function applyMoveDetailsTabToGroup(
         for (let index = 0; index < targetGroup.tabKeys.length; index += 1) {
             const id = targetGroup.tabKeys[index]!;
             const tab = getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, id);
-            if (tab) groupTabs[id] = asGroupTab(tab);
+            if (tab) groupTabs[id] = asDestinationGroupTab(tab);
         }
     }
     const moved = moveGroupTab(asTabGroup(sourceGroup), asTabGroup(targetGroup), asGroupTab(movingTab), groupTabs, params.beforeTabKey);
