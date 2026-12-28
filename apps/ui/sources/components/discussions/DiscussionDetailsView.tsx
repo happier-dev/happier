@@ -1963,8 +1963,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     viewabilityConfig={VIEWABILITY}
                     onStartReached={thread.hasMoreOlder ? loadOlderMessages : undefined}
                     onStartReachedThreshold={0.2}
-                    // On a phone the list runs newest-first: the edge-slot owner puts the composer's clearance
-                    // at the visual bottom and Load older at the top, as a Session's transcript does.
+                    // Load older stands above the first message and the composer's clearance below the last one.
                     {...transcriptEdgeSlotProps(frame,
                         thread.hasMoreOlder || managedRuns.phase === 'failed' ? <View style={styles.threadEdge}>{thread.hasMoreOlder ? <View style={[styles.stateLine, threadColumn, styles.threadFirst]}>
                             {/* The thread's first item, on its column: the transcript's one Load older continuation. */}

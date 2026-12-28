@@ -239,6 +239,8 @@ export function resolveConversationTranscriptListShellFrame(params: Readonly<{
     const readOnly = resolveReadOnlyTranscriptListShellFrame({ accessKind: 'public', bottomNoticeVisible: false, platformOS: params.platformOS });
     return {
         ...readOnly,
+        // A conversation hands over its rows oldest first on every platform.
+        dataOrder: 'oldest-first',
         capability: {
             boundedHydration: { kind: 'conversation' },
             catchUpIndicator: false,
