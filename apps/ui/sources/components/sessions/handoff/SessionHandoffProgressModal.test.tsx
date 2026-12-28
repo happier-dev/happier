@@ -563,6 +563,33 @@ describe('SessionHandoffProgressModal', () => {
         expect(screen.findByTestId('session-handoff-primary-step-moving')?.props.accessibilityState?.selected).toBe(true);
     });
 
+    it('shows that workspace files are being transferred while the copy phase is active', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const screen = await renderScreen(
+            <SessionHandoffProgressModal
+                onClose={() => {}}
+                workspaceSyncEnabled
+                operation={{
+                    version: 1,
+                    operationId: 'handoff-copy',
+                    requestId: 'copy-request',
+                    revision: 3,
+                    actionId: 'session.handoff',
+                    state: 'running',
+                    scope: { accountId: home.accountId, machineId: 'source', sessionId: 'session-1' },
+                    title: 'Hand off session',
+                    createdAt: 1,
+                    startedAt: 1,
+                    progress: { kind: 'phase', phase: 'workspace_copy', label: 'Copying workspace' },
+                    cancellation: 'supported',
+                }}
+            />,
+        );
+
+        expect(screen.findByTestId('session-handoff-progress-status')?.props.children)
+            .toBe('sessionHandoff.progress.timeline.transferBlobs');
+    });
+
     it('keeps technical workspace progress labels behind Details', async () => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const screen = await renderScreen(

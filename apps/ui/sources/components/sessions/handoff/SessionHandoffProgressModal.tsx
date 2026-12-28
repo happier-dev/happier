@@ -697,7 +697,9 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                         : failurePresentation?.message ?? t('sessionHandoff.failure.message'))
                     : operationCancelled
                         ? t('sessionHandoff.cancelled.message')
-                        : t('sessionHandoff.progress.message'));
+                        : operation?.state === 'running' && operation.progress?.kind === 'phase' && operation.progress.phase === 'workspace_copy'
+                            ? t('sessionHandoff.progress.timeline.transferBlobs')
+                            : t('sessionHandoff.progress.message'));
     const operationProgress = operation?.progress;
     const determinateOperationProgress = operationProgress?.kind === 'determinate' ? operationProgress : null;
     const operationProgressFraction = determinateOperationProgress && determinateOperationProgress.total > 0
