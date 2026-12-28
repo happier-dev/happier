@@ -110,8 +110,8 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
         () => (folded ? placements.ordered.filter(item => placements.effectivePlacements[item.id] !== 'hidden') : fit.behindMore),
         [fit.behindMore, folded, placements.effectivePlacements, placements.ordered],
     );
-    // Only a folded bar has no tabs, so only there does More name the open item.
-    const foldedActive = folded ? behindMore.find(item => item.id === input.activeId)
+    // Only a folded bar has no tabs, so only there does More name the open item, unless the page's tabs on top show it.
+    const foldedActive = folded && !input.placement.topPages.some(item => item.id === input.activeId) ? behindMore.find(item => item.id === input.activeId)
         ?? input.items.find(item => item.id === input.activeId && item.phonePlacement === 'none') : undefined;
     // A retained item the phone does not offer (an unavailable Terminal still open) rides the bar the same way.
     const retained = folded || fit.visitor || input.placement.topPages.length > 0 ? undefined

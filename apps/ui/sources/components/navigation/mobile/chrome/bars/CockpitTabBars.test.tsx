@@ -1430,6 +1430,17 @@ it('folds a phone bar to one More that lists every item, showing the selected on
     expect(items).toEqual(expect.arrayContaining(['overview', 'code', 'changes', 'scripts', 'services', 'context', 'customize']));
     await screen.unmount();
 });
+it('leaves the open page to the tabs on top, so the folded More does not repeat it', async () => {
+    const { ProjectCockpitTabBar } = await import('./ProjectCockpitTabBar');
+    const { CockpitBarFoldedContext } = await import('../pageBarChromeFold');
+    surfacePlacementsState.value = { pageTabs: { project: 'top' } };
+    const screen = await renderScreen(<CockpitBarFoldedContext.Provider value={true}>
+        <ProjectCockpitTabBar pages={await projectPages()} workspaceRefId="workspace-a"
+            activeSurface="code" terminalTabAvailable={true} onSurfacePress={() => {}} />
+    </CockpitBarFoldedContext.Provider>);
+    expect(screen.findHostByTestId('project-cockpit-tab-more')?.props.accessibilityLabel).not.toContain('code');
+    await screen.unmount();
+});
 it('keeps every pinned Discussion entry on a narrow bar, scrolling, beside one permanent More', async () => {
     const { DiscussionCockpitTabBar } = await import('./DiscussionCockpitTabBar');
     windowState.width = 260;
