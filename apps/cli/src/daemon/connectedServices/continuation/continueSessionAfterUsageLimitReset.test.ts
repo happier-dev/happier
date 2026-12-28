@@ -604,6 +604,14 @@ describe('continueSessionAfterUsageLimitReset', () => {
         expect(readSessionInputRequest(sentOn().record.meta, 'stored')).toMatchObject({ permission: { requestedPermissionCeiling: mode } });
       });
 
+      it('starts only what is queued when the message that asked for the owner\u2019s work was limited to some models', async () => {
+        const asked = { ...admittedInput(ownerAccountId, 'default', { permissionModes: null,
+          models: [{ agentTargetKey: 'agent:claude', providerConnectionId: null, modelId: 'claude-haiku-5-5' }] }), localId: 'background-run' };
+        const input = stoppedWithoutMessage({ actionRequestAttributionV1: requestOf({ serverId: homeId, accountId: ownerAccountId }) }, [], {}, asked);
+        expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
+        expect(postedModes()).toEqual(['queued_user_input_only']);
+      });
+
       it.each<[string, ReturnType<typeof storedInput>[], Partial<SessionMessageV1>]>([
         ['closing row', [], storedInput(guestAccountId)],
         ['starting event', [storedInput(guestAccountId, 1, { messageRole: 'event' })], {}],

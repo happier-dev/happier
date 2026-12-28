@@ -47,6 +47,11 @@ function lowerLimit(left: SessionInputCausalPermissionAuthorityV1 | undefined, r
   return left && right ? narrowWorkAuthority(left, right.admittedPermissionCeiling) : left ?? right;
 }
 
+/** The message that goes on can't carry a limit to some models, so such an input only starts what the person sent. */
+function hasModelLimit(input: SessionMessageV1): boolean {
+  return Boolean(SessionInputAdmissionReceiptV1Schema.safeParse(input.inputAdmissionReceipt).data?.callerInputConstraints?.models);
+}
+
 /** The highest mode the input ran in for its sender, as its own turn settled it (`bindModeQueue`). */
 function readInputLimit(meta: unknown, inputAdmissionReceipt: unknown): SessionInputCausalPermissionAuthorityV1 {
   const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(inputAdmissionReceipt).data;
@@ -113,6 +118,7 @@ async function readFailedTurnRequester(params: SendParams, turn: SessionTurnV1,
     if (!attribution) return { kind: 'unknown' };
     // The message that asked for it answers, as it does for a turn it started itself.
     const asked = attribution.persona.sessionId === sessionId ? await readRow(attribution.requestRef) : null;
+    if (asked && hasModelLimit(asked)) return { kind: 'unknown' };
     const askedFor = asked ? await readRequester(asked) : null;
     if (!accountId) return askedFor ?? { kind: 'unknown' };
     if (accountId === ownAccountId) return askedFor?.kind === 'owner' ? askedFor : { kind: 'owner' };
@@ -142,8 +148,7 @@ async function readContinuedTurnRequester(params: SendParams): Promise<Continued
     // An Embed's visitor has no Account to go on for, and their turn never goes on as the owner's.
     const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(inputAdmissionReceipt).data;
     if (receipt?.sentByEmbedVisitor) return { kind: 'unknown' };
-    // The message that goes on can't carry a limit to some models, so it only starts what the person sent.
-    if (receipt?.callerInputConstraints?.models) return { kind: 'unknown' };
+    if (hasModelLimit(input)) return { kind: 'unknown' };
     const authorAccountId = deriveSessionMessageAuthorAccountIdV1({ messageRole, inputAdmissionReceipt });
     if (!inputAdmissionReceipt) return { kind: 'owner' };
     const session = await openContinuedSession(params);
