@@ -156,15 +156,20 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                     const { descriptor } = await opening;
                     const { serverId, machineId } = descriptor.placement;
                     const sourceScope = { serverId, machineId };
-                    if (write) {
+                    // PostgreSQL discovers statement statistics per driver session. Refresh that
+                    // session without disposing the demand that owns the one-time address.
+                    const freshStatistics = oneTimeTarget && descriptor.engine === 'postgresql'
+                        && operation.operation === 'stats.read'
+                        && (operation.request.group === 'statements' || operation.request.group === 'indexAdvice');
+                    if (write || freshStatistics) {
                         if (!oneTimeConnection) throw new PluginError({ code: 'database_target_unavailable' });
-                        const { connection } = await open('write', oneTimeConnection, invocation.signal);
+                        const { connection } = await open(write ? 'write' : 'read', oneTimeConnection, invocation.signal);
                         let result: DatabaseOperationResultV1;
                         let writeAudit: DatabaseOperationExecution['writeAudit'];
                         let cleanupFailureCode: string | undefined;
                         try {
                             result = await connection.execute(operation, invocation.signal);
-                            writeAudit = projectCommittedDatabaseWrite(operation, result, connection);
+                            if (write) writeAudit = projectCommittedDatabaseWrite(operation, result, connection);
                         } finally {
                             try { await connection.close(); }
                             catch (error) { cleanupFailureCode = readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed'; }

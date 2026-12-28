@@ -15,7 +15,7 @@ import type {
 } from '@happier-dev/plugin-sdk/database';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
-import { workbenchTargetKey } from '../targetIdentity.js';
+import { isOneTimeConnectionTarget, workbenchTargetKey } from '../targetIdentity.js';
 import { inspectCell } from './cellInspection.js';
 import { createConsoleState } from './consoleState.js';
 import { createConsole, createConsoleSavedState, type WorkbenchConsole } from './console.js';
@@ -117,6 +117,9 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             held.resource.invalidate(clearFailure);
         }
     }
+    function renewSavedStatisticsDemand(target: DatabaseTargetV1) {
+        if (!isOneTimeConnectionTarget(target)) client.releaseReadDemand?.(target);
+    }
     // Only edits.apply publishes an exact relation. SQL writes and lost revisions still refresh the target.
     const unsubscribe = client.subscribeOwnWrites(
         change => {
@@ -125,8 +128,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 const statistics = [...resources.values()].filter(held => held.targetKey === targetKey
                     && held.scope?.kind === 'stats' && (held.scope.group === 'statements' || held.scope.group === 'indexAdvice'));
                 if (statistics.length === 0) return;
-                // PostgreSQL discovers the statistics extension when the read demand opens.
-                client.releaseReadDemand?.(change.target);
+                renewSavedStatisticsDemand(change.target);
                 for (const held of statistics) held.resource.invalidate();
             } else invalidate(targetKey, change.relation, { ownWrite: true });
         },
@@ -323,7 +325,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             const descriptor = target(targetKey);
             // PostgreSQL discovers the statistics extension when the read demand opens.
             if (descriptor.engine === 'postgresql' || !hasAvailableSample) {
-                client.releaseReadDemand?.(descriptor.target);
+                renewSavedStatisticsDemand(descriptor.target);
             }
         },
         activity(targetKey: string, request: Extract<DatabaseStatsReadV1, { group: 'activity' }>): WorkbenchActivityResource<DatabaseStatsObservationV1> {

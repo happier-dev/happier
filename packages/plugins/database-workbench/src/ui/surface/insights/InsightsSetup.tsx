@@ -19,7 +19,7 @@ import {
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import { databaseActionSettlement, databaseBriefComposeError } from '../../actionSettlement.js';
-import { useDatabaseAccess } from '../../hooks.js';
+import { useDatabaseAccess, useWorkbenchInstance } from '../../hooks.js';
 import { WorkbenchOperationError } from '../../operationError.js';
 import { workbenchTargetKey } from '../../workbench.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
@@ -112,6 +112,7 @@ function EnableStatistics({ target, preloadRequired, proposePreload }: Readonly<
   proposePreload?: () => Promise<void>;
 }>) {
   const t = usePluginTranslation();
+  const { client } = useWorkbenchInstance();
   const title = t('plugins.database.insights.setup.enable', 'Enable statistics');
   const [notice, setNotice] = React.useState<Readonly<{ text: string; pending?: boolean; execution?: never }>
     | Readonly<{ execution: PluginActionExecution; pending?: never }>
@@ -133,7 +134,12 @@ function EnableStatistics({ target, preloadRequired, proposePreload }: Readonly<
       variant="primary"
       disabled={notice?.pending === true}
       controller={{
-        prepare: async () => ({ input: projectNativeJsonValueForTransport({ target, operation: 'stats.enable' }) }),
+        prepare: async () => {
+          const subscriptionId = client.writeDemandSubscriptionId?.(target);
+          return { input: projectNativeJsonValueForTransport({
+            target, operation: 'stats.enable', ...(subscriptionId === undefined ? {} : { subscriptionId }),
+          }) };
+        },
         onSettled(execution) {
           const settled = databaseActionSettlement(execution, 'stats.enable');
           if (isPluginActionConfirmationDeclined(settled)) return;

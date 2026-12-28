@@ -1,0 +1,278 @@
+// @vitest-environment jsdom
+
+import { act, cloneElement, type ReactElement, type ReactNode } from 'react';
+import { expect, it, vi } from 'vitest';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
+import { computeSha256HexDigest, isPluginError, PluginError, type DatabaseEnginesServiceV1, type PluginEphemeralSharedScope, type PluginReference, type PluginServices } from '@happier-dev/plugin-sdk';
+import { DatabaseDescribeInputV1Schema, DatabaseOperationInputV1Schema, DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import type { PluginDynamicResourceInvocationOptionsV1, PluginDynamicResourceRuntime, ResourcesService } from '@happier-dev/plugin-sdk/resources';
+import { createPluginTestkit, createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture,
+  createTestResourceInvocationContext, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { Button, defineUiSurface } from '@happier-dev/plugin-ui';
+import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
+import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
+import { plugin } from '../../manifest.js';
+import { builtinDatabaseCapabilities } from '../../capabilities.js';
+import { ConnectDatabaseSheet } from './DatabaseConnection.js';
+import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
+import { renderSurface as workbenchPage } from './WorkbenchPage.js';
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const chosenMachine = { machineId: 'machine', installationId: 'installation' };
+const person = { requesterAccount: { accountId: 'person' }, chosenMachine, agentCaller: false, authority: 'present_user' } as const;
+const scope = { kind: 'worktree', accountId: 'person', installationId: chosenMachine.installationId, projectKey: 'project',
+  workspace: { serverId: 'server', machineId: chosenMachine.machineId, workspaceId: 'workspace', rootPath: '/project' } } as const;
+const authorPlugin = { id: plugin.manifest.id, version: plugin.manifest.version };
+const surfaceContext = createSurfaceContextFixture({
+  mount: { kind: 'destination', destination: { pluginId: authorPlugin.id, localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' },
+  target: { kind: 'app' },
+});
+const sql = 'SELECT 73142 AS connect_once_result';
+const address = 'postgresql://fixture:synthetic@db.test/postgres';
+
+function postgresFixture(extensionInstalled: boolean): DatabaseEnginesServiceV1 {
+  const basis = { bindingKey: 'fixture', databaseIdentity: 'postgres', selectionKey: 'statements' };
+  return {
+    list: () => [{ id: 'fixture', engineId: 'postgresql', scheme: 'postgresql',
+      capabilities: builtinDatabaseCapabilities('postgresql') }],
+    async open(engine, { connectionString, access }) {
+      if (connectionString !== address) throw new Error('The database did not receive its address');
+      // PostgreSQL's extension discovery is cached for the life of a driver session.
+      const hadExtension = extensionInstalled;
+      let closed = false;
+      return {
+        engine,
+        async close() { closed = true; },
+        async execute(input) {
+          if (closed) return { ok: false, status: 'failed', code: 'database_connection_unavailable' };
+          const observation = { v: 1, observedAtMs: 1, engineId: 'postgresql', scope: { database: 'postgres' },
+            intervalBasis: basis } as const;
+          switch (input.operation) {
+            case 'stats.enable':
+              if (access !== 'write') throw new Error('The database refused a write on a read connection');
+              extensionInstalled = true;
+              return { ok: true, operation: input.operation, status: 'enabled' };
+            case 'stats.read':
+              if (input.request.group === 'statements') return { ok: true, operation: input.operation,
+                observation: hadExtension
+                  ? { ...observation, group: 'statements', status: 'available', coverage: { status: 'complete' }, completeness: { complete: true }, data: [] }
+                  : { ...observation, group: 'statements', status: 'unavailable', reason: 'extension_missing' } };
+              return { ok: true, operation: input.operation,
+                observation: { ...observation, group: input.request.group, status: 'unavailable', reason: 'unsupported_group' } };
+            case 'schemas.list': return { ok: true, operation: input.operation, schemas: [], completeness: { complete: true } };
+            case 'relations.list': return { ok: true, operation: input.operation, relations: [], completeness: { complete: true } };
+            case 'statement.run':
+              if (input.mode !== 'read' || input.statement.sql.trim() !== sql) throw new Error('Unexpected Console command');
+              return { ok: true, operation: input.operation, results: [{
+                columns: [{ name: 'connect_once_result', nativeType: 'int4', semanticType: 'integer' }],
+                rows: [{ cells: [{ type: 'integer', value: '73142' }] }], command: 'SELECT', durationMs: 1,
+                completeness: { complete: true },
+              }] };
+            default: throw new Error('Unexpected database operation');
+          }
+        },
+      };
+    },
+  };
+}
+
+function sharedScope(): PluginEphemeralSharedScope {
+  const values = new Map<string, { value: unknown; dispose(): void; references: number }>();
+  return {
+    acquire<T>(key: string, create: () => { value: T; dispose(): void }) {
+      const owned = values.get(key) ?? { ...create(), references: 0 };
+      values.set(key, owned);
+      owned.references++;
+      return { value: owned.value as T, release() {
+        if (--owned.references !== 0) return;
+        values.delete(key);
+        owned.dispose();
+      } };
+    },
+  };
+}
+
+it.each(['already enabled', 'enabled from Insights'] as const)(
+  'keeps Connect once for two Refreshes and a Console SELECT with statistics %s', async mode => {
+    const databaseEngines = postgresFixture(mode === 'already enabled');
+    type Producer = Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
+    const subscriptions = new Map<string, Producer>();
+    const retired: Promise<void>[] = [];
+    let disclosed = false;
+    const inspectOutput = (...values: unknown[]) => { disclosed ||= JSON.stringify(values).includes(address); };
+    const logger: PluginServices['logger'] = { debug: inspectOutput, info: inspectOutput, warn: inspectOutput,
+      error: inspectOutput, diagnostic: inspectOutput };
+    const refuseSecret = async (): Promise<never> => { throw new Error('Connect once does not use Saved Secrets'); };
+    const secrets: PluginServices['secrets'] = { readSavedSecret: refuseSecret, saveShared: refuseSecret, status: refuseSecret,
+      get: refuseSecret, set: refuseSecret, delete: refuseSecret };
+    const resourceServices = createTestResourceInvocationContext().resources;
+    const resources: ResourcesService = {
+      ...resourceServices,
+      async invokeDemand({ subscriptionId, input }, options) {
+        const producer = subscriptions.get(subscriptionId);
+        if (!producer?.invoke) throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+        return await producer.invoke(input, { signal: options?.signal ?? new AbortController().signal });
+      },
+      async notifyDemands({ input }) {
+        await Promise.all([...subscriptions.values()].map(producer => producer.notify?.(input)));
+      },
+    };
+    const daemon = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+      databaseEngines, resources, logger, storage: createMemoryDaemonStorageFixture().storage, secrets,
+    } });
+    const adapterScope = sharedScope();
+    const adapter = () => createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: adapterScope });
+    let credentialHandoffs = 0;
+    let actionFailure = '';
+    const results: DatabaseOperationResultV1[] = [];
+    const execute = async (action: PluginReference, input: unknown, signal: AbortSignal) => {
+      const operation = DatabaseOperationInputV1Schema.safeParse(input);
+      if (operation.success && operation.data.oneTimeConnection) credentialHandoffs++;
+      const result = await daemon.invokeAction(typeof action === 'string' ? action : action.localId, projectNativeJsonValueForTransport(input), { ...person, signal }).catch((error: unknown) => {
+        actionFailure = isPluginError(error) ? error.code : 'unclassified';
+        throw error;
+      });
+      inspectOutput(result);
+      if (operation.success) results.push(DatabaseOperationResultV1Schema.parse(result));
+      return result;
+    };
+    const controls = createPluginUiActionControlTestHost(async ({ action, input, signal }) => {
+      try { return { ok: true, result: await execute(action, input, signal) }; }
+      catch (error) {
+        if (!isPluginError(error)) throw error;
+        return { ok: false, errorCode: error.code, error: 'Database Action refused' };
+      }
+    });
+    let route: string | undefined;
+    let formOpened = false;
+    const form = await createPluginUiTestkit({
+      identity: { instanceId: 'connect-form', mountNonce: 'connect-form' }, authorPlugin, surfaceContext, adapter: adapter(),
+      surface: defineUiSurface(() => <ConnectDatabaseSheet open scope={scope} onConnected={() => {}}
+        onFileOpened={() => { formOpened = true; }} onCancel={() => {}} />),
+      handlers: { openSurface: ({ subPath }) => {
+        route = subPath?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, '');
+      } },
+    });
+    const mountPage = async (subPath: string, mountNonce: string) => {
+      let pending: { producer: Producer; invocation: PluginDynamicResourceInvocationOptionsV1 } | undefined;
+      let hostApi: PluginUiHostApi | undefined;
+      let page: PluginUiTestkit | undefined;
+      let initialInvalidation: string | undefined;
+      const content = async (binding = pending) => {
+        if (!binding) throw new Error('No Workbench producer');
+        const text = String(await binding.producer.read(binding.invocation));
+        inspectOutput(text);
+        return { contentType: 'application/json', digest: `sha256:${computeSha256HexDigest(text)}`,
+          bytes: new TextEncoder().encode(text) };
+      };
+      page = await createPluginUiTestkit({
+        identity: { instanceId: 'connected-page', mountNonce }, authorPlugin, subPath, surfaceContext, adapter: adapter(),
+        surface: context => {
+          hostApi ??= { ...context.hostApi, async watchResource(...args: Parameters<typeof context.hostApi.watchResource>) {
+            const handle = await context.hostApi.watchResource(...args);
+            if (!pending) throw new Error('No Workbench subscription');
+            const { producer, invocation: { signal } } = pending;
+            subscriptions.set(handle.subscriptionId, producer);
+            signal.addEventListener('abort', () => {
+              subscriptions.delete(handle.subscriptionId);
+              retired.push(Promise.resolve(producer.dispose()));
+            }, { once: true });
+            return { ...handle, initialSnapshot: await content() };
+          } };
+          const entry = workbenchPage({ ...context, hostApi }) as ReactElement<{ children: ReactNode }>;
+          return cloneElement(entry, undefined, <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+            renderActionControl: ({ control, presentation }) => <Button title={presentation.title}
+              disabled={!control || presentation.disabled} onPress={() => controls.press(presentation.title)} />,
+            renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+          }}>{entry.props.children}</PluginUiHostPresentationScope>);
+        },
+        handlers: {
+          async watchResource({ input, signal }) {
+            const launchInput = DatabaseDescribeInputV1Schema.parse(input);
+            const demand = daemon.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1)!;
+            const invocation = createTestResourceInvocationContext({ ...person, signal, secrets, databaseEngines,
+              context: { kind: 'surface', mountInstanceKey: mountNonce, launchInput } });
+            const producer = await demand.createProducer!(invocation);
+            const binding = { producer, invocation };
+            pending = binding;
+            await producer.observe?.(() => {
+              void content(binding).then(({ digest }) => {
+                if (signal.aborted) return;
+                if (page) page.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, digest);
+                else initialInvalidation = digest;
+              });
+            }, invocation);
+            return { digest: (await content()).digest };
+          },
+          readResource: () => content(),
+          executeAction: ({ action, input, signal }) => execute(action, input, signal),
+          actionControl: controls.handler,
+          replacePageLocation: ({ subPath: path }) => path,
+          deviceState: request => ({ status: 'ready', value: request.key?.includes('database-console') ? { sql, history: [] } : null }),
+          setUnsavedChanges: async () => {},
+        },
+      });
+      const digest = initialInvalidation;
+      if (digest) await act(async () => page?.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, digest));
+      return page;
+    };
+    let page: PluginUiTestkit | undefined;
+    try {
+      await form.press(await form.getByRole('radio', { name: 'A database server, once, Its address, forgotten when you close it' }));
+      const field = document.querySelector<HTMLInputElement>('input[aria-label="Connection string"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, address);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await form.press(await form.getByRole('button', { name: 'Connect once' }));
+      await vi.waitFor(() => expect(route).toBeDefined());
+      page = await mountPage(route!, 'initial');
+      await vi.waitFor(() => expect(formOpened, actionFailure).toBe(true));
+      await form.dispose();
+      await page.updatePageLocation(`${route}/insights`);
+      const hasStatistics = () => results.filter(result => result.ok && result.operation === 'stats.read'
+        && result.observation.status === 'available' && result.observation.group === 'statements').length;
+      if (mode === 'enabled from Insights') {
+        await page.findByRole('button', { name: 'Enable statistics' });
+        await act(async () => controls.press('Enable statistics'));
+        await vi.waitFor(() => expect(results.some(result => result.ok && result.operation === 'stats.enable'
+          && result.status === 'enabled'), 'Enable statistics succeeds on the held connection: ' + actionFailure).toBe(true));
+      }
+      await vi.waitFor(() => expect(hasStatistics(), 'Insights reads available statement statistics').toBeGreaterThan(0));
+      for (let refresh = 0; refresh < 2; refresh++) {
+        const before = hasStatistics();
+        await page.press(await page.findByRole('button', { name: 'Refresh' }));
+        await vi.waitFor(() => expect(hasStatistics(), `Refresh ${refresh + 1} reads statistics through the held connection`).toBeGreaterThan(before));
+      }
+      await page.updatePageLocation(`${route}/console`);
+      await page.findByRole('button', { name: 'Run' });
+      await vi.waitFor(() => expect(controls.presentation('Run')?.disabled).toBe(false));
+      await act(async () => controls.press('Run'));
+      await vi.waitFor(() => {
+        const selected = results.some(result => {
+          if (!result.ok || result.operation !== 'statement.run') return false;
+          const cell = result.results[0]?.rows[0]?.cells[0];
+          return cell?.type === 'integer' && cell.value === '73142';
+        });
+        expect(selected, actionFailure).toBe(true);
+      });
+      await page.dispose();
+      await Promise.all(retired);
+      expect(subscriptions.size).toBe(0);
+      page = await mountPage(route!, 'reloaded');
+      await vi.waitFor(async () => expect(await page?.queryByText('Connect this database again')).toBeTruthy());
+      expect(credentialHandoffs).toBe(1);
+      expect(disclosed).toBe(false);
+    } finally {
+      await page?.dispose();
+      await form.dispose();
+      await Promise.all(retired);
+      await daemon.dispose();
+    }
+  },
+);
