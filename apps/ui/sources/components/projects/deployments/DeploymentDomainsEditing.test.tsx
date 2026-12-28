@@ -1553,6 +1553,39 @@ describe('Environment → Domains: Add domain never looks dead (UI-DOMAIN-VIEWER
     } finally { await screen.unmount(); controller.retire(); }
   });
 
+  it('reads the latest changes after a conflict, and sends the next Add with them', async () => {
+    const base = createDeploymentEnvironmentDetailV1();
+    const detail = { ...base, content: { ...base.content, ingress: undefined } };
+    const sent: number[] = [];
+    const actions = { ...domainActions(detail), addDomain: vi.fn(async (input: { expectedRevision: number }) => {
+      sent.push(input.expectedRevision);
+      return { ok: false as const, error: 'deployment_conflict' };
+    }) };
+    const { screen, controller, settle } = await renderDomains(detail, [], actions);
+    const { revision } = detail.environment;
+    try {
+      expect(await settle(id)).not.toBeNull();
+      await screen.pressByTestIdAsync(id);
+      await act(async () => {
+        screen.changeTextByTestId(`${id}.host`, 'app.example.test');
+        screen.changeTextByTestId(`${id}.service`, 'web');
+        screen.changeTextByTestId(`${id}.port`, '3000');
+      });
+      await screen.pressByTestIdAsync(`${id}.save`);
+      expect(await settle(`${id}.outcome`)).not.toBeNull();
+      const environment = { ...detail.environment, serverId: scope.serverId, revision: revision + 1 };
+      homes.answer(scope.serverId, `GET /v1/deployments/environments/${environment.id}`, { body: {
+        ok: true, environment, targetLinks: detail.targetLinks.map(row => row.targetLink), secretScope: detail.secretScope } });
+      await screen.pressByTestIdAsync('project-deployments.outcome.refused.other.action');
+      expect(sent, 'the refused change is not sent again').toEqual([revision]);
+      expect(screen.findByTestId(`${id}.outcome`)).toBeNull();
+      await vi.waitFor(async () => {
+        await screen.pressByTestIdAsync(`${id}.save`);
+        expect(sent.at(-1)).toBe(revision + 1);
+      });
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('says a refused add needs a deploy without a second, different recovery button (DEPLOY-REACCEPT-1113 D7)', async () => {
     const base = createDeploymentEnvironmentDetailV1();
     const detail = { ...base, content: { ...base.content, ingress: undefined } };

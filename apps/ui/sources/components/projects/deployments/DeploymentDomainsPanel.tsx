@@ -235,6 +235,9 @@ export function DeploymentDomainsPanel(
   }, [observeSetup, observeSetupOnOpen, props.controller, props.environmentId, rowItems]);
   const change = useDeploymentChangePress(editing?.review ?? null, onSettled);
   const { running, outcome, press, cleanupWarnings } = change;
+  // Repeating a refused revision can only be refused again: the latest changes are read, and an open form keeps what was typed.
+  const banner = outcome?.kind === 'refused' && outcome.code === 'deployment_conflict'
+    ? { ...change.banner, retry: async () => { change.dismissOutcome(); onSettled(); } } : change.banner;
   const cleanupMachineIds = React.useMemo(() => cleanupWarnings.map(warning => warning.machineId), [cleanupWarnings]);
   const cleanupMachineNames = useMachineDisplayNamesById(cleanupMachineIds, { serverId: props.controller.scope.serverId });
   const content = editing?.content ?? null;
@@ -416,7 +419,7 @@ export function DeploymentDomainsPanel(
       ) : null}
       {outcome && editing && !addOutcome && !dnsOutcome ? (
         <DeployOutcomeBanner
-          controller={change.banner}
+          controller={banner}
           machine={editing.machine}
           copy="domain"
         />
@@ -439,7 +442,7 @@ export function DeploymentDomainsPanel(
           routeExports={routeExports}
           credentials={setBindings !== undefined}
           notice={addOutcome && outcome ? (
-            <DeployOutcomeBanner controller={change.banner} machine={editing.machine} copy="domainAdd" placement="inline" />
+            <DeployOutcomeBanner controller={banner} machine={editing.machine} copy="domainAdd" placement="inline" />
           ) : null}
           onCancel={() => setAdding(false)}
           checkDns={editing.actions.previewDomainDns ? async (content) => {
@@ -497,7 +500,7 @@ export function DeploymentDomainsPanel(
           inspect={editing.actions.inspectPlatformTarget}
           notice={dnsOutcome && outcome ? (
             <>
-              <DeployOutcomeBanner controller={change.banner} machine={editing.machine} copy="domainDns" placement="inline" />
+              <DeployOutcomeBanner controller={banner} machine={editing.machine} copy="domainDns" placement="inline" />
               {outcome.kind === 'refused' ? <DomainDnsRecordOutcomes details={outcome.failure?.details} /> : null}
             </>
           ) : null}
