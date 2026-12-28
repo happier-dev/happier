@@ -104,7 +104,7 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       await expect(resumed).resolves.toEqual({ status: 'resumed' });
     } finally { scheduler.dispose(); vi.useRealTimers(); }
   });
-  it('waits longer each time a Run is refused again until a turn completes, and keeps a time the provider named', async () => {
+  it.each(['temporary_throttle', 'capacity'] as const)('backs off after repeated %s until the Run completes, and keeps a time the provider named', async recoveryKind => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => Date.now(),
@@ -114,8 +114,8 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       const startedAtMs = Date.now();
       let resumedAtMs: number | null = null;
       const wait = scheduler.waitForRecovery({ scope: { kind: 'run', runId: 'child' }, serviceId: 'service',
-        profileId: timing.profileId ?? 'member', groupId: 'pool', issueFingerprint: 'temporary-throttle', retryAfterMs: timing.retryAfterMs ?? null,
-        continuation: { interruptedOriginId: `turn-${turn += 1}`, resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'temporary_throttle' },
+        profileId: timing.profileId ?? 'member', groupId: 'pool', issueFingerprint: recoveryKind, retryAfterMs: timing.retryAfterMs ?? null,
+        continuation: { interruptedOriginId: `turn-${turn += 1}`, resumePromptMode: 'standard', customResumePrompt: null, recoveryKind },
       }, new AbortController().signal).then(result => { resumedAtMs = Date.now(); return result; });
       await vi.advanceTimersByTimeAsync(120_000);
       await expect(wait).resolves.toEqual({ status: 'resumed' });

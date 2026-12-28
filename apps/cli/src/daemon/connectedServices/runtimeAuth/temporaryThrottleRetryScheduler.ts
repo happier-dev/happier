@@ -419,18 +419,22 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       sessionId,
       intent,
       merge: (previous, next) => {
+        const sameAccount = previous?.serviceId === next.serviceId
+          && previous.profileId === next.profileId && previous.groupId === next.groupId;
+        // A new refusal after a retry increases the wait unless the provider named a time.
+        const retryBackoffAtMs = sameAccount && previous.status === 'awaiting_outcome'
+          && previous.issueFingerprint !== next.issueFingerprint && next.resetAtMs === null && next.retryAfterMs === null
+          && (next.continuation?.recoveryKind !== 'capacity' || next.scope?.kind === 'run')
+          ? this.#scheduler.resolveNextRetryAtMs(previous.attemptCount)
+          : null;
         if (next.continuation?.recoveryKind !== 'capacity') {
-          // The last retry was refused again and the provider named no time: each wait is longer than the last.
-          if (previous?.status === 'awaiting_outcome' && previous.issueFingerprint !== next.issueFingerprint
-            && previous.serviceId === next.serviceId && previous.profileId === next.profileId && previous.groupId === next.groupId
-            && next.resetAtMs === null && next.retryAfterMs === null) {
+          if (previous && retryBackoffAtMs !== null) {
             return { ...next, attemptCount: previous.attemptCount,
-              nextRetryAtMs: this.#scheduler.resolveNextRetryAtMs(previous.attemptCount) };
+              nextRetryAtMs: retryBackoffAtMs };
           }
           return mergeTemporaryThrottleIntent(previous, next);
         }
-        const sameSelection = previous?.continuation?.recoveryKind === 'capacity'
-          && previous.serviceId === next.serviceId && previous.profileId === next.profileId && previous.groupId === next.groupId;
+        const sameSelection = sameAccount && previous.continuation?.recoveryKind === 'capacity';
         // Older successful handoffs also wrote cancelled, without a failure streak.
         // Preserve their old per-occurrence semantics rather than inventing a Stop.
         const sameStreak = sameSelection && (previous.capacityFailureCount ?? 0) > 0;
@@ -441,7 +445,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
           : 1;
         const nextRetryAtMs = duplicate && previous.nextRetryAtMs !== null
           ? Math.max(previous.nextRetryAtMs, previous.armedAtMs + (next.retryAfterMs ?? 0), next.resetAtMs ?? 0)
-          : next.nextRetryAtMs;
+          : (sameStreak ? retryBackoffAtMs : null) ?? next.nextRetryAtMs;
         if (duplicate && previous.nextRetryAtMs === nextRetryAtMs) return previous;
         return {
           ...next,

@@ -738,6 +738,33 @@ describe('createCodexAppServerTurnFailure', () => {
     });
   });
 
+  it.each([
+    { codexErrorInfo: 'internalServerError', recoverable: false },
+    { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } }, recoverable: false },
+    { codexErrorInfo: 'serverOverloaded', recoverable: true },
+  ])('publishes the recovery decision for a Codex turn ending with $codexErrorInfo', ({ codexErrorInfo, recoverable }) => {
+    const failure = createCodexAppServerTurnFailure({
+      value: {
+        turn: {
+          status: 'failed',
+          error: {
+            message: 'We’re currently experiencing high demand, which may cause temporary errors.',
+            codexErrorInfo,
+            additionalDetails: null,
+          },
+        },
+      },
+    });
+
+    expect(readCodexAppServerFailureCause(failure)).toMatchObject({
+      phase: 'turn',
+      failureReason: 'capacity',
+    });
+    expect(failure).toHaveProperty('runtimeAuthClassification', recoverable
+      ? expect.objectContaining({ kind: 'capacity' })
+      : null);
+  });
+
   it('marks provider high-demand failures as temporary recoverable failures', () => {
     const failure = createCodexAppServerTurnFailure({
       value: {

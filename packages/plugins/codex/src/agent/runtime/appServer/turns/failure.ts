@@ -840,8 +840,17 @@ export function createCodexAppServerTurnFailure(
       : null);
   const retainedCause = readRetainedFailureCause(params.value, params.phase ?? 'turn');
   const phase = retainedCause?.phase ?? params.phase ?? 'turn';
+  const nativeError = normalizeCodexErrorInfo(payload?.codexErrorInfo ?? null);
+  // Keep the capacity preview when Codex gives up on a native server fault.
+  // A connected account retains its own recovery policy.
+  const exhaustedNativeCapacity = phase === 'turn' && runtimeAuthClassification?.kind === 'capacity'
+    && !authContext.profileId && !authContext.groupId
+    && nativeError !== 'serveroverloaded'
+    && (nativeError === 'internalservererror' || (payload?.httpStatus ?? 0) >= 500);
   const providerFailureReason = phase === 'turn'
-    ? readCodexCompletedTurnProviderFailureReason(upstreamEvidence, modelUnavailable || refusedModelId !== null)
+    ? exhaustedNativeCapacity
+      ? 'capacity'
+      : readCodexCompletedTurnProviderFailureReason(upstreamEvidence, modelUnavailable || refusedModelId !== null)
     : undefined;
   const structuredTurnResponse = phase === 'turn' && payload?.hasStructuredProviderError === true;
   const nativeStartup = isCodexAppServerStartupPhase(phase);
@@ -896,8 +905,8 @@ export function createCodexAppServerTurnFailure(
         ? readCodexAppServerContextWindowExhaustionEvidence(payload)
         : null,
       isTemporaryRecoverableTurnFailure:
-        runtimeAuthClassification?.kind === 'capacity',
-      runtimeAuthClassification: providerError ? null : sanitizedClassification,
+        runtimeAuthClassification?.kind === 'capacity' && !exhaustedNativeCapacity,
+      runtimeAuthClassification: providerError || exhaustedNativeCapacity ? null : sanitizedClassification,
       isWorkspaceRoutingUnauthorized:
         isCodexWorkspaceRoutingUnauthorizedFailure(params.value),
       isRejectedStartModelEntitlement:
