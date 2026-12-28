@@ -1004,6 +1004,7 @@ const SessionHostAccountObservationSchema = z.union([
   z.nullable(AccountEncryptionCurrentnessResponseSchema), SessionHostDeliveryPresenceFrameSchema, SessionHostRequesterSettingsFrameSchema,
 ]);
 type AccountCurrentnessListener = (observation: z.infer<typeof SessionHostAccountObservationSchema>) => void;
+export const SESSION_HOST_INVALID_REQUEST = 'RPC_FORBIDDEN';
 const SESSION_HOST_CLOSING = 'session_host_closing';
 const SESSION_NOT_HOSTED = 'session_not_hosted';
 /**
@@ -1265,7 +1266,7 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
   }
   let body: unknown;
   try { body = JSON.parse(await readBody(request)); } catch {
-    reply(response, 400, { error: 'Invalid session host request', errorCode: 'RPC_FORBIDDEN' });
+    reply(response, 400, { error: 'Invalid session host request', errorCode: SESSION_HOST_INVALID_REQUEST });
     return;
   }
   if (!await isTrustedCaller(host, request)) {
@@ -1332,7 +1333,7 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
   } else {
     const add = await parseSessionHostAddRequest(body);
     if (!add) {
-      reply(response, 400, { error: 'Invalid session host request', errorCode: 'RPC_FORBIDDEN' });
+      reply(response, 400, { error: 'Invalid session host request', errorCode: SESSION_HOST_INVALID_REQUEST });
       return;
     }
     try {

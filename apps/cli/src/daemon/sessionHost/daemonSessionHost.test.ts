@@ -2,7 +2,8 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { execFileSync } from 'node:child_process';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import { EventEmitter, getEventListeners, once } from 'node:events';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type ServerResponse } from 'node:http';
 import { join, resolve as resolvePath } from 'node:path';
 import { PassThrough } from 'node:stream';
 
@@ -131,15 +132,16 @@ import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerE
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { readLocalSessionHostLiveWork } from '@/session/transport/rpc/localSessionRpcChannel';
+import { addLocalSessionHostSession, readLocalSessionHostLiveWork } from '@/session/transport/rpc/localSessionRpcChannel';
 
+import { createOwnerOnlyLocalEndpoint, resolveOwnerOnlySocketRoot } from '@/utils/ipc/ownerOnlyLocalEndpoint';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 
 import { createDaemonControlApp } from '../controlServer';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { createSessionStartupReadinessHandler } from '../startup/sessionStartupReadiness';
 import { createOnHappySessionWebhook } from '../sessions/onHappySessionWebhook';
-import { SESSION_TRACKING_KEY_ENV, type SessionTrackingKey } from '../sessions/sessionTrackingKey';
+import { mintSessionTrackingKey, SESSION_TRACKING_KEY_ENV, type SessionTrackingKey } from '../sessions/sessionTrackingKey';
 import { createSpawnLifecycleCallbacks } from '../spawn/createSpawnLifecycleCallbacks';
 import { persistAcceptedSpawnMarker } from '../spawn/persistAcceptedSpawnMarker';
 import { spawnRegularProcessAndWaitForWebhook } from '../spawn/spawnRegularProcessAndWaitForWebhook';
@@ -308,7 +310,7 @@ async function createHarness(startupFailure?: Error,
   // One spawn at a time, so each report reaches the Session that spawn just tracked.
   let spawnQueue: Promise<unknown> = Promise.resolve();
   type LaunchFacts = Pick<Parameters<typeof spawnRegularProcessAndWaitForWebhook>[0],
-    'sessionHostLaunchAccount' | 'runnerAgentSessionBootstrapAuthorization'>;
+    'sessionHostLaunchAccount' | 'sessionHostRequesterSettings' | 'runnerAgentSessionBootstrapAuthorization'>;
   const spawnSession = (sessionId: string, extraEnv: Record<string, string> = {}, launch: LaunchFacts = {}) => {
     const run = spawnQueue.then(() => spawnOneSession(sessionId, extraEnv, launch));
     spawnQueue = run.catch(() => undefined);
@@ -900,6 +902,124 @@ describe('session host launch', () => {
       }
     }
   });
+  it('starts on a fresh host when the adopted host cannot decode the launch record, leaving its Session running', { timeout: 120_000 }, async () => {
+    const harness = await createHarness();
+    const oldPid = 2_000_002;
+    const directory = await mkdtemp(join(resolveOwnerOnlySocketRoot('old-XXXXXX/rpc'), 'old-'));
+    const endpoint = createOwnerOnlyLocalEndpoint({ endpointPath: join(directory, 'rpc'), windowsPipePrefix: 'happier-session-rpc-' });
+    const descriptorDirectory = join(configuration.activeServerDir, 'session-rpc');
+    const descriptor = join(descriptorDirectory, `session-host-${oldPid}.json`);
+    const oldSessionKey = mintSessionTrackingKey();
+    const oldAdd = Promise.withResolvers<ServerResponse>();
+    const oldWatch = Promise.withResolvers<ServerResponse>();
+    const refusals: string[] = [];
+    const unexpectedPaths: Array<string | undefined> = [];
+    const server = createServer((request, response) => {
+      request.setEncoding('utf8');
+      let body = '';
+      request.on('data', chunk => { body += chunk; });
+      request.once('end', () => {
+        const { trackingKey, launch } = JSON.parse(body) as { trackingKey: string; launch?: { requesterSettings?: unknown } };
+        if (request.url === '/v1/session-host/add') {
+          // The older host's strict launch decoder predates requesterSettings.
+          if (launch?.requesterSettings !== undefined) {
+            refusals.push(trackingKey);
+            response.writeHead(400, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({ errorCode: 'RPC_FORBIDDEN', error: 'private host response' }));
+            return;
+          }
+          if (trackingKey === oldSessionKey) oldAdd.resolve(response);
+        } else if (request.url === '/v1/session-host/watch' && trackingKey === oldSessionKey) {
+          oldWatch.resolve(response);
+        } else {
+          unexpectedPaths.push(request.url);
+          response.writeHead(404).end();
+          return;
+        }
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.flushHeaders();
+      });
+    });
+    const kill = process.kill.bind(process);
+    const signalProcess = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid !== oldPid) return kill(pid, signal);
+      if (signal === 0) return true;
+      throw new Error('Unexpected signal to the adopted host');
+    });
+    const log = vi.spyOn(logger, 'infoFile');
+    try {
+      await endpoint.listen(server);
+      await endpoint.secure();
+      await mkdir(descriptorDirectory, { recursive: true, mode: 0o700 });
+      await writeFile(descriptor, JSON.stringify({
+        v: 1, kind: 'session_host', pid: oldPid, endpoint: { kind: endpoint.kind, path: endpoint.endpointPath },
+      }), { mode: 0o600 });
+      const oldSession = addLocalSessionHostSession({
+        hostPid: oldPid, request: { trackingKey: oldSessionKey, argv: ['codex'], cwd: testHome, env: {} },
+      });
+      await expect(oldSession.admitted).resolves.toBe(true);
+      const reattached = {
+        trackingKey: oldSessionKey, pid: oldPid, happySessionId: oldSessionKey, processStartTimeMs: 1_000,
+        processCommand: HOST_COMMAND, startedBy: 'daemon', reattachedFromDiskMarker: true,
+      } as TrackedSession;
+      harness.tracked.set(oldSessionKey, reattached);
+      expect(harness.adoptReattached([reattached])).toBe(1);
+      const watching = await oldWatch.promise;
+      expect(harness.sessionHost.isCurrentHostProcess?.(oldPid)).toBe(true);
+      const launchesBefore = census.hostLaunches;
+      const requesterSettings = {
+        accountId: 'launch-requester', serverId: 'launch-home', sessionId: 'settings-session',
+        versionFloor: 7, admitted: { version: 7, loadedAtMs: 42, values: {
+          backendEnabledByTargetKey: { 'agent:happier.agent.claude/claude': true },
+          sessionPendingQueueDeliveryTiming: 'after_runtime_idle' as const,
+        } },
+      };
+      let settled: SpawnSessionResult | undefined;
+      const started = harness.startSpawn({}, { sessionHostRequesterSettings: requesterSettings }).then(result => settled = result);
+      const admitted = await vi.waitFor(() => {
+        if (settled) return settled;
+        const tracked = [...harness.tracked.values()].find(record => record !== reattached);
+        if (!tracked) throw new Error('New Session admission pending');
+        return tracked;
+      }, { timeout: 60_000 });
+      expect(refusals).toHaveLength(1);
+      if ('type' in admitted) expect(admitted).toMatchObject({ type: 'success' });
+      else {
+        await admitted.acceptedSpawnMarkerGate;
+        await harness.report('new-session', createTestMetadata({
+          hostPid: admitted.pid, happyHomeDir: configuration.happyHomeDir, path: testHome, startedBy: 'daemon',
+        }), undefined, undefined, admitted.trackingKey);
+        expect(admitted.happySessionId).toBe('new-session');
+        expect(refusals).toEqual([admitted.trackingKey]);
+      }
+      await expect(started).resolves.toMatchObject({ type: 'success', sessionId: 'new-session' });
+      expect(census.hostLaunches - launchesBefore).toBe(1);
+      expect(harness.hostedLaunches).toEqual([{ requesterSettings }]);
+      expect(harness.sessionHost.isCurrentHostProcess?.(oldPid)).toBe(false);
+      expect(harness.exits).toEqual([]);
+      expect(unexpectedPaths).toEqual([]);
+      expect(signalProcess.mock.calls.filter(([pid, signal]) => pid === oldPid && signal !== 0)).toEqual([]);
+      expect(log.mock.calls).toContainEqual([expect.any(String), {
+        hostPid: oldPid, trackingKey: refusals[0], httpStatus: 400, errorCode: 'RPC_FORBIDDEN',
+      }]);
+      const end = JSON.stringify({ exitCode: 0 });
+      (await oldAdd.promise).end(end);
+      watching.end(end);
+      await expect(oldSession.ended).resolves.toMatchObject({ exitCode: 0 });
+      await reattached.hostedSession!.observed;
+      expect(harness.exits).toContainEqual({ pid: oldPid,
+        exit: expect.objectContaining({ trackingKey: oldSessionKey, reason: 'process-exited', code: 0 }) });
+    } finally {
+      harness.releaseAll();
+      log.mockRestore();
+      server.closeAllConnections();
+      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+      await endpoint.remove();
+      await rm(descriptor, { force: true });
+      await rm(directory, { recursive: true, force: true });
+      signalProcess.mockRestore();
+    }
+  });
   it('retains a host admission refusal in the public spawn failure without starting a Session', { timeout: 120_000 }, async () => {
     const harness = await createHarness(undefined, async () => null);
     const record = vi.spyOn(logger, 'infoFile');
@@ -910,7 +1030,7 @@ describe('session host launch', () => {
         .toMatchObject({ type: 'error', launchError: { code: 'local_session_peer_refused',
           failureCause: { phase: 'client_start', httpStatus: 403 } } });
       expect(record.mock.calls.filter(([, fields]) => (fields as { phase?: string })?.phase === 'runner_process_start'))
-        .toEqual([[expect.any(String), expect.objectContaining({ status: 'refused', launchMode: 'cold_host',
+        .toEqual([[expect.any(String), expect.objectContaining({ status: 'refused', launchMode: 'cold_host', errorCode: 'local_session_peer_refused',
           trackingKey: expect.stringMatching(/^session-/) })]]);
     } finally {
       record.mockRestore();

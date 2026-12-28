@@ -11,6 +11,7 @@ import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classify
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import {
   LOCAL_SESSION_PEER_REFUSED,
+  SESSION_HOST_INVALID_REQUEST,
   SESSION_HOST_READY_LINE,
   addLocalSessionHostSession,
   endLocalSessionHostSession,
@@ -617,15 +618,26 @@ export function createDaemonSessionHost(params: Readonly<{
     }
     releaseProtectedCurrentness?.();
     const { closing, admissionFailure } = await session.ended;
-    if (!closing) hostUseEnded(host);
-    if (closing) {
-      // Only forget the host that refused this Add. A concurrent Add may
-      // already have started its replacement.
-      if (currentHost?.host === host) currentHost = null;
-    }
     const httpStatus = admissionFailure?.failureCause?.httpStatus;
+    // An adopted host may use an older decoder. Its HTTP 400 is sent before Add admits a Session.
+    const rejectedByAdoptedHost = host.exited === null && httpStatus === 400
+      && admissionFailure?.code === SESSION_HOST_INVALID_REQUEST;
+    const retryOnCurrentHost = closing || rejectedByAdoptedHost;
+    if (retryOnCurrentHost) {
+      // Only forget the host that refused this Add. Its existing Sessions keep their observers.
+      if (currentHost?.host === host) currentHost = null;
+    } else {
+      hostUseEnded(host);
+    }
+    if (rejectedByAdoptedHost) {
+      try {
+        logger.infoFile('[DAEMON RUN] Replacing an adopted Session host after Add refusal', {
+          hostPid: host.pid, trackingKey: request.trackingKey, httpStatus, errorCode: admissionFailure.code,
+        });
+      } catch { /* Local diagnostics must not change launch custody. */ }
+    }
     const refused = httpStatus != null && httpStatus >= 400 && httpStatus < 500;
-    const status = closing ? 'closing' : refused ? 'refused' : 'failed';
+    const status = retryOnCurrentHost ? 'closing' : refused ? 'refused' : 'failed';
     return { status, result: {
       type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
       errorMessage: `Session host PID ${host.pid} did not admit the Session${admissionFailure ? ` (${admissionFailure.code})` : ''}`,
@@ -637,7 +649,7 @@ export function createDaemonSessionHost(params: Readonly<{
     signal: AbortSignal | undefined, onAddSent: () => void): Promise<Awaited<ReturnType<DaemonSessionHost['addSession']>>> => {
     const first = await addToHost(request, source, signal, onAddSent);
     if (first.status !== 'closing') return first;
-    // The retiring host did not admit the Session. Use the current host or launch one.
+    // The previous host did not admit the Session. Use the current host or launch one.
     const second = await addToHost(request, source, signal, onAddSent);
     return second.status === 'closing' ? { status: 'refused', result: second.result } : second;
   };
