@@ -303,22 +303,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         .filter(group => !details.maximizedGroupId || group.id === details.maximizedGroupId)
         .flatMap(group => group.tabs.filter(tab => tab.key === group.activeTabKey))
         .find(tab => isSessionWorkMapDetailsResource(tab.resource) && tab.resource.sessionId === props.sessionId) : undefined;
-    // Details borrows Map; closing or unmounting that tab reveals the untouched local preference.
-    const view = expandedMapTab ? 'list' : preferredView;
     const [recentExpanded, setRecentExpanded] = React.useState(false);
-    const {
-        map: workMap, openItem, canOpenItem, readParentRunPress, showItemInTranscript,
-        openSubagentPreview, openSubagentFull, openSubagentAdvanced,
-    } = useSessionWorkMap({
-        sessionId: props.sessionId,
-        serverId: sessionServerId,
-        scopeId: props.scopeId,
-        subagents,
-        agentActivity,
-        session,
-        projection,
-        active: view === 'map',
-    });
 
     const canExpandMap = deviceType !== 'phone';
     // The Session's Automations deep link opens the canonical builder with a one-shot token.
@@ -389,6 +374,22 @@ export const SessionWorkView = React.memo((props: Readonly<{
         projection, managedRuns: sources?.managedRuns ?? null, transcriptLoaded: useSessionTranscriptLoaded(props.sessionId),
         archivedLoading: archivedReports.loading,
     });
+    // Keep known archived rows in List while their read restarts. Preserve the view preference.
+    const view = expandedMapTab || nothingYet || (holdWorkingPlace && archivedCount > 0) ? 'list' : preferredView;
+    const {
+        map: workMap, openItem, canOpenItem, readParentRunPress, showItemInTranscript,
+        openSubagentPreview, openSubagentFull, openSubagentAdvanced,
+    } = useSessionWorkMap({
+        sessionId: props.sessionId,
+        serverId: sessionServerId,
+        scopeId: props.scopeId,
+        subagents,
+        agentActivity,
+        session,
+        projection,
+        active: view === 'map',
+    });
+
     // The invitation is for a Session that never started anything: an archived child is something it did.
     const nothingStarted = nothingYet && archivedCount === 0 && archivedReports.identityConflictServerId === null && !hasCrew;
     const controlsAvailable = presented && stepRunId === null && !nothingYet;

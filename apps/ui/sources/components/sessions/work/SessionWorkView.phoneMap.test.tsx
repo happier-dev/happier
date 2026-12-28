@@ -1085,7 +1085,13 @@ describe('Work pane after a child was archived', () => {
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-work-empty')).not.toBeNull());
             expect(screen.findHostByTestId('session-work-state-archived')).toBeNull();
 
-            const archivedChild = createSessionFixture({ id: 'old-child', serverId, manager: { sessionId: lead.id }, archivedAt: 1_000 });
+            const child = createSessionFixture({ id: 'old-child', serverId, manager: { sessionId: lead.id }, ...workingTurn() });
+            await act(async () => storage.setState({ sessions: { lead, [child.id]: child } }));
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-work-view:map')).not.toBeNull());
+            await screen.pressByTestIdAsync('session-work-view:map');
+            expect(screen.findHostByTestId('session-work-map-node-session:old-child')).not.toBeNull();
+
+            const archivedChild = createSessionFixture({ id: child.id, serverId, manager: { sessionId: lead.id }, archivedAt: 1_000 });
             const archived = [archivedChild, ...Array.from({ length: 5 }, (_, index) => createSessionFixture({
                 id: `old-child-${index}`, serverId, manager: { sessionId: lead.id }, archivedAt: 1_000,
             }))];
@@ -1108,6 +1114,9 @@ describe('Work pane after a child was archived', () => {
             // The header line counts it, where it used to say nothing was started.
             expect(screen.getTextContent()).toContain('sessionWork.subtitle.archived');
             expect(screen.getTextContent()).not.toContain('sessionWork.subtitle.nothingStarted');
+
+            await act(async () => storage.setState({ sessions: { lead, [child.id]: child } }));
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('session-work-map-node-session:old-child')).not.toBeNull());
         } finally {
             await screen.unmount();
             storage.setState(initial, true);
