@@ -352,8 +352,10 @@ function buildWidgetBridgeFingerprint(params: Readonly<{
         // changing the attention source, so the bridge must resync on it too.
         delivery: params.deliveryFingerprint,
         enabled: params.widgetPolicy.widgets.enabled,
+        mode: params.widgetPolicy.widgets.mode,
         privacyMode: params.widgetPolicy.privacyMode,
         showPreviewText: params.widgetPolicy.widgets.showPreviewText,
+        showMachinePath: params.widgetPolicy.widgets.showMachinePath,
         tapTarget: params.widgetPolicy.tapTarget,
     });
 }

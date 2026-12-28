@@ -183,6 +183,8 @@ function createLocalSettingsState(overrides: Partial<{
     activitySurfacesEnabled: boolean;
     iosLiveActivitiesEnabled: boolean;
     iosWidgetsEnabled: boolean;
+    widgetsPresetMode: 'summary' | 'attention' | 'running';
+    widgetsShowMachinePath: boolean;
     liveActivitiesMode: 'focused' | 'attention' | 'running';
     liveActivitiesStrategy: 'dynamic_primary' | 'pinned_primary' | 'session_specific';
     liveActivitiesMaxConcurrent: 1 | 2 | 4;
@@ -2927,6 +2929,25 @@ describe('ActivitySurfacesRuntime', () => {
 
         expect(focusWidgetUpdateSnapshot).toHaveBeenCalledTimes(focusWidgetUpdatesAfterMount);
         expect(sessionsWidgetUpdateSnapshot).toHaveBeenCalledTimes(sessionsWidgetUpdatesAfterMount);
+
+        localSettingsState.value = createLocalSettingsState({ widgetsPresetMode: 'attention' });
+        await act(async () => { await screen.update(React.createElement(ActivitySurfacesRuntime)); });
+        expect(focusWidgetUpdateSnapshot).toHaveBeenCalledTimes(focusWidgetUpdatesAfterMount + 1);
+        expect(sessionsWidgetUpdateSnapshot).toHaveBeenCalledTimes(sessionsWidgetUpdatesAfterMount + 1);
+        expect(sessionsWidgetUpdateSnapshot.mock.lastCall?.[0].labels.sessionsTitle)
+            .not.toBe(sessionsWidgetUpdateSnapshot.mock.calls[sessionsWidgetUpdatesAfterMount - 1]?.[0].labels.sessionsTitle);
+        expect(JSON.stringify(focusWidgetUpdateSnapshot.mock.lastCall)).toContain('project/permission');
+
+        localSettingsState.value = createLocalSettingsState({ widgetsPresetMode: 'attention', widgetsShowMachinePath: false });
+        await act(async () => { await screen.update(React.createElement(ActivitySurfacesRuntime)); });
+        expect(focusWidgetUpdateSnapshot).toHaveBeenCalledTimes(focusWidgetUpdatesAfterMount + 2);
+        expect(sessionsWidgetUpdateSnapshot).toHaveBeenCalledTimes(sessionsWidgetUpdatesAfterMount + 2);
+        expect(JSON.stringify(focusWidgetUpdateSnapshot.mock.lastCall)).not.toContain('project/permission');
+        expect(JSON.stringify(sessionsWidgetUpdateSnapshot.mock.lastCall)).not.toContain('project/permission');
+
+        await act(async () => { await screen.update(React.createElement(ActivitySurfacesRuntime)); });
+        expect(focusWidgetUpdateSnapshot).toHaveBeenCalledTimes(focusWidgetUpdatesAfterMount + 2);
+        expect(sessionsWidgetUpdateSnapshot).toHaveBeenCalledTimes(sessionsWidgetUpdatesAfterMount + 2);
 
         await act(async () => {
             screen.tree.unmount();
