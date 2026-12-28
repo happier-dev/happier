@@ -5,7 +5,7 @@
  * NO React node views (D4), so it is consumed identically by the `@tiptap/react`
  * web surface and the headless `@tiptap/core` WebView bundle entry.
  *
- * Phase-1 scope (R-A9): headings (H1-H3), bold/italic/strike/inline-code,
+ * Phase-1 scope (R-A9): headings (H1-H6), bold/italic/strike/inline-code,
  * bullet/ordered/task lists, blockquote, fenced code block, horizontal rule, and
  * links. Links are creation-by-autolink/paste only (R-A13) — there is NO
  * insert-link UI in Phase 1; the toolbar can only unlink/open an existing link.
@@ -93,8 +93,7 @@ export function createMarkdownEditorExtensions(
     return [
         MarkdownStarterKit.configure({
             ...(options?.sharedHistory ? { undoRedo: false as const } : {}),
-            // H1-H3 only (Phase-1 scope).
-            heading: { levels: [...MARKDOWN_EDITOR_HEADING_LEVELS] },
+            heading: { levels: [...MARKDOWN_EDITOR_HEADING_LEVELS, 4, 5, 6] },
             // Preserve + autolink + paste-to-link; never auto-open inside the editor
             // (the toolbar drives open/unlink). No insert-link dialog in Phase 1.
             link: {

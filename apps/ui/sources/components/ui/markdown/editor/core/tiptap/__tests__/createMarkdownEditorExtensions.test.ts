@@ -18,10 +18,10 @@ function extensionByName(extensions: readonly AnyExtension[], name: string): Any
 }
 
 describe('createMarkdownEditorExtensions', () => {
-    it('configures the editor heading node for H1-H3 only', () => {
+    it('configures the editor heading node for H1–H6', () => {
         const starterKit = extensionByName(createMarkdownEditorExtensions(), 'starterKit');
         const headingOptions = (starterKit?.options as { heading?: { levels?: unknown } }).heading;
-        expect(headingOptions?.levels).toEqual([1, 2, 3]);
+        expect(headingOptions?.levels).toEqual([1, 2, 3, 4, 5, 6]);
     });
 
     it('resolves a schema containing the Phase-1 block nodes', () => {
