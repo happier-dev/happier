@@ -17,6 +17,8 @@ import {
 } from '@happier-dev/session-core/pending';
 import { buildChangesReadRequest, ChangesResponseSchema, CurrentCursorResponseSchema, readSessionUpdatedMessageChangeHintV1 } from '@happier-dev/protocol/changes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readMachineRpcFailureReply } from '@happier-dev/protocol/rpcErrors';
+import type { SessionUserActionAnswerRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import { SessionEffectiveAccessV1Schema, type SessionEffectiveAccessV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -691,6 +693,13 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     const result = await callSocketRpc({ socket, target: { kind: 'session', id: params.sessionId }, method, params: value,
       content: content.mode === 'plain' ? content : { mode: 'e2ee', cipher: content.encryption! }, signal: captured });
     assertCurrent(captured);
+    // The computer reports a refused answer or Stop as the call's result; an applied one has no value.
+    const refusal = record(result);
+    if (refusal?.ok === false || readMachineRpcFailureReply(result)) {
+      const code = typeof refusal?.errorCode === 'string' && refusal.errorCode ? refusal.errorCode : 'session_request_rejected';
+      const message = [refusal?.errorMessage, refusal?.error].find((text): text is string => typeof text === 'string' && text !== '');
+      throw new HappierActionError(code, message ?? 'The Session rejected the request.', result);
+    }
     return result;
   };
   const actionOptions = (callerSignal?: AbortSignal) => ({ signal: AbortSignal.any([signal, ...(callerSignal ? [callerSignal] : [])]) });
@@ -746,7 +755,8 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     },
     answerUserAction: async (requestId, answers, options) => {
       assertCurrent();
-      if (selected === 'socket') await call(RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: requestId, answers }, options?.signal);
+      if (selected === 'socket') await call(RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+        { id: requestId, approved: true, answers } satisfies SessionUserActionAnswerRpcParamsV1, options?.signal);
       else { const captured = actionOptions(options?.signal).signal;
         await params.execute('session.user_action.answer', { sessionId: params.sessionId, requestId,
           answers: Object.entries(answers).map(([question, values]) => ({ question, values: [...values] })) }, { signal: captured }); assertCurrent(captured); }

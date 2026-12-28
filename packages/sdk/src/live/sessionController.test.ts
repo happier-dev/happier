@@ -14,6 +14,7 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOU
   SessionSharedMetadataV1Schema, type SessionSharedMetadataV1 } from '@happier-dev/protocol';
 import { ActionIdSchema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema, getActionSpec } from '@happier-dev/protocol/actions';
 import { SessionMessageV1Schema } from '@happier-dev/protocol';
+import { SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/control/contract';
 
 import { connect } from '../index.js';
@@ -64,6 +65,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   let unrelatedChangePage = false;
   let cursorGone = false;
   let rejectRpc = false;
+  let rpcResult: unknown = { ok: true };
   let offline = false;
   let requireScopedTransport = false;
   let requireScopedPolling = false;
@@ -284,8 +286,12 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         ? { mode: 'e2ee', cipher: createSessionContentEncryption(dataKey) } : { mode: 'plain' };
       const request = await socketRpcCodec.decodeRequestParams(content, value.params, value.method);
       openedRpc.push(request.params);
+      // The computer validates the answer and returns a refusal as the call's result; an applied answer has no value.
+      const answered = value.method.endsWith(`:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`)
+        && !SessionUserActionAnswerRpcParamsV1Schema.safeParse(request.params).success
+        ? { ok: false, errorCode: 'permission_response_invalid', requestId: '' } : rpcResult;
       ack(rejectRpc ? { ok: false, error: 'permission_denied', errorCode: 'PERMISSION_DENIED' }
-        : { ok: true, result: await socketRpcCodec.encodeResponse(content, { ok: true }, request.callId) });
+        : { ok: true, result: await socketRpcCodec.encodeResponse(content, answered, request.callId) });
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -365,6 +371,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     },
     removeFirst() { rows = rows.slice(1); cursorGone = true; },
     rejectPermission() { rejectRpc = true; },
+    answerRpcWith(result: unknown) { rpcResult = result; },
     clearPending() {
       const request = state.requests?.permission;
       // The real permission store removes the outstanding request and writes
@@ -756,6 +763,29 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     await expect.poll(() => controller.getSnapshot().pendingRequests.length).toBe(0);
     await controller.close();
     expect(controller.getSnapshot().connection).toBe('closed');
+  });
+
+  it.each([['plain', false], ['e2ee', true]] as const)('settles an answered question and keeps a refused one open with its cause (%s)', async (mode, contentCredential) => {
+    const server = await fixture(mode, contentCredential, { metadata: { path: '/work', host: 'test' },
+      agentState: { requests: { question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 1 } } } });
+    const controller = await server.client.sessions.get('session-1').live();
+    expect(controller.transport).toBe('socket');
+    await expect.poll(() => controller.getSnapshot().pendingRequests.map((request) => request.id)).toEqual(['question']);
+
+    server.answerRpcWith(undefined);
+    await expect(controller.answerUserAction('question', { Color: ['Blue'] })).resolves.toBeUndefined();
+    expect(server.openedRpc.at(-1)).toMatchObject({ id: 'question', answers: { Color: ['Blue'] } });
+
+    server.answerRpcWith({ ok: false, errorCode: 'permission_request_not_found', requestId: 'question' });
+    await expect(controller.answerUserAction('question', { Color: ['Blue'] }))
+      .rejects.toMatchObject({ name: 'HappierActionError', code: 'permission_request_not_found' });
+    await expect(controller.respondToPermission({ id: 'question', approved: true }))
+      .rejects.toMatchObject({ name: 'HappierActionError', code: 'permission_request_not_found' });
+    server.answerRpcWith({ error: 'The Agent has ended.', errorCode: 'session_ended' });
+    await expect(controller.answerUserAction('question', { Color: ['Blue'] }))
+      .rejects.toMatchObject({ name: 'HappierActionError', code: 'session_ended' });
+    expect(controller.getSnapshot().pendingRequests.map((request) => request.id)).toEqual(['question']);
+    await controller.close();
   });
 
   it('reflects every credential operation from the real server projection', async () => {
