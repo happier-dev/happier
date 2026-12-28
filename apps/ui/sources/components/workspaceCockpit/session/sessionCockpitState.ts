@@ -229,9 +229,11 @@ export function resolveSessionCockpitLegacyLeafRedirect(input: Readonly<{
     sessionId: string;
     params: Readonly<Record<string, unknown>>;
     terminalTabAvailable: boolean;
+    terminalDecisionPending?: boolean;
 }>): `/session/${string}` | null {
     const { leaf } = input;
     if (leaf !== 'files' && leaf !== 'git' && leaf !== 'terminal' && leaf !== 'details') return null;
+    if (leaf === 'terminal' && input.terminalDecisionPending) return null;
     if (leaf === 'details' && normalizeRouteQueryValue(input.params.details) !== null) return null;
     const surface = resolveSessionMobileSurfaceIntent({ routeKind: leaf, terminalTabAvailable: input.terminalTabAvailable });
     const { id: _id, serverId, ...query } = input.params;

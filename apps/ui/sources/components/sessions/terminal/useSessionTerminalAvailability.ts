@@ -29,6 +29,7 @@ function classifyTerminalDisabledReason(decision: FeatureDecision | null): Termi
 export function useSessionTerminalAvailability(serverId?: string | null): Readonly<{
     deviceType: string | null | undefined;
     terminalEnabled: boolean;
+    terminalDecisionPending: boolean;
     terminalDisabledReason: TerminalDisabledReason | null;
     dockLocation: 'sidebar' | 'bottom';
     sidebarTabAvailable: boolean;
@@ -37,6 +38,7 @@ export function useSessionTerminalAvailability(serverId?: string | null): Readon
     const decision = useFeatureDecision('terminal.embeddedPty', serverId ? { scopeKind: 'spawn', serverId } : undefined);
     const terminalDisabledReason = classifyTerminalDisabledReason(decision);
     const terminalEnabled = terminalDisabledReason === null;
+    const terminalDecisionPending = decision === null;
 
     return React.useMemo(() => {
         const dockLocation = resolveSessionTerminalDockLocation(deviceType);
@@ -44,9 +46,10 @@ export function useSessionTerminalAvailability(serverId?: string | null): Readon
         return {
             deviceType,
             terminalEnabled,
+            terminalDecisionPending,
             terminalDisabledReason,
             dockLocation,
             sidebarTabAvailable: terminalEnabled && dockLocation === 'sidebar',
         };
-    }, [deviceType, terminalEnabled, terminalDisabledReason]);
+    }, [deviceType, terminalEnabled, terminalDisabledReason, terminalDecisionPending]);
 }

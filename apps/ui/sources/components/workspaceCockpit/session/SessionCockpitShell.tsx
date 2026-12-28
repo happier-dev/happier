@@ -20,6 +20,7 @@ type SessionCockpitShellProps = Readonly<{
     jumpToMessageId?: string | null;
     initialAttachmentDrafts?: readonly AttachmentDraft[] | null;
     terminalTabAvailable?: boolean;
+    terminalDecisionPending?: boolean;
     routeServerId?: string | null;
     routeHydrationState?: SessionRouteHydrationState | null;
 }>;
@@ -43,6 +44,7 @@ export const SessionCockpitShell = React.memo((props: SessionCockpitShellProps) 
                 jumpToMessageId={props.jumpToMessageId}
                 initialAttachmentDrafts={props.initialAttachmentDrafts}
                 terminalTabAvailable={props.terminalTabAvailable}
+                terminalDecisionPending={props.terminalDecisionPending}
                 routeServerId={props.routeServerId}
                 routeHydrationState={props.routeHydrationState}
             />

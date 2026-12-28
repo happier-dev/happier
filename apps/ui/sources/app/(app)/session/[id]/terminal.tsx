@@ -52,9 +52,9 @@ export function TerminalScreenRoute() {
     const initializedRightPaneSessionRef = React.useRef<string | null>(null);
 
     const { cockpitEnabled } = useMobileWorkspaceExperienceState();
-    const { terminalEnabled, dockLocation, sidebarTabAvailable: terminalTabAvailable } = useSessionTerminalAvailability(routeScope.serverId);
+    const { terminalEnabled, terminalDecisionPending, dockLocation, sidebarTabAvailable: terminalTabAvailable } = useSessionTerminalAvailability(routeScope.serverId);
     const redirectingToCockpit = useSessionCockpitLegacyLeafRedirect({
-        leaf: 'terminal', sessionId, params, cockpitEnabled, terminalTabAvailable,
+        leaf: 'terminal', sessionId, params, cockpitEnabled, terminalTabAvailable, terminalDecisionPending,
     });
 
     const rawDetails = pane.scopeState;
@@ -72,7 +72,7 @@ export function TerminalScreenRoute() {
     // A desktop Terminal entry addresses the same destination's bottom dock,
     // not whichever scene happens to precede this child route in history.
     React.useEffect(() => {
-        if (redirectingToCockpit) return;
+        if (redirectingToCockpit || terminalDecisionPending) return;
         if (!isFocused) return;
         if (!sessionId) return;
         if (!sessionHydrated) return;
@@ -81,7 +81,7 @@ export function TerminalScreenRoute() {
         } else if (!terminalEnabled) {
             safeRouterBack({ router, navigation, fallbackHref: routeScope.buildHref(sessionId) });
         }
-    }, [isFocused, navigation, redirectingToCockpit, routeScope, router, sessionId, sessionHydrated, terminalEnabled, dockLocation]);
+    }, [isFocused, navigation, redirectingToCockpit, routeScope, router, sessionId, sessionHydrated, terminalEnabled, terminalDecisionPending, dockLocation]);
 
     React.useEffect(() => {
         if (!isFocused) return;
@@ -108,7 +108,7 @@ export function TerminalScreenRoute() {
 
     useFullscreenDetailsRouteAutoRedirect({
         resetKey: sessionId,
-        enabled: Boolean(sessionId) && !cockpitEnabled,
+        enabled: Boolean(sessionId) && !cockpitEnabled && !terminalDecisionPending,
         isFocused,
         detailsIsOpen,
         detailsSelection,
@@ -128,7 +128,7 @@ export function TerminalScreenRoute() {
 
     return (
         <SessionFullscreenPaneSafeAreaView testID="session-terminal-screen" includeTopInset>
-            {sessionHydrated ? (
+            {sessionHydrated && !terminalDecisionPending ? (
                 <SessionRightPanel
                     sessionId={sessionId}
                     scopeId={scopeId}

@@ -17,6 +17,7 @@ export function useSessionCockpitLegacyLeafRedirect(input: Readonly<{
     params: Readonly<Record<string, unknown>>;
     cockpitEnabled: boolean;
     terminalTabAvailable: boolean;
+    terminalDecisionPending?: boolean;
 }>): boolean {
     const router = useDestinationRouter();
     // Whether a Details link names a page is decided by the link that opened it: a Details page whose last tab

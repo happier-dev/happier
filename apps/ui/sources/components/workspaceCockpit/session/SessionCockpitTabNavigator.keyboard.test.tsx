@@ -1121,7 +1121,7 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
         const { resolveSessionCockpitRouteFromPathname, resolveSessionRoutePathForSurface } = await import('./sessionCockpitState');
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, friends: false, workflows: false } });
 
-        return (surface?: SessionMobileSurface, experience: 'cockpit' | 'classic' = 'cockpit', initialSurface?: SessionMobileSurface) => {
+        return (surface?: SessionMobileSurface, experience: 'cockpit' | 'classic' = 'cockpit', initialSurface?: SessionMobileSurface, terminalTabAvailable = true, terminalDecisionPending = false) => {
             const route = { sessionId: 's1', serverId };
             const href = surface === 'collaboration'
                 ? buildSessionCollaborationRouteHref({ ...route, cockpitEnabled: experience === 'cockpit', focusTarget: 'access' })
@@ -1134,7 +1134,8 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
             return (
                 <DestinationInstanceHost tabId="session-test" pathname={pathname} focused visible navigation={navigation} ref={target}>
                     <SessionCockpitTabNavigator experience={experience} initialSurface={initialSurface ?? routeSurface ?? 'chat'}
-                        routeServerId="server-session" scopeId="session:s1" sessionId="s1" terminalTabAvailable />
+                        routeServerId="server-session" scopeId="session:s1" sessionId="s1"
+                        {...{ terminalTabAvailable, terminalDecisionPending }} />
                 </DestinationInstanceHost>
             );
         };
@@ -1156,6 +1157,15 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
         expect(navigatorState.activeRouteName).toBe('git');
         await screen.update(body('collaboration'));
         expect(navigatorState.activeRouteName).toBe('collaboration');
+    });
+
+    it.each([true, false])('keeps an explicit Terminal link until the feature settles to %s', async available => {
+        const body = await makeNavigator('server-session');
+        const screen = await renderScreen(body('terminal', 'cockpit', 'chat', false, true));
+        expect(navigatorState.activeRouteName).toBe('chat');
+
+        await screen.update(body('terminal', 'cockpit', available ? 'terminal' : 'chat', available));
+        expect(navigatorState.activeRouteName).toBe(available ? 'terminal' : 'chat');
     });
 
     it('opens explicit Collaboration on mount and keeps the selected tab across a plain Session open', async () => {

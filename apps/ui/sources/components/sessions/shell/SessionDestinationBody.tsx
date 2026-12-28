@@ -177,7 +177,7 @@ export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) 
         activeServerAccountScope,
         persistedMobileSurface,
     );
-    const { sidebarTabAvailable: terminalTabAvailable } = useSessionTerminalAvailability(routeScope.serverId);
+    const { sidebarTabAvailable: terminalTabAvailable, terminalDecisionPending } = useSessionTerminalAvailability(routeScope.serverId);
     const endpointConnectivity = useEndpointConnectivity();
     const syncError = useSyncError();
 
@@ -314,6 +314,7 @@ export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) 
                         jumpToMessageId={props.messageTarget?.routeMessageId}
                         initialAttachmentDrafts={recoverableAttachmentDrafts}
                         terminalTabAvailable={terminalTabAvailable}
+                        terminalDecisionPending={terminalDecisionPending}
                         routeServerId={routeServerId.trim() || undefined}
                         routeHydrationState={routeHydrationState}
                     />

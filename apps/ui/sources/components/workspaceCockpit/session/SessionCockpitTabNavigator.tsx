@@ -34,6 +34,7 @@ import {
     normalizeSessionMobileSurface,
     resolveSessionCockpitLandingSurface,
     resolveSessionCockpitRouteFromPathname,
+    resolveSessionMobileSurfaceIntent,
     resolveSessionPaneIntentSurface,
     type SessionMobileSurface,
 } from './sessionCockpitState';
@@ -74,6 +75,7 @@ const WebInertView = View as React.ComponentType<ViewProps & Pick<React.HTMLAttr
 
 type SessionCockpitTabNavigatorProps = Omit<SessionCockpitSurfaceScreenProps, 'catalog' | 'surface' | 'openWorkStateRequestKey' | 'onRequestOpenWorkState'> & Readonly<{
     initialSurface: SessionMobileSurface;
+    terminalDecisionPending?: boolean;
 }>;
 
 type RetainedPluginSurfaceSelection = Readonly<{
@@ -307,6 +309,7 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
                                     fallbackInitialSurface={isSessionPluginMobileSurface(requestedInitialSurface) ? 'chat' : initialSurface}
                                     requestedInitialSurface={requestedInitialSurface}
                                     terminalTabAvailable={terminalTabAvailable}
+                                    terminalDecisionPending={props.terminalDecisionPending}
                                 />
                             )}
                         >
@@ -499,6 +502,7 @@ const SessionCockpitNavigatorInitialSurfaceBridge = React.memo((props: BottomTab
     fallbackInitialSurface: SessionMobileSurface;
     requestedInitialSurface: SessionMobileSurface;
     terminalTabAvailable: boolean;
+    terminalDecisionPending?: boolean;
 }>) => {
     const readPaneState = useAppPaneContext(value => value.getReadState);
     // This bridge renders nothing; it is the navigator's one reader of the pane URL.
@@ -544,20 +548,24 @@ const SessionCockpitNavigatorInitialSurfaceBridge = React.memo((props: BottomTab
 
     const restoredInitialPluginSurfaceRef = React.useRef<SessionMobileSurface | null>(null);
     // An explicit address is a new intent even when it names the retained mount hint.
-    const requestedRouteIntent = JSON.stringify([explicitSurfaceHint,
+    const terminalRouteIntent = !presentsDetails && (routeSurface === 'terminal' || explicitSurfaceHint === 'terminal'
+        || (explicitSurfaceHint === null && paneUrlState?.rightTabId === 'terminal'));
+    const requestedRouteIntent = JSON.stringify([explicitSurfaceHint, terminalRouteIntent,
         explicitSurfaceHint === null ? props.requestedInitialSurface : null,
         presentsDetails ? paneUrlState?.details ?? null : paneUrlState ?? null, presentsDetails]);
     const consumedRouteIntentRef = React.useRef<string | null>(null);
     React.useEffect(() => {
-        if (!props.cockpit) return;
+        if (!props.cockpit || (terminalRouteIntent && props.terminalDecisionPending)) return;
         const paneIntentSurface = resolveSessionPaneIntentSurface(paneUrlState, props.terminalTabAvailable, explicitSurfaceHint);
-        const hasRouteIntent = presentsDetails || paneIntentSurface !== null || explicitSurfaceHint !== null;
+        const hasRouteIntent = presentsDetails || terminalRouteIntent || paneIntentSurface !== null || explicitSurfaceHint !== null;
         // A Details route presents retained/contributed tabs even when its URL still carries a sidebar.
         // The first selection already accounts for mount-only presentation, such as a docked viewer.
         const explicitRouteSurface = consumedRouteIntentRef.current === null ? null : explicitSurfaceHint;
         const requestedSurface = presentsDetails
             ? 'tabs'
-            : paneIntentSurface ?? explicitRouteSurface ?? props.requestedInitialSurface;
+            : terminalRouteIntent
+                ? resolveSessionMobileSurfaceIntent({ routeKind: 'terminal', terminalTabAvailable: props.terminalTabAvailable })
+                : paneIntentSurface ?? explicitRouteSurface ?? props.requestedInitialSurface;
         if (consumedRouteIntentRef.current === requestedRouteIntent) return;
         // Consume external route intent once. Native/history Back owns the
         // next transition; an unchanged retained URL must not trap the user.
@@ -605,6 +613,8 @@ const SessionCockpitNavigatorInitialSurfaceBridge = React.memo((props: BottomTab
         props.requestedInitialSurface,
         paneUrlState,
         props.terminalTabAvailable,
+        props.terminalDecisionPending,
+        terminalRouteIntent,
         explicitSurfaceHint,
         requestedRouteIntent,
         props.state.routes,
