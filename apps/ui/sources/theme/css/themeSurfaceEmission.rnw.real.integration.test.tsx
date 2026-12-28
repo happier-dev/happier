@@ -248,6 +248,24 @@ describe('theme surface hooks on the rendered owning primitives', () => {
         }
     });
 
+    it('offers the emitted tab and menu container addresses in the theme guide', async () => {
+        const { getThemeSurfacePaintMap } = await import('@happier-dev/plugin-sdk/ui');
+        const emitted = new Set(emittedAddresses(document.body));
+        const containerParts = new Set(['tab-bar/root', 'menu/root', 'menu/separator']);
+        const addressKey = ({ surface, part, state = 'default' }: Readonly<{
+            surface: string; part: string; state?: string;
+        }>) => `${surface}/${part}/${state}`;
+        const guide = getThemeSurfacePaintMap(() => ({ label: '', paintRoles: [] }));
+        const containersInGuide = guide.filter(({ address }) => containerParts.has(`${address.surface}/${address.part}`));
+        expect(containersInGuide.map(({ address }) => addressKey(address)).sort())
+            .toEqual([...emitted].filter(key => containerParts.has(key.split('/').slice(0, 2).join('/'))).sort());
+        expect(isThemeSurfaceAddress('tab-bar', 'root', 'selected')).toBe(false);
+        expect(isThemeSurfaceAddress('menu', 'separator', 'checked')).toBe(false);
+        expect(emitted.has('tab-bar/tab/selected')).toBe(true);
+        expect(guide.some(({ address }) => addressKey(address) === 'tab-bar/tab/selected')).toBe(true);
+        expect(isThemeSurfaceAddress('tab-bar', 'tab', 'selected')).toBe(true);
+    });
+
     it('emits every registered part from its real owner', () => {
         const promised = getThemeSurfaceReference().flatMap(surface => surface.parts.map(part => `${surface.id}/${part}`));
         const actual = [...new Set(emittedAddresses(document.body).map(address => address.split('/').slice(0, 2).join('/')))];
