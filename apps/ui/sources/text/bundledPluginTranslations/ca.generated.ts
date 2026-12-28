@@ -4120,6 +4120,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.keepImprovingFromHere": "Continua millorant des d’aquí",
   "plugins.design.ui.keepImprovingStopped": "«Continua millorant» s’ha aturat",
   "plugins.design.ui.keepMineAsASeparate": "Conserva la meva com a còpia a part",
+  "plugins.design.ui.keepOpenUntilEditsSave": "Mantén aquesta pàgina oberta fins que es desin els canvis.",
   "plugins.design.ui.keepOriginal": "Conserva l’original",
   "plugins.design.ui.keepUnchanged": "Mantén-ho sense canvis",
   "plugins.design.ui.keptUnchanged": "Sense canvis",

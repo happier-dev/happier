@@ -111,6 +111,10 @@ export type PlansActionInputById = {
         };
         preserveEnabled?: true | undefined;
         sourceSelectorId?: string | undefined;
+        movedFrom?: undefined | {
+            sourceSelectorId: string;
+            checkId: string;
+        };
         previousStatus?: 'degraded' | 'down' | undefined;
         startsNothing?: true | undefined;
         subject?: ActionDtoShape_fe6c8aacc7bf204d;

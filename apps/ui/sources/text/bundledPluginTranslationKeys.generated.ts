@@ -4118,6 +4118,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.keepImprovingFromHere'
     | 'plugins.design.ui.keepImprovingStopped'
     | 'plugins.design.ui.keepMineAsASeparate'
+    | 'plugins.design.ui.keepOpenUntilEditsSave'
     | 'plugins.design.ui.keepOriginal'
     | 'plugins.design.ui.keepUnchanged'
     | 'plugins.design.ui.keptUnchanged'
@@ -15952,6 +15953,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.keepImprovingFromHere",
   "plugins.design.ui.keepImprovingStopped",
   "plugins.design.ui.keepMineAsASeparate",
+  "plugins.design.ui.keepOpenUntilEditsSave",
   "plugins.design.ui.keepOriginal",
   "plugins.design.ui.keepUnchanged",
   "plugins.design.ui.keptUnchanged",
