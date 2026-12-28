@@ -19671,8 +19671,9 @@ describe('Composer physical surface mount', () => {
  * mocked, and it is asserted on.
  */
 describe('installed Session widget through the mounted plugin controller', () => {
-    async function mountedCiReadFixture(targetKind: 'app' | 'project' | 'session' | 'services' = 'app', localId = 'read-ci') {
-        const pluginId = 'acme.browser';
+    async function mountedCiReadFixture(targetKind: 'app' | 'project' | 'session' | 'services' = 'app', localId = 'read-ci',
+        bundle?: Readonly<{ manifest: (typeof import('@happier-dev/plugins-database-workbench/manifest'))['plugin']['manifest']; artifactId: string; rendererId: string }>) {
+        const pluginId = bundle?.manifest.id ?? 'acme.browser';
         const action = { pluginId, localId };
         const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
         const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
@@ -19693,14 +19694,15 @@ describe('installed Session widget through the mounted plugin controller', () =>
         const { createPluginRuntimeOccurrenceId }: Readonly<{ createPluginRuntimeOccurrenceId(pluginId: string): string }> =
             await import(new URL('../../../../../cli/src/plugins/runtime/runtimeSlots.ts', import.meta.url).href);
         const bytes = new TextEncoder().encode('export function renderSurface() { return null; }');
-        const entry = generatedReactNativeArtifactGraph.entry;
-        const artifactGraph = { ...generatedReactNativeArtifactGraph, files: [{ relativePath: entry,
+        const artifactId = bundle?.artifactId ?? generatedReactNativeArtifactGraph.artifactId;
+        const entry = `react-native/${artifactId}/entry.cjs.bundle`;
+        const artifactGraph = { ...generatedReactNativeArtifactGraph, artifactId, entry, files: [{ relativePath: entry,
             digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.byteLength }],
             digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entry, bytes }]) };
         const declaration = { id: action.localId, title: 'Read CI', scopes: ['global'], surfaces: ['ui'],
             placementBindings: ['detailsPanel'], dangerLevel: 'safe', execution: { target: 'daemon' },
             inputSchema: { type: 'object' } };
-        const manifest = normalizePluginManifestV2({ schemaVersion: 2, id: pluginId, version: '1.0.0',
+        const manifest = normalizePluginManifestV2(bundle?.manifest ?? { schemaVersion: 2, id: pluginId, version: '1.0.0',
             displayName: 'CI', runtime: { apiVersion: 1 }, contributes: { actions: [declaration], ui: {
                 renderers: [{ id: 'native-panel', kind: 'reactNative', artifact: artifactGraph.artifactId,
                     requiredHostMethods: ['context', 'executeAction'] }],
@@ -19750,7 +19752,8 @@ describe('installed Session widget through the mounted plugin controller', () =>
         });
         const { getInstalledPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
         expect(getInstalledPluginReactNativeBundleCache().putInstalledArtifact({
-            identity: { ...generatedReactNativeCacheIdentity, artifactDigest: artifactGraph.digest }, bytes,
+            identity: { ...generatedReactNativeCacheIdentity, pluginId, artifactId,
+                contributionId: bundle?.rendererId ?? generatedReactNativeCacheIdentity.contributionId, artifactDigest: artifactGraph.digest }, bytes,
             entryRelativePath: entry, format: 'plainJs', files: [{ ...artifactGraph.files[0]!, bytes }],
         })).toMatchObject({ ok: true });
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
@@ -19776,6 +19779,134 @@ describe('installed Session widget through the mounted plugin controller', () =>
         };
         return { action, render, manifest, artifactGraph, rawProjection, occurrenceId, sourceCustody };
     }
+
+    it.each([
+        { kind: 'session', attached: true, rootPath: '/project/data' },
+        { kind: 'project', attached: true, rootPath: '/project/data' },
+        { kind: 'session', attached: false, rootPath: '/project/data' },
+        { kind: 'session', attached: false, rootPath: '/plain' },
+    ] as const)('bundled SQLite viewer in $kind File Details (attached: $attached, root: $rootPath)', async ({ kind, attached, rootPath }) => {
+        const { plugin } = await import('@happier-dev/plugins-database-workbench/manifest');
+        const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+        const { createSessionDetailsSurfaceRenderers } = await import('@/components/sessions/panes/surfaces/sessionDetailsSurfaceRenderers');
+        const { createWorkspaceDetailsSurfaceRenderers } = await import('@/components/projects/panes/details/surfaces/workspaceDetailsSurfaceRenderers');
+        const { createWorkspaceFileDetailsTab } = await import('@/components/appShell/panes/details/fileDetailsTab');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { PluginDetailsDestinationLaunchScope } =
+            await import('@/components/appShell/panes/details/surfaces/pluginDetailsDestination');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const ui = plugin.manifest.contributes.ui;
+        const viewer = plugin.manifest.contributes.openableContentViewers?.find(viewer => viewer.extensions?.includes('.sqlite')
+            && ui?.views?.some(view => view.id === viewer.destination && view.container === 'detailsTab' && view.target.kind === kind));
+        const view = ui?.views?.find(view => view.id === viewer?.destination);
+        const renderer = ui?.renderers?.find(renderer => renderer.id === view?.renderer);
+        if (!viewer || !view || renderer?.kind !== 'reactNative') throw new Error('Missing Database file viewer');
+        const { rawProjection, occurrenceId, sourceCustody } = await mountedCiReadFixture(kind, '', {
+            manifest: plugin.manifest, artifactId: renderer.artifact, rendererId: renderer.id,
+        });
+        const { projectPluginUiTargetedContributionsV1 } = await import('@happier-dev/protocol/plugins/ui/targetedContributions');
+        const { PluginSourceCustodyV1Schema } = await import('@happier-dev/protocol/plugins/runtime/sourceCustody');
+        const { getActionSpec } = await import('@happier-dev/protocol/actions');
+        const { createHash } = await import('node:crypto');
+        const bytes = Buffer.from('SQLite format 3\0');
+        const describeProjection = realResourceTransport.request;
+        realResourceTransport.targetedEnabled = true;
+        realResourceTransport.request = async (method, payload) => {
+            if (method === RPC_METHODS.STAT_FILE) return { success: true, exists: true, kind: 'file', modifiedMs: 1,
+                sizeBytes: bytes.length, contentHash: createHash('sha256').update(bytes).digest('hex') };
+            if (method === getActionSpec('daemon.filesystem.readFile').bindings?.rpcMethod) {
+                return { success: true, content: bytes.toString('base64') };
+            }
+            if (method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) {
+                return { status: 'current', targetedSurfaceMounts: [], targetedContributions: projectPluginUiTargetedContributionsV1({
+                    target: { pluginId: plugin.manifest.id, occurrenceId }, snapshots: [],
+                    readSourceCustody: () => PluginSourceCustodyV1Schema.parse(sourceCustody),
+                }) };
+            }
+            return describeProjection?.(method, payload);
+        };
+        const accountLifetime = pluginSurfaceAccountLifetime.value!;
+        const { serverId, accountId } = accountLifetime.scope;
+        const machineId = 'machine_1';
+        const installationId = 'installation-a';
+        const checkout = { id: 'database-checkout', serverId, machineId, rootPath: '/project', createdAtMs: 1 };
+        const workspaceScope = { serverId, machineId, rootPath };
+        const session = createSessionFixture({ id: 'database-file-session', serverId, ownerAccountId: accountId,
+            metadata: { machineId, path: rootPath, ...(attached ? { workspaceId: checkout.id } : {}), host: 'devbox' } });
+        const machine = createHydratedPlainMachineFixture({ id: machineId, accountId, machine: { activeAt: Date.now(), installationId } });
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: session },
+            machineListByServerId: { ...state.machineListByServerId, [serverId]: [machine] } }));
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [checkout] });
+        const { serializeOpenableContentPreferenceSelectorV1 } = await import('@happier-dev/protocol/plugins/openableContentViewerV1');
+        const preferenceKey = serializeOpenableContentPreferenceSelectorV1({ kind: 'extension', value: '.sqlite' });
+        const settings = storage.getState().settings;
+        const preferences = rootPath === '/plain' ? {
+            v: 1, selections: { [preferenceKey]: { kind: 'plugin', pluginId: plugin.manifest.id, contributionLocalId: viewer.id } },
+        } as const : settings.workspaceFileViewerPreferencesV1;
+        await storage.getState().activateSettingsScope(accountLifetime.scope);
+        storage.getState().applySettingsForScope(accountLifetime.scope, { ...settings, workspaceFileViewerPreferencesV1: preferences },
+            (storage.getState().settingsVersion ?? 0) + 1);
+        expect(storage.getState().settings.workspaceFileViewerPreferencesV1).toEqual(preferences);
+
+        const pluginUiProjection = normalizePluginUiProjection(rawProjection(machineId));
+        const placement = pluginUiProjection.surfacePlacementsById[`surfacePlacement:${plugin.manifest.id}:${view.id}`];
+        if (!placement) throw new Error('Database file viewer placement did not project');
+        const fileTab = createWorkspaceFileDetailsTab('selected.sqlite', undefined, undefined, { rootPath });
+        const scope = kind === 'session' ? { kind, sessionId: session.id, machineId, serverId } as const
+            : { kind, workspaceRefId: checkout.id, machineId, serverId, rootPath, activeRootPath: rootPath } as const;
+        const replaceTab = vi.fn();
+        const options = { machineId, serverId, pluginUiProjection, pluginUiInteractionEnabled: true,
+            pluginUiProjectionPhase: 'current' as const, platform: 'web' as const };
+        const paneRenderers = kind === 'session'
+            ? createSessionDetailsSurfaceRenderers({ ...options, sessionId: session.id, session, scopeId: session.id,
+                openFileTab() {}, getStartEditingFileHandler: () => () => {}, sessionScreenTestIdsEnabled: false, closeDetailsTab() {} })
+            : createWorkspaceDetailsSurfaceRenderers({ ...options, scopeId: checkout.id, workspaceRefId: checkout.id, workspaceCacheKey: checkout.id,
+                workspaceScope, rootPath: checkout.rootPath, activeRootPath: rootPath, presentation: 'panel',
+                projectContext: createPluginProjectContextFixture(checkout), pinDetailsTab() {}, openFileTab() {}, renderWorkspaceInfo: () => null });
+        function MountedFile() {
+            const [tab, setTab] = React.useState<import('@/components/appShell/panes/details/workspace/detailsWorkspaceTypes').DetailsTab>(fileTab);
+            const details = { tab: { ...tab, isPinned: true, isPreview: false }, scope, region: 'details', active: true,
+                callbacks: { replaceTab: (_key: string, next: typeof tab) => { replaceTab(next); setTab(next); } },
+                descriptor: { scope, region: 'details', status: 'available', surfaceId: 'database-file', resourceKey: 'database-file' },
+            } as const;
+            const detailsRenderer = paneRenderers.find(renderer => renderer.canRender(details));
+            if (!detailsRenderer) throw new Error('Missing File Details renderer');
+            return <>{detailsRenderer.render(details)}</>;
+        }
+        reactNativeSurfaceRuntime.enabled = true;
+        const { useHostDatabaseWorkbench } = await import('@happier-dev/plugin-ui/hostApi');
+        const didRender = vi.fn();
+        reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(() => {
+            didRender(useHostDatabaseWorkbench()?.openableSqliteTarget);
+            return null;
+        }) };
+        const screen = await renderScreen(<AppPaneProvider><PluginDetailsDestinationLaunchScope accountLifetime={accountLifetime}>
+            <MountedFile />
+        </PluginDetailsDestinationLaunchScope></AppPaneProvider>);
+        try {
+            if (!attached) {
+                await vi.waitFor(() => {
+                    expect(replaceTab).not.toHaveBeenCalled();
+                    expect(screen.findByTestId('file-viewer-body-identity'), screen.getTextContent()).not.toBeNull();
+                });
+                expect(screen.findByTestId(`plugin-details-viewer-choice:openableContentViewer:${plugin.manifest.id}:${viewer.id}`)).toBeNull();
+                expect(screen.getTextContent()).not.toContain(`${plugin.manifest.id}/${viewer.id}`);
+                expect(storage.getState().settings.workspaceFileViewerPreferencesV1).toEqual(preferences);
+                return;
+            }
+            await vi.waitFor(() => {
+                const diagnostics = screen.findAll(node => typeof node.props.reasonCode === 'string').map(node => ({
+                    reasonCode: node.props.reasonCode, detail: node.props.diagnosticDetail,
+                }));
+                expect(didRender, JSON.stringify(diagnostics)).toHaveBeenCalledWith(expect.objectContaining({
+                    workspace: expect.objectContaining({ workspaceId: checkout.id, rootPath: checkout.rootPath }),
+                    source: { kind: 'sqlite_file', path: '/project/data/selected.sqlite', readOnly: true },
+                }));
+            });
+        } finally { await screen.unmount(); }
+    });
 
     it('shows the attached checkout database in Session Local services', async () => {
         const { DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } = await import('@happier-dev/database-protocol');

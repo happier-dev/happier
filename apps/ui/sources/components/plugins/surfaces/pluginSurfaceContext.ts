@@ -12,6 +12,10 @@ import type {
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { useHighContrastPreference } from '@/hooks/ui/useHighContrastPreference';
+import { useProjectContext } from '@/components/projects/useProjectContext';
+import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
+import { useServerScopedMachine } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useScreenReaderEnabled } from '@/hooks/ui/useScreenReaderEnabled';
 import {
@@ -110,6 +114,34 @@ export type PluginSurfaceTargetFacts = Readonly<{
     installationId?: string | null;
     browserTarget?: BrowserViewTargetV1 | null;
 }>;
+
+/** Use the same admitted Project for a Details viewer and its eventual surface. */
+export function usePluginSurfaceProjectContext(input: Readonly<{
+    serverId?: string | null;
+    sessionId?: string | null;
+    projectRefId?: string | null;
+    projectContext?: ReturnType<typeof useProjectContext> | null;
+    enabled?: boolean;
+}>) {
+    const enabled = input.enabled !== false;
+    const sessionId = enabled ? input.sessionId : null;
+    const projectRef = useProjectAccountWorkspaceRef(enabled && input.projectContext === undefined
+        ? input.projectRefId ?? null : null, input.serverId ?? undefined);
+    const resolved = useProjectContext({ serverId: input.serverId ?? projectRef?.serverId ?? '', sessionId,
+        projectRef: sessionId ? undefined : projectRef, activeCheckout: sessionId ? undefined : projectRef,
+        accountLifetime: enabled ? undefined : null });
+    const context = enabled ? (input.projectContext === undefined ? resolved : input.projectContext) : null;
+    return context && (context.scope.authority?.isCurrent() ?? true)
+        && (!input.serverId || areServerProfileIdentifiersEquivalent(context.scope.serverId, input.serverId)) ? context : null;
+}
+
+const selectInstallationId = (machine: Machine | null) => machine && !machine.revokedAt && !machine.replacedByMachineId
+    ? machine.installationId ?? null : null;
+
+/** Subscribe to the addressed installation independently of the plugin's execution origin. */
+export function usePluginSurfaceInstallationId(serverId?: string | null, machineId?: string | null) {
+    return useServerScopedMachine(serverId, machineId, selectInstallationId);
+}
 
 function readId(value: string | null | undefined): string | undefined {
     return typeof value === 'string' && value.trim().length > 0 ? value : undefined;

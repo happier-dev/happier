@@ -15,7 +15,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
-import { normalizeWorkspaceRootPathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
+import { normalizeWorkspaceRootPathV1, resolveWorkspaceSubpathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import type {
     PluginUiHostApiRequestEnvelopeV1,
     PluginUiHostApiSurfaceTargetV1,
@@ -25,6 +25,7 @@ import type {
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { randomUUID } from '@/platform/randomUUID';
 import { isBinaryContent, isTextReadableFileViewerKind, resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -67,6 +68,7 @@ function readMountedWorkspaceFileCheckout(input: Readonly<{
     target?: PluginUiHostApiSurfaceTargetV1;
     account?: ServerAccountScope;
     file?: PluginSurfaceOpenableWorkspaceFile;
+    allowNestedRoot?: boolean;
 }>) {
     const { file, account, target } = input;
     if (!file || !account || (target?.kind !== 'project' && target?.kind !== 'session')) return undefined;
@@ -78,9 +80,17 @@ function readMountedWorkspaceFileCheckout(input: Readonly<{
     if (workspace.kind === 'managed' || fileTarget.kind === 'managed'
         || workspace.machineId !== fileTarget.machineId
         || !areServerProfileIdentifiersEquivalent(workspace.serverId, account.serverId)
-        || (fileTarget.serverId && !areServerProfileIdentifiersEquivalent(workspace.serverId, fileTarget.serverId))
-        || normalizeWorkspaceRootPathV1(workspace.rootPath) !== normalizeWorkspaceRootPathV1(fileTarget.rootPath)) return undefined;
-    return { project, path: file.path,
+        || (fileTarget.serverId && !areServerProfileIdentifiersEquivalent(workspace.serverId, fileTarget.serverId))) return undefined;
+
+    let path = file.path;
+    if (normalizeWorkspaceRootPathV1(workspace.rootPath) !== normalizeWorkspaceRootPathV1(fileTarget.rootPath)) {
+        if (!input.allowNestedRoot || !resolveWorkspaceSubpathV1(workspace.rootPath, fileTarget.rootPath).ok) return undefined;
+        // A retained File Details root may be below the accepted checkout. Keep the
+        // selected file's spelling when addressing it from the checkout.
+        path = resolveMachineAbsolutePath({ rootPath: fileTarget.rootPath, requestPath: file.path, pathKind: 'workspace_entry' });
+        if (!resolveWorkspaceSubpathV1(fileTarget.rootPath, path).ok) return undefined;
+    }
+    return { project, path,
         workspace: { serverId: workspace.serverId, workspaceId: workspace.workspaceId, machineId: workspace.machineId, rootPath: workspace.rootPath },
         accountId: account.accountId,
         installationId: target.installationId ?? project.installationId };
@@ -99,10 +109,10 @@ export function readMountedDatabaseWorkbenchOpenableTarget(input: Readonly<{
     pluginId: string;
     target?: PluginUiHostApiSurfaceTargetV1;
     account?: ServerAccountScope;
-    binding?: PluginSurfaceOpenableContentBinding;
+    file?: PluginSurfaceOpenableWorkspaceFile;
 }>): DatabaseWorktreeTargetV1 | undefined {
     if (input.pluginId !== DATABASE_PLUGIN_ID_V1) return undefined;
-    const selected = readMountedWorkspaceFileCheckout({ ...input, file: input.binding?.workspaceFile });
+    const selected = readMountedWorkspaceFileCheckout({ ...input, allowNestedRoot: true });
     if (!selected?.installationId) return undefined;
     return {
         kind: 'worktree', accountId: selected.accountId, projectKey: selected.project.projectKey,

@@ -7,10 +7,7 @@ import { PluginCompanionOpenedFromContext } from '@/components/plugins/pages/plu
 import { resolveQualifiedPluginPageArtifact } from '@/components/plugins/pages/pluginPages';
 import { PluginSideColumnPluginContext, pluginSurfacePageOwnsMachineChip } from './pluginSurfaceMachineChip';
 import { readCurrentPluginUiRendererProjection, resolveBundledPluginUiRendererArtifact } from '@/sync/domains/plugins/availability/bundledPluginUiRendererArtifact';
-import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useProjectContext } from '@/components/projects/useProjectContext';
 import { useSupporterRingsForHome } from '@/components/account/useSupporterRingsForHome';
-import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
 import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import type { PluginPageLaunchOpen } from '@/components/plugins/pages/pluginPageNavigation';
 import { cloneStrictPluginJsonValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -243,7 +240,9 @@ import {
     resolvePluginSurfaceTarget,
     usePluginSurfaceAccountEncryptionMode,
     usePluginSurfaceEnvironment,
+    usePluginSurfaceInstallationId,
     usePluginSurfacePreferredAgent,
+    usePluginSurfaceProjectContext,
     usePluginSessionSurfaceTarget,
     type PluginSurfaceEnvironment,
     type PluginSurfaceTargetFacts,
@@ -2198,14 +2197,9 @@ function PluginSurfaceHostMount(props: Readonly<(
     const addressedSessionId = targetedMount?.physicalTarget.kind === 'session' ? targetedMount.physicalTarget.sessionId
         : composerMount?.physicalTarget.kind === 'session' ? composerMount.physicalTarget.sessionId
             : surfaceScope.declared && surfaceScope.targetKind === 'session' ? props.sessionId ?? null : null;
-    const addressedProjectRef = useProjectAccountWorkspaceRef(surfaceScope.declared && (surfaceScope.targetKind === 'project' || surfaceScope.targetKind === 'services')
-        && props.projectContext === undefined ? props.projectId ?? null : null, props.serverId ?? undefined);
-    const readProjectContext = useProjectContext({ serverId: props.serverId ?? addressedProjectRef?.serverId ?? '',
-        sessionId: addressedSessionId,
-        projectRef: addressedSessionId ? undefined : addressedProjectRef, activeCheckout: addressedSessionId ? undefined : addressedProjectRef });
-    const suppliedProjectContext = props.projectContext === undefined ? readProjectContext : props.projectContext;
-    const projectContext = suppliedProjectContext && (suppliedProjectContext.scope.authority?.isCurrent() ?? true)
-        && (!props.serverId || areServerProfileIdentifiersEquivalent(suppliedProjectContext.scope.serverId, props.serverId)) ? suppliedProjectContext : null;
+    const projectContext = usePluginSurfaceProjectContext({ serverId: props.serverId, sessionId: addressedSessionId,
+        projectRefId: surfaceScope.declared && (surfaceScope.targetKind === 'project' || surfaceScope.targetKind === 'services')
+            ? props.projectId : null, projectContext: props.projectContext });
     // F7 — an app-scope projection is a UNION across every eligible online
     // machine, so the CONTRIBUTION carries the machine that produced it. Every
     // effect this mount performs — action dispatch, resource reads, artifact
@@ -2630,12 +2624,10 @@ function PluginSurfaceHostMount(props: Readonly<(
     // Addressed record facts are independent of the selected plugin execution origin.
     // Subscribe only to the installation scalar; presence/daemon changes do not republish context.
     const addressedCheckout = projectContext?.target?.checkout;
-    const addressedInstallationId = useServerScopedMachine(addressedCheckout?.serverId ?? props.serverId,
+    const addressedInstallationId = usePluginSurfaceInstallationId(addressedCheckout?.serverId ?? props.serverId,
         surfaceTargetKind === 'machine' ? props.machineId
             : surfaceTargetKind === 'services' || surfaceTargetKind === 'project' || surfaceTargetKind === 'session'
-                ? addressedCheckout?.machineId ?? props.machineId : null,
-        React.useCallback((machine: Machine | null) => machine && !machine.revokedAt && !machine.replacedByMachineId
-            ? machine.installationId ?? null : null, []));
+                ? addressedCheckout?.machineId ?? props.machineId : null);
     const sessionTarget = usePluginSessionSurfaceTarget({
         sessionId: addressedSessionId, serverId, agentId: props.agentId, authority: accountLifetime,
         project: projectContext?.target, installationId: addressedInstallationId,

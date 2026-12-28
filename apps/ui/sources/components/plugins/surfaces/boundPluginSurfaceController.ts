@@ -997,7 +997,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         : undefined;
     const openableSqliteTarget = readMountedDatabaseWorkbenchOpenableTarget({
         pluginId: surfaceContext.pluginId, target: input.facts.surfaceTarget,
-        account: accountLifetime?.scope, binding: binding?.openableContent,
+        account: accountLifetime?.scope, file: binding?.openableContent?.workspaceFile,
     });
     const opaqueOpenableContent = openableSqliteTarget ? undefined : binding?.openableContent;
     const isOpenableContentViewer = opaqueOpenableContent !== undefined;

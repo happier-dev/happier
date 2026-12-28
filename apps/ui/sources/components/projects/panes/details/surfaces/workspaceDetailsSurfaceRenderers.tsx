@@ -213,6 +213,7 @@ export function createWorkspaceDetailsSurfaceRenderers(
                             platform: resolveLocalServicePreviewPlatform(options.platform),
                             details: input,
                             scopedLaunchFacts: pluginDetailsDestinationLaunchScopeFacts,
+                            projectContext: options.projectContext,
                         }}
                         onStartEditingFile={() => {
                             if (input.tab.isPreview) {

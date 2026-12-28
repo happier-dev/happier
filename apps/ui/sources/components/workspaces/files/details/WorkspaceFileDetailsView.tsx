@@ -99,6 +99,7 @@ import {
     WorkspaceFileViewerPreferencesV1Schema,
 } from '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1';
 import { ScopeActionOutputSchemas } from '@happier-dev/protocol/actions/scopeActionFamily';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { OpenableContentStatResultV1 } from '@happier-dev/protocol/plugins/openableContent';
@@ -150,7 +151,9 @@ import {
     usePluginDetailsDestinationLaunchStaging,
     type PluginDetailsViewerChoiceModel,
 } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
-import { createWorkspaceFileOpenableContentBinding, deriveWorkspaceFileOpenableContentKind, type PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
+import { createWorkspaceFileOpenableContentBinding, deriveWorkspaceFileOpenableContentKind, readMountedDatabaseWorkbenchOpenableTarget, type PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
+import { resolvePluginSurfaceTarget, usePluginSurfaceInstallationId, usePluginSurfaceProjectContext } from '@/components/plugins/surfaces/pluginSurfaceContext';
+import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import { resolvePluginSurfaceDestinationLabel } from '@/components/plugins/surfaces/pluginSurfaceDestinations';
 import type { PluginSurfaceScopedLaunchFacts } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
@@ -199,6 +202,7 @@ export type WorkspaceFileOpenableContentViewerHost = Readonly<{
     platform: LocalServicePreviewPlatform;
     details: DetailsSurfaceRenderInputV1;
     scopedLaunchFacts: PluginSurfaceScopedLaunchFacts;
+    projectContext?: ProjectWidgetAreaContextV1 | null;
 }>;
 
 export type WorkspaceFileDetailsViewProps = Readonly<{
@@ -424,6 +428,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     builtinViewer?: 'default' | 'text';
     isBinaryContent?: boolean;
     candidates: readonly WorkspaceFileViewerCandidate[];
+    excludedViewerPluginId?: string;
     pathMatches: readonly WorkspaceFileViewerMatch[];
     onPathViewerUnavailable: () => void;
     selectBuiltinViewer: (viewer: 'default' | 'text') => void;
@@ -439,11 +444,16 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             projection: host?.projection,
             locale: pluginLocale,
     });
-    const { candidates, pathMatches, onPathViewerUnavailable } = props;
+    const { candidates, excludedViewerPluginId, pathMatches, onPathViewerUnavailable } = props;
     const pathSelected = pathMatches.length > 0;
-    const preferences = React.useMemo(() => (
-        readWorkspaceFileViewerPreferences(viewerPreferences)
-    ), [viewerPreferences]);
+    const preferences = React.useMemo(() => {
+        const saved = readWorkspaceFileViewerPreferences(viewerPreferences);
+        if (!excludedViewerPluginId) return saved;
+        // A viewer that cannot address this file should stay out of this tab, including when it was saved elsewhere.
+        return { ...saved, selections: Object.fromEntries(Object.entries(saved.selections).filter(([, choice]) => (
+            choice.kind !== 'plugin' || choice.pluginId !== excludedViewerPluginId
+        ))) };
+    }, [excludedViewerPluginId, viewerPreferences]);
     const filenameMetadata = React.useMemo(() => deriveWorkspaceFileOpenableContentKind(props.filePath, undefined, props.isBinaryContent),
         [props.filePath, props.isBinaryContent]);
     const extension = filenameMetadata.extension;
@@ -880,12 +890,36 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     );
     const viewerHost = props.openableContentViewer;
     const formFactor = resolvePluginUiRuntimeFormFactor({ deviceType: useDeviceType() });
-    const viewerCandidates = React.useMemo(() => isActive && viewerHost?.projection
+    const projectedViewers = React.useMemo(() => isActive && viewerHost?.projection
         ? resolveWorkspaceFileViewerCandidates({
             projection: viewerHost.projection, platform: viewerHost.platform, targetKind: viewerHost.targetKind, formFactor,
         })
         : EMPTY_WORKSPACE_FILE_VIEWER_CANDIDATES,
     [formFactor, isActive, viewerHost?.platform, viewerHost?.projection, viewerHost?.targetKind]);
+    const databaseViewer = React.useMemo(() => {
+        const { extension } = deriveWorkspaceFileOpenableContentKind(filePath);
+        return projectedViewers.find(candidate => candidate.entry.identity.pluginId === DATABASE_PLUGIN_ID_V1
+            && isWorkspaceFileViewerExtensionDefault(candidate, extension));
+    }, [filePath, projectedViewers]);
+    const viewerServerId = viewerHost?.scopedLaunchFacts.serverId;
+    const viewerSessionId = viewerHost?.targetKind === 'session' ? props.sessionIdForAugmentation : undefined;
+    const viewerProject = usePluginSurfaceProjectContext({ serverId: viewerServerId, sessionId: viewerSessionId,
+        projectRefId: viewerHost?.targetKind === 'project' ? props.workspaceRefId : null,
+        projectContext: viewerHost?.projectContext, enabled: databaseViewer !== undefined })?.target;
+    const checkout = viewerProject?.checkout;
+    const viewerInstallationId = usePluginSurfaceInstallationId(checkout?.serverId ?? viewerServerId,
+        databaseViewer ? checkout?.machineId ?? viewerHost?.scopedLaunchFacts.machineId : null);
+    const viewerKind = viewerHost?.targetKind ?? null;
+    const viewerCandidates = React.useMemo(() => {
+        if (!databaseViewer) return projectedViewers;
+        const resolution = resolvePluginSurfaceTarget({ targetKind: viewerKind, sessionId: viewerSessionId,
+            project: viewerProject, installationId: viewerInstallationId });
+        const canMount = resolution.resolved && readMountedDatabaseWorkbenchOpenableTarget({
+            pluginId: DATABASE_PLUGIN_ID_V1, target: resolution.target, account: editorAccountScope ?? undefined,
+            file: { target: workspaceFileSystemTargetFromScope(scope), path: filePath },
+        });
+        return canMount ? projectedViewers : projectedViewers.filter(candidate => candidate !== databaseViewer);
+    }, [databaseViewer, editorAccountScope, filePath, projectedViewers, scope, viewerInstallationId, viewerKind, viewerProject, viewerSessionId]);
     const [unavailablePathViewer, setUnavailablePathViewer] = React.useState<string | null>(null);
     const onPathViewerUnavailable = React.useCallback(() => setUnavailablePathViewer(filePath), [filePath]);
     const requestedView = props.initialView?.view;
@@ -1964,6 +1998,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         builtinViewer={builtinViewer}
                         isBinaryContent={fileContent?.isBinary ?? fileEntry?.stats.isBinary}
                         candidates={viewerCandidates}
+                        excludedViewerPluginId={viewerCandidates !== projectedViewers ? DATABASE_PLUGIN_ID_V1 : undefined}
                         pathMatches={pathMatches}
                         onPathViewerUnavailable={onPathViewerUnavailable}
                         selectBuiltinViewer={selectBuiltinViewer}
