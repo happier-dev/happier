@@ -230,12 +230,16 @@ export async function computeKiloPrefixStatDigest(params: Readonly<{
   }
   const endIdx = activeIds.indexOf(lastMessageId);
   if (endIdx >= 0 && store.database) {
-    // The writer uses millisecond update times. Hash the stored prefix bytes
-    // in the read transaction, including corrections within the same tick.
+    // Compare the prefix inside the read transaction to catch same-tick edits.
+    // The writer updates these completion and accounting fields after the text.
     const lastPartId = lastPartName?.slice(0, -5) ?? null;
     const hash = createHash('sha256').update('kilo:sqlite:prefix:v2\n');
     const rows = store.database.prepare(`
-      SELECT m.id, m.data AS message, p.id AS partId, p.data AS part
+      SELECT m.id,
+        CASE WHEN json_valid(m.data)
+          THEN json_remove(m.data, '$.time.completed', '$.finish', '$.cost', '$.tokens')
+          ELSE m.data END AS message,
+        p.id AS partId, p.data AS part
       FROM message AS m
       JOIN message AS boundary ON boundary.id = ? AND boundary.session_id = m.session_id
       LEFT JOIN part AS p ON p.message_id = m.id AND p.session_id = m.session_id

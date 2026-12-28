@@ -121,7 +121,7 @@ describe('registered Kilo 7.8.40 SQLite history', () => {
     expect(await readFile(file, 'utf8')).toBe(JSON.stringify(source.row) + '\n');
   });
 
-  it('browses and imports a real session, then reads the continuation from the live WAL', async () => {
+  it('follows SQLite through assistant finalization and a WAL append, and detects a text rewrite', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-kilo-sqlite-'));
     roots.push(root);
     const path = join(root, 'kilo.db');
@@ -132,6 +132,13 @@ describe('registered Kilo 7.8.40 SQLite history', () => {
       // Kilo 7.11.3 adds numeric metrics to the step-finish record.
       db.prepare(`UPDATE part SET data = json_set(data, '$.metrics', json(?))
         WHERE json_extract(data, '$.type') = 'step-finish'`).run(JSON.stringify({ total: 17 }));
+      const assistantMessage = db.prepare(`SELECT id, data FROM message
+        WHERE json_extract(data, '$.role') = 'assistant'`).get();
+      if (typeof assistantMessage?.id !== 'string' || typeof assistantMessage.data !== 'string') {
+        throw new Error('Expected the finalized assistant message in the fixture');
+      }
+      db.prepare(`UPDATE message SET data = json_remove(data, '$.time.completed', '$.finish', '$.cost', '$.tokens')
+        WHERE id = ?`).run(assistantMessage.id);
       const { reader, request } = await registeredReader(root);
       const initial = await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'Reader capture question 1' });
       expect(initial).toMatchObject({ ok: true, value: { contentCoverage: 'complete',
@@ -151,6 +158,9 @@ describe('registered Kilo 7.8.40 SQLite history', () => {
       if (!page.ok || !page.value.tailCursor) throw new Error('Current Kilo session had no tail cursor');
       expect(page.value.truncated).toBeFalsy();
       expect(page.value.diagnostics).toBeUndefined();
+      db.prepare('UPDATE message SET data = ? WHERE id = ?').run(assistantMessage.data, assistantMessage.id);
+      expect(await reader.readAfterTranscript({ ...session, cursor: page.value.tailCursor }))
+        .toMatchObject({ ok: true, value: { outcome: 'already_current' } });
       db.exec(await readFile(new URL('./__fixtures__/kilo-sqlite-7.8.40-append.sql', import.meta.url), 'utf8'));
       const follow = await reader.readAfterTranscript({ ...session, cursor: page.value.tailCursor });
       expect(follow).toMatchObject({ ok: true, value: { outcome: 'advanced', items: [
