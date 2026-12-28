@@ -107,6 +107,77 @@ it('keeps a named capture destination until the person chooses a different Sessi
   }));
 });
 
+it('waits for a Send tab result before allowing another capture', async () => {
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  const status = { connected: true };
+  const pending: ((result: { ok: boolean; error?: string }) => void)[] = [];
+  const submit = vi.fn((_message: unknown) => new Promise(resolve => pending.push(resolve)));
+  let onStatus: (message: unknown) => void = () => {};
+  vi.stubGlobal('chrome', { runtime: {
+    sendMessage: (message: { kind: string }) => message.kind === 'popup_status' ? Promise.resolve(status) : submit(message),
+    connect: () => ({ onMessage: { addListener: (listener: typeof onStatus) => { onStatus = listener; } } }),
+  } });
+  await import('../../../../../browser-extension/popup.js');
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  const capture = document.getElementById('captureTabBtn') as HTMLButtonElement;
+  await vi.waitFor(() => expect(document.getElementById('connectSection')?.hidden).toBe(true));
+  document.getElementById('destSideChatBtn')!.click();
+  capture.click();
+  capture.click();
+  onStatus({ kind: 'popup_status_changed', status: { ...status, machineLabel: 'Laptop' } });
+  capture.click();
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    kind: 'popup_capture', mode: 'tab', destination: 'side_chat', newSideChat: true,
+  });
+  expect(capture.disabled).toBe(true);
+  pending[0]!({ ok: false, error: 'Could not deliver to this Session.' });
+  await vi.waitFor(() => expect(document.getElementById('feedbackText')?.textContent).toBe('Could not deliver to this Session.'));
+  capture.click();
+  expect(submit).toHaveBeenCalledTimes(2);
+  pending[1]!({ ok: true });
+  await vi.waitFor(() => expect(document.getElementById('feedbackText')?.textContent).toBe('Sent to Happier.'));
+  capture.click();
+  expect(submit).toHaveBeenCalledTimes(3);
+  pending[2]!({ ok: true });
+  await vi.waitFor(() => expect(capture.disabled).toBe(false));
+});
+
+it('updates the connection reason on failure and recovery in an open Firefox popup', async () => {
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  let status: { connected: boolean; supportsCdpAutomation?: boolean; errorCode?: string } | undefined;
+  let onStatus: (message: unknown) => void = () => {};
+  const send = vi.fn(async ({ kind }: { kind: string }) => {
+    if (kind === 'popup_status' && status === undefined) throw new Error('Worker unreachable');
+    if (kind === 'popup_connect') {
+      status = { connected: false, supportsCdpAutomation: false, errorCode: 'daemon_unavailable' };
+      return { ok: false, errorCode: 'daemon_unavailable', error: 'Happier daemon is unavailable.' };
+    }
+    return status;
+  });
+  vi.stubGlobal('chrome', { runtime: {
+    id: 'browser-bridge@happier.dev', sendMessage: send,
+    connect: () => ({ onMessage: { addListener: (listener: typeof onStatus) => { onStatus = listener; } } }),
+  } });
+  await import('../../../../../browser-extension/popup.js');
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  const connect = document.getElementById('connectBtn') as HTMLButtonElement;
+  const text = () => document.body.textContent;
+  await vi.waitFor(() => expect(document.getElementById('connectSection')?.hidden).toBe(false));
+  expect(document.getElementById('agentPointerBtn')?.hidden).toBe(true);
+  connect.click();
+  await vi.waitFor(() => expect(text()).toContain('Happier daemon is unavailable.'));
+  status = { connected: true, supportsCdpAutomation: false };
+  onStatus({ kind: 'popup_status_changed', status });
+  expect(text()).toContain('Firefox · Capture only');
+  expect(text()).not.toContain('Happier daemon is unavailable.');
+  status = { connected: false, supportsCdpAutomation: false, errorCode: 'daemon_unavailable' };
+  onStatus({ kind: 'popup_status_changed', status });
+  expect(text()).toContain('Happier daemon is unavailable.');
+  expect(connect.disabled).toBe(false);
+});
+
 describe('toolbar element capture handoff', () => {
   it.each([
     { injection: 'normal', browser: 'chromium', ack: { ok: true } },

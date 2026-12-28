@@ -123,6 +123,10 @@ export function derivePopupViewModel(status, ui = {}) {
     } else {
       connectionText = machineLabel ? `Connected · ${machineLabel}` : 'Connected';
     }
+  } else if (status?.errorCode) {
+    connectionText = status.errorCode === 'daemon_unavailable'
+      ? 'Happier daemon is unavailable.'
+      : 'Could not connect to Happier.';
   }
 
   let privacyText = 'Happier sees grouped tabs and what you send.';
@@ -131,7 +135,7 @@ export function derivePopupViewModel(status, ui = {}) {
       ? 'Your tab groups stay in Chrome while it’s disconnected.'
       : 'Happier sees nothing until you connect and send it.';
   } else if (!supportsCdpAutomation) {
-    privacyText = 'Capture only · Happier sees only what you send.';
+    privacyText = 'Capture only · Happier sees only what you send. Use a Chromium browser to let agents control tabs.';
   }
 
   const notices = connected ? presentNotices(status, groups) : [];
@@ -457,9 +461,10 @@ async function initPopup() {
     destSideChatBtn.disabled = vm.captureDisabled;
     destinationTargetSelect.disabled = vm.captureDisabled;
     const hasDestination = syncDestinationControls(vm);
-    captureTabBtn.disabled = vm.captureDisabled || !hasDestination;
-    pickElementBtn.disabled = vm.captureDisabled || !hasDestination;
-    captureConsoleBtn.disabled = vm.captureDisabled || !hasDestination;
+    const captureDisabled = vm.captureDisabled || !hasDestination || uiState.busyMode !== null;
+    captureTabBtn.disabled = captureDisabled;
+    pickElementBtn.disabled = captureDisabled;
+    captureConsoleBtn.disabled = captureDisabled;
 
     if (vm.consoleErrorCount > 0) {
       consoleErrorBadge.textContent = String(vm.consoleErrorCount);
@@ -476,12 +481,8 @@ async function initPopup() {
   }
 
   async function refreshStatus() {
-    try {
-      const status = await chrome.runtime.sendMessage({ kind: 'popup_status' });
-      render(status || { connected: false, supportsCdpAutomation: true });
-    } catch {
-      render({ connected: false, supportsCdpAutomation: true });
-    }
+    const status = await chrome.runtime.sendMessage({ kind: 'popup_status' }).catch(() => null);
+    render(status ?? { connected: false, supportsCdpAutomation: Boolean(chrome.debugger?.attach) });
   }
 
   function setDestination(next) {
@@ -496,7 +497,7 @@ async function initPopup() {
   }
 
   async function runCapture(mode) {
-    if (!uiState.lastStatus?.connected || destinationTargetSelect.selectedIndex < 0) return;
+    if (uiState.busyMode !== null || !uiState.lastStatus?.connected || destinationTargetSelect.selectedIndex < 0) return;
     uiState.busyMode = mode;
     render(uiState.lastStatus);
     setFeedback(mode === 'element' ? 'Click an element on the page…' : 'Capturing…');
@@ -602,12 +603,7 @@ async function initPopup() {
   const connectOrRefresh = async () => {
     setMenuOpen(false);
     if (!uiState.lastStatus?.connected) {
-      try {
-        const outcome = await chrome.runtime.sendMessage({ kind: 'popup_connect' });
-        if (!outcome?.ok) setFeedback(outcome?.error || 'Could not connect to Happier.', true);
-      } catch {
-        setFeedback('Could not connect to Happier.', true);
-      }
+      await chrome.runtime.sendMessage({ kind: 'popup_connect' }).catch(() => null);
     }
     await refreshStatus();
   };
