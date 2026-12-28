@@ -5,6 +5,7 @@ import { Text } from 'react-native';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
+import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import type { SessionMobileSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
 
 const route = vi.hoisted(() => ({ pathname: '/', params: {} as Record<string, string>, navigate: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), setParams: vi.fn(), listeners: new Set<() => void>() }));
@@ -13,6 +14,7 @@ const native = vi.hoisted(() => ({
     dimensionsListeners: new Set<() => void>(),
     animations: [] as Array<{ finish: () => void; toValue: number; delay?: number }>,
 }));
+vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('expo-router', async () => {
     const router = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
         pathname: () => route.pathname, params: () => route.params,
@@ -64,6 +66,9 @@ const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
 const { MainAppTabStateProvider } = await import('./MainAppTabStateProvider');
 const { MobileBottomChromeHost } = await import('./MobileBottomChromeHost');
 const { MobileBottomChromePortal } = await import('./MobileBottomChromePortal');
+const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+const { SessionCockpitSurfaceScreen } = await import('@/components/workspaceCockpit/session/SessionCockpitSurfaceScreen');
+const { SessionCockpitSurfaceNavigationProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation');
 const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
 const { createWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
 const { PresentedSessionChromeFixture } = await import('@/dev/testkit/harness/presentedDetailChrome');
@@ -85,6 +90,7 @@ const { SessionCockpitChromeRegistryProvider, useSessionCockpitChromeRegister, u
 );
 const { resolveSessionCockpitMobileCatalog } = await import('@/components/workspaceCockpit/session/sessionCockpitMobileCatalog');
 const { normalizeSessionMobileSurface } = await import('@/components/workspaceCockpit/session/sessionCockpitState');
+const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
 const { createSessionScmReviewDetailsTab } = await import('@/components/sessions/panes/details/sessionDetailsTabBuilders');
 const { buildActiveDetailsRouteParams, parseSessionPaneUrlState } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
 
@@ -178,6 +184,43 @@ beforeEach(() => {
 });
 
 describe('MobileBottomChromeHost mounted chrome', () => {
+    it.each(['forbidden', 'available'] as const)('renders the correct Session chrome on a cold phone when access is %s', async access => {
+        const sessionId = 'session-1';
+        const { serverId } = runtime;
+        route.pathname = `/session/${sessionId}`;
+        enableCockpit();
+        storage.setState(state => ({ localSettings: { ...state.localSettings,
+            navigationSurfacePlacementsV1: { ...state.localSettings.navigationSurfacePlacementsV1, pageTabs: { session: 'top' } },
+        } }));
+        const denied = { kind: 'missing', sessionId, serverId, cause: 'forbidden' } as const;
+        const tree = (hydration: SessionRouteHydrationState) => (
+            <OverlayPortalProvider><runtime.Wrapper><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider><InboxSummaryProvider>
+                <DestinationInstanceHost tabId={sessionId} ref={{ kind: 'session', params: { id: sessionId, serverId } }}
+                    pathname={route.pathname} focused visible phone navigation={{ push: noop, replace: noop, back: noop }}>
+                    <SessionCockpitSurfaceNavigationProvider value={{ switchSurface: noop, returnToPreviousSurface: () => false }}>
+                        <SessionCockpitSurfaceScreen catalog={resolveSessionCockpitMobileCatalog({ terminalTabAvailable: true })}
+                            sessionId={sessionId} scopeId={createSessionPaneScopeId(sessionId, serverId)} surface="chat" routeServerId={serverId} routeHydrationState={hydration} />
+                    </SessionCockpitSurfaceNavigationProvider>
+                </DestinationInstanceHost>
+                <MobileBottomChromeHost />
+            </InboxSummaryProvider></SessionCockpitChromeRegistryProvider></MainAppTabStateProvider></runtime.Wrapper><OverlayPortalHost /></OverlayPortalProvider>
+        );
+        const screen = await renderScreen(tree(access === 'available' ? { kind: 'available', sessionId, serverId } : denied));
+        try {
+            if (access === 'available') {
+                expect(screen.findByTestId('session-access-denied')).toBeNull();
+                expect(screen.findAllByType(SessionCockpitTabBar)).toHaveLength(1);
+                // A cached Session can already be on screen when the reload's refusal arrives.
+                await screen.update(tree(denied));
+            }
+            expect(screen.findByTestId('session-access-denied')).not.toBeNull();
+            expect(screen.findByTestId('session-header-back')).not.toBeNull();
+            expect(screen.findByTestId('session-phone-page-strip')).toBeNull();
+            expect(screen.findAllByType(SessionCockpitTabBar)).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
     it.each(['/workflows/events/event-1', '/workflows/settings'])('reserves no bottom bar on the Back-only %s page after narrowing and on a cold phone', async pathname => {
         route.pathname = pathname; enableCockpit();
         native.width = 1440;

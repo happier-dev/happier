@@ -438,6 +438,7 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
         setBottomChromeHeight(event.nativeEvent.layout.height);
     }, [chromeHeight, setBottomChromeHeight]);
 
+    const pendingSessionId = model.kind === 'detailPending' ? routeSessionId : null;
     React.useLayoutEffect(() => {
         const currentRenderedState = renderedChromeRef.current;
         const currentRenderedChrome = currentRenderedState.current;
@@ -453,7 +454,11 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
             return;
         }
 
-        if (reduceMotion) {
+        // When the current Session withdraws its navigation, its bar can't linger over the new surface.
+        const sessionNavigationWithdrawn = resolvedChrome === null
+            && pendingSessionId !== null
+            && currentRenderedChrome?.cockpitSessionId === pendingSessionId;
+        if (reduceMotion || sessionNavigationWithdrawn) {
             stopChromeAnimation();
             if (isBottomChromeStateSettled(currentRenderedState, resolvedChrome)) {
                 return;
@@ -558,7 +563,7 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
             progress.setValue(1);
             setRenderedChromeState({ current: latestResolvedChromeRef.current ?? resolvedChrome, previous: null });
         });
-    }, [pageBarFolds, playFoldIn, presenter, progress, reduceMotion, resolvedChrome, setRenderedChromeState, stopChromeAnimation]);
+    }, [pageBarFolds, pendingSessionId, playFoldIn, presenter, progress, reduceMotion, resolvedChrome, setRenderedChromeState, stopChromeAnimation]);
 
     // Held back while Welcome stands in front (the portal is above it), the bar comes in with Home's page.
     const wasHeldRef = React.useRef(contentHidden);

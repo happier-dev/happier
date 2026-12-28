@@ -63,6 +63,7 @@ import { parseSessionPaneUrlState, type SessionPaneUrlDetailsTarget } from '@/co
 import { useSessionPaneUrlFact } from '@/components/sessions/panes/url/useSessionPaneUrlState';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
+import { isSessionWithheldFromViewer, resolveSessionBlockedSurfaceState } from '@/components/sessions/shell/sessionBlockedSurfaceState';
 import { SessionView } from '@/components/sessions/shell/SessionViewHost';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { SessionBoardPane } from '@/components/sessions/board/SessionBoardPane';
@@ -549,11 +550,17 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         activeSurface: props.surface, terminalTabAvailable, openDetailsTabCount, pluginPlacements,
         catalog: mobileCatalog, ...(detailInput ? { detailInput } : {}) }),
     [props.sessionId, servicesServerId, props.surface, terminalTabAvailable, openDetailsTabCount, pluginPlacements, mobileCatalog, detailInput]);
+    const routeBlockedState = props.routeHydrationState?.kind === 'missing' ? resolveSessionBlockedSurfaceState({
+        routeHydrationState: props.routeHydrationState,
+        authSurfaceState: null,
+        sessionPresent: false,
+    }) : null;
+    const presentNavigation = isFocused && surfaceNavigation !== null && !isSessionWithheldFromViewer(routeBlockedState?.kind);
     const navigation: ReturnType<typeof usePresentedDetailNavigation> = usePresentedDetailNavigation({ pageKind: 'session',
         identity: sessionAddress ? sessionAddressKey(sessionAddress) : props.scopeId,
         sessionId: props.sessionId, scope: navigationScope, items: navigationItems,
         title: t('navigationPlacement.contextSession'), activeId: props.surface,
-        phone: deviceType === 'phone', presented: isFocused && surfaceNavigation !== null,
+        phone: deviceType === 'phone', presented: presentNavigation,
         selectPage: id => switchSurface(id as SessionMobileSurface),
         companion: { activeId: props.surface, select: id => switchSurface(id as SessionMobileSurface), close: () => switchSurface('chat') },
         columnState: column => ({ visible: navigationItems.some(item => item.id === props.surface
@@ -574,7 +581,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     const readColumn = navigation.readColumn;
 
     React.useLayoutEffect(() => {
-        if (!isFocused || !surfaceNavigation) return;
+        if (!presentNavigation) return;
         return registerCockpitChrome({
             sessionId: props.sessionId,
             serverId: servicesServerId,
@@ -588,7 +595,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
             switchSurface,
         });
     }, [
-        isFocused,
+        presentNavigation,
         openDetailsTabCount,
         pluginPlacements,
         props.sessionId,
@@ -598,7 +605,6 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         readColumn,
         mobileCatalog,
         detailInput,
-        surfaceNavigation,
         switchSurface,
         terminalTabAvailable,
     ]);
@@ -733,7 +739,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         const surface = mobileCatalog.find(entry => entry.tab.id === id)?.id;
         if (surface) selectPage(surface);
     }, [mobileCatalog, selectPage]);
-    useRightSidebarKeyboardCommands(keyboardTabs, selectKeyboardTab, isFocused && surfaceNavigation !== null);
+    useRightSidebarKeyboardCommands(keyboardTabs, selectKeyboardTab, presentNavigation);
     const pageStrip = React.useMemo(() => cockpit ? <SessionPhonePageStrip sessionId={props.sessionId} serverId={servicesServerId}
         catalog={mobileCatalog} activeSurface={props.surface} openDetailsTabCount={openDetailsTabCount}
         onSurfacePress={selectPage} /> : undefined, [cockpit, mobileCatalog, openDetailsTabCount, props.sessionId, props.surface, selectPage, servicesServerId]);
