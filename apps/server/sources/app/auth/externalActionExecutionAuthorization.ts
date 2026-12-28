@@ -7436,8 +7436,13 @@ export async function verifyExternalActionDomainExecutionRequest(
             ? ManagedResourceTargetV1Schema.safeParse(proof.body) : null;
         const managedWakeRead = managedRead?.success === true
             && managedRead.data.homeId === verified.binding.serverIdentityId;
-        const child = managedWakeRead || handoffDestinationHostFacts ? null : ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);
-        if (!managedWakeRead && !handoffDestinationHostFacts
+        // The source computer reads the admitted Session's own record before the move starts.
+        // The route keeps the requester's own access.
+        const sourceSessionRead = handoff && isExactSessionDetailHttpRead(proof, handoff.sessionId)
+            && await isSessionReadFromItsMachine(verified, proof, handoff.sessionId);
+        const child = managedWakeRead || handoffDestinationHostFacts || sourceSessionRead ? null
+            : ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);
+        if (!managedWakeRead && !handoffDestinationHostFacts && !sourceSessionRead
             && (verified.binding.actionId !== 'session.handoff' || !verified.binding.handoffAdmission
                 || verified.binding.handoffPreflight
                 || proof.method.toUpperCase() !== 'POST' || !child?.success

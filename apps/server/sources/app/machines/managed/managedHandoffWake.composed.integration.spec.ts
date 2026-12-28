@@ -38,6 +38,8 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
@@ -145,7 +147,7 @@ describe('session.handoff managed-wake authorization (composed)', () => {
         return signed.headers;
     };
 
-    it('admits only destination host facts for encrypted PAT and connected MCP handoffs', async () => {
+    it('admits the source Session and only destination host facts for encrypted PAT and connected MCP handoffs', async () => {
         const actionId = 'session.handoff';
         const { accountId, retiredContent } = await createRotatedE2eeAccount({});
         const source = await createMachine(accountId, 'encrypted-source');
@@ -163,6 +165,8 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             encryptionMode: 'e2ee', metadata: 'encrypted', active: true } });
         await db.accessKey.create({ data: { accountId, machineId: source.machineId,
             sessionId: session.id, data: 'opaque-requester-custody' } });
+        const unrelatedSession = await db.session.create({ data: { accountId, tag: randomUUID(),
+            encryptionMode: 'e2ee', metadata: 'encrypted', active: true } });
 
         const tokenId = randomUUID();
         const pat = await auth.createApiToken({ accountId, tokenId,
@@ -222,6 +226,8 @@ describe('session.handoff managed-wake authorization (composed)', () => {
         enableAuthentication(app);
         enableErrorHandlers(app);
         machinesRoutes(app);
+        registerSessionListingRoutes(app);
+        registerAccountEncryptionRoutes(app);
         registerRemoteMcpRoutes(app, { dispatch });
         registerExternalActionRoutes(app);
         await app.ready();
@@ -234,17 +240,29 @@ describe('session.handoff managed-wake authorization (composed)', () => {
                 expect(minted.statusCode, minted.body).toBe(200);
                 return ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
             };
-            const readPeer = async (authorization: ExternalActionExecutionAuthorizationV1, machineId: string, accept?: string) => {
-                const path = `/v1/machines/${encodeURIComponent(machineId)}`;
-                return app.inject({ method: 'GET', url: path, headers: {
+            const read = async (authorization: ExternalActionExecutionAuthorizationV1, path: string, accept?: string) =>
+                app.inject({ method: 'GET', url: path, headers: {
                     ...currentAccountStoredContentCompatibilityHeaders,
                     ...await signHttpRequest({ authorization, effectActionId: authorization.binding.actionId,
                         method: 'GET', path, daemonToken, installationId: source.installationId, privateKey: source.keys.secretKey }),
                     ...(accept ? { accept } : {}),
                 } });
+            const readPeer = (authorization: ExternalActionExecutionAuthorizationV1, machineId: string, accept?: string) =>
+                read(authorization, `/v1/machines/${encodeURIComponent(machineId)}`, accept);
+            const expectSourceReads = async (authorization: ExternalActionExecutionAuthorizationV1) => {
+                const detail = await read(authorization, `/v2/sessions/${session.id}?accessProjectionVersion=1`);
+                expect(detail.statusCode, detail.body).toBe(200);
+                expect(detail.json().session).toMatchObject({ id: session.id });
+                const currentness = await read(authorization, '/v1/account/encryption/currentness');
+                expect(currentness.statusCode, currentness.body).toBe(200);
+                for (const path of [`/v2/sessions/${unrelatedSession.id}`, `/v2/sessions/${session.id}?projection=status`,
+                    `/v1/sessions/${session.id}/messages`]) {
+                    expect((await read(authorization, path)).statusCode, path).not.toBe(200);
+                }
             };
             const root = await mint(actionId, { ...seal(actionId, input), handoffAdmission });
             expect(root.binding).toMatchObject({ credentialId: pat.tokenId, handoffAdmission });
+            await expectSourceReads(root);
 
             const sibling = await readPeer(root, unrelated.machineId);
             expect(sibling.statusCode, sibling.body).toBe(401);
@@ -285,6 +303,7 @@ describe('session.handoff managed-wake authorization (composed)', () => {
                 expect(oauthPeer.json().machine).toMatchObject({ id: destination.machineId, active: true });
                 expect(oauthPeer.json().machine).not.toHaveProperty('dataEncryptionKey');
                 expect((await readPeer(oauthRoot, unrelated.machineId)).statusCode).toBe(401);
+                await expectSourceReads(oauthRoot);
                 expect(signedBinding).toMatchObject({ actionId, credentialId: oauth.tokenId, homeMcp: true, handoffAdmission,
                     target: machineId ? target : { kind: 'session', sessionId: session.id } });
                 expect(signedBinding && isExternalActionAuthorizationBoundToEnvelope(signedBinding, {
@@ -434,6 +453,8 @@ describe('session.handoff managed-wake authorization (composed)', () => {
         enableAuthentication(app);
         enableErrorHandlers(app);
         machinesRoutes(app);
+        registerSessionListingRoutes(app);
+        registerAccountEncryptionRoutes(app);
         registerExternalActionRoutes(app);
         await app.ready();
 
@@ -550,15 +571,22 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             const strangerHandoffRoot = ExternalActionExecutionAuthorizationV1Schema.parse(strangerMinted.json());
 
             const unrelated = await createMachine(stranger.id, 'stranger-unrelated');
-            const readHandoffMachine = async (machineId: string) => {
-                const path = `/v1/machines/${encodeURIComponent(machineId)}`;
+            const plainPat = await auth.createApiToken({ accountId: stranger.id, tokenId: randomUUID(),
+                label: { content: { t: 'plain' as const, v: 'Plain handoff' }, recipients: [] }, grant: API_TOKEN_FULL_GRANT_V1 });
+            const patMinted = await app.inject({ method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'),
+                headers: { authorization: `Bearer ${plainPat.token}` },
+                payload: { v: 1, machineId: strangerSource.machineId, envelope: { ...strangerEnvelope, requestId: randomUUID() } } });
+            expect(patMinted.statusCode, patMinted.body).toBe(200);
+            const patHandoffRoot = ExternalActionExecutionAuthorizationV1Schema.parse(patMinted.json());
+            const readAsHandoff = async (path: string, authorization = strangerHandoffRoot) => {
                 return app.inject({
                     method: 'GET',
                     url: path,
                     headers: {
                         ...currentAccountStoredContentCompatibilityHeaders,
                         ...await signHttpRequest({
-                            authorization: strangerHandoffRoot,
+                            authorization,
                             effectActionId: 'session.handoff',
                             method: 'GET',
                             path,
@@ -569,6 +597,13 @@ describe('session.handoff managed-wake authorization (composed)', () => {
                     },
                 });
             };
+            const readHandoffMachine = (machineId: string) => readAsHandoff(`/v1/machines/${encodeURIComponent(machineId)}`);
+            for (const authorization of [strangerHandoffRoot, patHandoffRoot]) {
+                for (const path of [`/v2/sessions/${strangerSession.id}`, '/v1/account/encryption/currentness']) {
+                    const sourceRead = await readAsHandoff(path, authorization);
+                    expect(sourceRead.statusCode, `${path} ${sourceRead.body}`).toBe(200);
+                }
+            }
             const unrelatedRead = await readHandoffMachine(unrelated.machineId);
             expect(unrelatedRead.statusCode, unrelatedRead.body).toBe(401);
             expect(unrelatedRead.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
