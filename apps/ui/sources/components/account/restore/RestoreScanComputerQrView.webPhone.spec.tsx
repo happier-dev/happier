@@ -332,11 +332,18 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         const onOpenPairingLinkEntry = vi.fn();
         const screen = await mount({ onOpenPairingLinkEntry });
         expect(screen.findByType('CameraView')).toBeTruthy();
-        expect(screen.findByTestId('restore-open-manual')).not.toBeNull();
+        expect(screen.findByTestId('restore-open-manual')).toBeNull();
         expect(screen.findByTestId('restore-show-qr-instead')).toBeNull();
         expect(screen.findByTestId('restore-pairing-link-details')).toBeNull();
         await screen.pressByTestIdAsync('restore-enter-pairing-link');
         expect(onOpenPairingLinkEntry).toHaveBeenCalledOnce();
+    });
+
+    it('opens the supplied recovery step when adding a Home in an embedded scanner', async () => {
+        const onOpenSecretKeyLogin = vi.fn();
+        const screen = await mount({ embedded: true, onOpenSecretKeyLogin, onHeadingChange: () => {} });
+        await screen.pressByTestIdAsync('restore-open-manual');
+        expect(onOpenSecretKeyLogin).toHaveBeenCalledOnce();
     });
 
     it('offers pairing-link entry when Welcome hosts the phone scanner actions', async () => {

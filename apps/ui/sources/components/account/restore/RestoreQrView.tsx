@@ -537,8 +537,9 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                         {/* The ways row (owner 2026-11-19): Back on a computer, the recovery key (its own step), the
                             code's pairing link, then the model's ways with "New account" last. Leaving cancels the code. */}
                         {(() => {
+                            const onLeave = () => { void reversePairing.cancel(); };
                             const leading: StepWay[] = [
-                                ...(rowBack ? [stepRowBackWay(() => { void reversePairing.cancel(); rowBack(); }, approvalVisible)] : []),
+                                ...(rowBack ? [stepRowBackWay(() => { onLeave(); rowBack(); }, approvalVisible)] : []),
                                 ...(!props.repairAccountId ? [{
                                     testID: RESTORE_MANUAL_TEST_ID,
                                     title: t('connect.secretKeyInputLabel'),
@@ -556,15 +557,28 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                                     onPress: () => setPairingLinkShown((shown) => !shown),
                                 } satisfies StepWay] : []),
                             ];
-                            return props.renderAdditionalSignInWays
-                                ? props.renderAdditionalSignInWays(
-                                    () => { void reversePairing.cancel(); },
+                            if (props.renderAdditionalSignInWays) {
+                                return props.renderAdditionalSignInWays(
+                                    onLeave,
                                     leading,
                                     props.onOpenTerminalLink,
                                     approvalVisible,
                                     certificateButton ? targetProfile?.id : undefined,
-                                )
-                                : <StepWaysRow ways={leading} />;
+                                );
+                            }
+                            const openScan = canOpenScanner ? props.onOpenScanQr : undefined;
+                            const openPaste = props.onOpenPairingLinkEntry;
+                            return <StepWaysRow ways={[
+                                ...leading,
+                                ...(openScan ? [{
+                                    testID: 'restore-open-scan-qr', title: t('homesJourneys.useCamera'), iconName: 'camera',
+                                    disabled: approvalVisible, onPress: () => { onLeave(); openScan(); },
+                                } satisfies StepWay] : []),
+                                ...(openPaste ? [{
+                                    testID: 'restore-enter-pairing-link', title: t('connect.pairingLinkPlaceholder'), iconName: 'link',
+                                    disabled: approvalVisible, onPress: () => { onLeave(); openPaste(); },
+                                } satisfies StepWay] : []),
+                            ]} />;
                         })()}
                     </View>
                 ) : null}

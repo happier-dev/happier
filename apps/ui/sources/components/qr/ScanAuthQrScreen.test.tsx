@@ -16,7 +16,7 @@ const boundary = vi.hoisted(() => ({
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ router: { back: boundary.back, canGoBack: () => true } }).module;
+    return createExpoRouterMock({ navigation: null, router: { back: boundary.back, canGoBack: () => true } }).module;
 });
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -37,6 +37,7 @@ vi.mock('expo-camera', () => ({
 }));
 
 const { ScanAuthQrScreen } = await import('./ScanAuthQrScreen');
+const { QrCodeScannerView } = await import('./QrCodeScannerView');
 const { t } = await import('@/text');
 
 function renderScanner(credentials: AuthCredentials | null = null) {
@@ -95,7 +96,7 @@ describe('ScanAuthQrScreen recovery', () => {
                 await screen.findByTestId('auth-qr-camera')!.props.onBarcodeScanned({ data });
             });
 
-            expect(screen.findAllHostsByTestId('auth-qr-camera')).toHaveLength(0);
+            expect(screen.findAllByType(QrCodeScannerView)).toHaveLength(0);
             expect(screen.findByTestId('auth-qr-scan-again')).not.toBeNull();
             expect(screen.findByTestId('auth-qr-enter-url')).not.toBeNull();
             expect(boundary.back).not.toHaveBeenCalled();
@@ -108,6 +109,21 @@ describe('ScanAuthQrScreen recovery', () => {
             expect(screen.findAllHostsByTestId('auth-qr-camera')).toHaveLength(0);
         },
     );
+
+    it.each(['paste', 'back'])('can choose %s after dismissing an invalid scan', async (action) => {
+        const screen = await renderScanner();
+        await act(async () => {
+            await screen.findByTestId('auth-qr-camera')!.props.onBarcodeScanned({ data: 'invalid' });
+        });
+        expect(screen.findAllByType(QrCodeScannerView)).toHaveLength(0);
+        if (action === 'paste') {
+            await screen.pressByTestIdAsync('auth-qr-enter-url');
+            expect(screen.findByTestId('pairing-link-entry-form')).not.toBeNull();
+        } else {
+            await screen.pressByTestIdAsync('auth-qr-cancel');
+            expect(boundary.back).toHaveBeenCalledOnce();
+        }
+    });
 
     it('keeps the camera paused when processing throws and still offers recovery', async () => {
         boundary.alertAsync.mockRejectedValueOnce(new Error('presentation unavailable'));

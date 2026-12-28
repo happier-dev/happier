@@ -478,6 +478,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         )
     );
 
+    const canOpenSecretKeyLogin = props.entryIntent !== 'add_home' || Boolean(embedded && props.onOpenSecretKeyLogin);
     const openSecretKeyLogin = React.useCallback(() => {
         if (embedded && props.onOpenSecretKeyLogin) {
             props.onOpenSecretKeyLogin();
@@ -1542,7 +1543,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     </View>
 
                     <View style={[styles.footer, embedded ? styles.embeddedFooter : null]}>
-                        {renderAlternative('restore-open-manual', t('connect.restoreWithSecretKeyInstead'), openSecretKeyLogin)}
+                        {canOpenSecretKeyLogin ? renderAlternative('restore-open-manual', t('connect.restoreWithSecretKeyInstead'), openSecretKeyLogin) : null}
                         {props.onShowQrInstead ? renderAlternative('restore-show-qr-instead', t('connect.showQrInstead'), openShowQrInstead) : null}
                         {props.renderAdditionalSignInWays?.()}
                         {showBack ? renderAlternative('restore-scan-cancel', t('common.back'), handleBack) : null}
@@ -1574,7 +1575,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     />
 
                     <View style={[styles.footer, embedded ? styles.embeddedFooter : null]}>
-                        {renderAlternative('restore-open-manual', t('connect.restoreWithSecretKeyInstead'), openSecretKeyLogin)}
+                        {canOpenSecretKeyLogin ? renderAlternative('restore-open-manual', t('connect.restoreWithSecretKeyInstead'), openSecretKeyLogin) : null}
                         {props.onShowQrInstead ? renderAlternative('restore-show-qr-instead', t('connect.showQrInstead'), openShowQrInstead) : null}
                         {showBack ? renderAlternative('restore-scan-cancel', t('common.back'), handleBack) : null}
                     </View>
@@ -1627,7 +1628,9 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         const leading: StepWay[] = [
             ...(rowBack ? [stepRowBackWay(rowBack)] : []),
             // The recovery key opens its own step (lab direction A), as Approve's key does.
-            { testID: 'restore-open-manual', title: t('connect.secretKeyInputLabel'), iconName: 'key', onPress: openSecretKeyLogin },
+            ...(canOpenSecretKeyLogin ? [{
+                testID: 'restore-open-manual', title: t('connect.secretKeyInputLabel'), iconName: 'key', onPress: openSecretKeyLogin,
+            } satisfies StepWay] : []),
             // A refused camera makes Paste the step's action, so the row doesn't offer it twice.
             ...(props.onOpenPairingLinkEntry && !cameraRefused ? [{
                 testID: 'restore-enter-pairing-link', title: t('connect.pairingLinkPlaceholder'), iconName: 'link',
@@ -1707,7 +1710,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                                     onPress={props.onOpenPairingLinkEntry}
                                 />
                             </View>) : null}
-                        {renderAlternative('restore-open-manual', t('connect.restoreWithSecretKeyInstead'), openSecretKeyLogin)}
+                        {canOpenSecretKeyLogin ? renderAlternative('restore-open-manual', t('connect.restoreWithSecretKeyInstead'), openSecretKeyLogin) : null}
                         {props.onShowQrInstead ? renderAlternative('restore-show-qr-instead', t('connect.showQrInstead'), openShowQrInstead) : null}
                     </>
                 }

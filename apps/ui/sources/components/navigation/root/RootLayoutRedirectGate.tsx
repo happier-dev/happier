@@ -141,15 +141,17 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
         }
         if (!suppliedHomeNavigation?.chooseHome) return;
         suppliedHomeNavigation.consumeDraft();
+        if (!isAuthenticated) {
+            router.replace('/');
+            return;
+        }
         // The link was cut from the address, but the mounted route still carries its `server` param and would write it
         // back; settle the route on the cleaned address so the Home that did not answer is not opened again.
         if (Platform.OS === 'web' && typeof window !== 'undefined') {
             const cleaned = new URL(window.location.href);
             router.replace(`${cleaned.pathname}${cleaned.search}` as never);
         }
-        // Signed in to another Home, the person chooses among their Homes; signed out, the welcome this
-        // gate routes to already offers the Home choice.
-        if (isAuthenticated) presentHomesChooserSheet();
+        presentHomesChooserSheet();
     }, [isAuthenticated, suppliedHomeNavigation]);
     const sessionRouteAuthRecovery = React.useMemo(
         () => resolveSessionRouteAuthRecoveryState({
@@ -176,11 +178,11 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
     );
 
     React.useEffect(() => {
-        if (suppliedHomeNavigation?.draftHref) return;
+        if (suppliedHomeNavigation?.draftHref || suppliedHomeNavigation?.chooseHome) return;
         if (!shouldNormalizeSessionRouteForAuthRecovery) return;
         if (!sessionRouteAuthRecovery.baseHref) return;
         router.replace(sessionRouteAuthRecovery.baseHref);
-    }, [sessionRouteAuthRecovery.baseHref, shouldNormalizeSessionRouteForAuthRecovery, suppliedHomeNavigation?.draftHref]);
+    }, [sessionRouteAuthRecovery.baseHref, shouldNormalizeSessionRouteForAuthRecovery, suppliedHomeNavigation?.draftHref, suppliedHomeNavigation?.chooseHome]);
 
     const shouldRedirect =
         !isAuthenticated
@@ -229,7 +231,7 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
     }, [activeServerSnapshot.serverId, auth.credentials?.token, destination, finishSignIn, replaceAdmitted]);
 
     // Avoid rendering protected screens for a frame during redirect.
-    if (suppliedHomeNavigation?.draftHref || finishSignIn) {
+    if (suppliedHomeNavigation?.draftHref || (!isAuthenticated && suppliedHomeNavigation?.chooseHome) || finishSignIn) {
         return null;
     }
     if (shouldRedirect) {

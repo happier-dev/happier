@@ -95,6 +95,8 @@ const { beginHomeArrival, cancelHomeArrival } = await import('@/components/hub/h
 const { RestoreQrView } = await import('./RestoreQrView');
 const { RestoreIndexEmbedded } = await import('@/components/onboarding/restore/RestoreIndexEmbedded');
 const { default: RestoreShowQrRoute } = await import('@/app/(app)/restore/show-qr');
+const { default: RestoreRoute } = await import('@/app/(app)/restore');
+const { RestoreScanComputerQrView } = await import('./RestoreScanComputerQrView');
 const { fetchAndApplyProfile } = await import('@/sync/engine/account/syncAccount');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 
@@ -208,6 +210,26 @@ afterEach(async () => {
     await flushHookEffects();
     await disconnectActiveServerConnection();
     await homes.reset(); storage.restore(); vi.unstubAllGlobals(); vi.restoreAllMocks(); browser.restore();
+});
+
+describe('Standalone restore with one saved Home', () => {
+    it.each(['Scan', 'Paste'])('leaves and retires the displayed code when choosing %s', async (way) => {
+        await seedHome();
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><RestoreRoute /></AuthProvider>);
+        await vi.waitFor(() => {
+            expect(readRenderedQrLink(screen)).toBeTruthy();
+            expect(approvalPollSignal).not.toBeNull();
+        });
+        const inFlight = approvalPollSignal;
+        await screen.pressByTestIdAsync(way === 'Scan' ? 'restore-open-scan-qr' : 'restore-enter-pairing-link');
+        await vi.waitFor(() => {
+            if (way === 'Scan') expect(screen.findByType(RestoreScanComputerQrView)).toBeTruthy();
+            else expect(screen.findByTestId('restore-pairing-link-input')).not.toBeNull();
+            expect(readRenderedQrLink(screen)).toBeUndefined();
+        });
+        expect(inFlight?.aborted).toBe(true);
+    });
 });
 
 describe('Requested Approve step from a fresh browser tab', () => {

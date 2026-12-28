@@ -513,13 +513,59 @@ describe('supplied Home admission before shell mount', () => {
             await vi.waitFor(() => expect(mounted).toHaveBeenCalled());
             expect(replaceRelativeUrl).toHaveBeenCalledWith(null, '', '/?tab=work');
             expect(screen.findAllByTestId('home-unreachable')).toHaveLength(0);
-            // Never sent back into the Home that did not answer: the route settles on the cleaned address.
-            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/?tab=work'));
+            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/'));
             expect(navigation.replace.mock.calls.map(([href]) => String(href)))
                 .not.toContainEqual(expect.stringContaining('failed-first-load'));
             expect(confirm).not.toHaveBeenCalled();
         } finally {
             await screen.unmount();
+        }
+    });
+
+    it.each([
+        { platform: 'web', signedIn: false }, { platform: 'ios', signedIn: false }, { platform: 'web', signedIn: true },
+    ] as const)('leaves the unreachable invitation when choosing another Home ($platform, signed in: $signedIn)', async ({ platform, signedIn }) => {
+        const address = 'https://unreachable-invitation.test';
+        const { Platform } = await import('react-native');
+        const originalPlatform = Platform.OS;
+        Platform.OS = platform;
+        navigation.pathname = '/share/artifact/invite';
+        navigation.segments = ['(app)', 'share', 'artifact', '[lookupId]'];
+        navigation.params = { lookupId: 'invite', server: address };
+        runtimeFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockClear();
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { WorkspaceRouteBody } = await import('@/app/(app)/share/artifact/[lookupId]');
+        const { RootLayoutRedirectGate, WebServerOverrideGate } = await import('./RootLayoutRedirectGate');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+        const credentials = signedIn ? { token: createAccountTokenForTests('retained-account') } : null;
+        const previousHref = window.location.href;
+        const previousState = window.history.state;
+        window.history.replaceState(null, '', `${navigation.pathname}?server=${encodeURIComponent(address)}#k=${'c'.repeat(43)}`);
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+                {platform === 'web' ? <WebServerOverrideGate><RootLayoutRedirectGate><WorkspaceRouteBody /></RootLayoutRedirectGate></WebServerOverrideGate>
+                    : <WorkspaceRouteBody />}
+            </InjectedAuthProvider>);
+            try {
+                await vi.waitFor(() => expect(screen.findByTestId('home-unreachable-use-another')).not.toBeNull());
+                await screen.pressByTestIdAsync('home-unreachable-use-another');
+                if (signedIn) {
+                    await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+                        chrome: expect.objectContaining({ testID: 'homes-chooser-sheet' }),
+                    })));
+                    expect(navigation.replace.mock.calls).toEqual([['/share/artifact/invite']]);
+                } else {
+                    await vi.waitFor(() => expect(navigation.replace.mock.calls).toEqual([['/']]));
+                    expect(screen.findByTestId('artifact-signed-in-link-sign-in')).toBeNull();
+                    expect(Modal.show).not.toHaveBeenCalled();
+                }
+                if (platform === 'web') expect(new URL(window.location.href).searchParams.has('server')).toBe(false);
+            } finally { await screen.unmount(); }
+        } finally {
+            Platform.OS = originalPlatform;
+            window.history.replaceState(previousState, '', previousHref);
         }
     });
 
