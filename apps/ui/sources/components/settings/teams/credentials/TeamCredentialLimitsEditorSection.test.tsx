@@ -1,3 +1,4 @@
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -111,6 +112,29 @@ describe('TeamCredentialLimitsEditorSection', () => {
         await screen.pressByTestIdAsync('team-credential-limit-cancel');
         await screen.pressByTestIdAsync('team-credential-limit-edit:platform');
         expect(screen.findAllByTestId('team-credential-limit-group:group-platform')[0]?.props.title).toBe('Platform');
+    });
+
+    it('identifies a known encrypted Group to a Home-managed Account in the list and when reopened', async () => {
+        await harness.selectHomes([context.scope.serverId]);
+        harness.answer(context.scope.serverId, '/v1/teams/groups/list', { body: {
+            items: [teamGroupFixture({ id: 'group-locked', name: { kind: 'available',
+                label: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(1)) }, recipientEnvelope: null },
+            } })],
+            nextCursor: null,
+        } });
+        const { screen } = await mount({
+            ...EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT,
+            limits: [{
+                id: 'locked', subjectKind: 'team_group', subjectId: 'group-locked',
+                metric: 'inference_requests', period: 'month', maximum: '10', enabled: true,
+            }],
+        });
+
+        await vi.waitFor(() => expect(screen.findAllByTestId('team-credential-limit-edit:locked')[0]?.props.title)
+            .toContain('artifacts.browser.locked.plainTitle'));
+        await screen.pressByTestIdAsync('team-credential-limit-edit:locked');
+        expect(screen.findAllByTestId('team-credential-limit-group:group-locked')[0]?.props.title)
+            .toBe('artifacts.browser.locked.plainTitle');
     });
 
     it('keeps a group rule visible when its recipient label is unavailable', async () => {

@@ -14,6 +14,7 @@ import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { t } from '@/text';
 
+import { useLockedTeamGroup } from '../groups/useLockedTeamGroup';
 import type { TeamSectionContext } from '../teamSectionContext';
 import {
     limitMetricLabel,
@@ -74,6 +75,7 @@ export const TeamCredentialLimitsEditorSection = React.memo(function TeamCredent
         enabled: subjects.some((limit) => limit.subjectKind === 'team_member' && limit.subjectId !== ''),
     });
     const groupDisplayNames = useTeamGroupDisplayNames({ scope: context.scope, groups: groups.rows });
+    const lockedGroup = useLockedTeamGroup(context.scope, groups.rows);
     const resolveSubjectName = (limit: TeamCredentialLimitDraft) => {
         const group = limit.subjectKind === 'team_group'
             ? groups.rows.find((row) => row.id === limit.subjectId)
@@ -82,7 +84,7 @@ export const TeamCredentialLimitsEditorSection = React.memo(function TeamCredent
             ? members.rows.find((row) => row.accountId === limit.subjectId)
             : undefined;
         return (limit.subjectKind === 'team_group'
-            ? group === undefined ? null : groupDisplayNames.get(group.id) ?? null
+            ? group === undefined ? null : groupDisplayNames.get(group.id) ?? lockedGroup(group)?.title ?? null
             : membership ? formatAccountDisplayName(membership.account) : null)
             ?? pickedNames.get(`${limit.subjectKind}:${limit.subjectId}`)
             ?? null;
