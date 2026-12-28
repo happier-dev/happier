@@ -1,11 +1,17 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { RPC_METHODS, type WorkspaceFaviconResolveResponseV1 } from '@happier-dev/protocol';
+import {
+  DaemonFilesystemListDirectoryResponseSchema,
+  RPC_METHODS,
+  WorkspaceFaviconResolveResponseV1Schema,
+  type WorkspaceFaviconResolveResponseV1,
+} from '@happier-dev/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import { listMachineBrowseDirectory } from '@/rpc/handlers/machineFileBrowser/listMachineBrowseDirectory';
 import { registerWorkspaceFaviconHandlers } from './registerWorkspaceFaviconHandlers';
 
 type Handler = (payload: unknown) => unknown | Promise<unknown>;
@@ -57,6 +63,46 @@ describe('registerWorkspaceFaviconHandlers', () => {
     if (response.success && response.found) {
       expect(Buffer.from(response.contentBase64, 'base64').toString('utf8')).toContain('<svg');
     }
+  });
+
+  it('reads a pre-epoch favicon and its sibling directory listing', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-workspace-favicon-'));
+    tempDirs.push(root);
+    const iconPath = join(root, 'favicon.svg');
+    const epochPath = join(root, 'epoch.txt');
+    writeFileSync(iconPath, '<svg xmlns="http://www.w3.org/2000/svg" />');
+    writeFileSync(epochPath, '');
+    const beforeEpoch = new Date(-1000);
+    const epoch = new Date(0);
+    utimesSync(iconPath, beforeEpoch, beforeEpoch);
+    utimesSync(epochPath, epoch, epoch);
+
+    const list = DaemonFilesystemListDirectoryResponseSchema.parse(await listMachineBrowseDirectory({
+      raw: { path: root },
+      roots: [{ id: root, label: root, path: root }],
+      maxEntries: 10,
+      statConcurrency: 2,
+    }));
+    expect(list).toMatchObject({
+      ok: true,
+      entries: [
+        { name: 'epoch.txt', modified: 0 },
+        { name: 'favicon.svg', modified: -1000 },
+      ],
+    });
+
+    const { handlers, registrar } = createRegistrar();
+    registerWorkspaceFaviconHandlers(registrar, {
+      defaultDirectory: root,
+      accessPolicy: { kind: 'restrictedRoots', roots: [root] },
+    });
+    const response = await handlers.get(RPC_METHODS.WORKSPACE_FAVICON_RESOLVE)?.({ workspacePath: root });
+    expect(WorkspaceFaviconResolveResponseV1Schema.parse(response)).toMatchObject({
+      success: true,
+      found: true,
+      relativePath: 'favicon.svg',
+      modifiedMs: -1000,
+    });
   });
 
   it('uses the next icon when the first one is an empty file', async () => {

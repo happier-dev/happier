@@ -24,7 +24,7 @@ export const WorkspaceFaviconResolveResponseV1Schema = lazyZodSchema(() => z.uni
     mimeType: WorkspaceFaviconMimeTypeV1Schema,
     contentBase64: z.string().check(z.minLength(1)),
     sizeBytes: z.number().check(z.int(), z.nonnegative()),
-    modifiedMs: z.optional(z.number().check(z.nonnegative())),
+    modifiedMs: z.optional(z.number()),
   }),
   z.object({
     success: z.literal(true),
