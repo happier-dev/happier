@@ -73,12 +73,12 @@ export function HappierWorkflowRunFoldHeader(props: HappierWorkflowRunFoldHeader
   const { verb, details, meta, statusDetailIndex = -1 } = props.presentation;
   const line = [verb, ...details].join(' · ');
   const status = details[statusDetailIndex];
-  const lineLimit = narrow || stacked ? 3 : 1;
+  const compact = narrow || stacked;
   const renderDetails = (parts: readonly string[]) => parts.map((part, index) => (
     <Text key={index} style={styles.detail}>{` · ${part}`}</Text>
   ));
   const titleAndDetails = (
-    <Text numberOfLines={lineLimit} ellipsizeMode="tail" style={styles.line}>
+    <Text numberOfLines={!compact ? 1 : status === undefined ? 3 : 2} ellipsizeMode="tail" style={styles.line}>
       <Text style={styles.verb}>{verb}</Text>
       {renderDetails(status === undefined ? details : details.slice(0, statusDetailIndex))}
     </Text>
@@ -87,14 +87,13 @@ export function HappierWorkflowRunFoldHeader(props: HappierWorkflowRunFoldHeader
     <>
       <View style={styles.glyph}>{props.leading}</View>
       {status === undefined ? titleAndDetails : (
-        <View style={styles.statusLine}>
+        // Beside the title where there is room, on its own line under it where there isn't.
+        <View style={compact ? styles.statusBelow : styles.statusBeside}>
           {titleAndDetails}
-          <Text style={styles.status}>{` · ${status}`}</Text>
-          {statusDetailIndex < details.length - 1 ? (
-            <Text numberOfLines={lineLimit} ellipsizeMode="tail" style={styles.line}>
-              {renderDetails(details.slice(statusDetailIndex + 1))}
-            </Text>
-          ) : null}
+          <Text style={styles.status}>
+            {compact ? status : ` · ${status}`}
+            {renderDetails(details.slice(statusDetailIndex + 1))}
+          </Text>
         </View>
       )}
       {meta && !narrow && !stacked ? (
@@ -213,7 +212,8 @@ function createStyles(theme: HappierWorkflowRunFoldHeaderTheme, textStyle: Happi
     borderRadius: theme.borderRadius.md,
   },
   glyph: { flexShrink: 0 },
-  statusLine: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0 },
+  statusBeside: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0 },
+  statusBelow: { flex: 1, minWidth: 0 },
   status: { ...textStyle.meta, color: theme.colors.text.secondary, flexShrink: 0, maxWidth: '100%' },
   line: {
     ...textStyle.meta,

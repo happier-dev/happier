@@ -79,7 +79,7 @@ describe('Workflow Run band lifecycle', () => {
       measure(toggle.parentElement!.parentElement!, width);
       const words = Array.from(toggle.querySelectorAll<HTMLElement>('*'));
       const titleText = words.find((node) => node.childElementCount === 0 && node.textContent === title)!;
-      const statusText = words.find((node) => node.textContent?.trim() === `· ${status}`)!;
+      const statusText = words.filter((node) => node.textContent?.includes(status)).at(-1)!;
       const clippingAncestor = (node: HTMLElement) => {
         for (let current: HTMLElement | null = node; current && current !== toggle; current = current.parentElement) {
           if (getComputedStyle(current).overflow === 'hidden') return current;
@@ -91,7 +91,8 @@ describe('Workflow Run band lifecycle', () => {
       expect(titleText.parentElement?.contains(statusText)).toBe(false);
       if (width === 900) expect(clippingAncestor(titleText)).not.toBeNull();
       expect(clippingAncestor(statusText)).toBeNull();
-      expect(getComputedStyle(statusText).flexShrink).toBe('0');
+      // Beside the title in a wide row; on its own line under it in a narrow one.
+      expect(getComputedStyle(statusText.parentElement!).flexDirection).toBe(width === 900 ? 'row' : 'column');
       expect(view.container.querySelector('[data-testid="run-actions"]')).not.toBeNull();
       act(() => open().click());
       expect(onOpen).toHaveBeenCalledOnce();

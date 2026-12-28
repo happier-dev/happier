@@ -32,7 +32,7 @@ it('gives the native lifecycle its own untruncated text at a larger dark text sc
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(mount(1)); });
   try {
-    const status = () => renderer.root.find(node => node.type === 'Text' && node.props.children === ' · Needs you');
+    const status = () => renderer.root.find(node => node.type === 'Text' && [node.props.children].flat().includes(' · Needs you'));
     const initialSize = StyleSheet.flatten(status().props.style).fontSize;
     act(() => renderer.update(mount(1.5)));
     const titleText = renderer.root.find(node => node.type === 'Text' && node.props.children === title);
