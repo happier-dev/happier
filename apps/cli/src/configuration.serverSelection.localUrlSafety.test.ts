@@ -68,11 +68,16 @@ describe('configuration server selection (persisted settings)', () => {
 
   it('reuses persisted server id/credentials when env public+local URLs point at the same server', async () => {
     await withTempDir('happier-cli-config-server-selection-', async (homeDir) => {
+      const savedUrl = 'http://127.0.0.1:53288';
+      const publicAlias = 'http://host.lima.internal:53288';
+      const privateOverride = 'http://127.0.0.1:53289';
+      const { deriveServerIdFromUrl } = await import('@/server/serverId');
+      const profileId = deriveServerIdFromUrl(publicAlias);
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
-        HAPPIER_SERVER_URL: 'http://127.0.0.1:53288',
-        HAPPIER_LOCAL_SERVER_URL: 'http://127.0.0.1:53288',
-        HAPPIER_PUBLIC_SERVER_URL: 'http://host.lima.internal:53288',
+        HAPPIER_SERVER_URL: savedUrl,
+        HAPPIER_LOCAL_SERVER_URL: savedUrl,
+        HAPPIER_PUBLIC_SERVER_URL: publicAlias,
         HAPPIER_WEBAPP_URL: undefined,
         HAPPIER_ACTIVE_SERVER_ID: undefined,
       });
@@ -83,12 +88,12 @@ describe('configuration server selection (persisted settings)', () => {
           {
             schemaVersion: 5,
             onboardingCompleted: true,
-            activeServerId: 's_local',
+            activeServerId: profileId,
             servers: {
-              s_local: {
-                id: 's_local',
+              [profileId]: {
+                id: profileId,
                 name: 'Local dev',
-                serverUrl: 'http://127.0.0.1:53288',
+                serverUrl: savedUrl,
                 webappUrl: 'http://localhost:53288',
                 createdAt: 1,
                 updatedAt: 1,
@@ -102,7 +107,7 @@ describe('configuration server selection (persisted settings)', () => {
         'utf8',
       );
 
-      const serversDir = join(homeDir, 'servers', 's_local');
+      const serversDir = join(homeDir, 'servers', profileId);
       mkdirSync(serversDir, { recursive: true });
       writeFileSync(
         join(serversDir, 'access.key'),
@@ -123,13 +128,26 @@ describe('configuration server selection (persisted settings)', () => {
       const configMod = await import('@/configuration');
       configMod.reloadConfiguration();
 
-      expect(configMod.configuration.serverUrl).toBe('http://host.lima.internal:53288');
-      expect(configMod.configuration.apiServerUrl).toBe('http://127.0.0.1:53288');
-      expect(configMod.configuration.activeServerId).toBe('s_local');
+      expect(configMod.configuration.serverUrl).toBe(publicAlias);
+      expect(configMod.configuration.apiServerUrl).toBe(savedUrl);
+      expect(configMod.configuration.activeServerId).toBe(profileId);
 
       const persistence = await import('@/persistence');
-      const creds = await persistence.readCredentials();
-      expect(creds?.token).toBe('token-1');
+      expect((await persistence.readCredentials())?.token === 'token-1').toBe(true);
+
+      envScope.patch({
+        HAPPIER_PUBLIC_SERVER_URL: savedUrl,
+        HAPPIER_LOCAL_SERVER_URL: privateOverride,
+      });
+      configMod.reloadConfiguration();
+      expect(configMod.configuration.activeServerId).toBe(profileId);
+      expect(configMod.configuration.apiServerUrl).toBe(privateOverride);
+      expect((await persistence.readStoredCredentials())?.token === 'token-1').toBe(true);
+
+      envScope.patch({ HAPPIER_PUBLIC_SERVER_URL: publicAlias });
+      configMod.reloadConfiguration();
+      expect(configMod.configuration.activeServerId).toBe(profileId);
+      expect(await persistence.readStoredCredentials() === null).toBe(true);
     });
   });
 

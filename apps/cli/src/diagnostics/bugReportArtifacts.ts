@@ -13,7 +13,8 @@ import packageJson from '../../package.json' with { type: 'json' };
 import { readAccountChangesCursors, readServerProfileObservations, readSettings, readStoredCredentials } from '@/persistence';
 import { readBugReportLogTail } from '@/diagnostics/bugReportMachineDiagnostics';
 import { collectBugReportMachineDiagnosticsOnHost } from '@/diagnostics/bugReportMachineDiagnosticsLocalDaemon';
-import { normalizeBaseUrl, withAbortTimeout } from '@/diagnostics/httpClient';
+import { withAbortTimeout } from '@/diagnostics/httpClient';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 
@@ -222,7 +223,7 @@ export async function collectBugReportDiagnosticsArtifacts(
       try {
         const lines = resolveBugReportServerDiagnosticsLines(input.contextWindowMs);
         return await withAbortTimeout(6_000, async (signal) => {
-          const response = await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(input.serverUrl)}/v1/diagnostics/bug-report-snapshot?lines=${lines}`, {
+          const response = await fetchWithCredentialRedirectRefusal(`${resolveServerHttpBaseUrl()}/v1/diagnostics/bug-report-snapshot?lines=${lines}`, {
             method: 'GET',
             headers: {
               ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),

@@ -31,6 +31,7 @@ type ReportCase = {
   target: string;
   credential: CredentialLabel;
   environmentHome?: true;
+  publicAlias?: string;
   environmentIdOnly?: 'saved' | 'unknown';
   requester?: true;
   noActiveHome?: true;
@@ -48,6 +49,7 @@ const cases: ReportCase[] = [
   { name: 'a gateway root whose legacy id belongs to a saved path', prefix: ['--server-url', legacyGatewayRoot], target: activeUrl, credential: 'first', session: true },
   { name: 'a saved Home selected only by environment ID', target: otherUrl, credential: 'second', environmentIdOnly: 'saved', session: true },
   { name: 'an unknown Home selected only by environment ID', target: activeUrl, credential: 'none', environmentIdOnly: 'unknown' },
+  { name: 'a saved local route with a foreign public address', target: otherUrl, credential: 'second', publicAlias: unsignedUrl },
   { name: 'the environment Home with an API token', target: otherUrl, credential: 'invocation', environmentHome: true },
   { name: 'the environment Home with stored sign-in and a Session', target: otherUrl, credential: 'second', environmentHome: true, session: true },
   { name: 'the environment Home with a requester Session sign-in', target: otherUrl, credential: 'requester', environmentHome: true, requester: true, session: true },
@@ -60,7 +62,7 @@ const cases: ReportCase[] = [
 ];
 
 it.each(cases)('routes a report for $name', async ({
-  prefix = [], target, credential, environmentHome, environmentIdOnly, requester, session, savedUrlChange, movedDaemonHome, noActiveHome,
+  prefix = [], target, credential, environmentHome, publicAlias, environmentIdOnly, requester, session, savedUrlChange, movedDaemonHome, noActiveHome,
 }) => {
   const env = createEnvKeyScope([
     'HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL',
@@ -122,6 +124,10 @@ it.each(cases)('routes a report for $name', async ({
       }
       if (environmentHome) {
         env.patch({ HAPPIER_SERVER_URL: requester ? savedUrl : target });
+        reloadConfiguration();
+      }
+      if (publicAlias) {
+        env.patch({ HAPPIER_PUBLIC_SERVER_URL: publicAlias, HAPPIER_LOCAL_SERVER_URL: target });
         reloadConfiguration();
       }
       if (credential === 'invocation') env.patch({ HAPPIER_TOKEN: invocationCredential });
@@ -187,7 +193,7 @@ it.each(cases)('routes a report for $name', async ({
       }
       await runReport();
       expect(received).toEqual([
-        { url: `${target}/v1/features`, credential: 'none' },
+        { url: `${publicAlias ?? target}/v1/features`, credential: 'none' },
         ...(credential !== 'none' ? [{ url: `${target}/v1/diagnostics/bug-report-snapshot`, credential }] : []),
       ]);
       if (session && credential !== 'none') {
@@ -200,7 +206,7 @@ it.each(cases)('routes a report for $name', async ({
         expect(sessionRequests).toEqual([]);
       }
       const exported = JSON.parse(await readFile(outputPath, 'utf8'));
-      const reportedUrl = new URL(target).href;
+      const reportedUrl = new URL(publicAlias ?? target).href;
       expect(exported).toMatchObject({
         environment: { serverUrl: reportedUrl },
         form: { environment: { serverUrl: reportedUrl } },

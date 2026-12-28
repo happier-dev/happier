@@ -3756,7 +3756,7 @@ export async function startDaemon(
         return {
           serverId: target.serverId, machineId: target.machineId, custodianAccountId: target.custodianAccountId, localHistory: getLocalHistory,
           ...(await import('@/storage/dockerStorage')).createStorageDockerForHost({
-            credentials: capturedCredentials, serverId: target.serverId, serverHttpBaseUrl: configuration.serverUrl,
+            credentials: capturedCredentials, serverId: target.serverId, readServerHttpBaseUrl: readDaemonHomeServerHttpBaseUrl,
             machineId: target.machineId, installationId: target.installationId, happyHomeDir: home,
             async assertInstalledCurrent() {
               const current = machineResourceTarget();

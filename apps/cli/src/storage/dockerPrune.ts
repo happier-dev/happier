@@ -71,7 +71,7 @@ async function observeRemovedAlias(input: Readonly<{
 /** One explicit Storage operation; native effects and unknown settlement remain
  * owned by the existing engine-admission and process-custody owners. */
 export function createStorageDockerPruneForHost(host: Readonly<{
-    credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string;
+    credentials: StoredCredentials; serverId: string; readServerHttpBaseUrl(): string; machineId: string;
     installationId: string; happyHomeDir: string; assertInstalledCurrent(): Promise<void>;
 }>) {
     return async (input: MachineStorageDockerPruneInputV1, options: Readonly<{

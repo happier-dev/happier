@@ -3,6 +3,7 @@ import { basename, join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configuration } from '@/configuration';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveServerProfileObservationsPath } from '@/server/serverProfileObservationsFile';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
@@ -266,16 +267,17 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     try {
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+      const origin = `http://127.0.0.1:${address.port}`;
       const result = await Promise.race([
-        collectBugReportDiagnosticsArtifacts({
+        runWithServerHttpBaseUrl(origin, () => collectBugReportDiagnosticsArtifacts({
           includeDiagnostics: true,
           logSelection: { daemon: true },
           acceptedKinds: ['server', 'cli'],
           maxArtifactBytes: 256_000,
-          serverUrl: `http://127.0.0.1:${address.port}`,
+          serverUrl: origin,
           activeServerId: 'main',
           rawArgs: [],
-        }),
+        })),
         new Promise<null>((resolve) => { guard = setTimeout(() => resolve(null), 7_000); }),
       ]);
       expect(result).not.toBeNull();
@@ -343,8 +345,10 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     try {
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing test listener');
-      const result = await collectBugReportDiagnosticsArtifacts({ includeDiagnostics: true, logSelection: { daemon: true }, acceptedKinds: ['server'],
-        maxArtifactBytes: 256_000, serverUrl: `http://127.0.0.1:${address.port}`, activeServerId: 'main', rawArgs: [] });
+      const origin = `http://127.0.0.1:${address.port}`;
+      const result = await runWithServerHttpBaseUrl(origin, () =>
+        collectBugReportDiagnosticsArtifacts({ includeDiagnostics: true, logSelection: { daemon: true }, acceptedKinds: ['server'],
+          maxArtifactBytes: 256_000, serverUrl: origin, activeServerId: 'main', rawArgs: [] }));
       const artifact = result.artifacts.find(entry => entry.filename === 'server-diagnostics.json');
       expect(JSON.parse(String(artifact?.content))).toEqual({ captured: true });
       expect(secondHopRequests).toBe(1);

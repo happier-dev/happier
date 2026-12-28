@@ -4,7 +4,7 @@ import { createStorageDockerPruneForHost } from './dockerPrune';
 it('consumes admitted Manage scope across Accounts while refusing Session-scoped Use', async () => {
     const prune = createStorageDockerPruneForHost({
         credentials: { token: 'unused-before-operation-admission', encryption: null },
-        serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', machineId: 'machine',
+        serverId: 'home', readServerHttpBaseUrl: () => 'https://home.example.test', machineId: 'machine',
         installationId: 'installation', happyHomeDir: '/unused-before-operation-admission',
         assertInstalledCurrent: async () => {},
     });

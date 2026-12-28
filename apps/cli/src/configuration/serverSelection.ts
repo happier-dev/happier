@@ -308,8 +308,11 @@ export function resolveServerSelection(params: Readonly<{
       serverUrl: envCanonicalServerUrl,
       apiServerUrl: envApiServerUrl,
       webappUrl,
-      // Without a saved explicit choice, the derived ID can belong to a different address.
-      ...(selectedProfile && !matchesSelectedProfileAddress(selectedProfile, envCanonicalServerUrl) ? { unboundHomeAddress: true } : {}),
+      // Either address can identify the saved Home in a split public/API configuration.
+      ...(selectedProfile
+        && !matchesSelectedProfileAddress(selectedProfile, envCanonicalServerUrl)
+        && !matchesSelectedProfileAddress(selectedProfile, envApiServerUrl)
+        ? { unboundHomeAddress: true } : {}),
     };
   }
 
