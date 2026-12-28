@@ -358,8 +358,8 @@ it.each([
     await vendor.finishTurn();
     expect(await conversation.outcome()).toEqual(COMPLETED);
     expect(callRows()).toMatchObject([
-      { name: call.name.toLowerCase(), input: call.input, state: 'completed', permission: { status: 'approved' } },
-      { name: call.name.toLowerCase(), input: call.input, state: 'completed', permission: { status: 'approved' } },
+      { name: call.name, input: call.input, state: 'completed', permission: { status: 'approved' } },
+      { name: call.name, input: call.input, state: 'completed', permission: { status: 'approved' } },
     ]);
   } finally {
     await conversation.dispose();

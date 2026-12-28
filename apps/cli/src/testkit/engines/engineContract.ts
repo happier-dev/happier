@@ -62,7 +62,8 @@ export function describeEngineEffort(agent: string, withEngine: WithSimulatedEng
       await engine.vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
       expect(engine.vendor.prompts[promptCount - 1]!.effort).toBe(effort === clear ? null : effort);
-      if (effort !== clear) expect(conversation.shownChoice().effort).toBe(effort);
+      // A cleared choice shows the default or nothing, never the earlier effort.
+      expect(effort === clear ? [clear, null] : [effort]).toContain(conversation.shownChoice().effort);
     };
     if (surface === 'Session') {
       const session = await openSession(engine, 'First message');
@@ -99,6 +100,8 @@ function toolResultText(result: unknown): string {
   if (typeof result === 'string') return result;
   if (!result || typeof result !== 'object') return '';
   if ('error' in result && typeof result.error === 'string') return result.error;
+  // A plain text result is stored under this name.
+  if ('value' in result && typeof result.value === 'string') return result.value;
   if ('output' in result && typeof result.output === 'string') return result.output;
   if ('content' in result && Array.isArray(result.content)) {
     return result.content.flatMap((part: unknown) =>
