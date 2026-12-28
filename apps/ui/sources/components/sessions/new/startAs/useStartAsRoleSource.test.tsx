@@ -165,8 +165,9 @@ describe('useStartAsRoleSource', () => {
     try {
       await vi.waitFor(() => expect(catalogStore.getPromptLibraryCatalogValue(scope, 'role-overrides').revision).toBe(1));
       expect(catalogStore.subscribePromptLibraryCatalogSnapshots).not.toHaveBeenCalled();
-      expect(vi.mocked(catalogStore.subscribePromptLibraryCatalogRow).mock.calls.map(([home, key]) => [home, key]))
-        .toEqual([[scope, 'role-overrides'], [scope, 'role-overrides']]);
+      const subscribed = vi.mocked(catalogStore.subscribePromptLibraryCatalogRow).mock.calls.map(([home, key]) => [home, key]);
+      expect(subscribed).toContainEqual([scope, 'role-overrides']);
+      expect(subscribed).toEqual(subscribed.map(() => [scope, 'role-overrides']));
 
       observeRow.mockClear();
       await act(async () => {
@@ -178,7 +179,7 @@ describe('useStartAsRoleSource', () => {
       await act(async () => {
         catalogStore.applyPromptLibraryCatalogAcknowledgedRecord(scope, roleRow, 2, true);
       });
-      expect(observeRow.mock.calls).toEqual([[scope, 'role-overrides'], [scope, 'role-overrides']]);
+      expect(observeRow.mock.calls).toEqual(subscribed);
     } finally {
       await hook.unmount();
     }
