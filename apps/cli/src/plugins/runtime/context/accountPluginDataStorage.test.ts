@@ -2076,15 +2076,18 @@ describe('Account plugin Data storage host', () => {
                 http: {
                     get: async () => ({ status: 200, data: currentnessFor(installed) }),
                     post: async (url, _body, config) => {
+                        const headers = config.headers;
+                        const authorization = typeof headers === 'object' && headers !== null && 'Authorization' in headers
+                            ? headers.Authorization : undefined;
                         if (url === CLAIM_URL) {
-                            expect(config.headers?.Authorization === `Bearer ${installed.token}`).toBe(true);
+                            expect(authorization === `Bearer ${installed.token}`).toBe(true);
                             claimStarted.resolve();
                             await releaseClaim.promise;
                             registered = true;
                             return { status: 200, data: {} };
                         }
-                        reads.push(config.headers?.Authorization === `Bearer ${guest.token}` ? 'guest'
-                            : config.headers?.Authorization === `Bearer ${requester.token}` ? 'requester' : 'unexpected bearer');
+                        reads.push(authorization === `Bearer ${guest.token}` ? 'guest'
+                            : authorization === `Bearer ${requester.token}` ? 'requester' : 'unexpected bearer');
                         return registered ? { status: 200, data: { row: null, absenceEpoch: 0 } }
                             : { status: 404, data: { error: 'collection_unavailable' } };
                     },

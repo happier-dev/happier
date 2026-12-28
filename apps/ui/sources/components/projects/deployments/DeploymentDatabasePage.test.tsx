@@ -9,7 +9,7 @@ import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testi
 import { createDeploymentSecretVariableBindingV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { DeploymentBackupActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DeploymentBackupActionInputSchemasV1, type DeploymentBackupConfigurationV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentListResultV1Schema, readDeploymentActionOperationRequestIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
   act,
@@ -314,7 +314,7 @@ async function renderDatabase(
     });
     await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: machineId, activeAt: Date.now() })]);
   }
-  const backup = {
+  const backup: DeploymentBackupConfigurationV1 = {
     configRevision: 1,
     destinationRef: input.vaultBackup ? BACKUP_VAULT_DESTINATION_REF_V1 : {
       pluginId: 'happier.backup.destinations',

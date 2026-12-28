@@ -451,7 +451,7 @@ describe('Services column', () => {
       })).toBe(true));
       screen = await renderAccountScreen(<Body />);
       const rowId = surface === 'Apps' ? 'all-deployments.row.shop' : 'services-column:environment:shop';
-      await vi.waitFor(() => expect(controller.getCollectionSnapshot({}).value?.items.map(item => item.environment.id))
+      await vi.waitFor(() => expect(controller.getCollectionSnapshot({})?.value?.items.map(item => item.environment.id))
         .toEqual(['shop', 'unrelated']));
       await vi.waitFor(() => expect(subscriptions.has('shop-computer')).toBe(true));
       await act(async () => subscriptions.get('shop-computer')!(false));

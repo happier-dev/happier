@@ -15,6 +15,8 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import type { CDPSession, Page, Request } from '@playwright/test';
+import type { MachinePresetWireOutputV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { TestSigningAuth } from '../auth';
 import { fillSecretField } from '../uiE2e/fillSecretField';
 
@@ -58,6 +60,15 @@ async function replay(config: ReturnType<typeof configuration>) {
         import('../uiE2e/cliJson'),
         import('../process/spawnProcess'),
     ]);
+    const { ManagedMachinePresetContentV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+    function readPresetContent(result: Extract<MachinePresetWireOutputV1<'machines.presets.get'>, { kind: 'found' }>) {
+        const content = result.opened?.kind === 'opened' ? result.opened.content
+            : result.preset.content.t === 'plain' ? result.preset.content.v : undefined;
+        ManagedMachinePresetContentV1Schema.parse(content);
+        // Keep the received values for the exact comparisons below.
+        return content as ManagedMachinePresetContentV1;
+    }
+
     function errorCode(error: unknown) {
         return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
             ? error.code : undefined;
@@ -281,9 +292,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert.deepEqual(found.preset.owner, { kind: 'account', accountId });
         assert.equal(found.preset.controller, undefined);
         assert.equal(found.preset.controllerPoolId, undefined);
-        const content = found.opened?.kind === 'opened' ? found.opened.content
-            : found.preset.content.t === 'plain' ? found.preset.content.v : undefined;
-        assert(content);
+        const content = readPresetContent(found);
         assert.equal(content.name, name);
         assert.equal(content.launch, undefined);
         assert.deepEqual(content.setup?.items, [{
@@ -353,8 +362,7 @@ async function replay(config: ReturnType<typeof configuration>) {
             assert(restored.kind === 'found');
             assert.equal(restored.preset.archivedAt, undefined);
             assert(restored.preset.revision > archived.preset.revision);
-            const restoredContent = restored.opened?.kind === 'opened' ? restored.opened.content
-                : restored.preset.content.t === 'plain' ? restored.preset.content.v : undefined;
+            const restoredContent = readPresetContent(restored);
             assert.deepEqual(restoredContent, content);
             await open(listing);
             await header.waitFor();
@@ -436,9 +444,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                 const latest = await readPresets('machines.presets.get', row.id);
                 assert(latest.kind === 'found');
                 assert.equal(latest.preset.revision, advanced.preset.revision);
-                const peerContent = latest.opened?.kind === 'opened' ? latest.opened.content
-                    : latest.preset.content.t === 'plain' ? latest.preset.content.v : undefined;
-                assert(peerContent);
+                const peerContent = readPresetContent(latest);
                 assert.equal(peerContent.name, peerName);
                 assert.equal(peerContent.setup?.items?.length, 2);
                 assert.deepEqual(peerContent.setup.items[0], content.setup?.items?.[0]);
@@ -491,9 +497,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                     await addToPreset.waitFor();
                     const signed = await readPresets('machines.presets.get', row.id);
                     assert(signed.kind === 'found');
-                    const savedContent = signed.opened?.kind === 'opened' ? signed.opened.content
-                        : signed.preset.content.t === 'plain' ? signed.preset.content.v : undefined;
-                    assert(savedContent);
+                    const savedContent = readPresetContent(signed);
                     assert.equal(signed.preset.revision, advanced.preset.revision);
                     assert.equal(savedContent.name, peerName);
                     assert.deepEqual(savedContent.setup, peerContent.setup);
@@ -584,9 +588,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                 const retained = await readPresets('machines.presets.get', row.id);
                 assert(retained.kind === 'found');
                 assert.equal(retained.preset.revision, advanced.preset.revision);
-                const saved = retained.opened?.kind === 'opened' ? retained.opened.content
-                    : retained.preset.content.t === 'plain' ? retained.preset.content.v : undefined;
-                assert(saved);
+                const saved = readPresetContent(retained);
                 assert.equal(saved.name, newName);
                 assert.deepEqual(saved.setup, content.setup);
                 assert.equal(appSaves, 1);

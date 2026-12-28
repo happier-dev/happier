@@ -533,7 +533,7 @@ describe('a Key flow check names its routes and reads its trend from the collect
       ...keyFlow, measure: { kind: 'spend', costMode: 'api_equivalent' }, threshold: { operator: 'above', value: 12.5 },
     });
     const check = serviceCheckKeyFlowCause(config, {
-      status: 'down', observedAt: today, evidence: { kind: 'none' },
+      status: 'down', observedAt: today, evidence: { v: 1, items: [] },
       measurements: { measure: 'spend', unit: 'USD', value: 15, basis: 'catalog_estimate', producers: [],
         window: { since: today - config.windowMs, until: today }, completeness: 'complete', reasons: [] },
     });

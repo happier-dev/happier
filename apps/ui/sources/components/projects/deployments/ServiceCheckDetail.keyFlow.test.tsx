@@ -37,8 +37,8 @@ import { createTelemetryCollectorActionBoundary } from '@/dev/testkit/harness/te
 import { t } from '@/text';
 import { parseToken } from '@/utils/auth/parseToken';
 
-vi.mock(import('react-native'), async original => {
-  const native = await original();
+vi.mock('react-native', async original => {
+  const native = await original<typeof import('react-native')>();
   const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
   // The test renderer has no native viewport to mount the occurrence row.
   return { ...native, ...createCapturingFlatListMock({ renderItems: true }).module };

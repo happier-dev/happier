@@ -1109,7 +1109,7 @@ describe('Environment Telemetry tabs', () => {
       environmentId: source.environmentId, serverIdentityId: source.serverId });
     const retained = await reads.summaries('traces', 1_000, 2_000, null, undefined, { appLlmCalls: selection });
     const selected = retained.items.find(item => item.id === 'call-b');
-    expect(selected?.genAi).toEqual(genAi);
+    expect(selected).toHaveProperty('genAi', genAi);
     if (!selected) throw new Error('Expected a retained App LLM call');
     const screen = await renderScreen(
       <AppPresentationPlatformProvider>

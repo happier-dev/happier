@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
-import { registerPermissionModeMessageQueueBinding, type SteerConfigDelta } from './bindModeQueue';
+import { registerPermissionModeMessageQueueBinding, type InFlightSteerController, type SteerConfigDelta } from './bindModeQueue';
 import { withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { nativePendingVerifiedPresentOwner } from '@/api/types';
 import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
@@ -2063,10 +2063,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
 });
 
 describe('registerPermissionModeMessageQueueBinding (in-flight config delta, lane Q)', () => {
-  function steerWithConfigCapability(overrides?: Readonly<{
-    applyConfigDeltaInFlight?: ReturnType<typeof vi.fn>;
-    steerText?: ReturnType<typeof vi.fn>;
-  }>) {
+  function steerWithConfigCapability(overrides?: Partial<Pick<InFlightSteerController, 'applyConfigDeltaInFlight' | 'steerText'>>) {
     const steerText = overrides?.steerText ?? vi.fn(async () => {});
     const applyConfigDeltaInFlight = overrides?.applyConfigDeltaInFlight ?? vi.fn(async () => ({ status: 'applied' as const }));
     return {

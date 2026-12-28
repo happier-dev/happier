@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 
 import type {
     ServerScopedMachineGroup,
@@ -155,6 +155,10 @@ function selection(input: Readonly<{
             selectOrigin,
             clearOrigin,
             resolveExecutionOrigin: () => null,
+            readActionProjectionTarget: () => {
+                const origin = input.state.kind === 'selected' ? input.state.origin : input.selectedOrigin;
+                return origin ? { serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId } : null;
+            },
         },
         selectOrigin,
         clearOrigin,

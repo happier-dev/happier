@@ -91,7 +91,7 @@ describe('plugin saved-secret choice', () => {
             const screen = await renderScreen(
                 <HappierUiEnvironmentProvider environment={projectHappierUiEnvironment(createSurfaceContextFixture())}>
                     <PluginUiPresentationHostProviderInternal host={presentationHost(lifetime)}>
-                        <SavedSecretChoiceList testIDPrefix="open-login" selectedRef={null} onSelect={onSelect} onConnect={vi.fn()} />
+                        <SavedSecretChoiceList testIDPrefix="open-login" selectedRef={null} onConnect={vi.fn()} />
                         <SavedSecretChoiceList testIDPrefix="inline-login" selectedRef={null} onSelect={onSelect} />
                     </PluginUiPresentationHostProviderInternal>
                 </HappierUiEnvironmentProvider>,

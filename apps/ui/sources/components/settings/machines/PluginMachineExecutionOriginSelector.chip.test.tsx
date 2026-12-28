@@ -85,6 +85,7 @@ function createSelection(machineIds: readonly [string, string] = ['machine-a', '
         selectOrigin,
         clearOrigin: async () => ({ status: 'applied', settingsVersion: 8, value: undefined }),
         resolveExecutionOrigin: () => null,
+        readActionProjectionTarget: () => null,
     };
     return { selection, candidates, selectOrigin };
 }

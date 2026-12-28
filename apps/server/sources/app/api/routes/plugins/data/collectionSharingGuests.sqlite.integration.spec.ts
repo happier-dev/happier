@@ -20,7 +20,7 @@ import * as accountMlDsa65 from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createPluginCollectionSharingClientV1, repairOwedPluginCollectionRecipientsV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
-import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PluginAccountCollectionContributionV1Schema, normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createItemShareRecordForTest } from '@/testkit/itemShareRecord';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -322,7 +322,8 @@ describe('Collection sharing Team guests through authenticated routes', () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
         const contribution = databaseManifest.contributes?.accountCollections?.find(item => item.id === DATABASE_CONNECTION_COLLECTION_ID_V1);
         if (!contribution) throw new Error('Expected the Database Workbench connection collection');
-        const contract = normalizePluginAccountCollectionContractV1({ pluginId: databaseManifest.id, contribution });
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId: databaseManifest.id,
+            contribution: PluginAccountCollectionContributionV1Schema.parse(contribution) });
         const ref = { pluginId: contract.pluginId, collectionId: contract.collectionId,
             schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
         await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: owner.id, input: { manifest: databaseManifest } });

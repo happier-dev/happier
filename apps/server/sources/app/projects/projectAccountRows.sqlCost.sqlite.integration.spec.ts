@@ -11,6 +11,7 @@ import { readRemoteHostCatalogRowInTx } from '@/app/account/remoteHosts/remoteHo
 import { inReadSnapshot } from '@/storage/inTx';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 
@@ -138,9 +139,11 @@ describe('Project & Account reserved KV row SQL cost contract (SQLite integratio
             expect(present.result.statusCode).toBe(200);
             expect(present.result.json()).toEqual({ status: 'present', row: { key, revision: 0, content } });
 
+            const encoded = encodeAccountScopedKvJson({ t: 'encrypted', c: 'opaque' });
+            if (encoded === null) throw new Error('fixture encoding failed');
             await db.userKVStore.update({
                 where: { accountId_key: { accountId: account.id, key: buildProjectAccountRowPhysicalKeyV1(key) } },
-                data: { value: encodeAccountScopedKvJson({ t: 'encrypted', c: 'opaque' }) },
+                data: { value: decodeBase64(encoded) },
             });
             const mismatch = await read();
             expect(mismatch.result.statusCode).toBe(200);

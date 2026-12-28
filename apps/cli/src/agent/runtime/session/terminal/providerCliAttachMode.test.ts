@@ -242,13 +242,14 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
         }
         if (runPromptAfterDetach) {
             const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
-            runningSession = runSessionLoopLifecycle({ ...base, session, runtime: binding.runtime, hookRuntime: runtime,
+            runningSession = runSessionLoopLifecycle({ ...base, session, runtime: binding.runtime,
+                hookRuntime: { ...runtime, setOnPromptDeliveryOutcome: base.hookRuntime.setOnPromptDeliveryOutcome },
                 runtimeDirectory: root, terminalRemoteModeLoop: binding.terminalRemoteModeLoop,
                 resolveFreshSessionSystemPrompt: resolveEmptyLifecyclePromptPlan,
             }).then(() => 'ended' as const, error => ({ error }));
             sendAfterDetach = async () => {
                 const prompt = 'Continue in the same Session';
-                base.permissionModeState.messageQueue.push({ text: prompt }, { permissionMode: 'default' });
+                base.permissionModeState.messageQueue.push({ text: prompt, localId: null }, { permissionMode: 'default' });
                 return await Promise.race([
                     receivedPrompt.then(text => { expect(text).toBe(prompt); return 'prompt received' as const; }),
                     runningSession!,

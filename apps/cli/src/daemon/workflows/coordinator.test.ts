@@ -46,6 +46,7 @@ import {
   workflowInvocationKey,
   type WorkflowCoordinatorStore,
   type WorkflowStepExecutor,
+  type WorkflowStepExecutionResult,
   type WorkflowWorkspaceResolver,
 } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
@@ -495,7 +496,7 @@ describe('workflow coordinator', () => {
     const ran: string[] = [];
     const makeCoordinator = (store: WorkflowCoordinatorStore) => createWorkflowCoordinator({
       store, resolveWorkspace,
-      executeStep: async ({ step: current, input }) => {
+      executeStep: async ({ step: current, input }): Promise<WorkflowStepExecutionResult> => {
         ran.push(current.id);
         if (current.id === 'explain') expect(input.values).toEqual([reason]);
         if (current.id !== 'metricSeries') return { kind: 'completed', result: current.id };
