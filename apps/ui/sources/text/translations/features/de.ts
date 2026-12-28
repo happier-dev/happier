@@ -13528,7 +13528,8 @@ const machineDetailPageTranslations = { de: translated({
                 countedOnce: ({ count, amount }) => count > 0 ? `Einmal gezählt: ${count} ${count === 1 ? 'Element liegt' : 'Elemente liegen'} in anderen aus diesem Stapel.` : `Einmal gezählt: ${amount} teilen sich Elemente in diesem Stapel.`,
                 staying: ({ count }) => `Bleibt, wo es ist · ${count}`,
                 stayingAccessory: "gerade eben erneut geprüft",
-                withoutTrash: ({ count }) => `${count} ${count === 1 ? 'Element liegt' : 'Elemente liegen'} auf einem Datenträger ohne Papierkorb von Happier, daher kann nur „Jetzt löschen“ ${count === 1 ? 'es' : 'sie'} entfernen.`,
+                notSelected: "Nicht ausgewählt",
+                deleteOnly: "Nur „Jetzt löschen“ kann dieses Element entfernen.",
                 noTrashHere: "Kein Papierkorb von Happier auf diesem Datenträger: Nur „Jetzt löschen“ kann es entfernen.",
                 whereLabel: "Wohin es geht",
                 trash: "Papierkorb",
@@ -14234,7 +14235,9 @@ const machineDetailPageTranslations = { de: translated({
                 hostedSessions: ({ count }) => `${count === 1 ? 'Darin läuft 1 Session. Sie endet' : `Darin laufen ${count} Sessions. Sie enden`} mit.`,
                 treeTitle: ({ name, count }) => `${name} und ${count} ${count === 1 ? 'Prozess' : 'Prozesse'} abbrechen?`,
                 treeBody: "Alles, was gestartet wurde, endet sofort. Die Unterhaltung bleibt erhalten; was nicht gespeichert war, geht verloren.",
-                workTreeBody: "Alles, was gestartet wurde, endet sofort. Was nicht gespeichert war, geht verloren.",
+                workTreeBody: ({ name, count }) => count === 0
+                    ? `${name} endet sofort. Ungespeichertes geht verloren.`
+                    : `${name} und ${count} ${count === 1 ? "Kindprozess" : "Kindprozesse"} enden sofort. Ungespeichertes geht verloren.`,
                 treeGentler: "„Session beenden“ lässt den Agenten seinen Schritt abschließen, und sie geht bei deiner nächsten Nachricht weiter.",
                 stopInstead: "Stattdessen Session beenden",
                 likelyBody: ({ owner, platform }) => `Happier glaubt, dass ${owner} ihn gestartet hat, kann das auf ${platform} aber nicht belegen. Prüfe, dass es der richtige ist.`,

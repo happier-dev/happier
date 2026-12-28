@@ -45,6 +45,7 @@ import {
 } from './processesPresentation';
 import { useProcessRowActions } from './ProcessRowMenu';
 import {
+  canResumeOwnSessionTree,
   ProcessesControllerContext,
   useProcessesController,
 } from './useProcessesController';
@@ -329,7 +330,7 @@ export function ProcessesOwnerPage(
             />
           ) : null}
         </View>
-        {canStop ? (
+        {canResumeOwnSessionTree(owner) ? (
           <Text style={styles.footnote}>{t('machineProcesses.phone.ownerFoot')}</Text>
         ) : null}
       </ItemGroup>

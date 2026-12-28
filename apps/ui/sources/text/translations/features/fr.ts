@@ -13552,7 +13552,8 @@ const machineDetailPageTranslations = { fr: translated({
                 countedOnce: ({ count, amount }) => count > 0 ? `Compté une fois : ${count} ${count < 2 ? 'élément est' : 'éléments sont'} à l’intérieur d’autres dans cette pile.` : `Compté une fois : ${amount} est partagé entre des éléments de cette pile.`,
                 staying: ({ count }) => `Reste en place · ${count}`,
                 stayingAccessory: "revérifié à l’instant",
-                withoutTrash: ({ count }) => `${count} ${count < 2 ? 'élément est' : 'éléments sont'} sur un disque sans corbeille Happier : seul Supprimer maintenant peut ${count < 2 ? 'le' : 'les'} retirer.`,
+                notSelected: "Non sélectionné",
+                deleteOnly: "Seul Supprimer maintenant peut retirer cet élément.",
                 noTrashHere: "Pas de corbeille Happier sur ce disque : seul Supprimer maintenant peut le retirer.",
                 whereLabel: "Où il va",
                 trash: "Corbeille",
@@ -14258,7 +14259,9 @@ const machineDetailPageTranslations = { fr: translated({
                 hostedSessions: ({ count }) => `${count === 1 ? '1 session y tourne. Elle s’arrêtera' : `${count} sessions y tournent. Elles s’arrêteront`} aussi.`,
                 treeTitle: ({ name, count }) => `Tuer ${name} et ses ${count} ${count === 1 ? 'processus' : 'processus'} ?`,
                 treeBody: "Tout ce qu’elle a lancé s’arrête aussitôt. La conversation est conservée ; ce qui n’était pas enregistré est perdu.",
-                workTreeBody: "Tout ce qu’il a lancé s’arrête aussitôt. Ce qui n’était pas enregistré est perdu.",
+                workTreeBody: ({ name, count }) => count === 0
+                    ? `${name} s’arrête aussitôt. Tout ce qui n’a pas été enregistré est perdu.`
+                    : `${name} et ses ${count} ${count === 1 ? "processus enfant" : "processus enfants"} s’arrêtent aussitôt. Tout ce qui n’a pas été enregistré est perdu.`,
                 treeGentler: "Arrêter la session laisse l’agent finir son étape, et elle reprend à ton prochain message.",
                 stopInstead: "Arrêter la session plutôt",
                 likelyBody: ({ owner, platform }) => `Happier pense que ${owner} l’a lancé, mais ne peut pas le prouver sur ${platform}. Vérifie que c’est bien celui-ci.`,

@@ -13414,7 +13414,8 @@ const machineDetailPageTranslations = { es: translated({
                 countedOnce: ({ count, amount }) => count > 0 ? `Contado una vez: ${count} ${count === 1 ? 'elemento está' : 'elementos están'} dentro de otros de este montón.` : `Contado una vez: ${amount} se comparte entre elementos de este montón.`,
                 staying: ({ count }) => `Se queda donde está · ${count}`,
                 stayingAccessory: "comprobado de nuevo ahora mismo",
-                withoutTrash: ({ count }) => `${count} ${count === 1 ? 'elemento está' : 'elementos están'} en un disco sin Papelera de Happier, así que solo Eliminar ahora ${count === 1 ? 'lo' : 'los'} puede quitar.`,
+                notSelected: "Sin seleccionar",
+                deleteOnly: "Solo Eliminar ahora puede quitar este elemento.",
                 noTrashHere: "No hay Papelera de Happier en este disco: solo Eliminar ahora puede quitarlo.",
                 whereLabel: "Adónde va",
                 trash: "Papelera",
@@ -14120,7 +14121,9 @@ const machineDetailPageTranslations = { es: translated({
                 hostedSessions: ({ count }) => `${count === 1 ? 'En él se ejecuta 1 sesión. También terminará' : `En él se ejecutan ${count} sesiones. También terminarán`}.`,
                 treeTitle: ({ name, count }) => `¿Matar ${name} y sus ${count} ${count === 1 ? 'proceso' : 'procesos'}?`,
                 treeBody: "Todo lo que inició termina de inmediato. La conversación se conserva; lo que no se había guardado se pierde.",
-                workTreeBody: "Todo lo que inició termina de inmediato. Lo que no se había guardado se pierde.",
+                workTreeBody: ({ name, count }) => count === 0
+                    ? `${name} termina de inmediato. Lo que no se haya guardado se pierde.`
+                    : `${name} y sus procesos hijos (${count}) terminan de inmediato. Lo que no se haya guardado se pierde.`,
                 treeGentler: "Detener sesión deja que el agente termine su paso, y se reanuda con tu próximo mensaje.",
                 stopInstead: "Detener la sesión en su lugar",
                 likelyBody: ({ owner, platform }) => `Happier cree que ${owner} lo inició, pero no puede demostrarlo en ${platform}. Comprueba que es el que quieres.`,

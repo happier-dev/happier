@@ -113,6 +113,26 @@ function canStop(item: ProcessesOwnerItem): boolean {
   return resolveProcessesOwnerStopTarget(item) !== null;
 }
 
+export function canResumeOwnSessionTree(item: ProcessesOwnerItem): boolean {
+  return item.rootRef !== null && item.owner.owner.kind === 'session' && !item.owner.requester;
+}
+
+/** Count the reported descendants of the selected root, without counting separately rooted owner members. */
+function countTreeChildren(item: ProcessesOwnerItem, rootId: string): number {
+  const childrenByParent = new Map<string, string[]>();
+  for (const member of item.owner.members) {
+    if (!member.parentRowId) continue;
+    const siblings = childrenByParent.get(member.parentRowId);
+    if (siblings) siblings.push(member.rowId);
+    else childrenByParent.set(member.parentRowId, [member.rowId]);
+  }
+  const tree = [rootId];
+  for (const id of tree) {
+    for (const child of childrenByParent.get(id) ?? []) tree.push(child);
+  }
+  return tree.length - 1;
+}
+
 const PLATFORM_NAMES = {
   darwin: 'macOS',
   linux: 'Linux',
@@ -665,15 +685,18 @@ export function useProcessesController(
       if (!item.rootRef || latest.current.unavailableReason) return;
       const name = titleOf(item);
       const session = item.owner.owner.kind === 'session';
+      const root = item.owner.members.find((member) => member.ref === item.rootRef);
+      const childCount = session ? item.processCount - 1 : countTreeChildren(item, root?.rowId ?? item.rootRef);
+      const processCount = session ? item.processCount : childCount + 1;
       runKill(item.key, name, { ref: item.rootRef, expect: { level: item.rootLevel, owner: item.owner.owner } }, true, {
           testID: 'machine-processes-kill-tree',
-          title: t('machineProcesses.kill.treeTitle', {
-            name,
-            count: item.processCount,
-          }),
+          title: childCount > 0
+            ? t('machineProcesses.kill.treeTitle', { name, count: childCount })
+            : t('machineProcesses.kill.processTitle', { name }),
           paragraphs: [
-            // Only a Session has a conversation to keep; a terminal, service or sync tree just ends.
-            t(session ? 'machineProcesses.kill.treeBody' : 'machineProcesses.kill.workTreeBody'),
+            session
+              ? t('machineProcesses.kill.treeBody')
+              : t('machineProcesses.kill.workTreeBody', { name: root?.command || root?.name || name, count: childCount }),
             ...(item.owner.requester
               ? [
                   t('machineProcesses.kill.guest', {
@@ -690,8 +713,7 @@ export function useProcessesController(
                 cpu: formatProcessCpu(item.cpuPercent).replace('%', ''),
               }),
             },
-            // Only its own person can write to it: the owner of the computer has no next message there.
-            ...(session && !item.owner.requester
+            ...(canResumeOwnSessionTree(item)
               ? [
                   {
                     label: t('machineProcesses.kill.facts.gentler'),
@@ -704,9 +726,7 @@ export function useProcessesController(
             ? { alternative: t('machineProcesses.kill.stopInstead') }
             : {}),
           ...(item.rootLevel === 'proven' ? {} : { recheck: recheck(item.rootRef) }),
-          confirmLabel: t('machineProcesses.kill.confirmTree', {
-            count: item.processCount,
-          }),
+          confirmLabel: t('machineProcesses.kill.confirmTree', { count: processCount }),
       }, () => stop(item));
     },
     [recheck, runKill, stop, titleOf],

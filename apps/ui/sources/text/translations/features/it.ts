@@ -13527,7 +13527,8 @@ const machineDetailPageTranslations = { it: translated({
                 countedOnce: ({ count, amount }) => count > 0 ? `Contato una volta: ${count} ${count === 1 ? 'elemento è' : 'elementi sono'} dentro altri di questo mucchio.` : `Contato una volta: ${amount} è condiviso tra elementi di questo mucchio.`,
                 staying: ({ count }) => `Resta dov’è · ${count}`,
                 stayingAccessory: "ricontrollato proprio ora",
-                withoutTrash: ({ count }) => `${count} ${count === 1 ? 'elemento è' : 'elementi sono'} su un disco senza Cestino di Happier, quindi solo Elimina ora può rimuover${count === 1 ? 'lo' : 'li'}.`,
+                notSelected: "Non selezionato",
+                deleteOnly: "Solo Elimina ora può rimuovere questo elemento.",
                 noTrashHere: "Nessun Cestino di Happier su questo disco: solo Elimina ora può rimuoverlo.",
                 whereLabel: "Dove va",
                 trash: "Cestino",
@@ -14233,7 +14234,9 @@ const machineDetailPageTranslations = { it: translated({
                 hostedSessions: ({ count }) => `${count === 1 ? 'Qui è in esecuzione 1 sessione. Terminerà' : `Qui sono in esecuzione ${count} sessioni. Termineranno`} anche ${count === 1 ? 'quella' : 'quelle'}.`,
                 treeTitle: ({ name, count }) => `Terminare ${name} e i suoi ${count} ${count === 1 ? 'processo' : 'processi'}?`,
                 treeBody: "Tutto ciò che ha avviato termina subito. La conversazione resta; ciò che non era stato salvato va perso.",
-                workTreeBody: "Tutto ciò che ha avviato termina subito. Ciò che non era stato salvato va perso.",
+                workTreeBody: ({ name, count }) => count === 0
+                    ? `${name} termina subito. Ciò che non è stato salvato va perso.`
+                    : `${name} e i suoi processi figli (${count}) terminano subito. Ciò che non è stato salvato va perso.`,
                 treeGentler: "Ferma la sessione lascia che l’agente finisca il suo passo, e riprende al tuo prossimo messaggio.",
                 stopInstead: "Ferma invece la sessione",
                 likelyBody: ({ owner, platform }) => `Happier pensa che ${owner} lo abbia avviato, ma non può dimostrarlo su ${platform}. Controlla che sia quello giusto.`,

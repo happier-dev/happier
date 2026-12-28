@@ -13435,7 +13435,8 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 countedOnce: ({ count, amount }) => count > 0 ? `只計算一次：${count} 項包含在此清單的其他項目中。` : `只計算一次：${amount} 由此清單中的多個項目共用。`,
                 staying: ({ count }) => `保留原處 · ${count}`,
                 stayingAccessory: "剛剛重新檢查",
-                withoutTrash: ({ count }) => `${count} 項所在的磁碟沒有 Happier 垃圾桶，只能用「立即刪除」移除。`,
+                notSelected: "未選取",
+                deleteOnly: "只能用「立即刪除」移除此項。",
                 noTrashHere: "此磁碟上沒有 Happier 垃圾桶：只能用「立即刪除」移除。",
                 whereLabel: "去向",
                 trash: "垃圾桶",
@@ -14141,7 +14142,9 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 hostedSessions: ({ count }) => `其中執行著 ${count} 個工作階段，它們也會結束。`,
                 treeTitle: ({ name, count }) => `強制結束 ${name} 及其 ${count} 個程序？`,
                 treeBody: "它啟動的一切都會立即結束。對話會保留；尚未儲存的內容會遺失。",
-                workTreeBody: "它啟動的一切都會立即結束。尚未儲存的內容會遺失。",
+                workTreeBody: ({ name, count }) => count === 0
+                    ? `${name} 會立即結束。未儲存的內容會遺失。`
+                    : `${name} 及其 ${count} 個子程序會立即結束。未儲存的內容會遺失。`,
                 treeGentler: "「停止工作階段」會讓代理完成目前步驟，並在你傳送下一則訊息時繼續。",
                 stopInstead: "改為停止工作階段",
                 likelyBody: ({ owner, platform }) => `Happier 認為是 ${owner} 啟動了它，但在 ${platform} 上無法證實。請確認這是你要的那個。`,

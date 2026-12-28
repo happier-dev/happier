@@ -1765,7 +1765,8 @@ export const english = {
             countedOnce: ({ count, amount }: { count: number; amount: string }) => count > 0 ? `Counted once: ${count} ${count === 1 ? 'item is' : 'items are'} inside others in this pile.` : `Counted once: ${amount} is shared between items in this pile.`,
             staying: ({ count }: { count: number }) => `Staying where it is · ${count}`,
             stayingAccessory: 'checked again just now',
-            withoutTrash: ({ count }: { count: number }) => `${count} ${count === 1 ? 'item is' : 'items are'} on a disk without a Happier Trash, so only Delete now can take ${count === 1 ? 'it' : 'them'}.`,
+            notSelected: "Not selected",
+            deleteOnly: "Only Delete now can remove this item.",
             noTrashHere: 'No Happier Trash on this disk: only Delete now can take it.',
             whereLabel: 'Where it goes',
             trash: 'Trash',
@@ -2468,7 +2469,9 @@ export const english = {
             hostedSessions: ({ count }: { count: number }) => `${count === 1 ? '1 session runs' : `${count} sessions run`} in it. Killing it ends ${count === 1 ? 'that session' : 'all of them'} too.`,
             treeTitle: ({ name, count }: { name: string; count: number }) => `Kill ${name} and its ${count} ${count === 1 ? 'process' : 'processes'}?`,
             treeBody: 'Everything it started ends at once. The conversation is kept; anything they hadn’t saved is lost.',
-            workTreeBody: 'Everything it started ends at once. Anything it hadn’t saved is lost.',
+            workTreeBody: ({ name, count }: { name: string; count: number }) => count === 0
+                ? `${name} ends at once. Anything unsaved is lost.`
+                : `${name} and its ${count} child ${count === 1 ? "process" : "processes"} end at once. Anything unsaved is lost.`,
             treeGentler: 'Stop session lets the agent finish its step, and it resumes on your next message.',
             stopInstead: 'Stop session instead',
             likelyBody: ({ owner, platform }: { owner: string; platform: string }) => `Happier thinks ${owner} started it, but can’t prove that on ${platform}. Check it’s the one you mean.`,

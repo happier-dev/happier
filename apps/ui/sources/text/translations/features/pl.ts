@@ -13554,7 +13554,8 @@ const machineDetailPageTranslations = { pl: translated({
                 countedOnce: ({ count, amount }) => count > 0 ? `Liczone raz: elementy zawarte w innych z tego stosu: ${count}.` : `Liczone raz: ${amount} jest wspólne dla elementów tego stosu.`,
                 staying: ({ count }) => `Zostaje na miejscu · ${count}`,
                 stayingAccessory: "sprawdzone ponownie przed chwilą",
-                withoutTrash: ({ count }) => `Elementy na dysku bez Kosza Happier: ${count}. Może je zabrać tylko Usuń teraz.`,
+                notSelected: "Niezaznaczone",
+                deleteOnly: "Tylko opcja Usuń teraz może usunąć ten element.",
                 noTrashHere: "Na tym dysku nie ma Kosza Happier: może to zabrać tylko Usuń teraz.",
                 whereLabel: "Dokąd trafia",
                 trash: "Kosz",
@@ -14260,7 +14261,9 @@ const machineDetailPageTranslations = { pl: translated({
                 hostedSessions: ({ count }) => `Działające w nim sesje: ${count}. One też się zakończą.`,
                 treeTitle: ({ name, count }) => `Zabić ${name} i procesy (${count})?`,
                 treeBody: "Wszystko, co uruchomiła, kończy się natychmiast. Rozmowa zostaje; to, czego nie zapisano, przepada.",
-                workTreeBody: "Wszystko, co uruchomił, kończy się natychmiast. To, czego nie zapisano, przepada.",
+                workTreeBody: ({ name, count }) => count === 0
+                    ? `${name} zakończy się natychmiast. Niezapisane dane przepadną.`
+                    : `${name} i jego procesy potomne (${count}) zakończą się natychmiast. Niezapisane dane przepadną.`,
                 treeGentler: "Zatrzymanie sesji pozwala agentowi dokończyć krok, a sesja wznowi się po twojej następnej wiadomości.",
                 stopInstead: "Zamiast tego zatrzymaj sesję",
                 likelyBody: ({ owner, platform }) => `Happier uważa, że uruchomiła go sesja ${owner}, ale nie może tego potwierdzić w systemie ${platform}. Sprawdź, czy to właściwy proces.`,

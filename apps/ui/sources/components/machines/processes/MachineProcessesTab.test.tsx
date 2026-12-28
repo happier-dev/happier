@@ -795,6 +795,22 @@ describe('MachineProcessesTab', () => {
     expect(setParams).toHaveBeenCalledWith({ id: 'processes' });
   });
 
+  it('keeps the terminal owner page free of Session resume advice', async () => {
+    const answer = terminalPortsAnswer();
+    answer.owners = answer.owners.map(owner => owner.rowId === 'terminal:dev'
+      ? { ...owner, root: { ref: owner.members[0]!.ref, level: 'proven' as const } }
+      : owner);
+    const { screen, serverId } = await mount({
+      answer, params: { id: 'processes', page: 'owner', owner: 'terminal:dev' }, waitForRows: false,
+    });
+    const current = machine();
+    publishMachineActivityForTest([current]);
+    await act(async () => { await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [current]); });
+    await vi.waitFor(() => expect(screen.findHostByTestId('machine-processes-owner-page')).not.toBeNull());
+    expect(screen.findByTestId('machine-processes-back')).not.toBeNull();
+    expect(screen.getTextContent()).not.toContain(t('machineProcesses.phone.ownerFoot'));
+  });
+
   it('returns from phone Process Detail to the process control that opened it', async () => {
     const focused: string[] = [];
     const processId = 'machine-processes-owner-row-p:shell';
@@ -1487,12 +1503,19 @@ describe('MachineProcessesTab', () => {
     // A terminal tree rooted at its shell, as the daemon reports a linked terminal.
     const answer = terminalPortsAnswer();
     answer.owners = answer.owners.map(owner => owner.rowId === 'terminal:dev'
-      ? { ...owner, root: { ref: owner.members[0]!.ref, level: 'proven' as const } } : owner);
+      ? {
+          ...owner,
+          root: { ref: owner.members[0]!.ref, level: 'proven' as const },
+          totals: { ...owner.totals, processCount: 3 },
+          members: [...owner.members, processRow('other-root', owner.rowId, { name: 'other shell' })],
+        }
+      : owner);
     const { screen } = await mount({ answer, askBeforeKill: true });
     await act(async () => { await vi.waitFor(() => chooseMenuItem(screen, 'o:terminal:dev', 'kill-tree')); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-tree')).not.toBeNull()); });
     const terminal = textOf(screen.findByTestId('machine-processes-kill-tree'));
-    expect(terminal).toContain(t('machineProcesses.kill.workTreeBody'));
+    expect.soft(terminal).toContain('zsh -l');
+    expect.soft(terminal).toContain('1 child process');
     expect(terminal).not.toContain(t('machineProcesses.kill.treeBody'));
     await act(async () => { screen.pressByTestId('machine-processes-kill-tree-cancel'); });
     await act(async () => { chooseMenuItem(screen, 'o:session:refactor', 'kill-tree'); });

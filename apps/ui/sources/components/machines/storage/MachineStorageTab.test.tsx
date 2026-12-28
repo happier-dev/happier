@@ -2205,15 +2205,19 @@ describe('MachineStorageTab', () => {
 
     it('tells one count story when the check keeps an item where it is: title, sections and action agree', async () => {
         const pile = [resolved({ itemId: 'wt-a', path: '/Users/leeroy/dev/happier/.dev/worktree/a' }),
-            resolved({ itemId: 'wt-b', path: '/Users/leeroy/dev/happier/.dev/worktree/b' })];
+            resolved({ itemId: 'wt-b', path: '/Users/leeroy/dev/happier/.dev/worktree/b' }),
+            resolved({ itemId: 'wt-delete', path: '/Users/leeroy/dev/happier/.dev/worktree/delete-only' })];
         const { screen } = await mount({ id: 'storage' }, {}, (rpc) => {
             switch (rpc.method) {
-                case RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET: return { ...SUMMARY, pile: { count: 2, freesBytes: 3 * GB, droppedSinceLastView: [] } };
-                case RPC_METHODS.DAEMON_STORAGE_PILE_GET: return { revision: 2, items: pile, summary: { count: 2, freesBytes: 3 * GB, droppedSinceLastView: [] } };
+                case RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET: return { ...SUMMARY, pile: { count: 3, freesBytes: 3 * GB, droppedSinceLastView: [] } };
+                case RPC_METHODS.DAEMON_STORAGE_PILE_GET: return { revision: 2, items: pile, summary: { count: 3, freesBytes: 3 * GB, droppedSinceLastView: [] } };
                 case RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK: return {
-                    items: [{ ref: pile[0], title: 'Merged clean worktree', expect: 'expect-a', verdict: 'safe', reason: { code: 'merged_clean' }, size: size(2 * GB), absorbs: [] }],
+                    items: [
+                        { ref: pile[0], title: 'Merged clean worktree', expect: 'expect-a', verdict: 'safe', reason: { code: 'merged_clean' }, size: size(2 * GB), absorbs: [] },
+                        { ref: pile[2], title: 'Delete-only worktree', expect: 'expect-delete', verdict: 'safe', reason: { code: 'merged_clean' }, size: size(GB), absorbs: [], trashAvailable: false },
+                    ],
                     staying: [{ item: { itemId: 'wt-b', path: pile[1]!.path, title: 'Worktree with a running session' }, reason: { code: 'in_use' } }],
-                    countedOnceBytes: 0, totalFreesBytes: 2 * GB, trashVolumes: [{ volumeId: 'mac', trashAvailable: true }] };
+                    countedOnceBytes: 0, totalFreesBytes: 3 * GB, trashVolumes: [{ volumeId: 'mac', trashAvailable: true }] };
                 default: return undefined;
             }
         });
@@ -2224,10 +2228,24 @@ describe('MachineStorageTab', () => {
         const Sheet = shown.component;
         const sheet = await renderScreen(<Sheet {...shown.props} onClose={vi.fn()} setChrome={setChrome} />);
         await act(async () => { await vi.waitFor(() => expect(sheet.findByTestId('machine-storage-review-row-wt-a')).not.toBeNull()); });
-        expect(setChrome.mock.calls.at(-1)?.[0]).toMatchObject({ title: 'Review 1 of 2 items' });
-        expect(sheet.getTextContent()).toContain('Staying where it is · 1');
-        expect(sheet.getTextContent()).toContain('Merged clean worktree');
-        expect(sheet.getTextContent()).toContain('Worktree with a running session');
+        const text = () => sheet.getTextContent();
+        expect.soft(setChrome.mock.calls.at(-1)?.[0]).toMatchObject({ title: 'Review 1 of 3 items' });
+        expect.soft(text()).toContain('Going · 1');
+        expect.soft(text()).toContain('Staying where it is · 2');
+        expect.soft(text()).toMatch(/Going · 1[\s\S]*Merged clean worktree[\s\S]*Staying where it is · 2[\s\S]*Delete-only worktree/);
+        expect.soft(text()).toContain(t('machineStorage.review.deleteOnly'));
+        expect.soft(text()).toContain('Worktree with a running session');
+
+        await sheet.pressByTestIdAsync('machine-storage-review-row-wt-a');
+        expect.soft(text()).not.toContain('Going ·');
+        expect.soft(text()).toContain('Staying where it is · 3');
+        expect.soft(text()).toContain(t('machineStorage.review.notSelected'));
+        expect.soft(text()).not.toContain(t('machineStorage.review.whereTrashNote', { days: 7 }));
+
+        await sheet.pressByTestIdAsync('machine-storage-review-mode:delete');
+        expect.soft(text()).toContain('Going · 1');
+        expect.soft(text()).toMatch(/Going · 1[\s\S]*Delete-only worktree[\s\S]*Staying where it is · 2[\s\S]*Merged clean worktree/);
+        expect.soft(text()).toContain(t('machineStorage.review.whereDeleteNote'));
     });
 
     it('starts a Keep row unticked in Review (a Safe-collected folder found in use) and takes it only after an explicit tick', async () => {

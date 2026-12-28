@@ -13414,7 +13414,8 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 countedOnce: ({ count, amount }) => count > 0 ? `只计算一次：${count} 项包含在此列表的其他项中。` : `只计算一次：${amount} 由此列表中的多项共享。`,
                 staying: ({ count }) => `保留原位 · ${count}`,
                 stayingAccessory: "刚刚重新检查",
-                withoutTrash: ({ count }) => `${count} 项所在的磁盘没有 Happier 回收站，只能用“立即删除”移除。`,
+                notSelected: "未选中",
+                deleteOnly: "只能用“立即删除”移除此项。",
                 noTrashHere: "此磁盘上没有 Happier 回收站：只能用“立即删除”移除。",
                 whereLabel: "去向",
                 trash: "回收站",
@@ -14120,7 +14121,9 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 hostedSessions: ({ count }) => `其中运行着 ${count} 个会话，它们也会结束。`,
                 treeTitle: ({ name, count }) => `强制结束 ${name} 及其 ${count} 个进程？`,
                 treeBody: "它启动的一切都会立即结束。对话会保留；尚未保存的内容会丢失。",
-                workTreeBody: "它启动的一切都会立即结束。尚未保存的内容会丢失。",
+                workTreeBody: ({ name, count }) => count === 0
+                    ? `${name} 会立即结束。未保存的内容会丢失。`
+                    : `${name} 及其 ${count} 个子进程会立即结束。未保存的内容会丢失。`,
                 treeGentler: "“停止会话”会让智能体完成当前步骤，并在你发送下一条消息时继续。",
                 stopInstead: "改为停止会话",
                 likelyBody: ({ owner, platform }) => `Happier 认为是 ${owner} 启动了它，但在 ${platform} 上无法证实。请确认这是你要的那个。`,

@@ -13474,7 +13474,8 @@ const machineDetailPageTranslations = { ja: translated({
                 countedOnce: ({ count, amount }) => count > 0 ? `重複を除いて集計: ${count} 件はこの削除候補内の別の項目に含まれています。` : `重複を除いて集計: ${amount} はこの削除候補内の項目で共有されています。`,
                 staying: ({ count }) => `そのまま残す · ${count}`,
                 stayingAccessory: "たった今再確認しました",
-                withoutTrash: ({ count }) => `${count} 件は Happier のゴミ箱がないディスク上にあるため、「今すぐ削除」でしか取り除けません。`,
+                notSelected: "未選択",
+                deleteOnly: "この項目は「今すぐ削除」でのみ取り除けます。",
                 noTrashHere: "このディスクには Happier のゴミ箱がありません: 「今すぐ削除」でしか取り除けません。",
                 whereLabel: "移動先",
                 trash: "ゴミ箱",
@@ -14180,7 +14181,9 @@ const machineDetailPageTranslations = { ja: translated({
                 hostedSessions: ({ count }) => `この中で ${count} 件のセッションが動いています。それらも終了します。`,
                 treeTitle: ({ name, count }) => `${name} と ${count} 個のプロセスを強制終了しますか？`,
                 treeBody: "起動したものはすべてすぐ終了します。会話は残りますが、保存されていないものは失われます。",
-                workTreeBody: "起動したものはすべてすぐ終了します。保存されていないものは失われます。",
+                workTreeBody: ({ name, count }) => count === 0
+                    ? `${name} はすぐに終了します。保存されていない内容は失われます。`
+                    : `${name} とその子プロセス ${count} 件はすぐに終了します。保存されていない内容は失われます。`,
                 treeGentler: "「セッションを停止」ならエージェントは手順を終えてから止まり、次のメッセージで再開します。",
                 stopInstead: "代わりにセッションを停止",
                 likelyBody: ({ owner, platform }) => `Happierは ${owner} が起動したと考えていますが、${platform} では証明できません。対象が正しいか確認してください。`,

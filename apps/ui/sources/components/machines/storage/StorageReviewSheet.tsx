@@ -233,8 +233,11 @@ function StorageReviewBody(props: ReviewProps) {
   };
   const amount = (bytes: number) => formatMachineBytes(bytes, 'storage');
   const days = props.trashEmptyAfterDays;
-  const allRebuild =
-    !!review && review.going.every((row) => row.verdict === 'safe');
+  const actingIds = new Set(plan?.items.map((item) => item.ref.itemId));
+  const going = review?.going.filter((row) => actingIds.has(row.itemId)) ?? [];
+  const leftInPlace = review?.going.filter((row) => !actingIds.has(row.itemId)) ?? [];
+  const stayingCount = leftInPlace.length + (review?.staying.length ?? 0);
+  const allRebuild = going.every((row) => row.verdict === 'safe');
 
   const onRun = useEventCallback(() => {
     void run();
@@ -287,8 +290,8 @@ function StorageReviewBody(props: ReviewProps) {
   const { setChrome } = props;
   // One count story: once the check keeps some where they are, the title counts what goes out of what was
   // checked, as the Going and Staying sections and the action do.
-  const title = review && review.staying.length > 0
-    ? t('machineStorage.review.titleGoing', { going: review.going.length, checked: review.going.length + review.staying.length })
+  const title = stayingCount > 0
+    ? t('machineStorage.review.titleGoing', { going: planCount, checked: planCount + stayingCount })
     : undefined;
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer, ...(title ? { title } : {}) }), [footer, title]);
   useModalCardChrome(setChrome, chrome);
@@ -339,27 +342,28 @@ function StorageReviewBody(props: ReviewProps) {
           />
         </ItemGroup>
       ) : null}
-      <ItemGroup
-        title={t('machineStorage.review.going', { count: review.going.length })}
-        titleAccessory={
-          <Text style={styles.accessory}>
-            {t('machineStorage.review.goingAccessory')}
-          </Text>
-        }
-      >
-        {review.going.map((row, index) => (
-          <ReviewRow
-            key={row.itemId}
-            row={row}
-            homeDir={props.homeDir}
-            selected={selected.has(row.itemId)}
-            mode={mode}
-            disabled={applying}
-            onToggle={() => toggle(row.itemId)}
-            showDivider={index < review.going.length - 1}
-          />
-        ))}
-      </ItemGroup>
+      {going.length > 0 ? (
+        <ItemGroup
+          title={t('machineStorage.review.going', { count: planCount })}
+          titleAccessory={
+            <Text style={styles.accessory}>
+              {t('machineStorage.review.goingAccessory')}
+            </Text>
+          }
+        >
+          {going.map((row, index) => (
+            <ReviewRow
+              key={row.itemId}
+              row={row}
+              homeDir={props.homeDir}
+              selected
+              disabled={applying}
+              onToggle={() => toggle(row.itemId)}
+              showDivider={index < going.length - 1}
+            />
+          ))}
+        </ItemGroup>
+      ) : null}
       {review.countedOnceBytes > 0 || review.absorbedCount > 0 ? (
         <Text style={styles.note}>
           {t('machineStorage.review.countedOnce', {
@@ -368,17 +372,29 @@ function StorageReviewBody(props: ReviewProps) {
           })}
         </Text>
       ) : null}
-      {review.staying.length > 0 ? (
+      {stayingCount > 0 ? (
         <ItemGroup
-          title={t('machineStorage.review.staying', {
-            count: review.staying.length,
-          })}
+          title={t('machineStorage.review.staying', { count: stayingCount })}
           titleAccessory={
             <Text style={styles.accessory}>
               {t('machineStorage.review.stayingAccessory')}
             </Text>
           }
         >
+          {leftInPlace.map((row, index) => (
+            <ReviewRow
+              key={row.itemId}
+              row={row}
+              homeDir={props.homeDir}
+              selected={selected.has(row.itemId)}
+              stayingReason={mode === 'trash' && !row.trashAvailable
+                ? t(row.check.trashAvailable === false ? 'machineStorage.review.deleteOnly' : 'machineStorage.review.noTrashHere')
+                : t('machineStorage.review.notSelected')}
+              disabled={applying}
+              onToggle={() => toggle(row.itemId)}
+              showDivider={index + 1 < stayingCount}
+            />
+          ))}
           {review.staying.map((entry, index) => (
             <Item
               key={entry.itemId}
@@ -406,13 +422,6 @@ function StorageReviewBody(props: ReviewProps) {
           ))}
         </ItemGroup>
       ) : null}
-      {plan && plan.withoutTrash.length > 0 ? (
-        <Text style={styles.warning}>
-          {t('machineStorage.review.withoutTrash', {
-            count: plan.withoutTrash.length,
-          })}
-        </Text>
-      ) : null}
       <ItemGroup header="none">
         <Item
           testID="machine-storage-review-where"
@@ -429,7 +438,7 @@ function StorageReviewBody(props: ReviewProps) {
               : t('machineStorage.review.whereDelete')
           }
           subtitle={
-            mode === 'delete'
+            planCount === 0 ? undefined : mode === 'delete'
               ? t('machineStorage.review.whereDeleteNote')
               : nearlyFull && ghostVolume && days !== null
                 ? t(
@@ -513,7 +522,7 @@ const ReviewRow = React.memo(function ReviewRow(
     row: StorageReviewRow;
     homeDir: string | undefined;
     selected: boolean;
-    mode: StorageReviewMode;
+    stayingReason?: string;
     disabled: boolean;
     onToggle: () => void;
     showDivider: boolean;
@@ -529,9 +538,9 @@ const ReviewRow = React.memo(function ReviewRow(
     verdict: row.verdict,
     reason: row.reason,
   });
-  const blocked = props.mode === 'trash' && !row.trashAvailable;
   usePreferredLanguage();
   const name = row.title;
+  const detail = lost ?? `${storageReasonLabel(row.reason)} · ${formatPathRelativeToHome(row.path, props.homeDir)}`;
   return (
     <Item
       testID={`machine-storage-review-row-${row.itemId}`}
@@ -540,25 +549,21 @@ const ReviewRow = React.memo(function ReviewRow(
       accessibilityLabel={t('machineStorage.review.rowLabel', {
         name,
         amount: formatMachineBytes(row.freesBytes, 'storage'),
-        verdict: chip.label,
+        verdict: props.stayingReason ? `${props.stayingReason} · ${chip.label}` : chip.label,
       })}
       leftElement={<SelectionCheckGlyph state={props.selected ? 'checked' : 'unchecked'} />}
       disabled={props.disabled}
       onPress={props.onToggle}
       showChevron={false}
       title={name}
-      subtitle={
-        blocked
-          ? t(row.check.trashAvailable === false ? 'machineStorage.review.deleteNow' : 'machineStorage.review.noTrashHere')
-          : (lost ??
-            `${storageReasonLabel(row.reason)} · ${formatPathRelativeToHome(row.path, props.homeDir)}`)
-      }
+      subtitle={props.stayingReason ? (
+        <View>
+          <Text style={styles.note}>{props.stayingReason}</Text>
+          <Text style={lost ? styles.warning : styles.note} numberOfLines={lost ? 3 : 1}>{detail}</Text>
+        </View>
+      ) : detail}
       subtitleLines={lost ? 3 : 1}
-      subtitleStyle={
-        lost
-          ? { color: theme.colors.state.attention.textForeground }
-          : undefined
-      }
+      subtitleStyle={lost ? { color: theme.colors.state.attention.textForeground } : undefined}
       detail={formatMachineBytes(row.freesBytes, 'storage')}
       rightElementOutsidePressable
       rightElement={<StoragePathMenu title={name} path={row.path} testID={`machine-storage-review-row-${row.itemId}-more`} />}

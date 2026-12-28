@@ -13513,7 +13513,8 @@ const machineDetailPageTranslations = { pt: translated({
                 countedOnce: ({ count, amount }) => count > 0 ? `Contado uma vez: ${count} ${count === 1 ? 'item está' : 'itens estão'} dentro de outros nesta pilha.` : `Contado uma vez: ${amount} é partilhado entre itens desta pilha.`,
                 staying: ({ count }) => `Fica onde está · ${count}`,
                 stayingAccessory: "verificado de novo agora mesmo",
-                withoutTrash: ({ count }) => `${count} ${count === 1 ? 'item está' : 'itens estão'} num disco sem Lixeira do Happier, por isso só Eliminar agora ${count === 1 ? 'o' : 'os'} pode remover.`,
+                notSelected: "Sem seleção",
+                deleteOnly: "Só Eliminar agora pode remover este item.",
                 noTrashHere: "Não há Lixeira do Happier neste disco: só Eliminar agora o pode remover.",
                 whereLabel: "Para onde vai",
                 trash: "Lixeira",
@@ -14219,7 +14220,9 @@ const machineDetailPageTranslations = { pt: translated({
                 hostedSessions: ({ count }) => `${count === 1 ? '1 sessão roda nele. Ela também termina' : `${count} sessões rodam nele. Elas também terminam`}.`,
                 treeTitle: ({ name, count }) => `Encerrar ${name} e seus ${count} ${count === 1 ? 'processo' : 'processos'}?`,
                 treeBody: "Tudo que ela iniciou termina na hora. A conversa é mantida; o que não tinha sido salvo é perdido.",
-                workTreeBody: "Tudo que ele iniciou termina na hora. O que não tinha sido salvo é perdido.",
+                workTreeBody: ({ name, count }) => count === 0
+                    ? `${name} termina na hora. O que não foi guardado perde-se.`
+                    : `${name} e os seus processos filhos (${count}) terminam na hora. O que não foi guardado perde-se.`,
                 treeGentler: "Parar sessão deixa o agente terminar a etapa, e ela retoma na sua próxima mensagem.",
                 stopInstead: "Parar a sessão em vez disso",
                 likelyBody: ({ owner, platform }) => `O Happier acha que ${owner} o iniciou, mas não consegue comprovar isso no ${platform}. Confira se é o certo.`,

@@ -13519,7 +13519,8 @@ const machineDetailPageTranslations = { ca: translated({
                 countedOnce: ({ count, amount }) => count > 0 ? `Comptat una vegada: ${count} ${count === 1 ? 'element és' : 'elements són'} dins d’altres d’aquest munt.` : `Comptat una vegada: ${amount} es comparteix entre elements d’aquest munt.`,
                 staying: ({ count }) => `Es queda on és · ${count}`,
                 stayingAccessory: "s’ha tornat a comprovar ara mateix",
-                withoutTrash: ({ count }) => `${count} ${count === 1 ? 'element és' : 'elements són'} en un disc sense paperera de Happier, així que només Elimina ara ${count === 1 ? 'el' : 'els'} pot treure.`,
+                notSelected: "Sense seleccionar",
+                deleteOnly: "Només Elimina ara pot treure aquest element.",
                 noTrashHere: "No hi ha paperera de Happier en aquest disc: només Elimina ara el pot treure.",
                 whereLabel: "On va",
                 trash: "Paperera",
@@ -14225,7 +14226,9 @@ const machineDetailPageTranslations = { ca: translated({
                 hostedSessions: ({ count }) => `${count === 1 ? 'S’hi executa 1 sessió. També acabarà' : `S’hi executen ${count} sessions. També acabaran`}.`,
                 treeTitle: ({ name, count }) => `Vols matar ${name} i els seus ${count} ${count === 1 ? 'procés' : 'processos'}?`,
                 treeBody: "Tot el que ha iniciat acaba de seguida. La conversa es conserva; el que no s’havia desat es perd.",
-                workTreeBody: "Tot el que ha iniciat acaba de seguida. El que no s’havia desat es perd.",
+                workTreeBody: ({ name, count }) => count === 0
+                    ? `${name} s’atura de seguida. El que no s’ha desat es perd.`
+                    : `${name} i els seus processos fills (${count}) s’aturen de seguida. El que no s’ha desat es perd.`,
                 treeGentler: "Atura la sessió deixa que l’agent acabi el pas, i es reprèn amb el teu proper missatge.",
                 stopInstead: "Atura la sessió en lloc d’això",
                 likelyBody: ({ owner, platform }) => `Happier creu que ${owner} l’ha iniciat, però no ho pot demostrar a ${platform}. Comprova que és el que vols.`,

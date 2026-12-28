@@ -46,6 +46,7 @@ import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollec
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useMotionPreferences } from '@/components/instrument/motion/useMotionPreferences';
+import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { Typography } from '@/constants/Typography';
@@ -1362,10 +1363,11 @@ function DiskList(
     return collect.rowProps(input, collectRows);
   }, [collect, collectRows]);
   const describe = React.useCallback(
-    (row: StorageDiskRow): string => {
+    (row: StorageDiskRow) => {
+      const path = props.files !== 'folders' && row.node.parentId
+        ? formatPathRelativeToHome(row.node.parentId, props.homeDir)
+        : null;
       const parts: string[] = [];
-      if (props.files !== 'folders' && row.node.parentId)
-        parts.push(formatPathRelativeToHome(row.node.parentId, props.homeDir));
       switch (row.mark) {
         case 'protected': {
           // The machine's own tier and reason ("Keep · contains the main checkout"), else the plain mark.
@@ -1408,9 +1410,9 @@ function DiskList(
             when: formatRelativeTime(row.node.changedAt),
           }),
         );
-      return parts.join(' · ');
+      return { path, detail: parts.join(' · ') };
     },
-    [props.compact, props.files, props.homeDir],
+    [language, props.compact, props.files, props.homeDir],
   );
   const since = (row: StorageDiskRow) => {
     const delta = row.node.deltaSincePrevious;
@@ -1509,14 +1511,19 @@ function DiskList(
           />
         ),
       title: (row) => storageDiskNodeName(row.node),
-      // The evidence reads quiet after the name in the table (no middle column to truncate it) and as the
-      // second line of the phone's list (lab `rs` M / Mp).
-      titleSuffix: (row) => describe(row),
-      byline: (row) => (
-        <Text style={styles.where} numberOfLines={1}>
-          {describe(row)}
-        </Text>
-      ),
+      titleSuffix: (row) => {
+        const { path, detail } = describe(row);
+        return path ? `${path} · ${detail}` : detail;
+      },
+      byline: (row) => {
+        const { path, detail } = describe(row);
+        return (
+          <View style={styles.listDetails}>
+            {path ? <MiddleEllipsisText value={path} style={styles.where} /> : null}
+            {detail ? <Text style={styles.where}>{detail}</Text> : null}
+          </View>
+        );
+      },
       fields,
       // Phone (lab `rs` Mp): the list has no size column, so the row says its size at the right.
       ...(props.compact
@@ -1529,14 +1536,16 @@ function DiskList(
               ) : null,
           }
         : {}),
-      accessibilityLabel: (row) =>
-        t('machineStorage.disk.rowLabel', {
+      accessibilityLabel: (row) => {
+        const { path, detail } = describe(row);
+        return t('machineStorage.disk.rowLabel', {
           name: storageDiskNodeName(row.node),
           size: row.mark !== 'mount' && hasSize(row)
             ? sizeText(row)
             : formatMachineBytes(row.node.size.allocatedBytes, 'storage'),
-          detail: describe(row),
-        }),
+          detail: path ? `${path} · ${detail}` : detail,
+        });
+      },
       testID: (row) => `machine-storage-disk-row-${row.key}`,
       columnTitles: { title: t('machineStorage.disk.columns.name') },
     }),
@@ -1744,6 +1753,10 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.default(),
     ...happierPageTextMetrics('meta'),
     color: theme.colors.text.tertiary,
+  },
+  listDetails: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   where: {
     ...Typography.default(),

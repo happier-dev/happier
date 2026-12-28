@@ -62,8 +62,6 @@ export type StorageReviewApplyItem = Readonly<{
 
 export type StorageReviewApply = Readonly<{
   items: readonly StorageReviewApplyItem[];
-  /** Ticked items a Trash move cannot take (their disk has no Happier Trash). */
-  withoutTrash: readonly string[];
   count: number;
   /** What the acted-on items take (the pile legend's quantity), as the page's pile reads it. */
   allocatedBytes: number;
@@ -195,10 +193,6 @@ export function selectStorageReviewApply(
   });
   return {
     items,
-    withoutTrash:
-      mode === 'trash'
-        ? ticked.filter((row) => !row.trashAvailable && row.check.trashAvailable !== false).map((row) => row.itemId)
-        : [],
     count: items.length,
     ...sumOf(acting),
     onVolume: (volumeId) => sumOf(acting.filter((row) => row.volumeId === volumeId)),
