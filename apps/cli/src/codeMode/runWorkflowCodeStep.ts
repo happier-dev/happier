@@ -1,3 +1,4 @@
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -388,9 +389,10 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       }
     };
 
+    let cancelTimeout: (() => void) | undefined;
     let stopObservingApprovalWait: (() => void) | undefined;
     const cleanup = () => {
-      clearTimeout(timeoutTimer);
+      cancelTimeout?.();
       try { stopObservingApprovalWait?.(); } catch (error) { reportWorkerCleanupFailure(error); }
       if (escalationTimer) {
         clearTimeout(escalationTimer);
@@ -489,19 +491,17 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
 
     let remainingMs = timeoutMs;
     let runningSince = performance.now();
-    let timeoutTimer: ReturnType<typeof setTimeout>;
     const startTimeout = () => {
-      timeoutTimer = setTimeout(() => {
+      cancelTimeout = armDeadlineTimer(runningSince + remainingMs, () => {
         abortAndKill('timeout', `Code step timed out after ${timeoutMs}ms.`);
-      }, remainingMs);
-      timeoutTimer.unref?.();
+      }, { unref: true, now: () => performance.now() });
     };
     startTimeout();
     stopObservingApprovalWait = params.connection.observeApprovalWait?.(waiting => {
       if (settled || completionScheduled || terminationReason !== null) return;
       if (waiting) {
         remainingMs = Math.max(0, remainingMs - (performance.now() - runningSince));
-        clearTimeout(timeoutTimer);
+        cancelTimeout?.();
       } else {
         runningSince = performance.now();
         startTimeout();
@@ -511,7 +511,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     const completeWorker = (exitCode: number | null, exitSignal: NodeJS.Signals | null) => {
       if (settled || completionScheduled) return;
       completionScheduled = true;
-      clearTimeout(timeoutTimer);
+      cancelTimeout?.();
       params.signal?.removeEventListener('abort', onExternalAbort);
       // Give queued IPC and output one turn to drain. Pipe EOF can belong to a descendant.
       setImmediate(() => {

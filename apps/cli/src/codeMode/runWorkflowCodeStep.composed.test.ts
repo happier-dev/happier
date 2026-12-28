@@ -16,6 +16,16 @@ import { extractCodeModeToolReferences } from './extractCodeModeToolReferences';
 import { runWorkflowCodeStep } from './runWorkflowCodeStep';
 
 describe('runWorkflowCodeStep', () => {
+  it('can finish with a duration longer than the platform timer limit', async () => {
+    const result = await runWorkflowCodeStep({
+      code: 'return { complete: true };',
+      placement: 'machine',
+      connection: { execute: async () => ({ ok: true, result: null }), close: () => undefined },
+      timeoutMs: 25 * 24 * 60 * 60 * 1000,
+    });
+    expect(result).toMatchObject({ ok: true, output: { complete: true } });
+  });
+
   it.runIf(process.platform === 'linux')(
     'transforms upstream JSON and invokes happier.* + mcp.* through the canonical broker and approval handler',
     async () => {
