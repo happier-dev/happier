@@ -27,11 +27,14 @@ function asPlainObject(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function readExistingDenyRules(baseSettings: Readonly<Record<string, unknown>>): string[] {
+function readExistingRuleList(
+  baseSettings: Readonly<Record<string, unknown>>,
+  ruleKey: 'ask' | 'deny',
+): string[] {
   const permissions = asPlainObject(baseSettings.permissions);
-  const deny = permissions?.deny;
-  if (!Array.isArray(deny)) return [];
-  return deny.filter((entry): entry is string => typeof entry === 'string');
+  const rules = permissions?.[ruleKey];
+  if (!Array.isArray(rules)) return [];
+  return rules.filter((entry): entry is string => typeof entry === 'string');
 }
 
 function dedupeStrings(values: ReadonlyArray<string>): string[] {
@@ -47,7 +50,8 @@ export function buildAgyRestrictedSettings(
   baseSettings: Readonly<Record<string, unknown>>,
   restriction: AgyExecutionRunToolRestriction,
 ): Record<string, unknown> {
-  const userDeny = readExistingDenyRules(baseSettings);
+  const userAsk = readExistingRuleList(baseSettings, 'ask');
+  const userDeny = readExistingRuleList(baseSettings, 'deny');
   if (restriction === 'no_tools') {
     return {
       ...baseSettings,
@@ -55,7 +59,7 @@ export function buildAgyRestrictedSettings(
       toolPermission: 'strict',
       permissions: {
         allow: [],
-        ask: [...NO_TOOLS_ASK_RULES],
+        ask: dedupeStrings([...userAsk, ...NO_TOOLS_ASK_RULES]),
         deny: dedupeStrings([...userDeny, ...NO_TOOLS_DENY_RULES]),
       },
     };
@@ -66,7 +70,7 @@ export function buildAgyRestrictedSettings(
     toolPermission: 'request-review',
     permissions: {
       allow: [],
-      ask: [...READ_ONLY_ASK_RULES],
+      ask: dedupeStrings([...userAsk, ...READ_ONLY_ASK_RULES]),
       deny: dedupeStrings([...userDeny, ...READ_ONLY_DENY_RULES]),
     },
   };
@@ -74,7 +78,7 @@ export function buildAgyRestrictedSettings(
 
 async function readUserSettingsBestEffort(settingsPath: string): Promise<Record<string, unknown>> {
   try {
-    const raw = await readFile(settingsPath, 'utf8');
+    const raw = (await readFile(settingsPath, 'utf8')).replace(/^\uFEFF/, '');
     return asPlainObject(JSON.parse(raw)) ?? {};
   } catch (error) {
     if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
@@ -110,7 +114,7 @@ export async function createAgyRestrictedSettingsOverlay(params: Readonly<{
   try {
     await writeFile(join(overlayDir, 'settings.json'), JSON.stringify(overlaid, null, 2), { mode: 0o600 });
   } catch (error) {
-    await rm(overlayDir, { recursive: true, force: true }).catch(() => {});
+    await rm(overlayDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
     throw error;
   }
 
@@ -118,7 +122,7 @@ export async function createAgyRestrictedSettingsOverlay(params: Readonly<{
     cliDirName,
     overlayDir,
     cleanup: async () => {
-      await rm(overlayDir, { recursive: true, force: true }).catch(() => {});
+      await rm(overlayDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
     },
   };
 }

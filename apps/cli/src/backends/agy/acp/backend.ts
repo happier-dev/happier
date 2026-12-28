@@ -8,6 +8,7 @@ import {
   createAgyRestrictedSettingsOverlay,
   type AgyExecutionRunToolRestriction,
 } from './agyRestrictedSettingsOverlay';
+import { createAgyCliUpdateRequiredError, isAgyCliAtLeast } from '../cliReleases';
 import { agySessionModelAdapter, withOfferedAgyThoughtLevels } from './modelControls';
 import { createAgySubagentWork } from './subagents/agySubagentWork';
 import { AgyTransport } from './transport';
@@ -38,13 +39,30 @@ export async function createAgyAcpBackend(options: AgyAcpBackendOptions): Promis
         ? ['--sandbox']
         : [];
       const hasCliDirArg = hasCliFlag(command.args, '--cli_dir_name') || hasCliFlag(launch.args, '--cli_dir_name');
+      if (options.executionRunRestriction && hasCliDirArg) {
+        throw new Error(
+          `Antigravity restricted execution run (${options.executionRunRestriction}) cannot apply its settings overlay because --cli_dir_name is already specified`,
+        );
+      }
       const providerTurnSource = createAgyBackgroundContinuationSource({}, { profileDir, subagents });
-      const restrictedOverlay = options.executionRunRestriction && !hasCliDirArg
+      const restrictedOverlay = options.executionRunRestriction
         ? await createAgyRestrictedSettingsOverlay({
             profileDir,
             restriction: options.executionRunRestriction,
           })
         : null;
+      const admitInitializedAgent = options.executionRunRestriction
+        ? (agent: Readonly<{ version: string | null }>) => {
+            launch.admitInitializedAgent?.(agent);
+            if (!isAgyCliAtLeast(agent.version, 'restrictedExecutionRuns')) {
+              throw createAgyCliUpdateRequiredError({
+                reported: agent.version,
+                release: 'restrictedExecutionRuns',
+                requiredFor: 'Restricted Antigravity execution runs',
+              });
+            }
+          }
+        : launch.admitInitializedAgent;
       return {
         command: command.command,
         args: [
@@ -55,7 +73,7 @@ export async function createAgyAcpBackend(options: AgyAcpBackendOptions): Promis
         ],
         env: launch.env,
         unsetEnv: launch.unsetEnv,
-        ...(launch.admitInitializedAgent ? { admitInitializedAgent: launch.admitInitializedAgent } : {}),
+        ...(admitInitializedAgent ? { admitInitializedAgent } : {}),
         ...(restrictedOverlay ? { cleanup: restrictedOverlay.cleanup } : {}),
         requireListedSessionOnLoad: true,
         // Live-verified on agy 1.5.25: session/load replays the whole conversation, session/resume does not.

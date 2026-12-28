@@ -97,16 +97,28 @@ export async function importLegacyAgyConversation(profileDir: string, conversati
 }
 
 const SUMMARY_DB_FILE = 'conversation_summaries.db';
-const SUMMARY_PURGE_BUSY_TIMEOUT_MS = 3_000;
+const SUMMARY_PURGE_BUSY_TIMEOUT_MS = 150;
+const SUMMARY_PURGE_RETRY_DELAYS_MS = [150, 300, 600] as const;
 
-/**
- * Best-effort removal of a discarded conversation from agy's shared summary/FTS index so ephemeral
- * helper prompts never linger in `conversation_summaries.db`. Missing DBs, absent tables, and lock
- * contention are tolerated without failing run cleanup.
- */
-function purgeAgyConversationSummary(storeDir: string, conversationId: string): void {
-  const summariesDbPath = join(storeDir, SUMMARY_DB_FILE);
-  if (!existsSync(summariesDbPath)) return;
+function isSqliteBusyError(error: unknown): boolean {
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  if (code === 'SQLITE_BUSY' || code === 'ERR_SQLITE_ERROR') {
+    const message = error instanceof Error ? error.message : String(error ?? '');
+    if (/database is locked|SQLITE_BUSY/i.test(message)) return true;
+    return code === 'SQLITE_BUSY';
+  }
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /database is locked|SQLITE_BUSY/i.test(message);
+}
+
+function delayAsync(ms: number): Promise<void> {
+  return new Promise((resolveDelay) => {
+    const timer = setTimeout(resolveDelay, ms);
+    timer.unref?.();
+  });
+}
+
+function purgeAgyConversationSummaryOnce(summariesDbPath: string, conversationId: string): void {
   let database: ReturnType<typeof openSqliteDatabaseSync> | null = null;
   try {
     database = openSqliteDatabaseSync(summariesDbPath);
@@ -140,13 +152,35 @@ function purgeAgyConversationSummary(storeDir: string, conversationId: string): 
       }
       throw txError;
     }
-  } catch (error) {
-    logger.warnFile('[agy] Could not purge discarded conversation summary', error);
   } finally {
     try {
       database?.close();
     } catch {
       // ignore close errors during best-effort cleanup
+    }
+  }
+}
+
+/**
+ * Best-effort removal of a discarded conversation from agy's shared summary/FTS index so ephemeral
+ * helper prompts never linger in `conversation_summaries.db`. Uses a short sync busy timeout with
+ * bounded async retries to avoid blocking the parent CLI event loop under write contention.
+ */
+async function purgeAgyConversationSummary(storeDir: string, conversationId: string): Promise<void> {
+  const summariesDbPath = join(storeDir, SUMMARY_DB_FILE);
+  if (!existsSync(summariesDbPath)) return;
+  for (let attempt = 0; attempt <= SUMMARY_PURGE_RETRY_DELAYS_MS.length; attempt += 1) {
+    try {
+      purgeAgyConversationSummaryOnce(summariesDbPath, conversationId);
+      return;
+    } catch (error) {
+      const retryDelayMs = SUMMARY_PURGE_RETRY_DELAYS_MS[attempt];
+      if (retryDelayMs !== undefined && isSqliteBusyError(error)) {
+        await delayAsync(retryDelayMs);
+        continue;
+      }
+      logger.warnFile('[agy] Could not purge discarded conversation summary', error);
+      return;
     }
   }
 }
@@ -161,5 +195,5 @@ export async function discardAgyConversation(profileDir: string, conversationId:
     rm(join(store, 'brain', id), { recursive: true, force: true }),
     rm(join(store, 'annotations', `${id}.pbtxt`), { force: true }),
   ]);
-  purgeAgyConversationSummary(store, id);
+  await purgeAgyConversationSummary(store, id);
 }

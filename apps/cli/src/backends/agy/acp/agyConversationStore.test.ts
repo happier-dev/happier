@@ -126,4 +126,77 @@ describe('discardAgyConversation', () => {
       expect(await readFile(dbPath, 'utf8')).toBe('not a sqlite database');
     });
   });
+
+  it('handles partial and empty summary schemas without failing', async () => {
+    await withTempDir('agy-discard-partial-db-', async (profileDir) => {
+      const store = join(profileDir, 'antigravity-cli');
+      await seedConversationFiles(store, 'target-conv');
+      const dbPath = join(store, 'conversation_summaries.db');
+
+      // Only conversation_summaries table exists (no conversations_fts or conversation_parents).
+      const partial = openSqliteDatabaseSync(dbPath);
+      try {
+        partial.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT);');
+        partial.prepare('INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)').run('target-conv', 'T');
+        partial.prepare('INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)').run('keep-conv', 'K');
+      } finally {
+        partial.close();
+      }
+
+      await discardAgyConversation(profileDir, 'target-conv');
+      const verify = openSqliteDatabaseSync(dbPath, { readOnly: true });
+      try {
+        expect(verify.prepare('SELECT conversation_id FROM conversation_summaries').all()).toEqual([{ conversation_id: 'keep-conv' }]);
+      } finally {
+        verify.close();
+      }
+
+      // Empty database with zero matching tables.
+      const emptyDb = openSqliteDatabaseSync(dbPath);
+      try {
+        emptyDb.exec('DROP TABLE conversation_summaries;');
+      } finally {
+        emptyDb.close();
+      }
+      await expect(discardAgyConversation(profileDir, 'keep-conv')).resolves.toBeUndefined();
+    });
+  });
+
+  it('retries asynchronously when conversation_summaries.db is temporarily locked by another writer', async () => {
+    await withTempDir('agy-discard-busy-db-', async (profileDir) => {
+      const store = join(profileDir, 'antigravity-cli');
+      await seedConversationFiles(store, 'target-conv');
+      const dbPath = join(store, 'conversation_summaries.db');
+      createSummaryDb(dbPath);
+
+      const locker = openSqliteDatabaseSync(dbPath);
+      locker.exec('BEGIN EXCLUSIVE;');
+      const releaseTimer = setTimeout(() => {
+        try {
+          locker.exec('COMMIT;');
+        } finally {
+          locker.close();
+        }
+      }, 220);
+
+      try {
+        await discardAgyConversation(profileDir, 'target-conv');
+      } finally {
+        clearTimeout(releaseTimer);
+        try {
+          locker.close();
+        } catch {
+          // already closed by timer
+        }
+      }
+
+      const verify = openSqliteDatabaseSync(dbPath, { readOnly: true });
+      try {
+        expect(verify.prepare('SELECT conversation_id FROM conversation_summaries').all()).toEqual([{ conversation_id: 'keep-conv' }]);
+        expect(verify.prepare("SELECT conversation_id FROM conversations_fts WHERE conversations_fts MATCH 'EPHEMERAL_SECRET_TOKEN'").all()).toEqual([]);
+      } finally {
+        verify.close();
+      }
+    });
+  });
 });
