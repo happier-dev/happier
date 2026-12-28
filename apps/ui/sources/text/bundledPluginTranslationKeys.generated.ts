@@ -10769,6 +10769,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.field.promptArgs'
     | 'plugins.triage.surface.actions.field.promptMissing'
     | 'plugins.triage.surface.actions.field.promptNone'
+    | 'plugins.triage.surface.actions.field.promptRequiresSession'
     | 'plugins.triage.surface.actions.field.workspaceMode'
     | 'plugins.triage.surface.actions.findSession'
     | 'plugins.triage.surface.actions.fixDeploy'
@@ -11550,6 +11551,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.write.openSource'
     | 'plugins.triage.tasks.write.refused'
     | 'plugins.triage.tasks.write.saving'
+    | 'plugins.triage.tasks.write.transitionFieldsUnconfirmed'
     | 'plugins.triage.tasks.write.uncertain'
     | 'plugins.triage.tasks.write.uncertainCreate'
     | 'plugins.triage.tasks.write.uncertainEdit'
@@ -22592,6 +22594,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.field.promptArgs",
   "plugins.triage.surface.actions.field.promptMissing",
   "plugins.triage.surface.actions.field.promptNone",
+  "plugins.triage.surface.actions.field.promptRequiresSession",
   "plugins.triage.surface.actions.field.workspaceMode",
   "plugins.triage.surface.actions.findSession",
   "plugins.triage.surface.actions.fixDeploy",
@@ -23373,6 +23376,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.write.openSource",
   "plugins.triage.tasks.write.refused",
   "plugins.triage.tasks.write.saving",
+  "plugins.triage.tasks.write.transitionFieldsUnconfirmed",
   "plugins.triage.tasks.write.uncertain",
   "plugins.triage.tasks.write.uncertainCreate",
   "plugins.triage.tasks.write.uncertainEdit",
