@@ -270,7 +270,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   options: { measurePrompt?: boolean; allowReconnect?: boolean; llmFailureStatus?: number; ttsFailure?: {
     transport: 'http' | 'cartesia_message' | 'cartesia_upgrade'; status: number; code?: string;
   }; interruptCartesia?: boolean; deadlineCause?: HostedVoiceDeadlineCause;
-    textTail?: string; textFinishReason?: 'length'; partialTool?: boolean; holdToolSpeech?: boolean;
+    textTail?: string; textFinishReason?: 'length'; cutoffToolArguments?: string; holdToolSpeech?: boolean;
     partialUsageEnd?: 'provider error' | 'provider EOF' | 'client disconnect';
     streamTurns?: boolean; stallSttUpgrade?: boolean; emptyReplies?: number; emptyReplyEnd?: Record<string, string>;
     mediaModel?: bridgeModule.Llm } = {}) {
@@ -345,8 +345,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       delta({ content: alternateSpeech ? 'First clause, N' : 'First sentence. N' });
       releaseText = () => {
         delta({ content: options.textTail ?? 'ext sentence.' });
-        if (options.partialTool) {
-          delta({ tool_calls: [{ index: 0, id: 'a', function: { name: 'lookup', arguments: '{"id":' } }] });
+        if (options.cutoffToolArguments !== undefined) {
+          delta({ tool_calls: [{ index: 0, id: 'a', function: { name: 'lookup', arguments: options.cutoffToolArguments } }] });
         }
         if (options.textFinishReason) {
           res.write('data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: options.textFinishReason }] }) + '\n\n');
@@ -1299,9 +1299,12 @@ it('keeps an explicit speech budget and reports when it cuts off a reply', async
   });
 });
 
-it('preserves the spoken prefix and discards a partial tool when the model reaches its output limit', async () => {
+it.each([
+  { name: 'partial JSON', cutoffToolArguments: '{"id":' },
+  { name: 'complete JSON', cutoffToolArguments: '{"id":1}' },
+])('preserves the spoken prefix and discards a tool at the Hosted model output limit ($name)', async ({ cutoffToolArguments }) => {
   const f = await fixture(10_000, false, {}, false, { maxTokens: 50_000 }, undefined, false, {
-    textFinishReason: 'length', partialTool: true,
+    textFinishReason: 'length', cutoffToolArguments,
   });
   const client = f.connect();
   await client.event('session.created');

@@ -336,7 +336,12 @@ it.each([
   { name: 'later tool call', frames: [{ candidates: [{ content: { parts: [
     { functionCall: { id: 'check-run', name: 'getExecutionRun', args: {} } },
   ] }, finishReason: 'STOP' }] }], status: 'unavailable', inputTokens: 12, outputTokens: 0 },
-])('settles Gemini usage without a candidate count for $name', async ({ frames, status, inputTokens, outputTokens }) => {
+  { name: 'MAX_TOKENS with a complete tool call', frames: [
+    { candidates: [{ content: { parts: [
+      { functionCall: { id: 'check-run', name: 'getExecutionRun', args: {} } },
+    ] }, finishReason: 'MAX_TOKENS' }], usageMetadata: { candidatesTokenCount: 5 } },
+  ], status: 'incomplete', reason: 'max_output_tokens', inputTokens: 12, outputTokens: 5 },
+])('settles Hosted Gemini usage and tool delivery for $name', async ({ frames, status, reason = 'content_filter', inputTokens, outputTokens }) => {
   const leaseId = 'gemini-no-candidate-count';
   const leaseUrl = `${env.VOICE_BRIDGE_SERVER_INTERNAL_URL}/internal/voice/leases/${leaseId}`;
   const reports: unknown[] = [];
@@ -368,9 +373,11 @@ it.each([
     const connection = new WebSocket(endpointUrl, { headers: { authorization: `Bearer ${token}` } });
     socket = connection;
     const completions: unknown[] = [];
+    const toolEvents: unknown[] = [];
     connection.on('message', data => {
       const event = JSON.parse(String(data));
       if (event.type === 'response.done') completions.push(event.response);
+      if (event.type === 'response.function_call_arguments.done') toolEvents.push(event);
     });
     const closed = once(connection, 'close');
     await once(connection, 'open');
@@ -389,7 +396,8 @@ it.each([
     } else {
       expect(completions).toMatchObject([status === 'completed'
         ? { status, output: [{ content: [{ type: 'output_text', text: 'Ready.' }] }] }
-        : { status, status_details: { reason: 'content_filter' }, output: [] }]);
+        : { status, status_details: { reason }, output: [] }]);
+      expect(toolEvents).toEqual([]);
       expect(connection.readyState).toBe(WebSocket.OPEN);
       connection.close();
       await closed;

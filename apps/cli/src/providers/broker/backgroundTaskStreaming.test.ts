@@ -7,6 +7,7 @@ import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/sp
 import { parseProviderCatalogResponse } from '@happier-dev/protocol/providers/catalog/response';
 import { projectProviderCatalogProbeModelDescriptorV1 } from '@happier-dev/protocol/providers/catalog/merge';
 
+import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { bindBackgroundTaskBrokerRequest, bindBackgroundTaskGeneration, bindBackgroundTaskStreamingGeneration, bindManagedBackgroundTaskBrokerRequest } from './backgroundTaskRequest';
 import { readProviderBrokerGenerationRouteV1 } from './requestPolicyV1';
@@ -96,6 +97,46 @@ const fixtures = [
 ] as const;
 
 describe('Broker streaming generation', () => {
+    it.each([
+        { name: 'partial JSON', finish: 'length', partial: true },
+        { name: 'complete JSON', finish: 'length', partial: false },
+        { name: 'complete JSON with a normal finish', finish: 'tool_calls', partial: false },
+    ])('admits a Local Voice Action only after a normal tool finish ($name)', async ({ finish, partial }) => {
+        const action = {
+            t: 'media.annotation.apply',
+            args: {
+                target: { kind: 'capture', captureRef: 'capture-1' },
+                operations: [{ kind: 'mark.remove', id: 'earlier-arrow' }],
+            },
+        };
+        const args = JSON.stringify(action);
+        await withUpstream((_req, res) => {
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            res.end([
+                chat({ tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: {
+                    name: 'happier_voice_action', arguments: partial ? args.slice(0, -1) : args,
+                } }] }),
+                chat({}, finish),
+                '[DONE]' as const,
+            ].map(sse).join(''));
+        }, async endpointUrl => {
+            const send = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+                route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+                modelId: 'selected-model',
+                request: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture' }),
+                tools,
+            }));
+            const answer = send({ userText: 'Remove the arrow.', prompt: 'Remove the arrow.', signal: new AbortController().signal });
+            if (finish === 'tool_calls') {
+                await expect(answer).resolves.toMatchObject({
+                    actions: [{ t: 'action_execute', args: { actionId: action.t, input: action.args } }],
+                });
+            } else {
+                await expect(answer).rejects.toMatchObject({ code: 'provider_probe_response_invalid' });
+            }
+        });
+    });
+
     it('sends fresh pictures only for a probed picture model across the attached Runner relay', async () => {
         const bodies: unknown[] = [];
         await withUpstream(async (req, res) => {
