@@ -4,7 +4,7 @@ import type { ScmComparisonFile} from '@happier-dev/protocol/scm/comparison';
 import type { ScmDiffArea } from '@happier-dev/protocol/scm/workingSnapshot';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
-import type { ScmFileStatus } from '@/scm/scmStatusFiles';
+import { resolveScmBeforePath, type ScmFileStatus } from '@/scm/scmStatusFiles';
 import type { ScmDiffCache } from '@/scm/diffCache/scmDiffCache';
 import { fetchSessionUnifiedDiffForPath } from '@/scm/diff/fetchSessionUnifiedDiffForPath';
 import type { ScmReviewUnifiedDiffFetcher } from '@/components/workspaces/scm/review/scmReviewDiffFetcher';
@@ -235,7 +235,7 @@ export function useChangedFilesReviewDiffLoading(input: {
                 else if (scope && (!hasScopedDiffs || captured?.beforeBlobId)) {
                     const { fetchWorkspaceFileAtRevision } = await import('@/scm/files/fetchWorkspaceFileAtRevision');
                     const read = await fetchWorkspaceFileAtRevision({ scope,
-                        path: captured?.previousPath ?? (diffArea !== 'pending' ? file?.oldPath : undefined) ?? path,
+                        path: captured?.previousPath ?? resolveScmBeforePath(path, file?.oldPath, diffArea),
                         selector: captured?.beforeBlobId ? { blobId: captured.beforeBlobId } : { side: 'before', area: diffArea },
                         signal: readCancellation.signal });
                     if (read.success && !read.bytes.includes(0)) baseText = new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);

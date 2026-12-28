@@ -7,12 +7,13 @@ import { buildWorkspacePreviewIdentity } from '@/components/ui/media/buildWorksp
 import { createImagePreviewAcquisition } from '@/components/ui/media/imagePreviewCache';
 import type { MediaStageItem } from '@/components/ui/media/stage/mediaStageItems';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { resolveScmBeforePath } from '@/scm/scmStatusFiles';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { buildImageCompareModel, projectImageComparePreview } from './imageCompareModel';
 
 export type ImageCompareSource =
     | Readonly<{ kind: 'captured'; file: ScmComparisonFile; comparisonId: string }>
-    | Readonly<{ kind: 'workingTree'; changeKind: string; area: ScmDiffArea; signature?: string | null; sizeBytes?: number | null }>;
+    | Readonly<{ kind: 'workingTree'; changeKind: string; previousPath?: string | null; area: ScmDiffArea; signature?: string | null; sizeBytes?: number | null }>;
 
 /** A changed picture or PDF opens in the Media stage as itself. */
 function stageItemKind(kind: ReturnType<typeof resolveFileViewerKind>['kind']): MediaStageItem['kind'] {
@@ -35,7 +36,8 @@ export function useImageCompare(input: Readonly<{
     const beforeAbsent = changeKind === 'added' || changeKind === 'untracked';
     const afterAbsent = changeKind === 'deleted';
     const viewer = resolveFileViewerKind({ path: input.filePath });
-    const beforeViewer = resolveFileViewerKind({ path: captured?.file.previousPath ?? input.filePath });
+    const beforePath = captured?.file.previousPath ?? resolveScmBeforePath(input.filePath, live?.previousPath, live?.area ?? 'both');
+    const beforeViewer = resolveFileViewerKind({ path: beforePath });
     // A side whose read did not finish is read again on Retry; the other side keeps its bytes.
     const [attempts, retry] = React.useReducer((current: Readonly<{ before: number; after: number }>, side: 'before' | 'after') =>
         ({ ...current, [side]: current[side] + 1 }), { before: 0, after: 0 });
@@ -43,7 +45,7 @@ export function useImageCompare(input: Readonly<{
     const afterBlobId = captured?.file.afterBlobId;
     const before = useFileAtRevisionPreview({
         enabled: input.enabled && !beforeAbsent && (!captured || Boolean(beforeBlobId)),
-        scope: input.scope, path: captured?.file.previousPath ?? input.filePath,
+        scope: input.scope, path: beforePath,
         selector: beforeBlobId ? { blobId: beforeBlobId } : { side: 'before', area: live?.area ?? 'both' },
         mimeType: beforeViewer.mimeType, signature: captured?.comparisonId ?? live?.signature, attempt: attempts.before,
     });

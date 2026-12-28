@@ -142,9 +142,10 @@ describe('useFilePreviewSource', () => {
     });
     afterEach(async () => { await fixture.dispose(); });
 
-    it('shows the index image in Included even after the working image changes', async () => {
+    it.each([false, true])('compares the real Head, index and working images (renamed: %s)', async (renamed) => {
         const cwd = mkdtempSync(join(tmpdir(), 'image-compare-'));
         const path = 'drawing.svg';
+        const previousPath = renamed ? 'old-drawing.svg' : path;
         const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
         const image = (color: string) => `<svg xmlns="http://www.w3.org/2000/svg"><rect fill="${color}" width="1" height="1"/></svg>`;
         const head = image('red');
@@ -152,9 +153,10 @@ describe('useFilePreviewSource', () => {
         const working = image('blue');
         try {
             git('init', '-q');
-            writeFileSync(join(cwd, path), head);
-            git('add', path);
+            writeFileSync(join(cwd, previousPath), head);
+            git('add', previousPath);
             git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base');
+            if (renamed) git('mv', previousPath, path);
             writeFileSync(join(cwd, path), index);
             git('add', path);
             writeFileSync(join(cwd, path), working);
@@ -165,7 +167,9 @@ describe('useFilePreviewSource', () => {
             }));
 
             const compare = await renderHook((area: 'included' | 'pending' | 'both') => useImageCompare({
-                enabled: true, scope: fixture.scope, filePath: path, source: { kind: 'workingTree', changeKind: 'modified', area },
+                enabled: true, scope: fixture.scope, filePath: path,
+                source: { kind: 'workingTree', changeKind: renamed ? 'renamed' : 'modified', area,
+                    ...(renamed ? { previousPath } : {}) },
             }), { initialProps: 'included' });
             try {
                 for (const [area, before, after] of [

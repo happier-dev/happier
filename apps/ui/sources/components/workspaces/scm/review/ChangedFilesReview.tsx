@@ -1437,7 +1437,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                 ? buildScmFileDiffSnapshotSignature(snapshot, workingEntry) : snapshotSignature : null;
             const imageCompare: ReviewListFile['imageCompare'] = capturedComparison
                 ? capturedFile ? { kind: 'captured', file: capturedFile, comparisonId: capturedComparison.id } : null
-                : workingEntry ? { kind: 'workingTree', changeKind: workingEntry.kind, area: diffArea, signature: imageSignature } : null;
+                : workingEntry ? { kind: 'workingTree', changeKind: workingEntry.kind, previousPath: workingEntry.previousPath, area: diffArea, signature: imageSignature } : null;
             return {
                 key: entry.key,
                 filePath: entry.key,

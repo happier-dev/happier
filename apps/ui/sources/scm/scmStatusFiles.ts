@@ -3,12 +3,17 @@
  * Uses the canonical working snapshot as single source of truth.
  */
 
+import type { ScmDiffArea } from '@happier-dev/protocol/scm';
 import type { ScmWorkingEntry, ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 
 import { isDirectoryLikeScmFileStatus } from './isDirectoryLikeScmFileStatus';
 import { normalizeScmChangeKind } from './scmChangeKind';
 import { normalizeRepoPathParts } from '@/utils/path/normalizeRepoPathParts';
 import { scmSnapshotLineTotals, type ScmSnapshotLineTotals } from './scmLineDelta';
+
+export function resolveScmBeforePath(path: string, previousPath: string | null | undefined, area: ScmDiffArea): string {
+    return area === 'pending' ? path : previousPath ?? path;
+}
 
 export interface ScmFileStatus {
     fileName: string;
