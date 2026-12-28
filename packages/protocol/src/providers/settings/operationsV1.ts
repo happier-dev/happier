@@ -4,12 +4,12 @@ import {
   areProviderContributionKeysEqualV1,
   canonicalizeProviderContributionKeyV1,
 } from '../contributionIdentityV1.js';
+import { createProviderErrorV1 } from '../errors.js';
 import { readOwnRecordValue } from '../ownRecordValue.js';
 import { selectProviderSecurityFingerprintProjectionV1 } from '../fingerprints.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from '../connections/v1.js';
 import type { ProviderAccountGrantV1 } from '../grants/v1.js';
 import {
-  ModelVisibilityRefV1Schema,
   deserializeModelVisibilityRefV1,
   serializeModelVisibilityRefV1,
   type ModelVisibilityRefV1,
@@ -139,13 +139,24 @@ export function setProviderModelVisibilityV1(
   settings: ProviderSettingsV1,
   input: Readonly<{ ref: ModelVisibilityRefV1; hidden: boolean }>,
 ): ProviderSettingsV1 {
+  return setProviderModelsVisibilityV1(settings, [input]);
+}
+
+export function setProviderModelsVisibilityV1(
+  settings: ProviderSettingsV1,
+  changes: readonly Readonly<{ ref: ModelVisibilityRefV1; hidden: boolean }>[],
+): ProviderSettingsV1 {
   const parsed = assertProviderSettingsV1WithinLimits(settings);
-  const ref = ModelVisibilityRefV1Schema.parse(input.ref);
-  if (ref.providerConnectionId !== null) requireProviderConnection(parsed, ref.providerConnectionId);
-  const key = serializeModelVisibilityRefV1(ref);
+  const connectionIds = new Set(parsed.connections.map(connection => connection.id));
   const modelVisibilityByRef = { ...parsed.modelVisibilityByRef };
-  if (input.hidden) modelVisibilityByRef[key] = 'hidden';
-  else delete modelVisibilityByRef[key];
+  for (const { ref, hidden } of changes) {
+    const key = serializeModelVisibilityRefV1(ref);
+    if (ref.providerConnectionId !== null && !connectionIds.has(ref.providerConnectionId)) {
+      throw createProviderErrorV1('provider_connection_not_found', { connectionId: ref.providerConnectionId });
+    }
+    if (hidden) modelVisibilityByRef[key] = 'hidden';
+    else delete modelVisibilityByRef[key];
+  }
   return assertProviderSettingsV1WithinLimits({ ...parsed, modelVisibilityByRef });
 }
 

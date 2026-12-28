@@ -256,9 +256,6 @@ async function loadTransferredCatalog(input: LoadInput): Promise<ProviderConnect
       onAborted: () => ({ status: 'unavailable' as const, reason: 'cancelled' as const }),
       onSettingsConflict: () => ({ status: 'unavailable' as const, reason: 'source-version-conflict' as const }),
     });
-    if (initialized.status === 'reread' && initialized.threw) {
-      return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'unreachable' };
-    }
     catalog = initialized.value;
   }
   if (catalog.status !== 'ready') return catalog;

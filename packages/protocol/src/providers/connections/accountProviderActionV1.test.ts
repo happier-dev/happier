@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { OPENROUTER_PROVIDER_CONTRIBUTION } from '../../../../plugins/openrouter/src/provider/contribution.js';
 import { KILO_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../plugins/kilo/src/provider/contribution.js';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../plugins/deepseek/src/provider/contribution.js';
@@ -19,7 +19,7 @@ import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '../capabilities/v1.js
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from './connectionRowsV1.js';
 import { serializeModelVisibilityRefV1 } from '../selection/v1.js';
-import { parseProviderSettingsV1Narrow } from '../settings/v1.js';
+import { parseProviderSettingsV1Narrow, ProviderSettingsV1Schema } from '../settings/v1.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../../actions/actionExecutor.js';
 import { normalizeActionsSettingsV1 } from '../../actions/actionSettings.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
@@ -1209,6 +1209,31 @@ describe('shared Provider Account Action producer', () => {
         details: { connectionId: connection.id, action: 'review_connection' } });
     expect(row.catalog).toBe(previous);
     expect(row.writes).toBe(1);
+  });
+
+  it('persists all visibility edits with a fixed number of full settings parses', async () => {
+    const parseSettings = vi.spyOn(ProviderSettingsV1Schema, 'parse');
+    try {
+      const parseCounts: number[] = [];
+      for (const size of [2, 20]) {
+        const row = accountRow();
+        const changes = Array.from({ length: size }, (_, index) => ({
+          ref: { scope: 'agent' as const, agentTargetKey: 'backend:codex', providerConnectionId: null, modelId: `model-${index}` },
+          hidden: true,
+        }));
+        const request = parseProviderActionRequestV1('providers.models.visibility.bulk', { action: 'bulkVisibility', changes });
+        parseSettings.mockClear();
+        await expect(row.execute(request, {})).resolves.toMatchObject({ ok: true, result: { action: 'bulkVisibility' } });
+        parseCounts.push(parseSettings.mock.calls.length);
+        expect(row.writes).toBe(1);
+        expect(row.catalog.modelVisibilityByRef).toEqual(Object.fromEntries(
+          changes.map(({ ref }) => [serializeModelVisibilityRefV1(ref), 'hidden']),
+        ));
+      }
+      expect(parseCounts[1]).toBe(parseCounts[0]);
+    } finally {
+      parseSettings.mockRestore();
+    }
   });
 
   it('preserves native and connection visibility scopes through successful Account mutations', async () => {

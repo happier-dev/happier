@@ -19,7 +19,7 @@ import { createProviderConnectionSecurityFingerprintV1, createProviderConnection
   createProviderProbeRequestFingerprintV1, resolveProviderUsageRequestTargetV1 } from '../securityFingerprintsV1.js';
 import { addProviderConnectionV1, bindProviderConnectionSecretV1,
   addOrUpdateProviderManualModelsV1, removeProviderManualModelV1, deleteProviderConnectionV1,
-  setProviderModelVisibilityV1, resetProviderModelVisibilityV1, setProviderModelPickerVisibilityV1,
+  setProviderModelVisibilityV1, setProviderModelsVisibilityV1, resetProviderModelVisibilityV1, setProviderModelPickerVisibilityV1,
   removeProviderMachineGrantV1, resolveProviderAccountGrantV1, readSavedSecretSlotBindingIdAtScopeV1, resolveSavedSecretSlotBindingIdV1 } from '../settings/operationsV1.js';
 import type { ProviderSettingsV1, SavedSecretSlotBindingsV1 } from '../settings/v1.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from './v1.js';
@@ -993,7 +993,6 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           settings = setProviderModelPickerVisibilityV1(settings, request.input); output = { status: 'updated' }; break;
         }
         case 'providers.models.visibility.set': {
-          if (request.input.ref.providerConnectionId !== null) find(request.input.ref.providerConnectionId);
           settings = setProviderModelVisibilityV1(settings, request.input); output = { status: 'success', action: request.input.action }; break;
         }
         case 'providers.models.visibility.reset': {
@@ -1001,10 +1000,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           settings = resetProviderModelVisibilityV1(settings, request.input); output = { status: 'success', action: request.input.action }; break;
         }
         case 'providers.models.visibility.bulk': {
-          for (const change of request.input.changes) {
-            if (change.ref.providerConnectionId !== null) find(change.ref.providerConnectionId);
-            settings = setProviderModelVisibilityV1(settings, change);
-          }
+          settings = setProviderModelsVisibilityV1(settings, request.input.changes);
           output = { status: 'success', action: request.input.action }; break;
         }
         default: return { ok: false, errorCode: 'provider_account_action_unavailable', error: 'provider_account_action_unavailable' };

@@ -1218,30 +1218,43 @@ it('retains the admitted write rule on an encrypted Provider source snapshot', a
     .resolves.toMatchObject({ mode: 'e2ee', writePolicy });
 });
 
-it('uses the admitted Provider catalog mode for opening an absent row source while retaining its guarded activation', async () => {
+it.each(['acknowledged', 'committed-without-response', 'still-absent'] as const)('settles first Provider catalog setup from Home authority: %s', async outcome => {
   const accountId = 'provider-migration-source';
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
     loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
   const reads: string[] = [];
+  let committed: { revision: number; content: ReturnType<typeof ProviderConnectionsRowMutationV1Schema.parse>['content'] } | undefined;
   vi.spyOn(axios, 'get').mockImplementation(async input => {
     const path = new URL(String(input)).pathname;
     reads.push(path);
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: { status: 'absent' } };
+    if (path === '/v1/account/entity-rows/provider-connections') return {
+      status: 200, data: committed ? { status: 'present', ...committed } : { status: 'absent' },
+    };
     if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
     return emptyAccountSettingsHistoryCaptureResponse(path) ?? { status: 404, data: {} };
   });
   const writes = vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
     expect(new URL(String(input)).pathname).toBe('/v1/account/entity-rows/provider-connections');
-    expect(ProviderConnectionsRowMutationV1Schema.parse(body)).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 7 });
+    const mutation = ProviderConnectionsRowMutationV1Schema.parse(body);
+    expect(mutation).toMatchObject({ expectedRevision: 'absent', sourceSettingsVersion: 7 });
+    if (outcome !== 'still-absent') committed = { revision: 1, content: mutation.content };
+    if (outcome !== 'acknowledged') throw new AxiosError('Catalog write response lost', 'ECONNRESET');
     return { status: 200, data: { status: 'updated', revision: 1, cursor: 1 } };
   });
 
-  expect(await createCliProviderConnectionsStore({ credentials }).readCatalog()).toMatchObject({ status: 'ready', revision: 1 });
+  const result = await createCliProviderConnectionsStore({ credentials }).readCatalog();
   expect(writes).toHaveBeenCalledTimes(1);
-  expect(reads.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(4);
+  expect(reads.filter(path => path === '/v1/account/entity-rows/provider-connections'))
+    .toHaveLength(outcome === 'acknowledged' ? 1 : 2);
+  expect(result).toMatchObject(outcome === 'still-absent'
+    ? { status: 'unavailable', reason: 'authority-not-confirmed' }
+    : { status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 });
+  if (outcome === 'acknowledged') {
+    expect(reads.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(4);
+  }
 });
 
 it.each(['caller-cancelled', 'scope-retired'] as const)('settles a shared Provider read on %s', async (outcome) => {
