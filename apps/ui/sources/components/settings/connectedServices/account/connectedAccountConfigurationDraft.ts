@@ -29,7 +29,7 @@ export type ConnectedAccountConfigurationSubmission =
     | Readonly<{
         ok: true;
         values: Readonly<Record<string, PluginJsonValueV2>>;
-        secretValues: Readonly<Record<string, string>>;
+        secretValues: Readonly<Record<string, string | null>>;
         selectedSecrets?: ConnectedAccountConfigurationSecretSelections;
     }>
     | Readonly<{
@@ -165,7 +165,7 @@ export function buildConnectedAccountConfigurationSubmission(params: Readonly<{
 }>): ConnectedAccountConfigurationSubmission {
     const configuredSecretFieldIds = new Set(params.configuredSecretFieldIds);
     const values: Record<string, PluginJsonValueV2> = {};
-    const secretValues: Record<string, string> = {};
+    const secretValues: Record<string, string | null> = {};
     const selectedSecrets: Record<string, SharedSavedSecretReferenceSelectionV1 | null> = {};
     const missingFieldIds: string[] = [];
     const invalidFieldIds: string[] = [];
@@ -182,7 +182,9 @@ export function buildConnectedAccountConfigurationSubmission(params: Readonly<{
                 }
                 continue;
             }
-            if (typeof draftValue !== 'string') {
+            if (draftValue === null && field.required !== true) {
+                secretValues[field.id] = null;
+            } else if (typeof draftValue !== 'string') {
                 invalidFieldIds.push(field.id);
             } else if (draftValue.length > 0) {
                 secretValues[field.id] = draftValue;

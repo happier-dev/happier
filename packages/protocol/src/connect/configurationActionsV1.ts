@@ -68,9 +68,10 @@ const AccountConfigurationTarget = lazyZodSchema(() => z.strictObject({
 const AttemptConfigurationTarget = lazyZodSchema(() => z.strictObject({
   target: ConnectedAccountControlTargetSchema._zod.def.options[2],
 }));
+const ConfigurationSecretReplacement = z.string().check(z.minLength(1), z.maxLength(64 * 1024));
 const ConfigurationReplacement = z.object({ expectedRevision: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
   values: ConnectedAccountServiceConfigurationEntryV1Schema.shape.values,
-  secretValues: z.record(z.string(), z.string().check(z.minLength(1), z.maxLength(64 * 1024))) });
+  secretValues: z.record(z.string(), ConfigurationSecretReplacement) });
 const ConfigurationView = z.strictObject({ status: z.enum(['ready', 'configurationRequired']), revision: z.nullable(z.string()),
   values: ConnectedAccountServiceConfigurationEntryV1Schema.shape.values, configuredSecretFieldIds: z.array(z.string()),
   secretRefs: z.optional(ConnectedAccountServiceConfigurationEntryV1Schema.shape.secretRefs),
@@ -99,7 +100,10 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 = {
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ConfigurationTarget, { ...ConfigurationReplacement.shape,
       selectedSecrets: z.optional(z.record(z.string(), z.nullable(SharedSavedSecretReferenceSelectionV1Schema))),
     })),
-    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AccountConfigurationTarget, ConfigurationReplacement.shape)),
+    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AccountConfigurationTarget, {
+      ...ConfigurationReplacement.shape,
+      secretValues: z.record(z.string(), z.nullable(ConfigurationSecretReplacement)),
+    })),
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AttemptConfigurationTarget, ConfigurationReplacement.shape)),
   ])),
   'connectedServices.billing.open': z.strictObject({ account: asProtocolZod(QualifiedConnectedAccountRefSchema), machineId: z.string().check(z.trim(), z.minLength(1)) }),

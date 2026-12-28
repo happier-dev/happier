@@ -17,6 +17,14 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
 import { readSavedSecretCatalogEntry } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { t } from '@/text';
 
+export function ConnectedAccountConfigurationSecretRemove(props: Readonly<{
+    testID: string;
+    disabled: boolean;
+    onPress: () => void;
+}>) {
+    return <RoundButton {...props} title={t('common.remove')} size="small" display="secondary" />;
+}
+
 /**
  * A field bound to a saved secret: its label, then the chosen secret's name in the form's bordered field (a real
  * control that opens the one saved-secret picker at the field) and Remove once one is chosen. A service configuration
@@ -98,11 +106,8 @@ export function ConnectedAccountConfigurationSecretField(props: Readonly<{
                             })}
                         </HappierPressable>
                         {props.secretRef ? (
-                            <RoundButton
+                            <ConnectedAccountConfigurationSecretRemove
                                 testID={`${prefix}:${props.fieldId}:clear`}
-                                title={t('common.remove')}
-                                size="small"
-                                display="secondary"
                                 disabled={props.disabled}
                                 onPress={() => props.onChange(null)}
                             />

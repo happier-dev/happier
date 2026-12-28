@@ -98,7 +98,7 @@ const ConfigurationValuesSchema = lazyZodSchema(() => z.record(
 })));
 const SecretValuesSchema = lazyZodSchema(() => z.record(
   z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
-  z.string().check(z.minLength(1), z.maxLength(64 * 1024)),
+  z.nullable(z.string().check(z.minLength(1), z.maxLength(64 * 1024))),
 ).check(z.superRefine((values, context) => {
   if (Object.keys(values).length > 64) {
     context.addIssue({

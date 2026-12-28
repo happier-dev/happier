@@ -420,11 +420,11 @@ export async function executeConnectedServiceConfigurationActionV1(
     }
     case 'connectedServices.configuration.get':
     case 'connectedServices.configuration.replace': {
-      const args = inputs[actionId].parse(input);
+      const replacement = actionId === 'connectedServices.configuration.replace'
+        ? inputs[actionId].parse(input) : null;
+      const args = replacement ?? inputs['connectedServices.configuration.get'].parse(input);
       if ('target' in args) {
         if (!host.controlCommand) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-        const replacement = actionId === 'connectedServices.configuration.replace'
-          ? inputs[actionId].parse(input) : null;
         const command: ConnectedAccountDaemonControlCommand = replacement
           ? { operation: 'replaceConfiguration', target: args.target, expectedRevision: replacement.expectedRevision,
               values: Object.fromEntries(Object.entries(replacement.values)
@@ -468,16 +468,15 @@ export async function executeConnectedServiceConfigurationActionV1(
       }
       const entry = catalog.record.value.entries.find(candidate => candidate.service.pluginId === args.service.pluginId
         && candidate.service.localId === args.service.localId && candidate.modeId === args.modeId) ?? null;
-      const replacement = actionId === 'connectedServices.configuration.replace'
-        ? inputs['connectedServices.configuration.replace'].parse(input) : null;
+      const serviceReplacement = replacement && !('target' in replacement) ? replacement : null;
       try {
-        const selectedSecrets = replacement && 'selectedSecrets' in replacement ? replacement.selectedSecrets : undefined;
-        const secretValues = replacement
-          ? normalizeConnectedAccountConfigurationSecretValuesV1(mode, replacement.secretValues, selectedSecrets) : {};
+        const selectedSecrets = serviceReplacement?.selectedSecrets;
+        const secretValues = serviceReplacement
+          ? normalizeConnectedAccountConfigurationSecretValuesV1(mode, serviceReplacement.secretValues, selectedSecrets) : {};
         const retainedSecretRefs = Object.fromEntries(Object.entries(entry?.secretRefs ?? {})
           .filter(([field]) => !Object.hasOwn(secretValues, field)));
         const normalized = await normalizeConnectedAccountConfigurationV1({ target, mode, record: entry, hasSecret: owner.hasSecret,
-          ...(replacement ? { replacement: { values: replacement.values, secretRefs: retainedSecretRefs,
+          ...(serviceReplacement ? { replacement: { values: serviceReplacement.values, secretRefs: retainedSecretRefs,
             ...(selectedSecrets ? { selectedSecrets } : {}) } } : {}) });
         host.assertCurrent();
         if (actionId === 'connectedServices.configuration.get') return outputs[actionId].parse({ target, mode, configuration: {
@@ -486,10 +485,10 @@ export async function executeConnectedServiceConfigurationActionV1(
           secretRefs: normalized.secretRefs,
           missingFieldIds: normalized.missingFieldIds,
         } });
-        if (!replacement) throw new TypeError('Configuration replacement input unavailable');
+        if (!serviceReplacement) throw new TypeError('Configuration replacement input unavailable');
         if (normalized.missingFieldIds.some(field => !Object.hasOwn(secretValues, field))) throw Object.assign(
           new Error('connected_account_configuration_invalid'), { code: 'connected_account_configuration_invalid' });
-        const write = replaceConnectedServiceConfigurationCatalogV1({ catalog, target, expectedRevision: replacement.expectedRevision,
+        const write = replaceConnectedServiceConfigurationCatalogV1({ catalog, target, expectedRevision: serviceReplacement.expectedRevision,
           values: normalized.values, secretRefs: normalized.secretRefs, secretValues, createRevision: owner.createRevision });
         if (!write) return { ok: false, errorCode: 'connected_account_configuration_changed', error: 'connected_account_configuration_changed' };
         const selected = Object.fromEntries(Object.entries(selectedSecrets ?? {}).flatMap(([field, selection]) => selection ? [[field, selection]] : []));

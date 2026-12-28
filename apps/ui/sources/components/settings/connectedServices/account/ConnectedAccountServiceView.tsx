@@ -2139,6 +2139,7 @@ const ConnectedAccountServiceController = React.memo(
                     configuredSecretFieldIds={
                         configuration.configuration.configuredSecretFieldIds
                     }
+                    allowInlineSecretRemoval={configuration.target.kind === 'account'}
                     secretRefs={configuration.target.kind === 'service'
                         ? configuration.configuration.secretRefs ?? {}
                         : undefined}

@@ -523,7 +523,7 @@ export type ConnectedAccountConfigurationOwner = Readonly<{
         mode: PluginConnectedAccountAuthenticationModeV2;
         expectedRevision: string | null;
         values: Readonly<Record<string, unknown>>;
-        secretValues: Readonly<Record<string, string>>;
+        secretValues: Readonly<Record<string, string | null>>;
         prepareScopeChange?: PrepareConnectedAccountScopeChange;
         occurrenceId: string;
         sourceCustody: ConnectedAccountSourceCustodyV1;
@@ -926,7 +926,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             mode: PluginConnectedAccountAuthenticationModeV2;
             expectedRevision: string | null;
             values: Readonly<Record<string, unknown>>;
-            secretValues: Readonly<Record<string, string>>;
+            secretValues: Readonly<Record<string, string | null>>;
             prepareScopeChange?: PrepareConnectedAccountScopeChange;
             occurrenceId: string;
             sourceCustody: ConnectedAccountSourceCustodyV1;
@@ -972,16 +972,18 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                     code: 'connected_account_configuration_changed',
                 });
             }
-            const secretFields = new Set(
+            const secretFields = new Map(
                 descriptorFields(effective.mode)
                     .filter((field) => field.secret === true)
-                    .map((field) => field.id),
+                    .map((field) => [field.id, field]),
             );
-            const replacements = cloneOwnRecord(
+            const changes = cloneOwnRecord(
                 input.secretValues,
                 (entry, fieldId) => {
+                    const field = secretFields.get(fieldId);
+                    if (entry === null && target.kind === 'account' && field && field.required !== true) return null;
                     if (
-                        !secretFields.has(fieldId)
+                        !field
                         || typeof entry !== 'string'
                         || entry.length === 0
                         || entry.length > MAX_SECRET_VALUE_LENGTH
@@ -992,6 +994,9 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                 },
             );
             await assertRuntimeCurrent(service, runtimeIdentity);
+            const replacements = Object.fromEntries(
+                Object.entries(changes).filter((entry): entry is [string, string] => entry[1] !== null),
+            );
             let values = preview.values;
             let scopeChange: AdmittedScopeChange | undefined;
             const scopeField = effective.mode.configuration?.scopeSelectionFieldId;
@@ -1015,6 +1020,10 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             }
             const result = await (async (): Promise<ConfigurationPersistenceReplaceResult> => {
                 if (target.kind !== 'service') {
+                    const secretValues = { ...current?.secretValues, ...replacements };
+                    for (const [fieldId, change] of Object.entries(changes)) {
+                        if (change === null) delete secretValues[fieldId];
+                    }
                     return params.replace({
                         target,
                         expectedRevision: input.expectedRevision,
@@ -1024,15 +1033,12 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                                 Object.fromEntries(
                                     Object.entries(current?.secretRefs ?? {})
                                         .filter(([fieldId]) => !Object.prototype.hasOwnProperty.call(
-                                            replacements,
+                                            changes,
                                             fieldId,
                                         )),
                                 ),
                             ),
-                            secretValues: Object.freeze({
-                                ...(current?.secretValues ?? {}),
-                                ...replacements,
-                            }),
+                            secretValues: Object.freeze(secretValues),
                         }),
                         ...(scopeChange ? { scopeChange } : {}),
                         ...runtimeIdentity,

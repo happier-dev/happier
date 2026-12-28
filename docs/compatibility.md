@@ -14296,6 +14296,11 @@ Channels reader ship together because earlier strict development readers
 reject the field. The stored row schema, role version and released 0.2
 contracts keep their existing shapes.
 
+In unreleased 0.3, the Connected Account configuration replace Action accepts
+`null` to remove an optional inline secret. Omitting the field keeps the saved
+value. Earlier computers reject the request before writing, and the App shows
+the failure. Stored configuration envelopes carry only the remaining values.
+
 In unreleased 0.3, the closed Triage source kind can declare `versionedEdits`.
 Jira uses it to forward the existing optional `expectedVersion` to its
 closed Connected Account Edit Action. The exact Get uses the existing optional

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { z } from 'zod';
 import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
@@ -3842,6 +3843,43 @@ describe('ConnectedAccountSetupController real ownership', () => {
         } finally {
             await screen.unmount();
         }
+    });
+
+    it('shows a refusal when a previous computer rejects an inline secret removal', async () => {
+        waiveConfigurationConfirmation();
+        const ref = { service, accountId: 'account-1' };
+        const target = { kind: 'account' as const, account: ref, modeId: 'oauth' };
+        installDescription({ ...described, accounts: [{ ref, status: 'needs_reauth', authenticationModeId: 'oauth',
+            revisionSemantics: 'revisioned', credentialRevision, configurationReady: false, configurationRevision: 'config-1', scopes: [] }],
+            descriptor: { ...described.descriptor, authentication: { defaultModeId: 'oauth', modes: [configuredMode] } },
+        });
+        // The predecessor computer validates the request before dispatching it to the owner.
+        const predecessorSecretValues = z.record(z.string().trim().min(1).max(128), z.string().min(1).max(64 * 1024));
+        handleControl = command => {
+            if (command.operation === 'listPendingAttempts') return { status: 'pendingAttempts', attempts: [] };
+            if (command.operation === 'readConfiguration') return { ...configurationReply, target };
+            if (command.operation === 'replaceConfiguration') predecessorSecretValues.parse(command.secretValues);
+            return description;
+        };
+        handleAuthentication = () => ({ status: 'configurationRequired', attemptId: 'attempt-1', target, missingFieldIds: [] });
+        await installNativeConfigurationAttemptBoundary();
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+            <ConnectedAccountSetupController service={service} targetSelection={selection}
+                panel={{ intent: { kind: 'reconnect', accountId: ref.accountId }, onConnected, onCancel }} />
+        </InjectedAuthProvider>);
+        const remove = 'connected-account-configuration:secret:clear';
+        await vi.waitFor(() => expect(screen.findHostByTestId(remove)).not.toBeNull());
+        await screen.pressByTestIdAsync(remove);
+        await screen.pressByTestIdAsync('connected-account-configuration:save');
+
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error')).not.toBeNull());
+        expect(screen.findHostByTestId('connected-account-configuration:secret')?.props.placeholder).toBe(t('common.notProvided'));
+        expect(controlCommands.filter(command => command.operation === 'replaceConfiguration')).toEqual([
+            { operation: 'replaceConfiguration', target: { kind: 'account', account: ref }, expectedRevision: 'config-1',
+                values: { endpoint: 'https://old.example' }, secretValues: { secret: null } },
+        ]);
+        expect(authenticationCommands.some(command => command.operation === 'continueConnect')).toBe(false);
+        expect(onConnected).not.toHaveBeenCalled();
     });
 
     it('reconnects and continues only the requested qualified account after its configuration commit', async () => {
