@@ -16,6 +16,7 @@ import { designGradeId, designGradeReference } from '../../artifacts/designRefer
 import {
   parseDesignFilter,
   serializeDesignFilter,
+  type DesignFilterPart,
 } from './designEffects.js';
 
 export type DesignLevels = Readonly<{
@@ -281,7 +282,6 @@ export function canGradeDesignLayer(
     !/^(?:defs|filter|mask|clipPath|linearGradient|radialGradient|stop|fe\w+)$/u.test(
       layer.tag,
     ) &&
-    parseDesignFilter(layer.styles.filter) !== undefined &&
     !locateDesignGrade(tree, layerId)
   );
 }
@@ -291,18 +291,15 @@ export function addDesignGrading(
   layerId: string,
   grading: DesignGrading,
   newId: () => string = () => crypto.randomUUID(),
+  effectiveFilter?: readonly DesignFilterPart[],
 ): DesignLayerEditV1[] | undefined {
   const layer = tree.nodes[layerId];
   const at = designLayerLocation(tree, layerId);
-  const filter =
-    layer?.kind === 'element'
-      ? parseDesignFilter(layer.styles.filter)
-      : undefined;
-  if (!at || !filter || !canGradeDesignLayer(tree, layerId)) return undefined;
+  if (!at || layer?.kind !== 'element' || !canGradeDesignLayer(tree, layerId)) return undefined;
+  const filter = effectiveFilter ?? parseDesignFilter(layer.styles.filter);
+  if (!filter) return undefined;
   const insideSvg =
-    layer!.kind === 'element' &&
-    layer!.namespace === 'svg' &&
-    layer!.tag !== 'svg';
+    layer.namespace === 'svg' && layer.tag !== 'svg';
   const holderId = newId();
   const defsId = insideSvg ? holderId : newId();
   const filterId = newId();

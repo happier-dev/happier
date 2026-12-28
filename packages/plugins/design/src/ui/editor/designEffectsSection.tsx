@@ -350,7 +350,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
   const hasText =
     layer.namespace === 'html' &&
     layer.children.some((id) => tree.nodes[id]?.kind === 'text');
-  const grading = designGradingMenuEntry({ tree, layerId, onBatch: batch });
+  const grading = designGradingMenuEntry({ tree, layerId, filter, onBatch: batch });
   const showFilters = adjusted.length > 0 || added.has('filters');
   const showClip =
     clip.kind !== 'none' || fade !== undefined || layerMask !== undefined || added.has('clip');

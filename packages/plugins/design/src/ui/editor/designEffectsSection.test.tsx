@@ -321,6 +321,33 @@ describe('Inspector v2 Effects', () => {
     expect(inlineDesignCascade(added.frames.slide!).get('glass')).toHaveProperty('mask-image');
   });
 
+  it('composes grading over a class filter and keeps the filter on removal', () => {
+    const seed = launchCard();
+    const work = editDesignWorkLayers(seed, 'slide', [{
+      op: 'set_styles', nodeId: 'glass', styles: { filter: null },
+    }, {
+      op: 'set_attributes', nodeId: 'glass', attributes: { class: 'card' },
+    }, {
+      op: 'set_stylesheet', stylesheet: '.card { filter: contrast(112%) }',
+    }], 2).work;
+    const { container, onEdit, render } = mount(work, 'glass');
+    click(byLabel(container, 'Add effect'));
+    click(menuItem('Color grading'));
+    const graded = editDesignWorkLayers(work, 'slide', onEdit.mock.calls.at(-1)![1], 3);
+    const reopened = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(graded.work)));
+    expect(inlineDesignCascade(reopened.frames.slide!).get('glass')?.filter)
+      .toMatch(/^url\(#[^)]+\) contrast\(112%\)$/u);
+    render(reopened);
+    click(byLabel(container, 'Remove color grading'));
+    const removed = editDesignWorkLayers(reopened, 'slide', onEdit.mock.calls.at(-1)![1], 4);
+    expect(inlineDesignCascade(removed.work.frames.slide!).get('glass')?.filter).toBe('contrast(112%)');
+    const undo = editDesignWorkLayers(removed.work, 'slide', removed.inverse, 5);
+    expect(inlineDesignCascade(undo.work.frames.slide!).get('glass')?.filter)
+      .toBe(inlineDesignCascade(reopened.frames.slide!).get('glass')?.filter);
+    const redo = editDesignWorkLayers(undo.work, 'slide', undo.inverse, 6).work;
+    expect(inlineDesignCascade(redo.frames.slide!).get('glass')?.filter).toBe('contrast(112%)');
+  });
+
   it('on a phone Add effect is a page in the sheet that leads back to Style', () => {
     const { container, onEdit } = mount(launchCard(), 'glass', { phone: true });
     click(byLabel(container, 'Add effect'));

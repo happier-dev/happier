@@ -8,6 +8,7 @@ import type {
   DesignLayerEditV1,
   DesignLayerTreeV1,
 } from '../../artifacts/designWorkV1.js';
+import type { DesignFilterPart } from './designEffects.js';
 import { DesignColorWell } from './designColorControls.js';
 import {
   EffectRow,
@@ -38,16 +39,18 @@ type Batch =
 export function designGradingMenuEntry({
   tree,
   layerId,
+  filter,
   onBatch,
 }: {
   tree: DesignLayerTreeV1;
   layerId: string;
+  filter: readonly DesignFilterPart[] | undefined;
   onBatch: Batch;
 }) {
   return {
     add:
-      onBatch && canGradeDesignLayer(tree, layerId)
-        ? () => onBatch(addDesignGrading(tree, layerId, DESIGN_NEUTRAL_LEVELS))
+      onBatch && filter && canGradeDesignLayer(tree, layerId)
+        ? () => onBatch(addDesignGrading(tree, layerId, DESIGN_NEUTRAL_LEVELS, undefined, filter))
         : undefined,
   };
 }
