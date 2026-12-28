@@ -22,6 +22,7 @@ import { resolveExecutionRunSelectionLabel, resolveRunNativeModelLabel, type Run
 import { useExecutionRunSourceLabel } from './useExecutionRunSourceLabel';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
 import { useRunSetupWait } from './useRunSetupWait';
+import { useSessionViewWriteKnownDenied } from '@/components/sessions/shell/sessionViewStableSession';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 
@@ -132,12 +133,23 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
     );
 });
 
-export function WindowedExecutionRunRow({ index, addressKey, ...row }: React.ComponentProps<typeof ExecutionRunRow> & Readonly<{
+function SessionExecutionRunRow({ sessionId, serverId, ...row }: React.ComponentProps<typeof ExecutionRunRow> & Readonly<{
+    sessionId: string;
+    serverId: string;
+}>) {
+    const writeDenied = useSessionViewWriteKnownDenied(sessionId, serverId);
+    return <ExecutionRunRow {...row} serverId={serverId} rightAccessory={writeDenied ? null : row.rightAccessory} />;
+}
+
+export function WindowedExecutionRunRow({ index, addressKey, sessionId, ...row }: React.ComponentProps<typeof ExecutionRunRow> & Readonly<{
     index: number;
     addressKey: string;
+    sessionId: string | null;
 }>) {
     return <NearViewportWindow id={addressKey} testID="execution-run-window" pinned={row.selected === true}
         estimatedTop={index * ITEM_COMPACT_MIN_HEIGHT_PX} estimatedHeight={ITEM_COMPACT_MIN_HEIGHT_PX}>
-        <ExecutionRunRow {...row} />
+        {row.rightAccessory && sessionId !== null && row.serverId
+            ? <SessionExecutionRunRow {...row} sessionId={sessionId} serverId={row.serverId} />
+            : <ExecutionRunRow {...row} />}
     </NearViewportWindow>;
 }

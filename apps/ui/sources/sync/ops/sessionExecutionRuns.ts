@@ -214,11 +214,20 @@ export function isExecutionRunNotRunningMutationError(result: unknown): boolean 
     return error.includes('not running') || error.includes('already finished');
 }
 
+function readExecutionRunMutationErrorCode(result: unknown): unknown {
+    return result && typeof result === 'object' && 'errorCode' in result
+        ? result.errorCode : readRpcErrorCode(result);
+}
+
 /** Withdrawal of a caller's observation is not a daemon refusal and must not offer destructive fallback. */
 export function isExecutionRunMutationCancelled(result: unknown): boolean {
-    const errorCode = result && typeof result === 'object' && 'errorCode' in result
-        ? result.errorCode : readRpcErrorCode(result);
+    const errorCode = readExecutionRunMutationErrorCode(result);
     return errorCode === 'SOCKET_RPC_ABORTED' || errorCode === 'MACHINE_RPC_ABORTED';
+}
+
+/** A refused Run mutation has no uncertain stop to recover. */
+export function isExecutionRunMutationForbidden(result: unknown): boolean {
+    return readExecutionRunMutationErrorCode(result) === RPC_ERROR_CODES.FORBIDDEN;
 }
 
 function resolveExecutionRunSessionServerId(

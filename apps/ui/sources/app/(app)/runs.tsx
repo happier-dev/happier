@@ -29,7 +29,7 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { machineExecutionRunsList, type MachineExecutionRunsListResult } from '@/sync/ops/machineExecutionRuns';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
-import { isExecutionRunMutationCancelled } from '@/sync/ops/sessionExecutionRuns';
+import { isExecutionRunMutationCancelled, isExecutionRunMutationForbidden } from '@/sync/ops/sessionExecutionRuns';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { resolveMachinePresence } from '@/sync/domains/machines/reachability/machinePresence';
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
@@ -471,10 +471,10 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
                                   : resolveActionExecutionErrorMessage(stopResult, t('runs.stop.failedToStopSession')));
                             }
                           };
-                          const showStopFailure = async (error: string) => {
+                          const showStopFailure = async (failure: unknown) => {
                             if (!isCurrent()) return;
-                            if (!issued || sessionId === null) {
-                              Modal.alert(t('common.error'), error);
+                            if (!issued || sessionId === null || isExecutionRunMutationForbidden(failure)) {
+                              Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(failure, t('runs.stop.failedToStopRun')));
                               return;
                             }
                             let stopSessionRequested = false;
@@ -494,14 +494,14 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
                               { ...(sessionId === null ? { executionRunTargetMachineId: machineId } : {}),
                                 onTransportIssued: () => { issued = true; } });
                             refreshRuns = res.ok || issued;
-                                    if (!res.ok && !isExecutionRunMutationCancelled(res)) {
-                              await showStopFailure(resolveActionExecutionErrorMessage(res, t('runs.stop.failedToStopRun')));
+                            if (!res.ok && !isExecutionRunMutationCancelled(res)) {
+                              await showStopFailure(res);
                             }
                           } catch (error) {
                             refreshRuns = issued;
-                                    if (!isExecutionRunMutationCancelled(error)) {
-                                        await showStopFailure(resolveActionExecutionErrorMessage(error, t('runs.stop.failedToStopRun')));
-                                    }
+                            if (!isExecutionRunMutationCancelled(error)) {
+                              await showStopFailure(error);
+                            }
                           } finally {
                             setStoppingRunAddressKey(current => current === runAddressKey ? null : current);
                             if (refreshRuns && isCurrent()) await load(undefined, { serverId, machineId });
@@ -514,6 +514,7 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
                             index={runIndex++}
                             addressKey={runAddressKey}
                             run={run}
+                            sessionId={sessionId}
                             serverId={serverId}
                             machineId={machineId}
                             selected={run.runId === requestedRunId}

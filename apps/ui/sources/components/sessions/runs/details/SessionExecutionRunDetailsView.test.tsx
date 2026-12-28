@@ -230,6 +230,13 @@ function liveRun(patch: Partial<ExecutionRunPublicState> = {}) {
         }, ...patch });
 }
 const explicitSessionStopPayload = { sessionId: 's1', stopIntent: 'explicit_stop' };
+function shareWithGuest(machineId: string | null = null, level: 'view' | 'edit' = 'edit') {
+    sharedMachineId = machineId;
+    const { access, accessLevel } = createSessionFixture({ accessLevel: level, canApprovePermissions: false });
+    getStorage().setState({ sessions: {}, sessionListRowsByServerId: {} });
+    getStorage().getState().applySessions([createSessionFixture({ id: 's1', serverId, active: true, access, accessLevel,
+        metadata: { path: '/repo', host: 'owner-computer', flavor: 'codex' } })]);
+}
 function daemonRunListReply() {
     return DaemonExecutionRunListResponseSchema.parse({ runs: [{ ...runState,
         happyHomeDir: '/tmp/happier', happySessionId: 's1', pid: 123, process: { pid: 123 },
@@ -2241,13 +2248,46 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             .toEqual([expect.objectContaining({ localId: 'refused-1', text: 'Keep it short' })]);
     });
 
-    function shareWithGuest(machineId: string | null = null) {
-        sharedMachineId = machineId;
-        const { access, accessLevel } = createSessionFixture({ accessLevel: 'edit', canApprovePermissions: false });
-        getStorage().setState({ sessions: {}, sessionListRowsByServerId: {} });
-        getStorage().getState().applySessions([createSessionFixture({ id: 's1', serverId, active: true, access, accessLevel,
-            metadata: { path: '/repo', host: 'owner-computer', flavor: 'codex' } })]);
-    }
+    it.each(['view', 'edit'] as const)('shows attached Run input, Stop and Cancel only with edit access (%s)', async (level) => {
+        shareWithGuest('m1', level);
+        runState = liveRun({ intent: 'agent', turnInFlight: true, inputTurns: { occurrenceId: 'occurrence-1', current: {
+            turnId: 'turn-1', inputIds: ['input-1'], state: 'active',
+        } } });
+        await mount(); await loaded(); await menu();
+
+        expect.soft(Boolean(screen.findByTestId('session-run-details-stop'))).toBe(level === 'edit');
+        expect.soft(Boolean(screen.findByTestId('session-run-details-cancel-turn'))).toBe(level === 'edit');
+        expect(composer()).toHaveLength(level === 'edit' ? 1 : 0);
+    });
+
+    it.each(['view', 'edit'] as const)('shows Resume only with edit access to the attached Session (%s)', async (level) => {
+        shareWithGuest('m1', level);
+        runState = liveRun({ status: 'succeeded', interaction: undefined, lifecycle: { v: 1, state: 'recoverable' } });
+        await mount(); await loaded(); await menu();
+
+        expect(Boolean(screen.findByTestId('session-run-details-resume'))).toBe(level === 'edit');
+    });
+
+    it.each(['view', 'edit'] as const)('offers to send a Run result to the lead Session only with edit access (%s)', async level => {
+        shareWithGuest('m1', level);
+        runState = liveRun({ status: 'succeeded' });
+        latestToolResult = 'The Run result';
+        await mount(); await loaded(); await menu();
+
+        expect(screen.findByTestId('session-run-menu-copy-result')).not.toBeNull();
+        expect(Boolean(screen.findByTestId('session-run-menu-send-to-session'))).toBe(level === 'edit');
+    });
+
+    it('shows Home’s refusal for an issued attached Run Stop without offering to stop the Session', async () => {
+        runState = liveRun();
+        stopReply = async () => ({ ok: false, errorCode: 'RPC_FORBIDDEN', error: 'Forbidden' });
+        await mount(); await loaded(); await menu();
+        await screen.pressByTestIdAsync('session-run-details-stop');
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.permissionDenied'));
+        expect(screen.findByTestId('session-run-details-stop-failed-secondary-action')).toBeNull();
+        expect(calls(RPC_METHODS.STOP_SESSION)).toHaveLength(0);
+    });
 
     it.each(['before its transcript marker', 'from its transcript marker'] as const)(
         'tells a guest before they write that the Run is on a computer that isn’t shared with them (opened %s)', async opened => {
@@ -3482,7 +3522,7 @@ describe('Neighboring user Run Stop admission', () => {
         expect(boundary.frames.filter(frame => frame.event === SOCKET_RPC_EVENTS.CANCEL)).toEqual([]);
     });
 
-    async function mountStopSurface(surface: 'runs' | 'machine' | 'subagent') {
+    async function mountStopSurface(surface: 'runs' | 'machine' | 'subagent', viewer = false) {
         const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
         const profile = getServerProfileById(serverId);
         expect(profile?.serverIdentityId).toBe(serverId);
@@ -3518,12 +3558,28 @@ describe('Neighboring user Run Stop admission', () => {
         const Screen = surface === 'runs' ? (await import('@/app/(app)/runs')).default
             : (await import('@/app/(app)/machines/[id]/[page]')).WorkspaceRouteBody;
         screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><AppPaneProvider><Screen /></AppPaneProvider></InjectedAuthProvider>);
+        if (viewer) {
+            const { ExecutionRunRow } = await import('@/components/sessions/runs/ExecutionRunRow');
+            await vi.waitFor(() => expect(screen.findAllByType(ExecutionRunRow).length).toBeGreaterThan(0));
+            return async () => {};
+        }
         await vi.waitFor(() => expect(screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' }).length,
             screen.getTextContent()).toBeGreaterThan(0));
         return async () => { await act(async () => {
             await screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' })[0]!.props.onPress();
         }); };
     }
+
+    it.each(['runs', 'machine', 'subagent'] as const)('keeps the Run visible without offering Stop to a viewer on %s', async surface => {
+        shareWithGuest('m1', 'view');
+        await mountStopSurface(surface, true);
+        if (surface === 'subagent') {
+            expect(screen.getTextContent()).toContain('Reviewer');
+            expect(screen.findByTestId('session-subagent-actions:execution_run:run_1')).toBeNull();
+        } else {
+            expect(screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' })).toHaveLength(0);
+        }
+    });
 
     it.each(['runs', 'machine', 'subagent'] as const)('refuses %s Stop through Action policy before transport or Session fallback', async surface => {
         await setActionPolicy(normalizeActionsSettingsV1({ v: 1, actions: {

@@ -3,6 +3,7 @@ import { SESSION_SUBAGENTS_CONTROL_ACTION_ID } from '@happier-dev/protocol/actio
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { alertComposerActionResultFailure } from '@/components/sessions/composer/alertComposerFailure';
+import { useSessionViewWriteKnownDenied } from '@/components/sessions/shell/sessionViewStableSession';
 import { readSessionComposerMessageAdmission } from '@/components/sessions/composer/readSessionComposerMessageAdmission';
 
 import type { ContextMenuItem } from '@/components/ui/forms/dropdown/ContextMenu';
@@ -58,8 +59,9 @@ export function useSessionSubagentActions(params: Readonly<{
     const pendingRef = React.useRef(false);
     const actionExecution = useMountedActionExecution(exactServerId);
 
-    const canStop = exactServerId !== null && subagent.capabilities.canStop && (runId !== null || nativeToolId !== null);
-    const canDelete = exactServerId !== null && subagent.capabilities.canDelete && teammate !== null;
+    const writeDenied = useSessionViewWriteKnownDenied(sessionId, exactServerId);
+    const canStop = !writeDenied && exactServerId !== null && subagent.capabilities.canStop && (runId !== null || nativeToolId !== null);
+    const canDelete = !writeDenied && exactServerId !== null && subagent.capabilities.canDelete && teammate !== null;
 
     const items = React.useMemo((): readonly ContextMenuItem[] => {
         const result: ContextMenuItem[] = [];
@@ -109,7 +111,7 @@ export function useSessionSubagentActions(params: Readonly<{
     }, [canStop, nativeToolId, runId, sessionId, actionExecution.execute, actionExecution.isCurrent]);
 
     const deleteTeammate = React.useCallback(() => {
-        if (!teammate || !exactServerId || pendingRef.current) return;
+        if (!canDelete || !teammate || !exactServerId || pendingRef.current) return;
         pendingRef.current = true;
         fireAndForget((async () => {
             try {
@@ -132,7 +134,7 @@ export function useSessionSubagentActions(params: Readonly<{
                 pendingRef.current = false;
             }
         })(), { tag: 'useSessionSubagentActions.deleteTeammate' });
-    }, [exactServerId, sessionId, teammate, actionExecution.execute, actionExecution.isCurrent]);
+    }, [canDelete, exactServerId, sessionId, teammate, actionExecution.execute, actionExecution.isCurrent]);
 
     const { onOpenFull, onOpenAdvanced } = params;
     const select = React.useCallback((itemId: string) => {

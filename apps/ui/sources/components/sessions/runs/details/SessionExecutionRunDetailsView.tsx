@@ -17,6 +17,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import {
     isExecutionRunNotRunningMutationError,
     isExecutionRunMutationCancelled,
+    isExecutionRunMutationForbidden,
     sessionExecutionRunGet,
 } from '@/sync/ops/sessionExecutionRuns';
 import {
@@ -118,7 +119,7 @@ import type { TranscriptNavigationEntry } from '@/components/sessions/transcript
 import { ExecutionRunStepsRow } from '@/components/sessions/runs/details/ExecutionRunStepsRow';
 import { AppSessionTranscriptSourceProvider, createAppSidechainHistoryLoader } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { SessionTranscriptSourceProvider, useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
-import { deriveTranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
+import { deriveTranscriptInteraction, isSessionWriteKnownDenied } from '@/utils/sessions/deriveTranscriptInteraction';
 import { requestRegisteredSessionComposerFocus } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -761,7 +762,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             return null;
         }
     }, [state, structuredMeta, unfinishedAnswer]);
-    const canMutateRunViaSessionRpc = !detachedMachineOffline && state.status === 'loaded' && state.source === 'session_rpc';
+    const sessionWriteDenied = isSessionWriteKnownDenied(session);
+    const hasLiveRunRpc = !detachedMachineOffline && state.status === 'loaded' && state.source === 'session_rpc';
+    const canMutateRunViaSessionRpc = hasLiveRunRpc && !sessionWriteDenied;
+    const showStopFallback = stopUnconfirmed && !sessionWriteDenied;
     // The run's own interaction projection is the only authority here. A transcript or
     // daemon fallback has no live retained controller behind it, so it stays readable
     // and cannot paint a composer, and a bounded job never acquires one by looking
@@ -794,7 +798,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     // What a person wrote but had not sent stays in the box when the Run finishes first, or was never theirs to write to.
     const keepSendDraft = state.status === 'loaded' && (props.sessionId === null
         ? retainedDraftAddressRef.current === runAddressKey
-        : hasAttachedDraft && !canSend && (machineNotShared || isExecutionRunTerminalStatus(state.run.status)));
+        : hasAttachedDraft && !canSend && (sessionWriteDenied || machineNotShared || isExecutionRunTerminalStatus(state.run.status)));
     const canShowSendComposer = props.showSendComposer !== false && (canSend || keepSendDraft);
     const keptDraftRunFinished = state.status === 'loaded' && keepSendDraft && isExecutionRunTerminalStatus(state.run.status);
     const keptDraftClosed = keptDraftRunFinished || keepSendDraft && machineNotShared;
@@ -896,7 +900,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         await load();
                     } else {
                         // The machine did not confirm: offer the existing whole-session fallback.
-                        setStopUnconfirmed(props.sessionId !== null && transportIssued);
+                        setStopUnconfirmed(props.sessionId !== null && transportIssued && !isExecutionRunMutationForbidden(result));
                     }
                 } else {
                     await load();
@@ -907,7 +911,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     message: resolveActionExecutionErrorMessage(error, t('runs.stop.failedToStopRun')),
                     diagnostic: transportIssued && error instanceof Error ? error.message : null,
                 });
-                setStopUnconfirmed(props.sessionId !== null && transportIssued);
+                setStopUnconfirmed(props.sessionId !== null && transportIssued && !isExecutionRunMutationForbidden(error));
             } finally {
                 setIsStopping(false);
             }
@@ -999,7 +1003,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const leadTitle = session ? getSessionName(session, leadServerId) : null;
     const presentation = props.presentation;
     const leadSessionId = props.sessionId;
-    const sendToSession = React.useMemo(() => (leadSessionId !== null && leadTitle && leadServerId ? {
+    const sendToSession = React.useMemo(() => (!sessionWriteDenied && leadSessionId !== null && leadTitle && leadServerId ? {
         sessionTitle: leadTitle,
         onSend: (resultText: string) => {
             fireAndForget(sendExecutionRunResultToSession({
@@ -1021,7 +1025,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 focusPrimaryComposer: () => requestRegisteredSessionComposerFocus({ serverId: leadServerId, sessionId: leadSessionId }),
             }), { tag: 'SessionExecutionRunDetailsView.sendToSession' });
         },
-    } : null), [actionScopeIsCurrent, executeAction, leadServerId, leadTitle, presentation, leadSessionId, router, runTitle, sendTemplate]);
+    } : null), [actionScopeIsCurrent, executeAction, leadServerId, leadTitle, presentation, leadSessionId, router, runTitle, sendTemplate, sessionWriteDenied]);
     // The one composer here answers this agent, and says so (lab `convo-C1`).
     // The composer invites a reply to who it talks to: a walkthrough conversation's recipient ("Walkthrough"),
     // else the Run's agent. Both entrances (pre-marker and tool-marker) use the same words.
@@ -1193,7 +1197,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         ? { kind: 'execution_run', runId: props.runId, sessionId: props.sessionId }
         : props.workspace ? { kind: 'execution_run', runId: props.runId, machineId: props.workspace.machineId } : null;
     // A walkthrough or commit-proposal Run offers its own notification beside the output it writes.
-    const notifyChoice = followSource && canMutateRunViaSessionRpc && state.status === 'loaded' && state.run.status === 'running'
+    const notifyChoice = followSource && hasLiveRunRpc && state.status === 'loaded' && state.run.status === 'running'
         && structuredMeta?.kind !== EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary
         ? <RunWorkNotifications source={followSource} serverId={explicitServerId} sheet /> : null;
     // On a phone the conversation gets the room: with the keyboard up, a choice standing above it left no line to read.
@@ -1448,7 +1452,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     }}
                 />
             ) : null}
-            {props.sessionId !== null && stopUnconfirmed ? (
+            {props.sessionId !== null && showStopFallback ? (
                 <ExecutionRunStopFailedState
                     sessionId={props.sessionId}
                     serverId={explicitServerId ?? session?.serverId ?? null}
@@ -1467,9 +1471,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 </View>
             ) : hasStructuredResult ? stepsRow : null}
 
-            {canMutateRunViaSessionRpc && (state.run.status === 'running' || showResume) ? (
+            {(stopFailure && !showStopFallback) || (canMutateRunViaSessionRpc && (state.run.status === 'running' || showResume)) ? (
                 <View style={{ gap: theme.space.s8 }}>
-                    {stopFailure && !stopUnconfirmed ? <Text style={{ color: theme.colors.text.secondary }}>{stopFailure.message}</Text> : null}
+                    {stopFailure && !showStopFallback ? <Text style={{ color: theme.colors.text.secondary }}>{stopFailure.message}</Text> : null}
                     {interactionError ? <Text style={{ color: theme.colors.text.secondary }}>{interactionError}</Text> : null}
                     {showResume ? (
                         <HappierPressable

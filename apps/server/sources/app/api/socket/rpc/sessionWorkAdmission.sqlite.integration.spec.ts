@@ -198,6 +198,37 @@ describe('Session work admission after Machine grant withdrawal', () => {
             expect(await call(listRuns, custodianSocket)).toMatchObject({ ok: false });
             expect(emitWithAck).not.toHaveBeenCalled();
             await db.sessionGrant.update({ where: { id: editorGrant.id }, data: { accessLevel: 'view' } });
+            expect(await call(listRuns, editorSocket)).toMatchObject({ ok: true, result: { delivered: true } });
+            const runMutations = [
+                SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
+                SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1,
+                SESSION_RPC_METHODS.EXECUTION_RUN_SEND,
+                SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE,
+                SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START,
+                SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1,
+                SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
+                SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START,
+                SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2,
+                SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL,
+                SESSION_RPC_METHODS.EXECUTION_RUN_USER_TRANSCRIPT_COMMIT_V1,
+                RPC_METHODS.SESSION_PERMISSION_RESPOND,
+                RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+                SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1,
+            ];
+            for (const method of runMutations) {
+                const refusal = await call(method, editorSocket);
+                expect.soft(refusal, method).toMatchObject({
+                    ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: expect.stringMatching(/\S/),
+                });
+                if (method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND || method === RPC_METHODS.SESSION_PERMISSION_RESPOND) {
+                    expect.soft(refusal, method).toMatchObject({
+                        failureCause: { errorCode: method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND
+                            ? 'session_input_not_allowed' : 'session_approval_not_allowed' },
+                        effectAttempted: false,
+                    });
+                }
+                expect.soft(emitWithAck, method).not.toHaveBeenCalled();
+            }
             expect(await call(cancelWait, editorSocket)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
             expect(emitWithAck).not.toHaveBeenCalled();
             expect(await call(childControl, editorSocket)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });

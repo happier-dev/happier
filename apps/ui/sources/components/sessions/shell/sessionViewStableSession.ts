@@ -1,7 +1,8 @@
 import * as React from 'react';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { useStorage } from '@/sync/domains/state/storage';
+import { useSessionListRowAndDetailSelector, useStorage } from '@/sync/domains/state/storage';
+import { isSessionWriteKnownDenied } from '@/utils/sessions/deriveTranscriptInteraction';
 import { buildSessionMetadataStabilitySignatureValue } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { areServerProfileIdentifiersEquivalent, getActiveServerId } from '@/sync/domains/server/serverProfiles';
@@ -184,6 +185,18 @@ export function selectSessionViewShellSessionForRouteState(
     }
 
     return session;
+}
+
+/** An affordance reads only the known denial for its own Session and Home. */
+export function useSessionViewWriteKnownDenied(sessionId: string, serverId: string | null): boolean {
+    const select = React.useCallback((state: StorageState) => {
+        if (!serverId) return false;
+        return isSessionWriteKnownDenied(
+            selectSessionViewShellSessionForRouteState(state, sessionId, serverId)
+                ?? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId),
+        );
+    }, [serverId, sessionId]);
+    return useSessionListRowAndDetailSelector(serverId ?? '', serverId ? sessionId : '', select, Object.is);
 }
 
 const EMPTY_SHELL_FALLBACK_SCOPE = Object.freeze({});
