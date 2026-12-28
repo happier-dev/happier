@@ -198,7 +198,7 @@ describe('ProviderModelManager', () => {
         expect(otherSource.findByTestId('provider-model-manager.favorite')).toBeNull();
     });
 
-    it('keeps agent rows to one line with a pinnable star, and collapses a source longer than a page segment', async () => {
+    it('keeps Agent rows concise with large sources showing their pins before search', async () => {
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const onToggleFavorite = vi.fn();
         const onOpenConnection = vi.fn();
@@ -226,7 +226,7 @@ describe('ProviderModelManager', () => {
                 onToggleFavorite,
             },
         });
-        const [native, shown, collapsed] = sections;
+        const [native, shown, longSource] = sections;
         // A row is its name and controls: no id or catalog description under it.
         expect(native!.options[0]!.subtitle).toBeUndefined();
         expect(shown!.options.map((option) => option.subtitle)).toEqual([undefined, undefined]);
@@ -241,11 +241,9 @@ describe('ProviderModelManager', () => {
             providerDisplaySnapshot: expect.objectContaining({ providerName: 'Gateway', connectionName: 'Work' }),
         }));
 
-        // The long source lists only what the picker pins and leads to its own page.
-        expect(collapsed!.options.map((option) => option.id)).toEqual([providerModelRowKey('pc_b', 'model-3')]);
-        expect(collapsed!.footerAction?.label).toBe(`Browse ${MODEL_ROWS_PER_SEGMENT + 1} models`);
-        collapsed!.footerAction?.onPress();
-        expect(onOpenConnection).toHaveBeenCalledWith('pc_b');
+        expect(longSource!.options.map((option) => option.id)).toEqual([providerModelRowKey('pc_b', 'model-3')]);
+        expect(longSource!.searchOptions).toHaveLength(MODEL_ROWS_PER_SEGMENT + 1);
+        expect(longSource!.footerAction).toBeUndefined();
         expect(shown!.footerAction).toBeUndefined();
     });
 

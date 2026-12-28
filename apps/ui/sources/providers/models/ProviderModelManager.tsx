@@ -485,14 +485,16 @@ export function buildProviderModelManagerSections(input: Readonly<{
         const connectionId = ProviderConnectionIdSchema.parse(group.connectionId);
         const groupOptions: SelectionListOption[] = [];
         const sourceHidden = grouping?.isSourceShown?.(group.connectionId) === false;
-        // A source too long for one page segment lists only what the picker pins (favorites and
-        // the default) and leads to the rest; its own page owns filtering.
-        const collapsedSource = sourceHidden || (grouping !== undefined && group.rows.length > MODEL_ROWS_PER_SEGMENT);
+        const pinnedOptions: SelectionListOption[] | undefined = grouping && !sourceHidden
+            && group.rows.length > MODEL_ROWS_PER_SEGMENT ? [] : undefined;
         for (const row of group.rows) {
             const hiddenForScope = input.scope.kind === 'agent'
                 ? row.visibility === 'hidden_agent' || row.visibility === 'hidden_all_agents' || row.visibility === 'hidden_current_selection'
                 : row.visibility === 'hidden_all_agents';
             if (hiddenForScope && (!showHidden || sourceHidden)) continue;
+            const favorite = isFavorite(group.connectionId, row.ref.modelId);
+            const pinnedDefault = isDefault(group.connectionId, row.ref.modelId);
+            if (sourceHidden && !favorite && !pinnedDefault) continue;
             const lockedByConnectionScope = input.scope.kind === 'agent' && row.visibility === 'hidden_all_agents';
             const ref: ModelVisibilityRefV1 = agentScope
                 ? {
@@ -530,17 +532,12 @@ export function buildProviderModelManagerSections(input: Readonly<{
             });
             const loading = input.loadingModelKey === providerModelRowKey(group.connectionId, row.ref.modelId);
             const unloadInstanceId = row.unloadInstanceId;
-            if (collapsedSource) {
-                // The picker keeps a hidden source's favorites and default; nothing else is listed here.
-                const favorite = isFavorite(group.connectionId, row.ref.modelId);
-                if (!favorite && !isDefault(group.connectionId, row.ref.modelId)) continue;
-            }
             if (sourceHidden) {
-                const favorite = isFavorite(group.connectionId, row.ref.modelId);
+                // The picker keeps a hidden source's favorites and default.
                 groupOptions.push({
                     id: providerModelRowKey(group.connectionId, row.ref.modelId),
                     label: presentation.label,
-                    ...(isDefault(group.connectionId, row.ref.modelId) ? { titleAccessory: <ModelDefaultTag /> } : {}),
+                    ...(pinnedDefault ? { titleAccessory: <ModelDefaultTag /> } : {}),
                     subtitle: presentation.description,
                     accessibilityLabel: `${row.descriptor.name || row.ref.modelId}, ${group.connectionName}, ${t(favorite
                         ? 'settingsAgents.detailPage.modelsStaysVisibleFavorite'
@@ -553,7 +550,7 @@ export function buildProviderModelManagerSections(input: Readonly<{
             const option = {
                 id: providerModelRowKey(group.connectionId, row.ref.modelId),
                 label: presentation.label,
-                ...(isDefault(group.connectionId, row.ref.modelId) ? { titleAccessory: <ModelDefaultTag /> } : {}),
+                ...(pinnedDefault ? { titleAccessory: <ModelDefaultTag /> } : {}),
                 subtitle: presentation.description,
                 disabled: input.readOnly === true || (lockedByConnectionScope && !input.onOpenConnection),
                 accessibilityLabel: lockedByConnectionScope
@@ -565,7 +562,7 @@ export function buildProviderModelManagerSections(input: Readonly<{
                         label={`${presentation.label}, ${providerModelConnectionTitle(group)}`}
                         visible={!hiddenForScope}
                         disabled={input.readOnly === true || lockedByConnectionScope}
-                        isFavorite={isFavorite(group.connectionId, row.ref.modelId)}
+                        isFavorite={favorite}
                         contextLabel={grouping && row.descriptor.contextWindowTokens
                             ? formatTokenCount(row.descriptor.contextWindowTokens)
                             : undefined}
@@ -581,7 +578,7 @@ export function buildProviderModelManagerSections(input: Readonly<{
                                 },
                             })
                             : undefined}
-                        onSetDefault={!input.readOnly && agentScope && !isDefault(group.connectionId, row.ref.modelId) && grouping?.onSetDefault
+                        onSetDefault={!input.readOnly && agentScope && !pinnedDefault && grouping?.onSetDefault
                             ? () => grouping.onSetDefault?.({ agentTargetKey: agentScope.agentTargetKey, providerConnectionId: connectionId, modelId: row.ref.modelId })
                             : undefined}
                         onVisibleChange={(visible) => input.onSetVisibility(ref, !visible)}
@@ -622,8 +619,10 @@ export function buildProviderModelManagerSections(input: Readonly<{
                         ? manualOptions
                         : availableOptions;
             target.push(option);
+            if (favorite || pinnedDefault) pinnedOptions?.push(option);
         }
-        if (grouping) {
+        // A hidden source keeps its sheet even with nothing listed, so it can be shown again.
+        if (grouping && (sourceHidden || groupOptions.length > 0)) {
             const onOpenConnection = input.onOpenConnection;
             const sourceStatus = presentProviderSourceStatus(group);
             sourceSections.push({
@@ -640,32 +639,28 @@ export function buildProviderModelManagerSections(input: Readonly<{
                     ].filter(Boolean).join(' · '),
                 mark: grouping.renderSourceMark?.(group.connectionId),
                 headerAccessory: grouping.renderSourceAccessory?.(group.connectionId),
-                ...(collapsedSource && onOpenConnection ? { footerAction: {
+                ...(sourceHidden && onOpenConnection ? { footerAction: {
                     label: t('settingsAgents.detailPage.modelsBrowseSource', { count: group.rows.length }),
                     onPress: () => onOpenConnection(group.connectionId),
                 } } : {}),
-                options: groupOptions,
+                options: pinnedOptions ?? groupOptions,
+                searchOptions: pinnedOptions ? groupOptions : undefined,
                 count: groupOptions.length,
                 virtualization: 'auto',
             });
         }
     }
     if (grouping) {
-        const sections: ProviderModelManagerSection[] = [
-            {
-                id: 'source:native',
-                title: grouping.nativeTitle,
-                description: grouping.nativeDescription,
-                mark: grouping.nativeMark,
-                options: nativeOptions,
-                count: nativeOptions.length,
-                virtualization: 'auto',
-            },
-            ...sourceSections,
-        // A hidden source keeps its sheet even with nothing listed: its switch turns it back on.
-        ];
-        return sections.filter((section) => section.options.length > 0 || section.footerAction !== undefined
-            || (section.id !== 'source:native' && grouping.isSourceShown?.(section.id.slice('source:'.length)) === false));
+        if (nativeOptions.length === 0) return sourceSections;
+        return [{
+            id: 'source:native',
+            title: grouping.nativeTitle,
+            description: grouping.nativeDescription,
+            mark: grouping.nativeMark,
+            options: nativeOptions,
+            count: nativeOptions.length,
+            virtualization: 'auto',
+        }, ...sourceSections];
     }
     return [
         { id: 'available', title: t('settingsProviders.models.available'), options: availableOptions },
@@ -796,13 +791,18 @@ export function ProviderModelManager(props: Readonly<{
         scope,
     ]);
     if (props.page) {
+        const grouped = props.grouping !== undefined && props.scope.kind === 'agent';
+        const modelCount = grouped
+            ? sections.reduce((count, section) => count + (section.searchOptions ?? section.options).length, 0)
+            : groups.reduce((count, group) => count + group.rows.length, nativeModels.length);
         return (
             <ProviderModelManagerPage
+                key={scope.kind === 'agent' ? scope.agentTargetKey : undefined}
                 host={props.page}
                 sections={sections}
-                modelCount={groups.reduce((count, group) => count + group.rows.length, nativeModels.length)}
+                modelCount={modelCount}
                 actions={props.headerActions}
-                grouped={props.grouping !== undefined && props.scope.kind === 'agent'}
+                grouped={grouped}
                 onShowAll={props.readOnly ? undefined : props.onShowAll}
                 onHideAll={props.readOnly ? undefined : props.onHideAll}
                 onResetVisibility={props.readOnly ? undefined : props.onResetVisibility}

@@ -72,12 +72,18 @@ export function ProviderModelManagerPage(props: Readonly<{
     const { theme } = useUnistyles();
     const listRef = React.useRef<VirtualizedListRef>(null);
     const [query, setQuery] = React.useState('');
+    const [openedSources, setOpenedSources] = React.useState<ReadonlySet<string>>(() => new Set());
     const { host } = props;
+    const searching = query.trim() !== '';
 
     const filteredSections = React.useMemo((): readonly SelectionListSection[] => filterSelectionListSections(
-        props.sections.map((section) => ({ kind: 'static' as const, ...section })),
+        props.sections.map((section) => ({
+            kind: 'static' as const,
+            ...section,
+            options: openedSources.has(section.id) ? section.searchOptions ?? section.options : section.options,
+        })),
         query,
-    ).flatMap((section) => section.kind === 'static' ? [section] : []), [props.sections, query]);
+    ).flatMap((section) => section.kind === 'static' ? [section] : []), [openedSources, props.sections, query]);
     const options = React.useMemo(
         (): readonly SelectionListOption[] => filteredSections.flatMap((section) => section.options),
         [filteredSections],
@@ -119,7 +125,7 @@ export function ProviderModelManagerPage(props: Readonly<{
             ) : null}
         </>
     ) : null;
-    const emptyTitle = query.trim() ? t('common.noMatches') : t('settingsProviders.models.empty');
+    const emptyTitle = searching ? t('common.noMatches') : t('settingsProviders.models.empty');
 
     // The model rows keep their segment objects while anything else on the page changes (a typed
     // draft, a pending action), so the recycler re-renders only the segments whose rows changed.
@@ -141,7 +147,11 @@ export function ProviderModelManagerPage(props: Readonly<{
             const sourcesById = new Map(props.sections.map((section) => [section.id, section]));
             for (const section of filteredSections) {
                 const source = sourcesById.get(section.id);
-                const footerAction = source?.footerAction;
+                const collapsedModels = !searching && !openedSources.has(section.id) ? source?.searchOptions : undefined;
+                const footerAction = source?.footerAction ?? (collapsedModels ? {
+                    label: t('settingsAgents.detailPage.modelsBrowseSource', { count: collapsedModels.length }),
+                    onPress: () => setOpenedSources(opened => new Set(opened).add(section.id)),
+                } : undefined);
                 // A source with nothing listed closes on its header (or on its way to the rest).
                 const headerLast = section.options.length === 0 && footerAction === undefined;
                 segments.push({
@@ -182,6 +192,7 @@ export function ProviderModelManagerPage(props: Readonly<{
                                     testID={`provider-model-manager.browse:${section.id}`}
                                     title={footerAction.label}
                                     onPress={footerAction.onPress}
+                                    accessibilityExpanded={collapsedModels ? false : undefined}
                                 />
                             </ItemGroup>
                         ),
@@ -203,22 +214,27 @@ export function ProviderModelManagerPage(props: Readonly<{
             });
         }
         return segments;
-    }, [emptyTitle, filteredSections, grouped, hasSummary, listing, options, props.sections]);
+    }, [emptyTitle, filteredSections, grouped, hasSummary, listing, openedSources, options, props.sections, searching]);
 
-    // A short list needs no filter: it fits in one segment, and its actions sit with the summary.
-    const filterShown = props.modelCount > MODEL_ROWS_PER_SEGMENT || query.trim() !== '';
+    // The grouped page offers search when a shown source has models beyond its pins.
+    const filterShown = searching || (grouped
+        ? props.sections.some(section => section.searchOptions !== undefined)
+        : props.modelCount > MODEL_ROWS_PER_SEGMENT);
     const rows = React.useMemo((): readonly PageRow[] => {
+        const filter = filterShown ? (
+            <CompactSearchField
+                testID="provider-model-manager.filter"
+                value={query}
+                onChangeText={setQuery}
+                placeholder={props.modelCount > 0
+                    ? t('settingsProvidersCollection.modelsFilter', { count: props.modelCount })
+                    : t('modelPickerOverlay.searchPlaceholder')}
+                style={styles.filter}
+            />
+        ) : null;
         const filterRow = (
             <View style={styles.controls}>
-                {filterShown ? <CompactSearchField
-                    testID="provider-model-manager.filter"
-                    value={query}
-                    onChangeText={setQuery}
-                    placeholder={props.modelCount > 0
-                        ? t('settingsProvidersCollection.modelsFilter', { count: props.modelCount })
-                        : t('modelPickerOverlay.searchPlaceholder')}
-                    style={styles.filter}
-                /> : null}
+                {filter}
                 {props.actions}
                 {hasSummary ? null : bulkActions}
             </View>
@@ -237,9 +253,8 @@ export function ProviderModelManagerPage(props: Readonly<{
                         title={host.leadingRows ? undefined : host.title}
                         description={host.leadingRows ? undefined : host.description}
                     >
-                        {/* Lists here are short and a large source leads to its own page, so the page
-                            carries no filter or toolbar; its bulk operations live in the page header. */}
                         <View style={styles.pageControls}>
+                            {listing && filter ? <View style={styles.controls}>{filter}</View> : null}
                             {listing ? <ProviderModelLegend /> : null}
                         </View>
                     </ItemGroup>

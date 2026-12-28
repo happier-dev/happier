@@ -161,6 +161,85 @@ describe('AgentModelsScreen provider settings safety', () => {
     await waitForHomeGovernance(() => expect(stored.catalog.modelPickerVisibilityByConnectionId?.[ProviderConnectionIdSchema.parse('pc_a')]).toBe(true));
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Off source model'));
   });
+  it('finds a nonfavorite seventeenth model by filter and Browse and hides it for only the addressed Agent', async () => {
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const otherAgentTargetKey = 'agent:happier.agent.pi/pi';
+    const modelName = 'Seventeenth model';
+    const siblingMatch = 'Sibling seventeenth result';
+    const modelId = 'model-17';
+    const base = createModelPageCatalog();
+    const connection = {
+      ...base.connections[0]!,
+      source: { kind: 'custom', template: buildCustomProviderTemplate({
+        ...createCustomProviderDraft('openai-responses'), name: 'Acme', baseUrl: 'https://acme.example/v1',
+        requiresApiKey: true, catalog: 'manual',
+      }) },
+    };
+    const earlierModels = Array.from({ length: 16 }, (_, index) => ({
+      id: 'model-' + (index + 1), name: 'Earlier model ' + (index + 1), addedAt: 1,
+    }));
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({
+      ...base,
+      connections: [connection, { ...connection, id: 'pc_sibling', displayName: 'Sibling source' }],
+      manualModelsByConnectionId: {
+        pc_a: [...earlierModels, { id: modelId, name: modelName, addedAt: 1 }],
+        pc_sibling: [...earlierModels, { id: modelId, name: siblingMatch, addedAt: 1 }],
+      },
+    });
+    serverId = (await account.restore({
+      catalog,
+      machines: [],
+      waivedActions: Object.values(PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1),
+    })).serverId;
+    await account.home.selectHomes([serverId]);
+    await account.selectMachine(serverId, null, 'agents');
+    const { installProviderConnectionsCatalogHttpBoundary } = await import('@/dev/testkit/harness/providerSettingsHarness');
+    const stored = installProviderConnectionsCatalogHttpBoundary({ home: account.home, serverId, catalog });
+    const { AgentModelsScreen } = await import('./AgentModelsScreen');
+    const { Switch } = await import('@/components/ui/forms/Switch');
+    const screen = await renderScreen(<AgentModelsScreen agentTargetKey={agentTargetKey} runtimeAgentId={null} />);
+    const browseId = 'provider-model-manager.browse:source:pc_a';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(browseId)).not.toBeNull());
+    expect(screen.getTextContent()).not.toContain(modelName);
+
+    const filter = screen.findAllByTestId('provider-model-manager.filter').find(node => typeof node.props.onChangeText === 'function');
+    expect(filter).toBeDefined();
+    await act(async () => { filter!.props.onChangeText('seventeenth'); });
+    expect(screen.getTextContent()).toContain(modelName);
+    expect(screen.getTextContent()).toContain(siblingMatch);
+    expect(screen.getTextContent()).not.toContain('Earlier model 1');
+    await act(async () => { filter!.props.onChangeText(''); });
+    expect(screen.getTextContent()).not.toContain(modelName);
+
+    const browse = screen.findAllByTestId(browseId).find(node => typeof node.props.onPress === 'function');
+    expect(browse).toBeDefined();
+    await act(async () => { browse!.props.onPress(); });
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(screen.findByTestId(browseId)).toBeNull();
+    expect(screen.getTextContent()).toContain(modelName);
+    expect(screen.getTextContent()).toContain('Earlier model 1');
+    expect(screen.getTextContent()).not.toContain(siblingMatch);
+    expect(screen.findByTestId('provider-model-manager.browse:source:pc_sibling')).not.toBeNull();
+
+    const modelToggle = (page: typeof screen) =>
+      page.findAllByType(Switch).find(node => node.props.accessibilityLabel?.includes(modelName));
+    const toggle = modelToggle(screen);
+    expect(toggle?.props.value).toBe(true);
+    await act(async () => { toggle!.props.onValueChange(false); });
+    const key = serializeModelVisibilityRefV1(ModelVisibilityRefV1Schema.parse({
+      scope: 'agent', agentTargetKey, providerConnectionId: 'pc_a', modelId,
+    }));
+    await waitForHomeGovernance(() => expect(stored.catalog.modelVisibilityByRef).toEqual({ [key]: 'hidden' }));
+    await waitForHomeGovernance(() => expect(modelToggle(screen)?.props.value).toBe(false));
+
+    const other = await renderScreen(<AgentModelsScreen agentTargetKey={otherAgentTargetKey} runtimeAgentId={null} />);
+    await waitForHomeGovernance(() => expect(other.findByTestId(browseId)).not.toBeNull());
+    const otherFilter = other.findAllByTestId('provider-model-manager.filter').find(node => typeof node.props.onChangeText === 'function');
+    expect(otherFilter).toBeDefined();
+    await act(async () => { otherFilter!.props.onChangeText(modelName); });
+    expect(modelToggle(other)?.props.value).toBe(true);
+  });
+
   afterEach(async () => {
     standardCleanup();
     await account.reset();
