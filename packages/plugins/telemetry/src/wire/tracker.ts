@@ -146,7 +146,23 @@ export class PostgresWireTracker {
             }
             case 'E': {
                 if (!operation) break;
-                this.complete(operation, 'error', undefined, this.error(body));
+                const error = this.error(body);
+                if (operation.kind === 'query' && error.position !== undefined && operation.statementRanges
+                    && operation.statementIndex + 1 < operation.statementRanges.length) {
+                    // PostgreSQL counts Unicode characters from one; statement ranges use UTF-16 offsets.
+                    let remaining = error.position - 1;
+                    let offset = 0;
+                    for (const character of operation.rawSql) {
+                        if (remaining === 0) break;
+                        remaining--;
+                        offset += character.length;
+                    }
+                    if (remaining === 0) {
+                        const index = operation.statementRanges.findIndex(range => range.start <= offset && offset < range.end);
+                        if (index >= operation.statementIndex) operation.statementIndex = index;
+                    }
+                }
+                this.complete(operation, 'error', undefined, error);
                 if (operation.kind === 'query') {
                     // Keep the batch queued for ReadyForQuery, even though ErrorResponse ends execution.
                     operation.failed = true;

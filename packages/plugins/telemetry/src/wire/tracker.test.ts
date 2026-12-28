@@ -50,6 +50,19 @@ describe('PostgresWireTracker', () => {
         expect(executions.every(item => item.durationMs >= 0)).toBe(true);
     });
 
+    it('attributes a batch syntax error using PostgreSQL character positions', () => {
+        const observations: WireObservation[] = [];
+        const tracker = connected(observations);
+        const first = "SELECT '😀'";
+        const sql = first + '; SELECT 2 FORM orders';
+        const position = Array.from(sql.slice(0, sql.indexOf('orders'))).length + 1;
+        tracker.frontend(frame('Q', sql + '\0'));
+        tracker.backend(Buffer.concat([frame('E', `SERROR\0C42601\0P${position}\0\0`), ready()]));
+        expect(observations).toMatchObject([
+            { kind: 'execution', rawSql: 'SELECT 2 FORM orders', statementIndex: 1, outcome: 'error' },
+        ]);
+    });
+
     it('attributes the SELECT after an atomic SQL routine to its own completion', () => {
         const observations: WireObservation[] = [];
         const tracker = connected(observations);
