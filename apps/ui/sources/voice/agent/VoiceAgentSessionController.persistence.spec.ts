@@ -98,7 +98,8 @@ const nativeAlert = vi.fn<(title: string, message?: string,
   buttons?: ReadonlyArray<{ style?: string; onPress?: () => void }>, options?: { cancelable?: boolean }) => void>(
   (_title, _message, buttons, options) => {
     if (!buttons?.length) return;
-    const isConfirmation = options?.cancelable === false && buttons.length === 2;
+    // A question puts Cancel first; a notice that offers Retry has the same shape otherwise.
+    const isConfirmation = options?.cancelable === false && buttons.length === 2 && buttons[0]?.style === 'cancel';
     if (isConfirmation) nativeConfirmationCount += 1;
     const button = isConfirmation
       ? buttons[0]
