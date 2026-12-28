@@ -595,6 +595,53 @@ describe('resolveBootCredentials', () => {
         expect(runtime.invoke).toHaveBeenCalledWith('desktop_read_stack_boot_credentials', undefined);
     });
 
+    it.each([
+        { stored: null },
+        { stored: { token: 'stored-home-account' } },
+    ])('selects the saved desktop Home through a stack alias with vault entry $stored', async ({ stored }) => {
+        const canonicalServerUrl = 'https://canonical.example.test';
+        const serverIdentityId = 'srv_stack_boot_alias';
+        stubWebRuntime('http://localhost:8081/');
+        const profile = await adoptHomeProfile({
+            descriptor: { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: serverIdentityId },
+            source: 'manual',
+            addressSelection: { serverIdentityId, canonicalServerUrl, enteredUrl: stackUrl, useCanonical: false },
+        });
+        enableStackDesktop();
+        if (stored) {
+            expect(await TokenStorage.setCredentialsForServerUrl(canonicalServerUrl, { serverId: profile.id }, stored)).toBe(true);
+        }
+
+        await expect(resolveBootCredentials('web')).resolves.toEqual(stored);
+        expect(getActiveServerSnapshot()).toMatchObject({ serverId: serverIdentityId, serverUrl: canonicalServerUrl });
+        expect(runtime.invoke).not.toHaveBeenCalledWith('desktop_read_stack_boot_credentials', undefined);
+    });
+
+    it('keeps the active signed-in Home when two saved identities share the local stack URL', async () => {
+        stubWebRuntime('http://localhost:8081/');
+        const previous = await adoptHomeProfile({
+            descriptor: { serverUrl: stackUrl, canonicalServerUrl: stackUrl, homeServerIdentityId: 'srv_previous_local' },
+            source: 'manual',
+        });
+        const activeIdentity = 'srv_active_local';
+        const active = await adoptHomeProfile({
+            descriptor: { serverUrl: stackUrl, canonicalServerUrl: stackUrl, homeServerIdentityId: activeIdentity },
+            source: 'manual',
+        });
+        enableStackDesktop();
+        const activeCredentials = { token: 'active-home-account' };
+        expect(await TokenStorage.setCredentialsForServerUrl(stackUrl, { serverId: previous.id }, { token: 'previous-home-account' })).toBe(true);
+        expect(await TokenStorage.setCredentialsForServerUrl(stackUrl, { serverId: active.id }, activeCredentials)).toBe(true);
+        await setActiveServerId(active.id);
+        const savedIds = () => listServerProfiles().filter(profile => profile.serverUrl === stackUrl).map(profile => profile.id).sort();
+        expect(savedIds()).toEqual([active.id, previous.id].sort());
+
+        await expect(resolveBootCredentials('web')).resolves.toEqual(activeCredentials);
+        expect(getActiveServerSnapshot()).toMatchObject({ serverId: activeIdentity, serverUrl: stackUrl });
+        expect(savedIds()).toEqual([active.id, previous.id].sort());
+        expect(runtime.invoke).not.toHaveBeenCalledWith('desktop_read_stack_boot_credentials', undefined);
+    });
+
     it('does not reuse stack desktop boot credentials for a different boot server URL', async () => {
         stubWebRuntime('http://localhost:8081/?server=http%3A%2F%2F127.0.0.1%3A3010');
         enableStackDesktop();

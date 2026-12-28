@@ -11,7 +11,7 @@ import {
     readWebServerUrlOverrideFromLocation,
 } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
-import { areServerProfileIdentifiersEquivalent, getServerProfileById, listServerProfiles, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById, listServerProfiles, resolveSavedServerProfileByUrl, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
 import {
     getActiveServerSnapshot,
     setActiveServer,
@@ -318,21 +318,24 @@ export async function resolveBootCredentials(platformOs: string, target?: Readon
     }
 
     if (stackRuntimeServerUrl) {
-        if (
-            !await canAdoptBootServerCredentials(
-                stackRuntimeServerUrl,
-            )
-        ) {
+        const saved = resolveSavedServerProfileByUrl(stackRuntimeServerUrl);
+        if (saved.kind === 'ambiguous') return await readRetainedBootCredentials(receivePrepared);
+        const savedProfile = saved.kind === 'resolved' ? saved.profile : null;
+        if (!await canAdoptBootServerCredentials(
+            savedProfile?.canonicalServerUrl ?? savedProfile?.serverUrl ?? stackRuntimeServerUrl,
+            savedProfile?.id,
+        )) {
             return await readRetainedBootCredentials(receivePrepared);
         }
-        const stackRuntimeServerProfile = await activateStackRuntimeServer({
-            scope: routineSelectionScope,
-        });
+        const profile = savedProfile ?? await activateStackRuntimeServer({ scope: routineSelectionScope });
+        if (!profile) return null;
+        if (savedProfile) await setActiveServer({ serverId: savedProfile.id, scope: routineSelectionScope });
+        const credentialServerUrl = profile.canonicalServerUrl ?? profile.serverUrl;
         return await readBootHomeCredentials({
-            serverUrl: stackRuntimeServerUrl,
-            serverId: stackRuntimeServerProfile?.id,
+            serverUrl: credentialServerUrl,
+            serverId: profile.id,
             receivePrepared,
-        }, canUseStackDesktopBootCredentials(stackRuntimeServerUrl));
+        }, canUseStackDesktopBootCredentials(credentialServerUrl));
     }
 
     const active = getActiveServerSnapshot();
