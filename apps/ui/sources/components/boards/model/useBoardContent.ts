@@ -195,7 +195,7 @@ function useNeedsYouRefs(enabled: boolean, activeServerId: string | null) {
             : activeServerId ? [runRef(activeServerId, ref.runId)] : []);
     }, [activeServerId, work]);
     const stable = useStableRefs(refs, refs !== null, scope);
-    return { refs: stable, complete: refs !== null };
+    return { refs: stable, complete: work?.isComplete === true };
 }
 
 const ACTIVE_WORKFLOW_RUN_STATES = new Set(buildWorkflowRunListFilter('active').states ?? []);

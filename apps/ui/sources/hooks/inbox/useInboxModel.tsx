@@ -482,15 +482,9 @@ function useCreateInboxModel(
         || machineReachabilityEntries.length > 0
         || machineDeletionEntries.length > 0;
     const isComplete = !isLoading
-        && !retrySessionList
-        && !sessionListHasMore
+        && projection.membership.isComplete
         && !signInNoticesPending
-        && artifactSource.phase === 'current'
-        && !executionRuns.failed
-        && (!discussionAttention.available || discussionAttention.coverage === 'complete')
-        && !pluginSessionInbox.failed
-        && ![workflowAttention, automationAttention].some((attention) => attention.available
-            && (attention.phase === 'failed' || attention.refreshFailed));
+        && (!discussionAttention.available || discussionAttention.coverage === 'complete');
     const showCaughtUp = isComplete && !hasPrimaryAttention;
     const { pendingReadKeys, readUnavailableReasonBySessionAddress, markAllReadUnavailableReason, markAllPending, markRead } =
         useInboxSessionReadMarking(markAllReadTargets, source);

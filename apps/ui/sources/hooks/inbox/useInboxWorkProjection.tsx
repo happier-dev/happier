@@ -298,6 +298,11 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         || (!source.isDataReady && overview.candidates.length === 0)
         || (workflowAttention.available && workflowAttention.phase === 'loading')
         || (automationAttention.available && automationAttention.phase === 'loading') || pluginSessionInbox.loading;
+    // A source that failed or was read only in part can leave out work that still needs the person.
+    const membershipComplete = !membershipLoading && !retrySessionList && !sessionListHasMore
+        && artifactSource.phase === 'current' && !executionRuns.failed && !pluginSessionInbox.failed
+        && [workflowAttention, automationAttention].every(attention => !attention.available
+            || (attention.phase === 'loaded' && !attention.refreshFailed && !attention.hasMore));
     const previousMembership = React.useRef<InboxWorkMembership | null>(null);
     const membership = React.useMemo(() => {
         const refs: InboxWorkMembership['refs'][number][] = [];
@@ -332,10 +337,11 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         const stableRefs = previous && retained.length === previous.refs.length
             && retained.every((ref, index) => ref === previous.refs[index]) ? previous.refs : retained;
         const next = previous && stableRefs === previous.refs && membershipLoading === previous.isLoading
-            ? previous : { refs: stableRefs, isLoading: membershipLoading };
+            && membershipComplete === previous.isComplete
+            ? previous : { refs: stableRefs, isLoading: membershipLoading, isComplete: membershipComplete };
         previousMembership.current = next;
         return next;
-    }, [workGroups, membershipLoading, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval]);
+    }, [workGroups, membershipLoading, membershipComplete, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval]);
     return React.useMemo(() => ({ source, overview, openApprovalEntries, artifactSource, profileScope,
         pluginSessionInbox, executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention,
         automationRuns, attentionStandings, sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore }),
@@ -347,6 +353,8 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
 export type InboxWorkMembership = Readonly<{
     refs: readonly (Readonly<{ kind: 'session'; address: SessionAddress }> | Readonly<{ kind: 'workflow_run'; runId: string }>)[];
     isLoading: boolean;
+    /** Every source answered in full: work missing from `refs` does not need the person. */
+    isComplete: boolean;
 }>;
 type InboxWorkProjection = ReturnType<typeof useCreateInboxWorkProjection>;
 type ProjectionStore = StoreApi<InboxWorkProjection | null>;

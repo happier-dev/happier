@@ -3256,6 +3256,37 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         expect(await readInbox()).toMatchObject({ ok: true, result: { status: 'unavailable' } });
     });
 
+    it.each([
+        { reading: 'failed', keeps: true, answer: async () => { throw new Error('Home did not answer'); } },
+        { reading: 'was only partly read', keeps: true, answer: async () => ({ ...page([]), nextCursor: 'more-runs' }) },
+        { reading: 'answered with nothing', keeps: false, answer: async () => page([]) },
+    ])('keeps the saved place of a Needs you Run when another card is removed: $keeps (the reading $reading)', async ({ keeps, answer }) => {
+        const { applyWorkBoardIntentV1, buildWorkBoardItemKeyV1, createWorkBoardV1 } = await import('@happier-dev/protocol/boards/workBoardV1');
+        const { BoardsInboxBoundary } = await import('@/components/boards/BoardsInboxBoundary');
+        const { useBoardMembership } = await import('@/components/boards/model/useBoardContent');
+        const { resolveBoardPruneMembership } = await import('@/components/boards/model/boardMembership');
+        const serverId = appliedSnapshot().serverId;
+        const held = buildWorkBoardItemKeyV1({ kind: 'workflow_run', qualifiedId: { serverId, id: 'held-run' } });
+        const other = { kind: 'workflow_run' as const, qualifiedId: { serverId, id: 'other-card' } };
+        const board = { ...createWorkBoardV1({ id: 'saved-places', name: 'Needs you' }),
+            source: { picked: [other], sections: ['needs_you'] as const },
+            positionsByItemRef: { [held]: { x: 40, y: 80 } } };
+        const homes = { activeServerId: serverId, mountedServerIds: [serverId], isHomeMounted: (id: string) => id === serverId };
+        let membership: ReturnType<typeof useBoardMembership> | undefined;
+        function BoardProbe() { membership = useBoardMembership(board, homes); return null; }
+        listRuns.mockImplementation(answer);
+        const screen = await renderScreen(<BoardsInboxBoundary boards={[board]}><BoardProbe /></BoardsInboxBoundary>);
+        try {
+            await vi.waitFor(() => expect(membership?.settled).toBe(true));
+            const saved = applyWorkBoardIntentV1({ v: 1, boards: [board] }, { kind: 'remove_item', boardId: board.id, ref: other,
+                membership: resolveBoardPruneMembership(board, membership!, homes.isHomeMounted) });
+            if (saved.status !== 'applied') throw new Error('Expected the card to be removed');
+            expect(Object.keys(saved.boards.boards[0]!.positionsByItemRef)).toEqual(keeps ? [held] : []);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('opens Board work membership without building Inbox rows and follows a real work change', async () => {
         const { createWorkBoardV1 } = await import('@happier-dev/protocol/boards/workBoardV1');
         const { BoardsInboxBoundary } = await import('@/components/boards/BoardsInboxBoundary');
