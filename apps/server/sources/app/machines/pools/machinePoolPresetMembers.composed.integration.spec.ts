@@ -143,7 +143,7 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
                 if (purchasedTime) {
                     const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: accepted.body.machine.id } });
                     expect(lease.includedReservedCredits).toBe(0);
-                    expect(lease.purchasedHolds).toEqual([{ at: lease.createdAt.toISOString(), credits: lease.reservedCredits }]);
+                    expect(lease.purchasedHolds).toEqual([{ at: lease.createdAt.toISOString(), credits: lease.reservedCredits, after: 0 }]);
                 }
                 const machine = await enroll(accepted.body.machine.id);
                 await runSession(machine);

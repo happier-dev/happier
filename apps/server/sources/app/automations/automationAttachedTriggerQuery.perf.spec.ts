@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
+import { automationPullRequestWatchDeadlineWhere } from './automationPullRequestWatch';
+
 const txState = vi.hoisted(() => ({
     activeQueries: 0,
     maxConcurrentQueries: 0,
@@ -222,6 +224,7 @@ describe('automationAttachedTriggerQuery perf contracts (W2-15)', () => {
             deletedAt: null,
             NOT: {
                 OR: [
+                    automationPullRequestWatchDeadlineWhere,
                     { consentForAutomationId: { not: null } },
                     { subjectKind: { not: null } },
                     { subjectKey: { not: null } },
