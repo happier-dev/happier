@@ -800,7 +800,7 @@ const credentialResourceLoader = createScopedSnapshotLoader<TeamCredentialResour
         beginTeamCredentialResourceLoad(scope, address, resourceId);
         let outcome: Awaited<ReturnType<typeof getTeamCredentialResource>>;
         try {
-            outcome = await getTeamCredentialResource({ scope, resourceId, signal: loadContext.signal });
+            outcome = await getTeamCredentialResource({ scope, resourceId, includeAutomationScopes: true, signal: loadContext.signal });
         } catch {
             if (!loadContext.isCurrent()) return;
             applyTeamCredentialResourceFailure({

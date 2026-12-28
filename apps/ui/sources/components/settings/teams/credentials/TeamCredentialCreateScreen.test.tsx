@@ -297,6 +297,51 @@ describe('TeamCredentialCreateScreen', () => {
         await returned.unmount();
     });
 
+    it('offers brokered use for the Gateway and keeps Direct for the underlying Account', async () => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        const source = {
+            v: 1, kind: 'connected_account', credentialIncarnation: 'vercel-account-incarnation',
+            target: { kind: 'account', account: {
+                service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' },
+                accountId: 'vercel-team-one',
+            } },
+        } as const;
+        const candidate = teamCredentialSourceCandidateFixture({
+            source, memberCount: null, label: 'Vercel login', directExportSupport: 'supported',
+        });
+        harness.answer(serverId, SOURCES_PATH, {
+            body: { candidates: [candidate], supportedKinds: ['connected_account'], brokerPresentation: {
+                ...emptyBrokerPresentation(), eligibleTargets: [{ machineId: 'machine-broker', displayName: 'Office Mac', availability: 'available' }],
+            } },
+        });
+        const screen = await renderCreate(serverId);
+        await chooseFirstSource(screen);
+        await waitForTestId(screen, 'team-credential-create-ceiling:brokered_only');
+        expect(screen.findByTestId('team-credential-create-ceiling:direct_allowed')).toBeNull();
+
+        shownModals.length = 0;
+        await screen.pressByTestIdAsync('team-credential-create-source');
+        const options = sourceOptions();
+        expect(options).toHaveLength(2);
+        await act(async () => { (shownModals[0]!.props!.onSelect as (id: string) => void)(options[1]!.id); });
+        await waitForTestId(screen, 'team-credential-create-ceiling:direct_allowed');
+        await screen.pressByTestIdAsync('team-credential-create-ceiling:direct_allowed');
+        shownModals.length = 0;
+        await chooseFirstSource(screen);
+        selectBrokerMachine(screen, 'machine-broker');
+        await screen.pressByTestIdAsync('team-credential-create-audience-everyone');
+        await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:brokered');
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('team-credential-create-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(CREATE_PATH)[0]!.input).toMatchObject({
+            source: { ...source, providerPurpose: { purpose: 'model-inference' } },
+            deliveryPolicy: { preferredAllowedModes: ['brokered'] },
+            allMembersAllowedRoutes: ['brokered'],
+        });
+    });
+
     it('offers only brokered sharing when the source does not support direct export', async () => {
         const serverId = await addHome();
         answerViewer(serverId, true);

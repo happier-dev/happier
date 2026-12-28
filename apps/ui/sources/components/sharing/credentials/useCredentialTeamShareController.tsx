@@ -687,10 +687,14 @@ export const CredentialTeamOfferResolver = React.memo(function CredentialTeamOff
                     } : null,
             };
             const candidate = sources.candidates.find((row) => row.candidate.offeredByResourceId === heldResourceId);
-            answer(candidate === undefined
+            const { source: heldSource, directExportSupport, directExportFailure } = held.resource;
+            answer(candidate === undefined || heldSource === null
                 ? { kind: 'refused', reason: { code: 'credential_source_unavailable', message: t('shareSheet.credentials.reasons.sourceUnavailable') } }
                 : { kind: 'offer', held: held.resource, agreement, offer: {
-                    candidate,
+                    candidate: {
+                        ...candidate,
+                        candidate: { ...candidate.candidate, source: heldSource, directExportSupport, directExportFailure },
+                    },
                     managesAudience: projection.viewer.manageCredentials === true,
                     brokerPresentation: sources.brokerPresentation,
                     unencryptedMembers: sources.unencryptedMembers,

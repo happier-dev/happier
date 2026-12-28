@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { TeamCredentialBrokerPlacementV1, TeamCredentialDeliveryModeV1, TeamCredentialRouteV1, TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1, TeamCredentialResourceReplacementV1, TeamCredentialResourceSummaryV1, TeamCredentialSourceBindingV1, TeamCredentialUsageCapabilitiesV1, TeamCredentialUsageLimitMetricV1, TeamCredentialUsageLimitPeriodV1, TeamCredentialUsageLimitSubjectKindV1, TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialBrokerPlacementV1, TeamCredentialDeliveryModeV1, TeamCredentialRouteV1, TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1, TeamCredentialResourceReplacementV1, TeamCredentialResourceSummaryV1, TeamCredentialSourceBindingV1, TeamCredentialSourceCandidateV1, TeamCredentialUsageCapabilitiesV1, TeamCredentialUsageLimitMetricV1, TeamCredentialUsageLimitPeriodV1, TeamCredentialUsageLimitSubjectKindV1, TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
@@ -149,29 +150,31 @@ function orderedStrings(values: readonly string[] | null): readonly string[] | n
     return values === null ? null : [...values].sort((left, right) => left.localeCompare(right));
 }
 
-function sourceKey(source: TeamCredentialSourceBindingV1 | null): unknown {
+export function teamCredentialDraftSourceKey(source: TeamCredentialSourceBindingV1 | null): string | null {
     if (source === null) return null;
     if (source.kind === 'provider_connection') {
-        return [source.v, source.kind, source.connectionId, source.connectionSecurityFingerprint, source.credentialSlotId];
+        return JSON.stringify([source.v, source.kind, source.connectionId, source.connectionSecurityFingerprint, source.credentialSlotId]);
     }
     if (source.kind === 'connected_account') {
-        return [
+        return JSON.stringify([
             source.v,
             source.kind,
-            source.target.account.service.pluginId,
-            source.target.account.service.localId,
+            buildQualifiedPluginContributionKey(source.target.account.service),
             source.target.account.accountId,
             source.credentialIncarnation,
-        ];
+            source.providerPurpose ? [
+                buildQualifiedPluginContributionKey(source.providerPurpose.consumer),
+                source.providerPurpose.purpose,
+            ] : null,
+        ]);
     }
-    return [
+    return JSON.stringify([
         source.v,
         source.kind,
-        source.target.service.pluginId,
-        source.target.service.localId,
+        buildQualifiedPluginContributionKey(source.target.service),
         source.target.groupId,
         source.poolIncarnation,
-    ];
+    ]);
 }
 
 function policyKey(policy: TeamCredentialPolicyDraft): unknown {
@@ -208,7 +211,7 @@ function audienceKey(audience: AudienceDraft): string {
 export function teamCredentialResourceDraftFingerprint(draft: TeamCredentialResourceDraft): string {
     return JSON.stringify([
         draft.name,
-        sourceKey(draft.source),
+        teamCredentialDraftSourceKey(draft.source),
         draft.deliveryPolicy.preferredAllowedModes,
         placementKey(draft.brokerPlacement),
         draft.sessionUsePolicy,
@@ -258,7 +261,7 @@ export function needsTeamCredentialDisclosureConfirmation(
     return DISCLOSURE_ROUTES.some(route => {
         if (!draft.deliveryPolicy.preferredAllowedModes.includes(route)) return false;
         if (!baseline.deliveryPolicy.preferredAllowedModes.includes(route)
-            || JSON.stringify(sourceKey(draft.source)) !== JSON.stringify(sourceKey(baseline.source))) return true;
+            || teamCredentialDraftSourceKey(draft.source) !== teamCredentialDraftSourceKey(baseline.source)) return true;
         const previous = directAudienceKeys(baseline.audience, route);
         return !previous.includes('everyone') && directAudienceKeys(draft.audience, route).some(key => !previous.includes(key));
     });
@@ -302,6 +305,24 @@ export function narrowTeamCredentialResourceDraftToBrokeredOnly(
             members: narrowGrants(draft.audience.members),
         },
     };
+}
+
+/** A source change may narrow a draft. Returning to the saved source restores its saved delivery and access. */
+export function selectTeamCredentialDraftSource(
+    draft: TeamCredentialResourceDraft,
+    candidate: Pick<TeamCredentialSourceCandidateV1, 'source' | 'directExportSupport'>,
+    baseline?: TeamCredentialResourceDraft,
+): TeamCredentialResourceDraft {
+    const sourceKey = teamCredentialDraftSourceKey(candidate.source);
+    if (sourceKey === teamCredentialDraftSourceKey(draft.source)) return draft;
+
+    const next = { ...draft, source: candidate.source };
+    if (baseline && sourceKey === teamCredentialDraftSourceKey(baseline.source)) {
+        return { ...next, deliveryPolicy: baseline.deliveryPolicy, audience: baseline.audience };
+    }
+    return candidate.directExportSupport === 'unsupported' && draft.deliveryPolicy.preferredAllowedModes.includes('direct')
+        ? narrowTeamCredentialResourceDraftToBrokeredOnly(next)
+        : next;
 }
 
 /** Route-owned draft fields shared by Create and Edit. */

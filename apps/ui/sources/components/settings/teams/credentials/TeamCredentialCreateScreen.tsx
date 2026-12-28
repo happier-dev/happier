@@ -41,7 +41,7 @@ import { TeamCredentialSourceMachinePicker, TeamCredentialSourcePicker } from '.
 import { submitTeamCredentialOffer } from './teamCredentialOfferSubmit';
 import { teamCredentialReadableCopyRecipients } from './teamCredentialReadableCopies';
 import { teamCredentialPoolIsReviewable, TeamCredentialPoolAccountsSection, TeamCredentialReadableCopiesSection, TeamCredentialShareKeyRequired } from './TeamCredentialShareReview';
-import { confirmTeamCredentialDisclosure, needsTeamCredentialDisclosureConfirmation, teamCredentialDisclosureRecipients, EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT, EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT, narrowTeamCredentialResourceDraftToBrokeredOnly, offeredDeliveryModes, reconcileTeamCredentialPolicyDraftForModelCatalog, TEAM_CREDENTIAL_LIMIT_PERIODS, TEAM_CREDENTIAL_LIMIT_SUBJECT_KINDS, TeamCredentialBrokerPlacementSection, teamCredentialBrokerPlacementDraftLabel, TeamCredentialDeliveryModeChooser, teamCredentialLimitMaximumValid, teamCredentialLimitSubjectSelected, teamCredentialPolicyFromDraft, teamCredentialResourceDraftFingerprint, useTeamCredentialResourceDraft, withAudienceEntry, type TeamCredentialResourceDraft } from './teamCredentialEditorDraft';
+import { confirmTeamCredentialDisclosure, needsTeamCredentialDisclosureConfirmation, teamCredentialDisclosureRecipients, EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT, EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT, narrowTeamCredentialResourceDraftToBrokeredOnly, offeredDeliveryModes, reconcileTeamCredentialPolicyDraftForModelCatalog, selectTeamCredentialDraftSource, TEAM_CREDENTIAL_LIMIT_PERIODS, TEAM_CREDENTIAL_LIMIT_SUBJECT_KINDS, TeamCredentialBrokerPlacementSection, teamCredentialBrokerPlacementDraftLabel, TeamCredentialDeliveryModeChooser, teamCredentialLimitMaximumValid, teamCredentialLimitSubjectSelected, teamCredentialPolicyFromDraft, teamCredentialResourceDraftFingerprint, useTeamCredentialResourceDraft, withAudienceEntry, type TeamCredentialResourceDraft } from './teamCredentialEditorDraft';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import {
     projectTeamCredentialRequestPolicyEditorSupport,
@@ -233,15 +233,13 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         });
     }, [locale, providerPolicyReconciliation, requestPolicySupportResult]);
     const chooseSource = React.useCallback((candidate: TeamCredentialSourceCandidatePresentationV1) => {
-        const nextDraft = {
-            ...resourceDraft.draft,
-            source: candidate.candidate.source,
-            ...(!nameEdited ? { name: candidate.candidate.label } : {}),
-        };
         setCandidateId(candidate.selectionId);
         setPoolChanged(false);
         setNotice(null);
-        resourceDraft.setDraft(nextDraft);
+        resourceDraft.setDraft(current => {
+            const next = selectTeamCredentialDraftSource(current, candidate.candidate);
+            return nameEdited ? next : { ...next, name: candidate.candidate.label };
+        });
     }, [nameEdited, resourceDraft]);
     const discardDraft = React.useCallback(() => {
         resourceDraft.reset(EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT);

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { TeamCredentialSourceBindingV1Schema, teamCredentialSourceCandidateIdV1 } from '@happier-dev/protocol/teams';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 
@@ -74,8 +75,15 @@ it('reads the selected source Machine, then offers the peer’s exact Provider i
     account.home.answer(serverId, '/v1/teams/credential-resources/list', { body: {
         resources: [], viewer: teamCredentialViewerFixture({ offerOwnCredential: true, manageCredentials: true }),
     } });
+    const heldSource = TeamCredentialSourceBindingV1Schema.parse({
+        v: 1, kind: 'provider_connection', connectionId: 'pc_owned', credentialSlotId: 'apiKey',
+        connectionSecurityFingerprint: 'connection-security:v1:machine-provider',
+    });
     account.home.answer(serverId, '/v1/teams/credential-resources/sources/list', { body: {
-        candidates: [teamCredentialSourceCandidateFixture()], supportedKinds: ['connected_pool', 'provider_connection'],
+        candidates: [teamCredentialSourceCandidateFixture(), teamCredentialSourceCandidateFixture({
+            source: heldSource, candidateId: teamCredentialSourceCandidateIdV1(heldSource), memberCount: null,
+            label: 'Provider connection', offeredByResourceId: 'resource-held', directExportSupport: 'unsupported',
+        })], supportedKinds: ['connected_pool', 'provider_connection'],
         brokerPresentation: { selectedTarget: null, eligibleTargets: [], selectedPool: null, eligiblePools: [] },
     } });
     const policySupportPath = '/v1/teams/credential-resources/request-policy-support/get';
@@ -104,6 +112,15 @@ it('reads the selected source Machine, then offers the peer’s exact Provider i
         .filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE)
         .map(request => request.machineId);
     expect(describedMachines()).toEqual(['machine-provider']);
+    const picker = () => shownModals.find(modal => modal.chrome?.testID === 'team-credential-source-picker:modal');
+    const options = () => {
+        const step = picker()?.props?.rootStep as { sections: { options: { id: string; label: string; disabled: boolean }[] }[] } | undefined;
+        return step?.sections.flatMap(section => section.options) ?? [];
+    };
+    await screen.pressByTestIdAsync('team-credential-create-source');
+    expect(options().find(row => row.label === 'Laptop Provider')).toMatchObject({ disabled: true });
+    shownModals.length = 0;
+
     const machinePicker = screen.findAllByType(DropdownMenu)
         .find(menu => menu.props.testID === 'team-credential-source-machine');
     expect(machinePicker?.props.items.map((row: { id: string }) => row.id))
@@ -114,11 +131,9 @@ it('reads the selected source Machine, then offers the peer’s exact Provider i
         expect(screen.findByTestId('team-credential-create-source')?.props.disabled).not.toBe(true);
     });
     await screen.pressByTestIdAsync('team-credential-create-source');
-    const picker = shownModals.find(modal => modal.chrome?.testID === 'team-credential-source-picker:modal');
-    const step = picker?.props?.rootStep as { sections: { options: { id: string; label: string }[] }[] } | undefined;
-    const studioOffer = step?.sections.flatMap(section => section.options).find(row => row.label === 'Studio Provider');
-    expect(studioOffer).toBeDefined();
-    await act(async () => { (picker?.props?.onSelect as (id: string) => void)(studioOffer!.id); });
+    const studioOffer = options().find(row => row.label === 'Studio Provider');
+    expect(studioOffer).toMatchObject({ disabled: false });
+    await act(async () => { (picker()?.props?.onSelect as (id: string) => void)(studioOffer!.id); });
     await waitForHomeGovernance(() => expect(account.home.requestsFor(policySupportPath).at(-1)?.input).toMatchObject({
         scope: 'source_draft',
         source: {

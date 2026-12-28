@@ -101,21 +101,35 @@ export async function listTeamCredentialSourceCandidatesInTx(
     });
     const existing = await tx.teamCredentialResource.findMany({
         where: { teamId: input.teamId },
-        select: { id: true, sourceBindingJson: true },
+        select: { id: true, custodianAccountId: true, sourceBindingJson: true },
     });
 
     // Which candidate each existing resource already occupies, keyed by the same
     // pinned identity the chooser uses. Offering one source twice would give the
     // Team two policies over one credential with no rule for which wins.
     const offeredByCandidateId = new Map<string, string>();
+    const candidates: TeamCredentialSourceCandidateV1[] = [];
     for (const resource of existing) {
         const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
         if (!source.success) continue;
         const candidateId = teamCredentialSourceCandidateIdV1(source.data);
-        if (!offeredByCandidateId.has(candidateId)) offeredByCandidateId.set(candidateId, resource.id);
+        if (source.data.kind === "provider_connection" && resource.custodianAccountId !== input.actorAccountId) continue;
+        if (offeredByCandidateId.has(candidateId)) continue;
+        offeredByCandidateId.set(candidateId, resource.id);
+        // This is the existing pin. The daemon supplies the live candidate and its presentation.
+        if (source.data.kind === "provider_connection") {
+            const association = TeamCredentialSourceCandidateV1Schema.safeParse({
+                source: source.data,
+                candidateId,
+                label: "Provider connection",
+                memberCount: null,
+                directExportSupport: "supported",
+                offeredByResourceId: resource.id,
+            });
+            if (association.success) candidates.push(association.data);
+        }
     }
 
-    const candidates: TeamCredentialSourceCandidateV1[] = [];
     for (const account of accounts) {
         const source = TeamCredentialSourceBindingV1Schema.parse({
             v: 1,

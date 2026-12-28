@@ -3052,12 +3052,17 @@ describe("Team credential resource routes (SQLite integration)", () => {
             readiness: { kind: "available" }, recoveryAction: null, sourcePresentation: projected.sourcePresentation });
         expect(questions).toHaveBeenCalledTimes(2);
 
+        const otherCustodianSources = await post("/v1/teams/credential-resources/sources/list", manager.id, { teamId: team.id });
+        expect(otherCustodianSources.statusCode, otherCustodianSources.body).toBe(200);
+        expect(otherCustodianSources.body).not.toContain(source.connectionId);
+        expect(otherCustodianSources.body).not.toContain(source.connectionSecurityFingerprint);
+
         const listSources = () => post("/v1/teams/credential-resources/sources/list", custodian.id, { teamId: team.id });
         const sources = await listSources();
         expect(sources.statusCode, sources.body).toBe(200);
         expect(TeamCredentialSourceCandidateListOutputV1Schema.parse(sources.json())).toMatchObject({
             supportedKinds: expect.arrayContaining(["provider_connection"]),
-            candidates: [],
+            candidates: [{ source, offeredByResourceId: resource.id, directExportSupport: "supported" }],
             brokerPresentation: {
                 eligiblePools: [{ poolId: pool.id, availability: "not_verified", reason: "source_eligibility_not_checked", availableMachineCount: null }],
                 eligibleTargets: expect.arrayContaining([

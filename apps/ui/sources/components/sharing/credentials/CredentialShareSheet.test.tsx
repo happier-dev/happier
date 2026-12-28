@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import type { TeamCredentialSourceCandidateV1 } from '@happier-dev/protocol/teams';
+import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
+import type { TeamCredentialSourceHint } from '@/components/settings/teams/teamsRoutes';
 
 import {
     renderScreen,
@@ -14,8 +16,7 @@ import {
     teamCredentialViewerFixture,
     teamSummaryFixture,
 } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import type { ShareSheetActions, ShareSheetAdapter, ShareSheetModel } from '@/components/sharing/shareSheetTypes';
@@ -51,8 +52,8 @@ installSettingsViewCommonModuleMocks({
     storage: 'real',
 });
 
-const harness = createHomeGovernanceHarness();
-installHomeGovernanceBoundaries(harness);
+const providerAccount = createProviderSettingsAccountHarness();
+const harness = providerAccount.home;
 const restoreActionExecutorLoader = await (await import('@/dev/testkit/harness/actionHomesHttpHarness')).installRealActionExecutorModuleLoader();
 await import('@/components/approvals/ActionConfirmationReview');
 afterAll(restoreActionExecutorLoader);
@@ -84,7 +85,7 @@ const POOL_SOURCE = poolSource();
 
 const HOME_A = { name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada' } as const;
 
-async function addHome(home: Readonly<{ name: string; serverUrl: string; accountId: string; active?: boolean }> = HOME_A): Promise<string> {
+async function addHome(home: Readonly<{ name: string; serverUrl: string; accountId: string; active?: boolean; serverIdentityId?: string }> = HOME_A): Promise<string> {
     const serverId = await harness.addHome({ ...home, teamsEnabled: true, credentialResourcesEnabled: true });
     administrationTarget.controller.setMachines([{ machineId: 'machine-broker', displayName: 'Office Mac', serverId }]);
     await harness.selectHomes([serverId]);
@@ -131,17 +132,17 @@ const MANAGER = { offerOwnCredential: true, manageCredentials: true } as const;
 
 let openShare: (() => void) | null = null;
 let sharedService: typeof POOL_SOURCE.target.service = POOL_SOURCE.target.service;
-function ShareProbe(props: Readonly<{ serverId: string }>) {
+function ShareProbe(props: Readonly<{ serverId: string; source?: TeamCredentialSourceHint }>) {
     openShare = useCredentialShareAction({
         name: 'Fallbacks',
-        source: { kind: 'connected_pool', serverId: props.serverId, service: sharedService, groupId: POOL_SOURCE.target.groupId },
+        source: props.source ?? { kind: 'connected_pool', serverId: props.serverId, service: sharedService, groupId: POOL_SOURCE.target.groupId },
     });
     return null;
 }
 
 /** Opens the real Share action, as the credential page's Share button does, and returns its sheet. */
-async function openSheet(serverId: string) {
-    const screen = await renderScreen(<ModalProvider><ShareProbe serverId={serverId} /></ModalProvider>);
+async function openSheet(serverId: string, source?: TeamCredentialSourceHint) {
+    const screen = await renderScreen(<ModalProvider><ShareProbe serverId={serverId} source={source} /></ModalProvider>);
     await vi.waitFor(() => expect(openShare).not.toBeNull());
     await act(async () => openShare!());
     const sheet = () => screen.findByType(ShareSheet).props as Readonly<{ model: ShareSheetModel; actions: ShareSheetActions }>;
@@ -179,6 +180,94 @@ afterEach(async () => {
 });
 
 describe('Credential Share sheet', () => {
+    it('reopens the Team holding a Provider slot and can offer a distinct slot', async () => {
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+        const { TeamCredentialSourceBindingV1Schema, teamCredentialSourceCandidateIdV1 } = await import('@happier-dev/protocol/teams');
+        const { TEAM_CREDENTIAL_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/teams/credentials/actionsV1');
+        const { createProviderConnectionsDescribeFixture, createProviderConnectionViewFixture } = await import('@/dev/testkit/harness/providerSettingsHarness');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const serverIdentityId = administrationTarget.controller.serverIdentityId;
+        const serverId = await addHome({ ...HOME_A, serverIdentityId });
+        const features = createRootLayoutFeaturesResponse({
+            capabilities: { serverIdentity: { serverIdentityId } },
+            features: { providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } } },
+        });
+        await providerAccount.publishFeatures(serverId, features);
+        await providerAccount.publishMachines(serverId, [createMachineFixture({ id: 'machine-broker', activeAt: Date.now() })]);
+        administrationTarget.controller.select('machine-broker');
+        const binding = (connectionId: string) => {
+            const source = TeamCredentialSourceBindingV1Schema.parse({
+                v: 1, kind: 'provider_connection', connectionId,
+                credentialSlotId: 'apiKey', connectionSecurityFingerprint: 'connection-security:v1:' + connectionId,
+            });
+            if (source.kind !== 'provider_connection') throw new Error('expected a Provider slot');
+            return source;
+        };
+        const shared = binding('pc_held');
+        const distinct = binding('pc_other');
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () => createProviderConnectionsDescribeFixture({
+            connections: [shared, distinct].map(source => createProviderConnectionViewFixture({
+                connectionId: source.connectionId,
+                teamCredentialSourceOffer: {
+                    connectionId: source.connectionId, credentialSlotId: source.credentialSlotId,
+                    connectionSecurityFingerprint: source.connectionSecurityFingerprint, label: source.connectionId,
+                },
+            })),
+        }));
+        const resource = teamCredentialResourceFixture({
+            id: 'resource-existing', custodianAccountId: HOME_A.accountId, source: shared, directExportSupport: 'supported',
+            allMembersAllowedRoutes: ['brokered'], brokerPlacement: { kind: 'machine', machineId: 'machine-broker' },
+        });
+        answerTeam(serverId, { viewer: MANAGER });
+        harness.answer(serverId, SOURCES_PATH, { body: {
+            candidates: [teamCredentialSourceCandidateFixture({
+                source: shared, candidateId: teamCredentialSourceCandidateIdV1(shared), label: 'Provider connection',
+                memberCount: null, offeredByResourceId: resource.id, directExportSupport: 'unsupported',
+            })], supportedKinds: ['provider_connection'], brokerPresentation: {
+                ...resource.brokerPresentation,
+                eligibleTargets: [{ machineId: 'machine-broker', displayName: 'Office Mac', availability: 'available' }],
+            },
+        } });
+        harness.answer(serverId, '/v1/teams/credential-resources/get', { body: resource });
+        const { id, displayName, enabled, revision, deliveryPolicy, brokerPlacement, brokerPresentation,
+            readiness, recoveryAction, capabilities, createdAt, updatedAt } = resource;
+        harness.answer(serverId, TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.sourceResources.list'], {
+            select: input => ({ body: {
+                resources: (input as { source: { connectionId?: string } }).source.connectionId !== shared.connectionId ? [] : [{
+                    id, team: { id: 'team-1', name: 'Team' }, displayName, enabled, revision, deliveryPolicy,
+                    brokerPlacement, brokerPresentation, readiness, recoveryAction, capabilities, createdAt, updatedAt,
+                }], nextCursor: null,
+            } }),
+        });
+        function ProviderShareProbe({ source }: { source: typeof shared }) {
+            openShare = useCredentialShareAction({
+                name: source.connectionId,
+                source: { ...source, serverId, machineId: 'machine-broker' },
+            });
+            return null;
+        }
+        const view = (source: typeof shared) => <ModalProvider><ProviderShareProbe source={source} /></ModalProvider>;
+        const screen = await renderScreen(view(shared));
+        const sheet = () => screen.findByType(ShareSheet).props as Readonly<{ model: ShareSheetModel; actions: ShareSheetActions }>;
+        await vi.waitFor(() => expect(openShare).not.toBeNull());
+        await act(async () => openShare!());
+        await vi.waitFor(() => expect(providerHarness.state.requests.map(request => request.method)).toContain(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE));
+        await vi.waitFor(() => expect(sheet().model.grants[0]?.level).toEqual({ kind: 'editable', value: 'view', options: ['view', 'edit'] }));
+        expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+
+        await act(async () => Modal.hideAll());
+        openShare = null;
+        const peerScreen = await renderScreen(view(distinct));
+        const peer = () => peerScreen.findByType(ShareSheet).props as Readonly<{ model: ShareSheetModel; actions: ShareSheetActions }>;
+        await vi.waitFor(() => expect(openShare).not.toBeNull());
+        await act(async () => openShare!());
+        await vi.waitFor(() => expect(peer().model.directory.sections.flatMap(section => section.candidates)
+            .some(candidate => candidate.principal.ref.kind === 'team')).toBe(true));
+        await act(async () => peer().actions.addPrincipal(TEAM));
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toMatchObject([{ input: { source: distinct } }]));
+    });
+
     it('offers the credential to a Team in place: one create through the chosen machine, and no navigation', async () => {
         const serverId = await addHome();
         answerTeam(serverId, { viewer: MANAGER, candidate: { directExportSupport: 'supported' } });
@@ -470,6 +559,90 @@ describe('Credential Share sheet', () => {
         await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'locked', reason: { message: 'teams.credentials.create.notAllowed' } }));
         expect(harness.requestsFor(SOURCES_PATH)).toHaveLength(0);
         expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+    });
+
+    it('offers the ordinary Vercel Account from Share even when a Gateway choice comes first', async () => {
+        const serverId = await addHome();
+        const source = {
+            v: 1, kind: 'connected_account', credentialIncarnation: 'vercel-account-incarnation',
+            target: { kind: 'account', account: {
+                service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' },
+                accountId: 'vercel-team-one',
+            } },
+        } as const;
+        answerTeam(serverId, { viewer: MANAGER, candidate: { source, directExportSupport: 'supported' } });
+        const { addTeam, screen, row } = await openSheet(serverId, { kind: 'connected_account', serverId, account: source.target.account });
+        await addTeam();
+        await vi.waitFor(() => expect(screen.findAllByType(TeamCredentialBrokerPlacementSection)).toHaveLength(1));
+        const placement = screen.findByType(TeamCredentialBrokerPlacementSection);
+        await act(async () => placement.props.onChange({ kind: 'machine', machineId: 'machine-broker' }));
+
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(CREATE_PATH)[0]!.input).toHaveProperty('source', source);
+        await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'editable', options: ['view', 'edit'] }));
+    });
+
+    it.each(['ordinary', 'gateway'] as const)('saves the held Account binding and reopens the %s Vercel share', async purpose => {
+        const serverId = await addHome();
+        const accountSource = {
+            v: 1, kind: 'connected_account', credentialIncarnation: 'vercel-account-incarnation',
+            target: { kind: 'account', account: {
+                service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' },
+                accountId: 'vercel-team-one',
+            } },
+        } as const;
+        const source = purpose === 'ordinary' ? accountSource : {
+            ...accountSource,
+            providerPurpose: {
+                consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' },
+                purpose: 'model-inference',
+            } as const,
+        };
+        const routes = purpose === 'ordinary' ? ['brokered', 'direct'] as const : ['brokered'] as const;
+        let resource = teamCredentialResourceFixture({
+            id: 'resource-existing', custodianAccountId: HOME_A.accountId, source,
+            directExportSupport: purpose === 'ordinary' ? 'supported' : 'unsupported',
+            allMembersAllowedRoutes: [...routes], deliveryPolicy: { preferredAllowedModes: [...routes] },
+            brokerPlacement: { kind: 'machine', machineId: 'machine-broker' },
+        });
+        answerTeam(serverId, { viewer: MANAGER, candidate: { source: accountSource, offeredByResourceId: resource.id, directExportSupport: 'supported' } });
+        harness.answer(serverId, '/v1/teams/credential-resources/get', { select: () => ({ body: resource }) });
+        harness.answer(serverId, TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.sourceResources.list'], {
+            select: () => {
+                const { id, displayName, enabled, revision, deliveryPolicy, brokerPlacement, brokerPresentation,
+                    readiness, recoveryAction, capabilities, createdAt, updatedAt } = resource;
+                return { body: { resources: [{
+                    id, team: { id: 'team-1', name: 'Team' }, displayName, enabled, revision, deliveryPolicy,
+                    brokerPlacement, brokerPresentation, readiness, recoveryAction, capabilities, createdAt, updatedAt,
+                }], nextCursor: null } };
+            },
+        });
+        harness.answer(serverId, UPDATE_PATH, { select: input => {
+            const { replacement } = input as { replacement: {
+                allMembersAllowedRoutes: typeof resource.allMembersAllowedRoutes;
+                custodian: { source: typeof resource.source; deliveryPolicy: typeof resource.deliveryPolicy };
+            } };
+            resource = { ...resource, source: replacement.custodian.source, deliveryPolicy: replacement.custodian.deliveryPolicy,
+                allMembersAllowedRoutes: replacement.allMembersAllowedRoutes, revision: resource.revision + 1 };
+            return { body: { resourceId: resource.id, revision: resource.revision } };
+        } });
+
+        const { row, sheet } = await openSheet(serverId, { kind: 'connected_account', serverId, account: accountSource.target.account });
+        if (purpose === 'ordinary') {
+            await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'editable', value: 'edit' }));
+            await act(async () => sheet().actions.setAccessLevel(TEAM, 'view'));
+            await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'editable', value: 'view' }));
+            expect(harness.requestsFor(UPDATE_PATH)).toHaveLength(1);
+        } else {
+            await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'locked', value: 'view', reason: { code: 'credential_direct_unavailable' } }));
+            await act(async () => sheet().actions.setAccessLevel(TEAM, 'edit'));
+            expect(harness.requestsFor(UPDATE_PATH)).toHaveLength(0);
+        }
+        expect(resource.source).toEqual(source);
+
+        await act(async () => Modal.hideAll());
+        await act(async () => openShare!());
+        await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: purpose === 'ordinary' ? 'editable' : 'locked', value: 'view' }));
     });
 
     it('opens the existing offer instead of offering the same credential twice', async () => {

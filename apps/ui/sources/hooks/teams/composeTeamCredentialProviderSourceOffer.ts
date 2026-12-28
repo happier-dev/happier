@@ -78,13 +78,13 @@ export function composeTeamCredentialProviderSourceOffer(
         });
         const candidateId = teamCredentialSourceCandidateIdV1(source);
         offeredCandidateIds.add(candidateId);
-        const candidate = candidateById.get(candidateId) ?? TeamCredentialSourceCandidateV1Schema.parse({
+        const candidate = TeamCredentialSourceCandidateV1Schema.parse({
             source,
             candidateId,
             label: offer.label,
             memberCount: null,
             directExportSupport: 'supported',
-            offeredByResourceId: null,
+            offeredByResourceId: candidateById.get(candidateId)?.offeredByResourceId ?? null,
         });
         return Object.freeze({
             selectionId: providerOfferSelectionId(offer),
@@ -103,7 +103,12 @@ export function composeTeamCredentialProviderSourceOffer(
             const serviceKey = buildQualifiedPluginContributionKey(source.target.account.service);
             const qualifiedRows = accountProviderPurposes.filter(family => family.serviceKey === serviceKey).map(family => ({
                 selectionId: JSON.stringify([selectionId, family.purpose]),
-                candidate: { ...candidate, source: { ...source, providerPurpose: family.purpose } },
+                candidate: {
+                    ...candidate,
+                    source: { ...source, providerPurpose: family.purpose },
+                    directExportSupport: 'unsupported' as const,
+                    directExportFailure: undefined,
+                },
                 providerSourceOffer: null,
                 providerPurposeLabel: family.label,
             }));

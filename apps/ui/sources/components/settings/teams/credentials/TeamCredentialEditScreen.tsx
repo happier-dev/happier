@@ -43,7 +43,9 @@ import {
     needsTeamCredentialDisclosureConfirmation,
     teamCredentialDisclosureRecipients,
     narrowTeamCredentialResourceDraftToBrokeredOnly,
+    selectTeamCredentialDraftSource,
     stageTeamCredentialLimit,
+    teamCredentialDraftSourceKey,
     teamCredentialPolicyFromDraft,
     teamCredentialResourceDraftFingerprint,
     teamCredentialResourceDraftFromSummary,
@@ -189,6 +191,8 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
         enabled: showLimits && view.featureEnabled
             && resource?.capabilities.manageLimits === true,
     });
+    const draftSourceKey = teamCredentialDraftSourceKey(source);
+    const sourceChanged = draftSourceKey !== teamCredentialDraftSourceKey(resourceDraft.baseline.source);
     /**
      * Whether the draft still points at the saved source and location.
      *
@@ -198,7 +202,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
      * a replacement was configured against the source it replaced.
      */
     const custodianSourceDraftChanged = source !== null && (
-        JSON.stringify(source) !== JSON.stringify(resourceDraft.baseline.source)
+        sourceChanged
         || !teamCredentialBrokerPlacementsEqual(brokerPlacement, resourceDraft.baseline.brokerPlacement)
     );
     const requestPolicySupport = useTeamCredentialRequestPolicySupport({
@@ -353,7 +357,6 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     // order-dependent: a newly chosen candidate ranked after it kept showing the
     // saved source while Save submitted the new one. The own offer is only the
     // fallback for an untouched draft whose saved source is not itself listed.
-    const draftSourceIdentity = JSON.stringify(source);
     const sourceFailure = sourceCandidates.error;
     const sourceRefusal = sourceFailure ? presentCredentialSourceReadFailure(sourceFailure, () => readFailureAction(sourceFailure, {
         testIDPrefix: 'team-credential-edit-source',
@@ -361,18 +364,18 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     })) : null;
     const noSources = sourceCandidates.candidates.length === 0;
     const selectedSourceCandidate = sourceCandidates.candidates.find(
-        (candidate) => JSON.stringify(candidate.candidate.source) === draftSourceIdentity,
-    ) ?? (draftSourceIdentity === JSON.stringify(resourceDraft.baseline.source)
+        (candidate) => teamCredentialDraftSourceKey(candidate.candidate.source) === draftSourceKey,
+    ) ?? (!sourceChanged
         ? sourceCandidates.candidates.find(
             (candidate) => candidate.candidate.offeredByResourceId === resourceId,
         ) ?? null
         : null);
     const directExportSupport = selectedSourceCandidate
         ? selectedSourceCandidate.candidate.directExportSupport
-        : draftSourceIdentity === JSON.stringify(resourceDraft.baseline.source) ? resource.directExportSupport : undefined;
+        : !sourceChanged ? resource.directExportSupport : undefined;
     const directExportFailure = selectedSourceCandidate
         ? selectedSourceCandidate.candidate.directExportFailure
-        : draftSourceIdentity === JSON.stringify(resourceDraft.baseline.source) ? resource.directExportFailure : undefined;
+        : !sourceChanged ? resource.directExportFailure : undefined;
     const requestPolicy = teamCredentialPolicyFromDraft(policyDraft);
     const requestPolicyChanged = JSON.stringify(policyDraft)
         !== JSON.stringify(resourceDraft.baseline.requestPolicy);
@@ -407,7 +410,6 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
         audience: resource.capabilities.manageAudience
             ? { allMembers: audience.allMembers, groups: [...audience.groups.values()], members: audience.members } : null,
     }) : [];
-    const sourceChanged = JSON.stringify(source) !== JSON.stringify(resourceDraft.baseline.source);
     const shareChanged = sourceCustodian && source !== null && (
         sourceChanged
         || JSON.stringify(deliveryPolicy.preferredAllowedModes) !== JSON.stringify(resourceDraft.baseline.deliveryPolicy.preferredAllowedModes)
@@ -463,7 +465,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                         disabled={busy || needsShareKey || sourceCandidates.status === 'loading'}
                         unavailableReason={noSources ? sourceRefusal?.message ?? null : null}
                         onSelect={(candidate) => {
-                            patchResourceDraft({ source: candidate.candidate.source });
+                            resourceDraft.setDraft(current => selectTeamCredentialDraftSource(current, candidate.candidate, resourceDraft.baseline));
                             setNotice(null);
                         }}
                     />

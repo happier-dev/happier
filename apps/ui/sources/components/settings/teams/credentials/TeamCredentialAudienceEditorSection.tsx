@@ -5,7 +5,8 @@ import type { TeamCredentialAutomationScopeV1, TeamCredentialRouteV1, TeamCreden
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Switch } from '@/components/ui/forms/Switch';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { getTeamCredentialResource, setTeamCredentialAudience } from '@/sync/ops/teams/teamCredentialOperations';
+import { refreshTeamCredentialResource } from '@/sync/engine/teams/teamsDirectoryEngine';
+import { setTeamCredentialAudience } from '@/sync/ops/teams/teamCredentialOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -37,25 +38,16 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
     onRequestDraftChange: (nextDraft: TeamCredentialResourceDraft) => void;
 }>) {
     const { context, resource, draft, busy, onRequestDraftChange } = props;
-    const [scopes, setScopes] = React.useState<TeamCredentialResourceSummaryV1['automationScopes']>();
     const [scopeSaving, setScopeSaving] = React.useState(false);
     const [scopeFailure, setScopeFailure] = React.useState<string | null>(null);
     const scopeSavingRef = React.useRef(false);
     const scopeLifetime = React.useRef<AbortController | null>(null);
     const { serverId, accountId } = context.scope;
-    const { id: resourceId, revision, teamId } = resource;
+    const { id: resourceId, revision, teamId, automationScopes: scopes } = resource;
     React.useEffect(() => {
         const abort = new AbortController();
         scopeLifetime.current = abort;
-        setScopes(undefined);
         setScopeFailure(null);
-        void getTeamCredentialResource({ scope: { serverId, accountId }, resourceId,
-            includeAutomationScopes: true, signal: abort.signal }).then(outcome => {
-            if (!abort.signal.aborted && outcome.kind === 'succeeded' && outcome.value.revision === revision
-                && outcome.value.id === resourceId && outcome.value.teamId === teamId) setScopes(outcome.value.automationScopes);
-        }, () => {
-            // The optional projection can be unavailable on older Homes.
-        });
         return () => abort.abort();
     }, [accountId, resourceId, revision, serverId, teamId]);
     const [expanded, setExpanded] = React.useState<string | null>(null);
@@ -160,10 +152,8 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
         scopeSavingRef.current = true;
         setScopeSaving(true);
         setScopeFailure(null);
-        const finish = () => {
-            if (lifetime.signal.aborted) return;
-            const key = automationScopeKey(automationScope.grant);
-            setScopes(current => current?.map(scope => automationScopeKey(scope.grant) === key ? automationScope : scope));
+        const finish = async () => {
+            if (!lifetime.signal.aborted) await refreshTeamCredentialResource(context.scope, context.address, resourceId);
         };
         try {
             const result = await setTeamCredentialAudience({
@@ -175,7 +165,7 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                 },
             });
             if (lifetime.signal.aborted) return;
-            if (result.kind === 'succeeded') finish();
+            if (result.kind === 'succeeded') await finish();
             else setScopeFailure(credentialFailureMessage(result.failure));
         } catch (cause) {
             if (lifetime.signal.aborted) return;

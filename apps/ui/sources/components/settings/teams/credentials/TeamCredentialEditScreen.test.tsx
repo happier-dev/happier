@@ -646,6 +646,71 @@ describe('TeamCredentialEditScreen broker placement', () => {
         expect(screen.getTextContent()).toContain(t('teams.credentials.edit.directUnsupported'));
     });
 
+    it.each(['save', 'restore', 'save from brokered'] as const)('uses the Gateway delivery ceiling or restores the saved source (%s)', async (action) => {
+        const source = {
+            v: 1, kind: 'connected_account', credentialIncarnation: 'vercel-account-incarnation',
+            target: { kind: 'account', account: {
+                service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' },
+                accountId: 'vercel-team-one',
+            } },
+        } as const;
+        const routes = action === 'save from brokered' ? ['brokered'] as const : ['brokered', 'direct'] as const;
+        const { screen } = await renderEditor({
+            resourceOverrides: {
+                source, directExportSupport: 'supported',
+                deliveryPolicy: { preferredAllowedModes: [...routes] },
+                allMembersAllowedRoutes: [...routes],
+            },
+            beforeMount: (serverId) => harness.answer(serverId, '/v1/teams/credential-resources/sources/list', {
+                body: {
+                    candidates: [teamCredentialSourceCandidateFixture({
+                        source, label: 'Vercel login', directExportSupport: 'supported', offeredByResourceId: 'resource-1',
+                    })],
+                    supportedKinds: ['connected_account'],
+                    brokerPresentation: { selectedTarget: null, eligibleTargets: [], selectedPool: null, eligiblePools: [] },
+                },
+            }),
+        });
+        const { Modal } = await import('@/modal');
+        const chooseVercelSource = async (choice: 'gateway' | 'account') => {
+            await vi.waitFor(() => expect(findDeclaredRow(screen, 'team-credential-create-source')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('team-credential-create-source');
+            const picker = vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as unknown as Readonly<{
+                props: { rootStep: { sections: readonly { options: readonly { id: string }[] }[] }; onSelect: (id: string) => void };
+            }>;
+            const options = picker.props.rootStep.sections.flatMap(section => section.options);
+            expect(options).toHaveLength(2);
+            const option = options[choice === 'gateway' ? 0 : 1]!;
+            await act(async () => picker.props.onSelect(option.id));
+        };
+        const brokered = () => findDeclaredRow(screen, 'team-credential-edit-ceiling:brokered_only');
+        const direct = () => findDeclaredRow(screen, 'team-credential-edit-ceiling:direct_allowed');
+
+        await chooseVercelSource('gateway');
+        expect(direct()).toBeNull();
+        expect(brokered()?.props.selected).toBe(true);
+        const save = () => screen.findByTestId('team-credential-edit-save');
+        expect(save()?.props.disabled).toBe(false);
+
+        if (action === 'restore') {
+            await chooseVercelSource('account');
+            expect(direct()?.props.selected).toBe(true);
+            expect(brokered()?.props.selected).toBe(false);
+            expect(save()?.props.disabled).toBe(true);
+            expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(0);
+            return;
+        }
+
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        const replacement = lastCredentialUpdateInput().replacement;
+        expect(replacement?.custodian).toMatchObject({
+            source: { ...source, providerPurpose: { purpose: 'model-inference' } },
+            deliveryPolicy: { preferredAllowedModes: ['brokered'] },
+        });
+        expect(replacement?.allMembersAllowedRoutes).toEqual(action === 'save' ? ['brokered'] : undefined);
+    });
+
     it('renames an existing native resource without restating its disclosure or audience authority', async () => {
         const { screen, serverId, resource } = await renderEditor({ resourceOverrides: {
             deliveryPolicy: { preferredAllowedModes: ['vendor-native'] }, allMembersAllowedRoutes: ['vendor-native'],
@@ -1134,6 +1199,30 @@ describe('TeamCredentialEditScreen broker placement', () => {
             allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
             automationScope: { grant, allowed: true },
         } }]);
+    });
+
+    it('refreshes automation consent after a Team change at the same revision', async () => {
+        let allowed = false;
+        const { screen, serverId, resource } = await renderEditor({
+            section: 'access', resourceOverrides: { allMembersAllowedRoutes: ['brokered'] },
+            automationScopeBoundary: { current: () => allowed, allow: () => { allowed = true; } },
+        });
+        const { Switch } = await import('@/components/ui/forms/Switch');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+        const toggle = () => screen.findAllByType(Switch)
+            .find(node => node.props.testID === 'team-credential-automation-scope-everyone');
+        await vi.waitFor(() => expect(toggle()?.props).toMatchObject({ value: false, disabled: false }));
+
+        const { getTeamCredentialResourceSnapshot } = await import('@/sync/store/teams/teamsSnapshots');
+        const exact = () => getTeamCredentialResourceSnapshot({ serverId, accountId: 'account-ada' }, { serverId, teamId: resource.teamId }, resource.id);
+        await waitForHomeGovernance(() => expect(exact()?.status).toBe('ready'));
+        allowed = true;
+        await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1], { teamIds: [resource.teamId] }));
+        await waitForHomeGovernance(() => expect(exact()?.data).toMatchObject({
+            revision: resource.revision, automationScopes: [{ grant: { kind: 'team' }, allowed: true }],
+        }));
+        await vi.waitFor(() => expect(toggle()?.props.value).toBe(true));
     });
 
     it('keeps the refreshed name when saving Access', async () => {
