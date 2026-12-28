@@ -409,6 +409,30 @@ describe('AppShellPeek', () => {
         await vi.waitFor(() => expect(peek()).toBeNull());
     });
 
+    it.each(['rail sibling', 'footer popover'] as const)('keeps focus in the keyboard-opened column when hovering the %s', async target => {
+        const item = await renderShell({ currentId: 'plugins', columnShown: true });
+        const press = async (element: HTMLElement, key: string) => {
+            await act(async () => { element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+        };
+        await act(async () => { item('sessions').focus(); });
+        await press(item('sessions'), 'ArrowRight');
+        const row = byTestId('column:sessions')!;
+        expect(document.activeElement).toBe(row);
+
+        const sibling = item('plugin:acme.triage:triage');
+        await act(async () => { pointerEnter(target === 'rail sibling' ? sibling : byTestId('rail-popover-trigger')!); });
+        expect(peek()?.contains(row)).toBe(true);
+        expect(document.activeElement).toBe(row);
+        expect(byTestId('rail-popover')).toBeNull();
+
+        await press(row, 'Escape');
+        expect(document.activeElement).toBe(item('sessions'));
+        await vi.waitFor(() => expect(peek()).toBeNull());
+        await act(async () => { sibling.focus(); });
+        await press(sibling, 'ArrowRight');
+        expect(document.activeElement).toBe(byTestId('column:plugin:acme.triage:triage'));
+    });
+
     it('moves keyboard focus into the peeked column with the right arrow', async () => {
         const item = await renderShell({ currentId: 'plugins', columnShown: true });
         await act(async () => { item('sessions').focus(); });
