@@ -43,6 +43,7 @@ export interface EnvironmentVariablesListProps {
     getDefaultSecretNameForSourceVar: (sourceVarName: string, secretId?: string | null) => string | null;
     onPickDefaultSecretForSourceVar: (sourceVarName: string, selection?: ProfileSecretPickerSelection) => void;
     onAddVariable: (addition: EnvironmentVariableAddition) => void;
+    beforeProfileSaveRef?: React.Ref<() => boolean>;
     allowSourceRequirements?: boolean;
 }
 
@@ -64,6 +65,7 @@ export function EnvironmentVariablesList({
     getDefaultSecretNameForSourceVar,
     onPickDefaultSecretForSourceVar,
     onAddVariable,
+    beforeProfileSaveRef,
     allowSourceRequirements = true,
 }: EnvironmentVariablesListProps) {
 
@@ -71,6 +73,12 @@ export function EnvironmentVariablesList({
     const [newVariable, setNewVariable] = React.useState<EnvironmentVariable>({ name: '', value: '' });
     const [newRequirement, setNewRequirement] = React.useState<SourceRequirement | null | undefined>();
     const [newSecretId, setNewSecretId] = React.useState<string | null | undefined>();
+    React.useImperativeHandle(beforeProfileSaveRef, () => () => {
+        if (!isAddExpanded || (!newVariable.name && !newVariable.value && newVariable.isSecret === undefined
+            && newRequirement === undefined && newSecretId === undefined)) return true;
+        Modal.alert(t('profiles.environmentVariables.addVariable'), t('profiles.environmentVariables.saveOrCancelVariableFirst'));
+        return false;
+    }, [isAddExpanded, newRequirement, newSecretId, newVariable]);
     const nameInputRef = React.useRef<React.ElementRef<typeof TextInput> | null>(null);
     const newRequirementName = (parseEnvVarTemplate(newVariable.value)?.sourceVar ?? newVariable.name).trim().toUpperCase();
     const draftRequirement = newRequirement === undefined

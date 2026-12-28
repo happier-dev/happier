@@ -21107,6 +21107,7 @@ settingsSession: {
     environmentVariables: {
       title: "Variables de entorno",
       addVariable: "Añadir variable",
+      saveOrCancelVariableFirst: "Guarda o cancela primero la variable que estás añadiendo.",
       namePlaceholder: "Nombre de variable (p. ej., MY_CUSTOM_VAR)",
       valuePlaceholder: "Valor (p. ej., mi-valor o ${MY_VAR})",
       validation: {

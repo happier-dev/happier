@@ -497,8 +497,9 @@ function LegacyProfileEditFormReady({
         }
     }, [profileDocs?.setupGuideUrl]);
 
+    const beforeProfileSaveRef = React.useRef<(() => boolean) | null>(null);
     const handleSave = React.useCallback((): boolean | Promise<boolean> => {
-        if (!backendCatalogAvailable) return false;
+        if (!backendCatalogAvailable || beforeProfileSaveRef.current?.() === false) return false;
         const secretBindings = readPrivateSecretBindingsForSave();
         if (secretBindings === null) {
             notifySaveUnavailable();
@@ -676,6 +677,7 @@ function LegacyProfileEditFormReady({
                 profileDocs={profileDocs}
                 onChange={setEnvironmentVariables}
                 onAddVariable={addEnvironmentVariable}
+                beforeProfileSaveRef={beforeProfileSaveRef}
                 sourceRequirementsByName={sourceRequirementsByName}
                 onUpdateSourceRequirement={updateSourceRequirement}
                 getDefaultSecretNameForSourceVar={getDefaultSecretNameForSourceVar}

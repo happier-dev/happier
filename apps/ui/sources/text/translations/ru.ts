@@ -21053,6 +21053,7 @@ settingsSession: {
     environmentVariables: {
       title: "Переменные окружения",
       addVariable: "Добавить переменную",
+      saveOrCancelVariableFirst: "Сначала сохраните добавляемую переменную или отмените её добавление.",
       namePlaceholder: "Имя переменной (например, MY_CUSTOM_VAR)",
       valuePlaceholder: "Значение (например, my-value или ${MY_VAR})",
       validation: {

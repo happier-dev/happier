@@ -151,7 +151,9 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     );
     const { readPrivateSecretBindingsForSave, notifySaveUnavailable, updateSourceRequirement } = requirements;
     const currentProfile = props.profile;
+    const beforeProfileSaveRef = React.useRef<(() => boolean) | null>(null);
     const handleSave = React.useCallback((options?: Readonly<{ ontoCurrent?: boolean }>) => {
+        if (beforeProfileSaveRef.current?.() === false) return false;
         const secretBindings = readPrivateSecretBindingsForSave();
         if (secretBindings === null) {
             notifySaveUnavailable();
@@ -271,6 +273,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 profileDocs={null}
                 onChange={setExtraEnvironmentVariables}
                 onAddVariable={addEnvironmentVariable}
+                beforeProfileSaveRef={beforeProfileSaveRef}
                 sourceRequirementsByName={requirements.sourceRequirementsByName}
                 onUpdateSourceRequirement={updateSourceRequirement}
                 getDefaultSecretNameForSourceVar={requirements.getDefaultSecretNameForSourceVar}

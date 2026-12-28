@@ -23532,6 +23532,7 @@ const enProfiles = {
   environmentVariables: {
     title: 'Environment variables',
     addVariable: 'Add variable',
+    saveOrCancelVariableFirst: 'Save or cancel the variable you are adding first.',
     namePlaceholder: 'Variable name (e.g., MY_CUSTOM_VAR)',
     valuePlaceholder: 'Value (e.g., my-value or ${MY_VAR})',
     validation: {

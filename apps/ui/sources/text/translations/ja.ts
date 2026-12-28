@@ -4580,6 +4580,7 @@ export const ja: TranslationStructure = {
     environmentVariables: {
       title: "環境変数",
       addVariable: "変数を追加",
+      saveOrCancelVariableFirst: "先に、追加中の変数を保存するか、追加をキャンセルしてください。",
       namePlaceholder: "変数名（例: MY_CUSTOM_VAR）",
       valuePlaceholder: "値（例: my-value または ${MY_VAR}）",
       validation: {

@@ -695,6 +695,28 @@ describe('Profile editor acknowledged save', () => {
         expect(alerts).not.toHaveBeenCalled();
     });
 
+    it('keeps an unfinished variable in the editor when pressing the page Save', async () => {
+        const save = await setupAcknowledgedSave();
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'draft', cloneFrom: null }} />);
+        await act(async () => screen.changeTextByTestId('profile-slim-name', 'Release setup'));
+        await screen.pressByTestIdAsync('profile-environment-add');
+        await act(async () => screen.changeTextByTestId('profile-environment-add-name', 'RELEASE_CHANNEL'));
+
+        await screen.pressByTestIdAsync('settings.profiles.detail.save');
+
+        expect(alerts).toHaveBeenCalledWith(t('profiles.environmentVariables.addVariable'),
+            t('profiles.environmentVariables.saveOrCancelVariableFirst'));
+        expect(screen.findByTestId('profile-environment-add-name')?.props.value).toBe('RELEASE_CHANNEL');
+        expect(save.writtenRecord()).toBeNull();
+
+        await screen.pressByTestIdAsync('profile-environment-add-save');
+        await screen.pressByTestIdAsync('settings.profiles.detail.save');
+        await vi.waitFor(() => expect(save.writtenRecord()).toMatchObject({
+            definition: { kind: 'inline', profile: { extraEnvironmentVariables: [{ name: 'RELEASE_CHANNEL', value: '' }] } },
+        }));
+        await act(async () => save.acknowledge());
+    });
+
     it('saves a named Preset directly for the Team selected in the draft', async () => {
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
             capabilities: teamCapabilitiesFixture({ manageSettings: true }) });

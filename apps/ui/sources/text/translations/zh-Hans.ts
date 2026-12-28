@@ -20607,6 +20607,7 @@ settingsSession: {
     environmentVariables: {
       title: "环境变量",
       addVariable: "添加变量",
+      saveOrCancelVariableFirst: "请先保存正在添加的变量，或取消添加。",
       namePlaceholder: "变量名（例如 MY_CUSTOM_VAR）",
       valuePlaceholder: "值（例如 my-value 或 ${MY_VAR}）",
       validation: {

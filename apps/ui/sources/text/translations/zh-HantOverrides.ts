@@ -16493,6 +16493,9 @@ settingsSession: {
     },
 
     profiles: {
+        environmentVariables: {
+            saveOrCancelVariableFirst: '請先儲存正在新增的變數，或取消新增。',
+        },
         deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "刪除 1 個預設？" : `刪除 ${count} 個預設？`,
         deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
           ? "啟動新工作階段時將不再提供此預設。"

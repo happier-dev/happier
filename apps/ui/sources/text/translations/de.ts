@@ -21242,6 +21242,7 @@ settingsSession: {
         environmentVariables: {
             title: 'Umgebungsvariablen',
             addVariable: 'Variable hinzufügen',
+            saveOrCancelVariableFirst: 'Speichere zuerst die Variable, die du gerade hinzufügst, oder brich das Hinzufügen ab.',
             namePlaceholder: 'Variablenname (z. B. MY_CUSTOM_VAR)',
             valuePlaceholder: 'Wert (z. B. my-value oder ${MY_VAR})',
             validation: {

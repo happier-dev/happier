@@ -19872,6 +19872,7 @@ La meva pregunta: `,
         environmentVariables: {
             title: 'Variables d\'entorn',
             addVariable: 'Afegeix variable',
+            saveOrCancelVariableFirst: 'Primer, desa o cancel·la la variable que estàs afegint.',
             namePlaceholder: 'Nom de variable (p. ex., MY_CUSTOM_VAR)',
             valuePlaceholder: 'Valor (p. ex., my-value o ${MY_VAR})',
             validation: {

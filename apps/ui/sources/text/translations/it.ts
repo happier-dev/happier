@@ -4418,6 +4418,7 @@ export const it: TranslationStructure = {
     environmentVariables: {
       title: "Variabili ambiente",
       addVariable: "Aggiungi variabile",
+      saveOrCancelVariableFirst: "Prima salva o annulla l’aggiunta della variabile.",
       namePlaceholder: "Nome variabile (es., MY_CUSTOM_VAR)",
       valuePlaceholder: "Valore (es., my-value o ${MY_VAR})",
       validation: {
