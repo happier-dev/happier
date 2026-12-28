@@ -224,7 +224,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
         const token = `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
         const publicFeatures = { features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' },
           machines: { peerMediation: { grantSigningKeys: trustRoots } } } };
-        vi.stubGlobal('fetch', async (request: RequestInfo | URL, init?: RequestInit) => {
+        vi.stubGlobal('fetch', async (request: Parameters<typeof fetch>[0], init?: RequestInit) => {
           const url = new URL(String(request));
           if (url.pathname === '/v1/features' && !new Headers(init?.headers).has('Authorization')) {
             return Response.json(publicFeatures);
