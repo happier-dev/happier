@@ -1225,8 +1225,10 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     const entries: AutomationTriggerDispositionWrite[] = [];
     type SkipReason = Extract<VerifiedSep3415WebhookEventAdmissionResultV1, { kind: "skipped" }>["reason"];
     let firstSkipReason: SkipReason | undefined;
+    let retryable = false;
     function skipTrigger(trigger: EvaluatedTrigger, reason: SkipReason, filterRuleIndex?: number): void {
         firstSkipReason ??= reason;
+        retryable ||= reason === "temporarilyUnavailable";
         const result = reason === "temporarilyUnavailable"
             ? blocked(reason)
             : reason === "observationTargetChanged"
@@ -1395,7 +1397,8 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             const candidate = admissibleCandidates[i]!;
             collectTriggerRunDisposition(entries, candidate.item.trigger, admitted);
             if (admitted.kind === "ineligible") {
-                firstIneligible ??= admitted.reason;
+                // A Workflow without a computer mustn't hide a sibling that can still start later.
+                if (firstIneligible === null || firstIneligible === "noEnabledAssignment") firstIneligible = admitted.reason;
                 if (awaitsFreeRunPlace(admitted.reason)) waiting ??= admitted.reason;
                 continue;
             }
@@ -1417,10 +1420,10 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             occurrenceKey: firstOccurrenceKey,
         };
     }
-    if (firstIneligible !== null) {
+    if (firstIneligible !== null && !(firstIneligible === "noEnabledAssignment" && retryable)) {
         return { kind: "ineligible", reason: firstIneligible };
     }
-    return { kind: "skipped", reason: firstSkipReason ?? "filtered" };
+    return { kind: "skipped", reason: firstIneligible === null ? firstSkipReason ?? "filtered" : "temporarilyUnavailable" };
 }
 
 /**

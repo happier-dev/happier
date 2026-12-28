@@ -263,7 +263,8 @@ function projectSep3415WebhookAdmission(
     if (admitted.reason === "automationNotFound" || admitted.reason === "triggerNotFound") {
         return { kind: "rejected", statusCode: 404, code: "not_found" };
     }
-    if (admitted.reason === "observationOnly") {
+    // Without a computer the event isn't made up for: the Trigger's History says so, and sending it again changes nothing.
+    if (admitted.reason === "observationOnly" || admitted.reason === "noEnabledAssignment") {
         return {
             kind: "accepted",
             deliveryId: eventId,

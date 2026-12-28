@@ -438,7 +438,8 @@ export function admitDurablePushPluginEventObservationV1(
     context: PluginInvocationContext,
     webhookEndpointId: Extract<PluginEventAdmissionScope, { kind: 'durablePush' }>['webhookEndpointId'],
 ): Promise<PluginEventDispositionV1> {
-    return admitPluginEventObservationUnderScopeV1(observation, context, { kind: 'durablePush', webhookEndpointId });
+    return admitPluginEventObservationUnderScopeV1(observation, context, { kind: 'durablePush', webhookEndpointId },
+        undefined, { settleWithoutComputer: true });
 }
 
 /**
@@ -465,7 +466,7 @@ export async function admitDurablePushPluginEventObservationForSourcesV1(
 ): Promise<PluginEventDispositionV1> {
     const scope = { kind: 'durablePush', webhookEndpointId } as const;
     if (typeof observation !== 'function') {
-        return admitPluginEventObservationForSourcesUnderScopeV1(observation, context, scope);
+        return admitPluginEventObservationForSourcesUnderScopeV1(observation, context, scope, undefined, { settleWithoutComputer: true });
     }
     const catalog = await readCurrentSourceDefinitionsInternal(context, scope, undefined, undefined, undefined);
     if (!('definitions' in catalog)) return { kind: 'unsettled', ...catalog };
@@ -475,7 +476,7 @@ export async function admitDurablePushPluginEventObservationForSourcesV1(
     const selected = observation(definitions);
     await reportCurrentSourceCatalog(context, catalog.revision, scope);
     if (selected === null) return { kind: 'checkpointSafe' };
-    return admitPluginEventObservationForSourcesUnderScopeV1(selected, context, scope, definitions);
+    return admitPluginEventObservationForSourcesUnderScopeV1(selected, context, scope, definitions, { settleWithoutComputer: true });
 }
 
 async function admitPluginEventObservationForSourcesUnderScopeV1(
@@ -483,7 +484,7 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
     context: PluginInvocationContext,
     scope: PluginEventAdmissionScope,
     selectedDefinitions?: readonly SourceDefinition[],
-    options: Readonly<{ reportCatalogCurrent?: boolean; checkpointOnOccurrenceConflict?: true }> = {},
+    options: Readonly<{ reportCatalogCurrent?: boolean; checkpointOnOccurrenceConflict?: true; settleWithoutComputer?: true }> = {},
 ): Promise<PluginEventDispositionV1> {
     const sourceInstanceIds = normalizeAutomationEventSourcesListSourceInstanceIdsV1({
         sourceInstanceIds: input.sourceInstanceIds,
@@ -606,7 +607,9 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
     });
     return {
         kind: admitted.results.length === matchingDefinitions.length && admitted.results.every(result => result.checkpointSafe || (
-            options.checkpointOnOccurrenceConflict && result.kind === 'blocked' && result.reason === 'occurrenceConflict'
+            result.kind === 'blocked' && (options.checkpointOnOccurrenceConflict && result.reason === 'occurrenceConflict'
+                // A webhook event isn't made up for while its Workflow has no computer, so the delivery isn't repeated.
+                || options.settleWithoutComputer && result.reason === 'noEnabledAssignment')
         ))
             ? 'checkpointSafe' : 'unsettled',
         admissions,
@@ -627,7 +630,7 @@ export async function admitPluginEventObservationUnderScopeV1(
     context: PluginInvocationContext,
     scope: PluginEventAdmissionScope,
     selectedDefinitions?: readonly SourceDefinition[],
-    options: Readonly<{ reportCatalogCurrent?: boolean; checkpointOnOccurrenceConflict?: true }> = {},
+    options: Readonly<{ reportCatalogCurrent?: boolean; checkpointOnOccurrenceConflict?: true; settleWithoutComputer?: true }> = {},
 ): Promise<PluginEventDispositionV1> {
     return admitPluginEventObservationForSourcesUnderScopeV1(
         {

@@ -1349,7 +1349,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect(malformedRes.statusCode).toBe(503);
             expect(await db.automationRun.findMany({ where: { automationId: malformedFixture.automation.id } })).toHaveLength(0);
 
-            // 3b. Ineligible admission (noEnabledAssignment) returns HTTP 503 instead of silent 202
+            // 3b. No computer: the event isn't made up for, so it is accepted once and shown in History.
             const noAssignmentFixture = await seedHttpEndpoint({});
             await db.automationAssignment.updateMany({
                 where: { automationId: noAssignmentFixture.automation.id },
@@ -1361,7 +1361,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 timestamp: new Date().toISOString(),
                 data: {},
             });
-            expect(noAssignmentRes.statusCode).toBe(503);
+            expect(noAssignmentRes.statusCode, noAssignmentRes.body).toBe(202);
             expect(await db.automationRun.findMany({ where: { automationId: noAssignmentFixture.automation.id } })).toHaveLength(0);
             await expect(db.automationTriggerDisposition.findMany({
                 where: { triggerId: noAssignmentFixture.triggerId },
@@ -1369,6 +1369,49 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             })).resolves.toEqual([{
                 sourceMachineId: noAssignmentFixture.machineId, reasonCode: "noEnabledAssignment", runId: null,
             }]);
+
+            // 3c. Beside it, a Workflow that can't be read just now keeps the retry, and starts once when it can.
+            const waitingAutomation = await db.automation.create({ data: {
+                accountId: noAssignmentFixture.account.id, name: "Waiting sibling", enabled: true,
+                templateCiphertext: noAssignmentFixture.automation.templateCiphertext, templateVersion: 1,
+                workflowDefinitionId: "builtin:keep-going",
+            } });
+            await db.automationAssignment.create({ data: {
+                automationId: waitingAutomation.id, machineId: noAssignmentFixture.machineId, enabled: true,
+            } });
+            const { id: _firstTriggerId, ...firstTrigger } = await db.automationTrigger.findUniqueOrThrow({
+                where: { id: noAssignmentFixture.triggerId },
+            });
+            const waitingTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const waitingBinding = {
+                v: 1 as const, automationId: waitingAutomation.id, triggerId: waitingTriggerId, triggerRevision: 1,
+                triggerKind: "pluginEvent" as const, eventRef: { pluginId: "happier.mcp.events", localId: "mcp-event" },
+                sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(firstTrigger.sourceSelectorId),
+            };
+            await db.automationTrigger.create({ data: {
+                ...firstTrigger, id: waitingTriggerId, automationId: waitingAutomation.id, definitionEnvelope: "{not valid json",
+            } });
+            const mixedEvent = { eventId: "evt_mixed", name: "issues.opened", timestamp: new Date().toISOString(), data: {} };
+            const runCounts = async () => [
+                await db.automationRun.count({ where: { automationId: noAssignmentFixture.automation.id } }),
+                await db.automationRun.count({ where: { automationId: waitingAutomation.id } }),
+            ];
+            expect((await postEvent(noAssignmentFixture.opaqueRouteId, mixedEvent)).statusCode).toBe(503);
+            expect(await runCounts()).toEqual([0, 0]);
+            await db.automationTrigger.update({ where: { id: waitingTriggerId }, data: {
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                    mode: "plain", binding: waitingBinding, definition: {
+                        v: 1, sourceInstanceId: noAssignmentFixture.sourceIdentity,
+                        sourceConfig: { serverId: "linear-server", event: "issues.opened" },
+                        displayLabel: "MCP event", filter: null, maximumObservationAgeMs: null,
+                    },
+                })),
+            } });
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+                const retried = await postEvent(noAssignmentFixture.opaqueRouteId, mixedEvent);
+                expect(retried.statusCode, retried.body).toBe(202);
+                expect(await runCounts()).toEqual([0, 1]);
+            }
 
             // 4. E2EE account fails closed (503) -> 0 runs admitted
             const e2eeFixture = await seedHttpEndpoint({

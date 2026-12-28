@@ -862,6 +862,24 @@ describe('GitHub webhook Action', () => {
     ]);
   });
 
+  it.each([
+    [['noEnabledAssignment'], 'settled'],
+    [['noEnabledAssignment', 'temporarilyUnavailable'], 'retry'],
+  ] as const)('repeats a delivery only for Workflows that can start later (%s)', async (reasons, kind) => {
+    const execute = vi.fn(async (actionId: string) => {
+      if (actionId === 'automation.event.sources.list') {
+        return { kind: 'page' as const, revision: '7', nextCursor: null,
+          definitions: reasons.map((_, index) => sourceDefinition(`automation-${index}`, 'github:repository:77')) };
+      }
+      if (actionId === 'automation.event.admit') {
+        return { results: reasons.map(reason => ({ kind: 'blocked' as const, reason, checkpointSafe: false as const })) };
+      }
+      if (actionId === 'automation.event.source.status.report') return {};
+      throw new Error(`unexpected Action ${actionId}`);
+    });
+    await expect(createGithubWebhookActionHandlerV1()(input, contextWithActions(execute))).resolves.toMatchObject({ kind });
+  });
+
   it('uses the canonical attention status when the admission the delivery needs is unavailable', async () => {
     const reports: unknown[] = [];
     const execute = vi.fn(async (actionId: string, actionInput: unknown) => {

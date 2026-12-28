@@ -136,7 +136,9 @@ function isCheckpointSafeAdmissionResult(
   expectedCount: number,
 ): boolean {
   return result.results.length === expectedCount
-    && result.results.every((item) => item.checkpointSafe === true);
+    // A Workflow without a computer doesn't get the event later, so the delivery isn't repeated for it.
+    && result.results.every((item) => item.checkpointSafe === true
+      || (item.kind === 'blocked' && item.reason === 'noEnabledAssignment'));
 }
 
 type GithubAutomationWebhookSourceFilterV1 = PluginActionInputById['automation.event.sources.list']['source'];

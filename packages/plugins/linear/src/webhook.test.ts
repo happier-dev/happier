@@ -44,7 +44,8 @@ function assignment(owningTeamId: string) {
     updatedFrom: { assigneeId: null } });
 }
 
-function webhookHost(kind: 'commentMentioned' | 'issueAssigned', returnedIssue: unknown = issue) {
+function webhookHost(kind: 'commentMentioned' | 'issueAssigned', returnedIssue: unknown = issue,
+  admission: object = { kind: 'admitted', runId: 'run-1', checkpointSafe: true }) {
   const eventRef = LINEAR_AUTOMATION_EVENT_REF(kind);
   const provider = host(({ operationName, variables }) => {
     expect(operationName).toBe('LinearAutomationIssue');
@@ -64,7 +65,7 @@ function webhookHost(kind: 'commentMentioned' | 'issueAssigned', returnedIssue: 
     if (action === 'automation.event.source.status.report') return {};
     if (action === 'automation.event.admit') {
       admissions.push(input);
-      return { results: [{ kind: 'admitted', runId: 'run-1', checkpointSafe: true }] };
+      return { results: [admission] };
     }
     if (typeof action === 'object' && action !== null && 'localId' in action && action.localId === LINEAR_ACTIONS.automationIssueRead) {
       return readLinearWebhookIssue(input, provider.context);
@@ -120,6 +121,15 @@ describe('Linear webhook Automation Action', () => {
     expect(await receiveLinearAutomationWebhook(assignment(teamId), context)).toEqual({ kind: 'settled', disposition: 'accepted' });
     expect(admissions).toMatchObject([{ eventRef, occurrenceId, payload: { issue, actor: { id: actorId, name: 'Ana' } } }]);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['noEnabledAssignment', 'settled'],
+    ['temporarilyUnavailable', 'retry'],
+  ] as const)('repeats a delivery only when its Workflow can start later (%s)', async (reason, kind) => {
+    const { context, admissions } = webhookHost('issueAssigned', issue, { kind: 'blocked', reason, checkpointSafe: false });
+    expect(await receiveLinearAutomationWebhook(assignment(teamId), context)).toMatchObject({ kind });
+    expect(admissions).toHaveLength(1);
   });
 
   it('settles an off-team reassignment with no issue read or admission', async () => {
