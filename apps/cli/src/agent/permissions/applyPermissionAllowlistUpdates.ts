@@ -91,11 +91,12 @@ export function applyCompletedRequestApprovalsToAllowlist(allowedIdentifiers: { 
   const commandlessShell = typeof entry.tool === 'string'
     && isSessionPermissionShellToolName(entry.tool)
     && extractShellCommand(entry.arguments) === null;
-  const restored = commandlessShell ? new Set<string>() : allowedIdentifiers;
+  const unfiltered = commandlessShell ? new Set<string>() : null;
+  const restored = unfiltered ?? allowedIdentifiers;
   applyUpdatedPermissionsToAllowlist(restored, entry.updatedPermissions);
   applyAllowedToolsToAllowlist(restored, entry.allowedTools ?? entry.allowTools);
-  if (commandlessShell) {
-    for (const identifier of restored) {
+  if (unfiltered) {
+    for (const identifier of unfiltered) {
       if (!isSessionPermissionShellToolName(identifier)) allowedIdentifiers.add(identifier);
     }
   }

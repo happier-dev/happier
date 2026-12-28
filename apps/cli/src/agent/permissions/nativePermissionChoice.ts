@@ -22,7 +22,7 @@ export const admitPermissionResponseMode: PermissionResponseModeAdmission = (mod
 export function projectNativePermissionChoiceAvailability(
     offered: NativePermissionChoicesV1,
     relationship?: 'owner' | 'sharedApprover',
-): readonly NativePermissionChoiceAvailabilityV1[] {
+): NativePermissionChoiceAvailabilityV1[] {
     return offered.choices.map(({ id, scope, response }) => ({
         choiceId: id,
         ...evaluatePermissionResponseAuthorityV1({
