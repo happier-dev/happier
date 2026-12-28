@@ -232,6 +232,33 @@ describe('resume native startup observation', () => {
             errorMessage: message, errorDetail: { code: 'agent_tool_list_unsupported', message } });
     });
 
+    it('explains an unconfirmed daemon operation without displaying the diagnostic code', async () => {
+        const providerErrorCode = 'native_agent_privileged_effect_outcome_unknown';
+        const cause = { phase: 'client_start', failureReason: 'unknown', providerErrorCode } as const;
+        const tracked: TrackedSession = {
+            trackingKey: legacyPidSessionTrackingKey(4321), startedBy: 'daemon', pid: 4321, happySessionId: 'refused-session',
+            agentRuntimeDaemonServiceAuthorityFilePath: '/fixture/runner-authority.json',
+            agentRuntimeDaemonServiceSessionOpenAttestation: {
+                request: { kind: 'create', sessionId: 'refused-session', cwd: '/repo' }, providerSessionId: null,
+                failure: { phase: 'agent_runtime_open', code: 'agent_session_error', failureCause: cause },
+            },
+        };
+        const changes = createSessionLiveWorkProducer({ readSessions: () => [tracked],
+            readActivity: async () => ({ session: 'unknown', input: 'unknown' }) });
+        const spawn = createSessionStartupProjectSpawn({
+            context: undefined,
+            stopSession: async () => true,
+            spawnSession: async () => ({ type: 'success', sessionId: 'refused-session' }),
+            awaitAgentSessionOpen: input => awaitTrackedRunnerAgentSessionOpen({ ...input,
+                getTrackedSessions: () => [tracked],
+                subscribeChanges: listener => changes.subscribe(listener, 'refused-session') }),
+        });
+        const result = await spawn({ directory: '/repo', existingSessionId: 'refused-session' });
+        expect(result).toMatchObject({ type: 'error', errorMessage: expect.stringMatching(/check.*target machine/iu),
+            errorDetail: { message: expect.not.stringContaining(providerErrorCode), failureCause: cause } });
+        expect(result).toMatchObject({ errorMessage: expect.not.stringContaining(providerErrorCode) });
+    });
+
     it.each([
         ['that computer refused', 'providers.runtime_start', true],
         ['this computer could not pass the model on to its Agent', 'providers.team_credential.consumer_endpoint', false],

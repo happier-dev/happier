@@ -128,7 +128,7 @@ async function resolveOpenCodeServer(params: Readonly<{
       throw new Error('OpenCode request authentication requires a managed server');
     }
     if (params.hasProviderBinding) {
-      throw new Error('OpenCode Provider binding requires a managed server');
+      throw new Error('Choose a managed OpenCode server to use the Provider selected in Happier.');
     }
     if (
       typeof params.env?.[OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV] === 'string'

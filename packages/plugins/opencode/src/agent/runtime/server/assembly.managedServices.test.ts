@@ -1713,7 +1713,7 @@ describe('OpenCode server managed-service assembly', () => {
           materialization: { v: 1, kind: 'spawnEnv' },
         },
       },
-    })).rejects.toThrow('OpenCode Provider binding requires a managed server');
+    })).rejects.toThrow(/choose a managed OpenCode server/iu);
     expect(ctx.managedServices.supervise).not.toHaveBeenCalled();
   });
 
