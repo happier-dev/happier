@@ -1849,6 +1849,19 @@ describe('DocumentShareSheet', () => {
         expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
     });
 
+    it('says in the sheet why a level is held while a template version is shared', async () => {
+        host.grants = [ana];
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="bot_template.v1"
+            reviewedSelection={{ onSubmit: vi.fn(async () => {}) }} />);
+        await settle();
+        expect(screen.getTextContent()).not.toContain(t('botTemplates.levelHeldWhileSharing'));
+        await screen.pressByTestIdAsync('document-share-level:account:ana');
+        await settle();
+        expect(modal.alert).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).toContain(t('botTemplates.levelHeldWhileSharing'));
+        await screen.unmount();
+    });
+
     it('tells an admin who does not own the template that only its owner shares it, without naming anybody', async () => {
         host.access = 'admin';
         host.ownerAccountId = 'author';
