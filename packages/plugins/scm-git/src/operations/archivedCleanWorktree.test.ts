@@ -113,6 +113,38 @@ describe('archived Session Git worktree cleanup', () => {
     await expect(access(foreign.path)).resolves.toBeUndefined();
   });
 
+  it.each(['origin', 'secondary'] as const)('uses verified origin tips for a squash published to %s', async publishedRemote => {
+    const f = await fixture();
+    const secondary = join(f.root, 'secondary.git');
+    git(f.root, 'init', '--bare', secondary);
+    git(f.repo, 'remote', 'add', 'secondary', secondary);
+    git(f.repo, 'push', 'secondary', 'main');
+    git(f.repo, 'symbolic-ref', 'refs/remotes/secondary/HEAD', 'refs/remotes/secondary/main');
+    expect(git(f.repo, 'for-each-ref', 'refs/remotes/origin/HEAD')).toBe('');
+
+    await writeFile(join(f.path, 'session-work'), 'saved\n');
+    git(f.path, 'add', 'session-work');
+    git(f.path, 'commit', '-m', 'session work');
+    git(f.repo, 'merge', '--squash', 'session-exact');
+    git(f.repo, 'commit', '-m', 'published work');
+    if (publishedRemote === 'origin') {
+      git(f.repo, 'push', f.remote, 'main');
+      git(f.repo, 'fetch', f.remote, 'refs/heads/main:refs/remotes/origin/main');
+    } else {
+      git(f.repo, 'push', 'secondary', 'main');
+    }
+
+    expect(git(f.path, 'for-each-ref', '--contains', 'HEAD', 'refs/remotes')).toBe('');
+    const result = await runWithRealGitScmRuntime(() => removeArchivedClean({ context: f.context, request: f.request }));
+    if (publishedRemote === 'origin') {
+      expect(result).toEqual({ status: 'removed' });
+      await expect(access(f.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    } else {
+      expect(result).toEqual({ status: 'retained', reason: 'unpublished_commits' });
+      await expect(access(f.path)).resolves.toBeUndefined();
+    }
+  });
+
   it('prunes disjoint origin tips in one Git observation and still removes an exact equivalent checkout', async () => {
     const f = await fixture();
     git(f.repo, 'update-ref', '--no-deref', '-d', 'refs/remotes/origin/HEAD');

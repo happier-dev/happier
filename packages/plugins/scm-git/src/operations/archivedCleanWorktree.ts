@@ -77,9 +77,9 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
         const published = await command(path, ['for-each-ref', '--format=%(refname)', '--contains', 'HEAD', 'refs/remotes']);
         if (!published.success || published.outputLimitExceeded) return unavailable;
         if (!published.stdout.trim()) {
-          const remoteHeads = await command(path, ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD']);
-          const defaultRemoteRef = remoteHeads.success
-            ? resolveGitDefaultRef({ remoteHeadRefsOutput: remoteHeads.stdout, remotes: [], upstreamRef: null })
+          const originHead = await command(path, ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/origin/HEAD']);
+          const defaultRemoteRef = originHead.success && !originHead.outputLimitExceeded
+            ? resolveGitDefaultRef({ remoteHeadRefsOutput: originHead.stdout, remotes: [], upstreamRef: null })
             : null;
           let candidateBaseRefs: string[];
           if (defaultRemoteRef) {
