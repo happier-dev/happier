@@ -1203,7 +1203,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/connect/teamResourceConnectedServiceSelectionIdentity': () => require('@happier-dev/protocol/connect/teamResourceConnectedServiceSelectionIdentity'),
     '@happier-dev/protocol/connectivity/ipAddressLiteral': () => require('@happier-dev/protocol/connectivity/ipAddressLiteral'),
     '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1': () => require('@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1'),
-    '@happier-dev/protocol/connectivity/iroh/machineAdmissionHandshakeV1': () => require('@happier-dev/protocol/connectivity/iroh/machineAdmissionHandshakeV1'),
     '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1': () => require('@happier-dev/protocol/connectivity/iroh/machineHandshakeV1'),
     '@happier-dev/protocol/connectivity/nodeTlsCertificateErrorCode': () => require('@happier-dev/protocol/connectivity/nodeTlsCertificateErrorCode'),
     '@happier-dev/protocol/crypto/accountContentKeyBindingFormatV1': () => require('@happier-dev/protocol/crypto/accountContentKeyBindingFormatV1'),
