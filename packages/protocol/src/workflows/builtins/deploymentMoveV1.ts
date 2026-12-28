@@ -78,7 +78,7 @@ export function createDeploymentMoveWorkflowV1(): WorkflowDefinitionV1 {
               } }], otherwise: [] }] },
             ], otherwise: [retained('teardownPending', 'Source teardown has not settled. Inspect its operation before continuing. Completing this review ends the Workflow without claiming the Move completed.')] },
           ], otherwise: [retained('healthRecovery', 'The destination is not currently verified healthy. The source is retained. Inspect destination health and stop this Run before retrying, or complete this review to end without completing the Move.')] },
-          ], otherwise: [retained('serviceRecovery', 'The destination primary service has not been observed. The source is retained. Inspect the destination and stop this Run before retrying, or complete this review to end without completing the Move.')] },
+          ], otherwise: [retained('serviceRecovery', 'Move could not confirm that the destination primary service belongs to this deployment. The source is retained. Inspect the destination and stop this Run before retrying, or complete this review to end without completing the Move.')] },
         ], otherwise: [retained('deploymentPending', 'The destination deployment has not settled successfully. The source is retained. Inspect the deployment operation before retrying. Completing this review does not complete the Move.')] },
       ], otherwise: [retained('domainsUnsupported', 'This Move supports stateless apps without Domains. No Machines were changed. Keep the source and review its Domain routes before retrying.')] },
     ], finalOutput: result('move'),

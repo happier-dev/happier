@@ -261,16 +261,11 @@ describe('deployment teardown through the canonical Action front door', () => {
                 expectedRevision: link.revision, targetLinkId: link.targetLinkId, expectedTargetLinkRevision: link.targetLinkRevision,
                 requestKey: randomUUID(), reason: 'manual',
                 ...await prepared('deployment-receipt.v1', teardownContent) };
-            const freshInput = async () => {
-                const current = await invoke('deployments.environments.get', { serverId: home.serverId,
-                    environmentId: environment.environmentId });
-                if (!current.ok) throw new Error(current.errorCode);
-                const detail = DeploymentEnvironmentGetResultV1Schema.parse(current.result);
-                if (!detail.ok) throw new Error(detail.error);
-                return { ...input, expectedRevision: detail.environment.revision, requestKey: randomUUID(),
-                    ...await prepared('deployment-receipt.v1', teardownContent) };
-            };
-            return { invoke, input, freshInput, environment, link, artifacts, prepared, environmentContent: sample.content.v,
+            const freshInputForOriginalLink = async (expectedRevision: number) => ({
+                ...input, expectedRevision, requestKey: randomUUID(),
+                ...await prepared('deployment-receipt.v1', teardownContent),
+            });
+            return { invoke, input, freshInputForOriginalLink, environment, link, artifacts, prepared, environmentContent: sample.content.v,
                 nativeEffects: () => nativeEffects, teardownReviews: () => teardownReviews,
                 retainedOperation: (operationId: string) => ingress.actionOperations.store.get(
                     { accountId: home.accountId, machineId: home.machineId }, operationId),
@@ -1198,7 +1193,7 @@ describe('deployment teardown through the canonical Action front door', () => {
                 .toMatchObject({ ok: true, result: { ok: true, items: [] } });
         });
 
-        it.each(DEPLOYMENT_TEARDOWN_STEPS_V1)('reconciles response loss at %s with a fresh admitted cleanup after replacement, retaining shared data', async lostStep => {
+        it.each(DEPLOYMENT_TEARDOWN_STEPS_V1)('reconciles response loss at %s on the original receipt and refuses fresh cleanup of the changed link', async lostStep => {
             const completed = new Set<string>();
             const executions = new Map<string, number>();
             let lost = false;
@@ -1222,7 +1217,7 @@ describe('deployment teardown through the canonical Action front door', () => {
                         disposition: resource.disposition === 'retain' ? 'retained' : 'absent' })) };
                 },
             };
-            const { invoke, input, freshInput, environment, artifacts, reload } = await prepare(boundary, [
+            const { invoke, input, freshInputForOriginalLink, environment, artifacts, reload } = await prepare(boundary, [
                 { id: 'owned-workload', machineId: home.machineId, kind: 'workload', ownership: 'owned', disposition: 'remove' },
                 { id: 'shared-volume', machineId: home.machineId, kind: 'data', ownership: 'shared', disposition: 'retain' },
                 { id: 'owned-release', machineId: home.machineId, kind: 'release', ownership: 'owned', disposition: 'remove' },
@@ -1242,13 +1237,30 @@ describe('deployment teardown through the canonical Action front door', () => {
                     error: `${lostStep}: outcome_unknown` });
                 expect(firstObservationReceiptReads).toBe(1);
             } finally { receiptObserver.mockRestore(); }
+            const query = { serverId: home.serverId, environmentId: environment.environmentId };
+            const listReceipts = async () => {
+                const history = await invoke('deployments.receipts.list', query);
+                if (!history.ok) throw new Error(history.errorCode);
+                const page = DeploymentReceiptListResultV1Schema.parse(history.result);
+                if (!page.ok) throw new Error(page.error);
+                return page.items;
+            };
+            const pending = await listReceipts();
+            expect(pending).toMatchObject([{ operation: 'teardown', state: 'outcome_unknown' }]);
+            const originalReceiptId = pending[0]!.id;
+
             await reload();
-            expect(await invoke('deployments.teardown', input)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
-            const retry = await freshInput();
-            const resumed = await invoke('deployments.teardown', retry);
-            expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true, result: { ok: true, state: 'succeeded' } });
-            expect([...executions.keys()]).toEqual([...DEPLOYMENT_TEARDOWN_STEPS_V1]);
-            expect([...executions.values()]).toEqual(DEPLOYMENT_TEARDOWN_STEPS_V1.map(() => 1));
+            const resumed = await invoke('deployments.teardown', input);
+            expect(resumed).toMatchObject({ ok: true, result: { ok: true, state: 'succeeded', deploymentId: originalReceiptId } });
+
+            const current = await invoke('deployments.environments.get', query);
+            if (!current.ok) throw new Error(current.errorCode);
+            const detail = DeploymentEnvironmentGetResultV1Schema.parse(current.result);
+            if (!detail.ok) throw new Error(detail.error);
+            expect(detail.targetLinks).toContainEqual(expect.objectContaining({
+                id: input.targetLinkId, revision: input.expectedTargetLinkRevision + 1,
+            }));
+            const fresh = await freshInputForOriginalLink(detail.environment.revision);
             const nativeRequest = axios.request;
             let transitionWrites = 0;
             const observer = vi.spyOn(axios, 'request').mockImplementation(async request => {
@@ -1256,18 +1268,18 @@ describe('deployment teardown through the canonical Action front door', () => {
                 return nativeRequest(request);
             });
             try {
-                expect(await invoke('deployments.teardown', retry)).toEqual(resumed);
+                expect(await invoke('deployments.teardown', input)).toEqual(resumed);
+                expect(await invoke('deployments.teardown', fresh)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
                 expect(transitionWrites).toBe(0);
             } finally { observer.mockRestore(); }
-            const history = await invoke('deployments.receipts.list', { serverId: home.serverId, environmentId: environment.environmentId });
-            expect(history).toMatchObject({ ok: true, result: { ok: true, items: [
-                { operation: 'teardown', state: 'succeeded' }, { operation: 'teardown', state: 'outcome_unknown' },
-            ] } });
-            if (!history.ok) throw new Error(history.errorCode);
-            const page = DeploymentReceiptListResultV1Schema.parse(history.result);
-            if (!page.ok || !page.items[0]) throw new Error('A completed teardown must retain its exact receipt');
-            const retained = readDeploymentReceiptArtifactV1(page.items[0], await runWithServerHttpBaseUrl(home.baseUrl,
-                () => artifacts.read(page.items[0]!.contentArtifactId, { prepareRecipients: false, includeSharedAudience: false })));
+            expect([...executions.keys()]).toEqual([...DEPLOYMENT_TEARDOWN_STEPS_V1]);
+            expect([...executions.values()]).toEqual(DEPLOYMENT_TEARDOWN_STEPS_V1.map(() => 1));
+
+            const settled = await listReceipts();
+            expect(settled).toMatchObject([{ id: originalReceiptId, operation: 'teardown', state: 'succeeded' }]);
+            const receipt = settled[0]!;
+            const retained = readDeploymentReceiptArtifactV1(receipt, await runWithServerHttpBaseUrl(home.baseUrl,
+                () => artifacts.read(receipt.contentArtifactId, { prepareRecipients: false, includeSharedAudience: false })));
             if (!retained.ok) throw new Error(retained.error);
             expect(retained.content.teardown?.resources).toContainEqual(expect.objectContaining({ id: 'shared-volume', disposition: 'retain' }));
             expect(retained.content.teardown?.proofs.find(proof => proof.step === 'verify')?.resources)
