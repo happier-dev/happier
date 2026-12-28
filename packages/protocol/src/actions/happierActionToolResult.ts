@@ -7,6 +7,7 @@ import { readActionFailureCauseV1 } from './actionExecutionResult.js';
 import { readActionFailurePresentationV1, type ActionFailurePresentationV1 } from './actionFailurePresentation.js';
 
 const PREFIXES = ['mcp__happier__', 'happier__', 'happier_'] as const;
+const ACTION_EXECUTE_WIRE_NAME = formatMcpToolWireNameV1('happier', 'action_execute');
 
 export function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -39,9 +40,16 @@ function readShellBridgeCall(value: unknown, includeCustomMcp = false): Readonly
     return { source: bridge.source, tool: bridge.tool, json: bridge.json, rawToolName: meta.rawToolName };
 }
 
-/** Consume the canonicalizer's typed annotation, never reparse an arbitrary shell command. */
+/** Read the recorded Action identity from the tool name or its normalized transport annotation. */
 export function readHappierActionToolName(toolName: string, input: unknown): string {
-    const bridge = readShellBridgeCall(input);
+    // ACP can store a generic call as "other" while preserving the MCP name in its title.
+    const parsed = maybeParseJson(input);
+    if (toolName === 'other' && isRecord(parsed)) {
+        const acp = parsed._acp;
+        if (isRecord(acp) && acp.kind === 'other' && acp.title === ACTION_EXECUTE_WIRE_NAME
+            && resolveToolEnvelopeMeta(parsed)?.protocol === 'acp') return ACTION_EXECUTE_WIRE_NAME;
+    }
+    const bridge = readShellBridgeCall(parsed);
     return bridge && (toolName === bridge.rawToolName || toolName === bridge.tool) ? `happier__${bridge.tool}` : toolName;
 }
 

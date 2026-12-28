@@ -12,7 +12,7 @@ import {
 import {
     materializeWorkflowAcceptedSnapshotV1} from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import {
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    sealWorkflowRunAcceptedEnvelopesV1,
     sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -138,18 +138,19 @@ async function getResult(
             ...(metadata ? { metadata } : {}) },
     });
     if (!accepted.ok) throw new Error(`fixture_materialization_failed:${accepted.error.code}`);
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId: ACCOUNT_ID, runId }, acceptedSnapshot: accepted.snapshot }));
+    const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+        mode: 'plain', accountId: ACCOUNT_ID, runId, acceptedSnapshot: accepted.snapshot,
+    });
     const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: ACCOUNT_ID,
         access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null,
         recipients: [], visibleTeamId: null, ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
     // A present slot without readable bytes makes private content unavailable; the Home omits the slot of a Run
     // it has sealed nothing for yet. An opened snapshot without saved metadata can still supply its program's title.
     return { runs: [run], acceptedEnvelopesByRunId: { [runId]: metadata === null ? null : acceptedEnvelope },
-        keyCensusByRunId: { [runId]: keyCensus } };
+        keyCensusByRunId: { [runId]: keyCensus }, displayEnvelope };
 }
 
-type RunListBody = Omit<Awaited<ReturnType<typeof getResult>>, 'acceptedEnvelopesByRunId'>
+type RunListBody = Omit<Awaited<ReturnType<typeof getResult>>, 'acceptedEnvelopesByRunId' | 'displayEnvelope'>
     & Readonly<{ acceptedEnvelopesByRunId: Readonly<Record<string, string | null>> }>;
 
 /** The Home's Run storage: the exact read and the invocation list answer in their own shapes, beside the row list. */
@@ -237,13 +238,21 @@ describe('Find in a cold transcript with six Workflow starts', () => {
         const runIds = [RUN_ID, ...Array.from({ length: 5 }, (_, i) => `0f2cf13d-4ad7-4f4b-b5e0-cc3b7dce7f1${i + 2}`)];
         const records = await Promise.all(runIds.map((runId, i) => getResult('succeeded', 2,
             { title: i === 0 ? title : `Later Workflow ${i}` }, runId)));
+        const acp = { kind: 'other', title: 'mcp__happier__action_execute', content: [] };
+        const happier = { v: 3, protocol: 'acp', agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            rawToolName: 'other', canonicalToolName: 'other' };
         const messages = records.map((record, i): Extract<Message, { kind: 'tool-call' }> => ({
             kind: 'tool-call', id: `message-${i}`, localId: null, createdAt: i + 1, seq: i + 1, children: [],
             tool: startToolCall({
                 id: `tool-use-${i}`,
-                input: WorkflowRunStartRequestV1Schema.parse({ runId: runIds[i],
-                    source: { kind: 'inline', definition: createWorkflowDefinitionFixture() } }),
-                result: { content: [{ type: 'text', text: JSON.stringify({ run: record.runs[0], admission: 'created' }) }] },
+                name: 'other',
+                input: {
+                    actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+                    input: WorkflowRunStartRequestV1Schema.parse({ runId: runIds[i],
+                        source: { kind: 'inline', definition: createWorkflowDefinitionFixture() } }),
+                    _acp: acp, _happier: happier, locations: [],
+                },
+                result: { run: record.runs[0], admission: 'created', _acp: acp, _happier: happier },
             }),
         }));
         const release = createDeferred<void>();
@@ -258,7 +267,8 @@ describe('Find in a cold transcript with six Workflow starts', () => {
                 const listed = records.filter(({ runs: [run] }, i) => (scenario !== 'unavailable' || i > 0)
                     && request.runIds?.includes(run!.id));
                 return { respondAfter: release.promise, body: { runs: listed.flatMap(record => record.runs),
-                    acceptedEnvelopesByRunId: Object.assign({}, ...listed.map(record => record.acceptedEnvelopesByRunId)),
+                    acceptedEnvelopesByRunId: {},
+                    displayEnvelopesByRunId: Object.fromEntries(listed.map(record => [record.runs[0]!.id, record.displayEnvelope])),
                     keyCensusByRunId: Object.assign({}, ...listed.map(record => record.keyCensusByRunId)) } };
             },
         });
