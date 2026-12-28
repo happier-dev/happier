@@ -452,13 +452,16 @@ it.each(['plain', 'e2ee'] as const)('saves and removes a literal candidate migra
     serverIdentityId: context.serverIdentityId!, accountId: context.accountId, machineId: detail.environment.controllerMachineId,
     actionId: 'deployments.environments.update', tokenEpoch: 0, ...(encryption ? { encryption } : {}), execute: raw => {
       const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);
+      // The Home admits an update only for the revision it was made from.
+      if (input.expectedRevision !== detail.environment.revision) return { ok: false, error: 'deployment_conflict' };
       writes.push(input.patch?.ownServer);
       return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1 };
     } });
   const controller = createDeploymentReadControllerV1({ scope: { ...home.scope, projectSourceId: detail.environment.projectSourceId },
     transport: createDeploymentReadTransport(context.accountLifetime) });
   const actions = createDeploymentActions(context.accountLifetime, detail.environment.projectSourceId);
-  const editing = { actions, serverId: home.scope.serverId, review: { pendingId: null, request() {}, open() {} }, onChanged() {} };
+  const onChanged = vi.fn();
+  const editing = { actions, serverId: home.scope.serverId, review: { pendingId: null, request() {}, open() {} }, onChanged };
   const element = () => <ModalProvider><ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
     definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {} }}
     demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
@@ -498,6 +501,27 @@ it.each(['plain', 'e2ee'] as const)('saves and removes a literal candidate migra
     expect.soft(writes[3]).toEqual({
       migration: { ...migration, pendingCheck: { argv: ['pending', '--new'] } }, backupBeforeMigration: true,
     });
+
+    // Another manager saves a newer command while this editor is open: the open draft must not replace it.
+    await screen.pressByTestIdAsync(`${prefix}.edit`);
+    await act(async () => screen.findHostByTestId(`${prefix}.argv.input`)!.props.onChangeText('migrate\n--older-draft'));
+    detail = { ...detail, environment: { ...detail.environment, revision: detail.environment.revision + 1 },
+      content: { ...detail.content, ownServer: { ...detail.content.ownServer!, migration: { service: 'app', argv: ['migrate', '--newer'] } } } };
+    await screen.update(element());
+    await screen.pressByTestIdAsync(`${prefix}.save`);
+    await vi.waitFor(() => expect(screen.findAllByType(DeployOutcomeBanner).map(node => node.props.controller.outcome?.code))
+      .toContain('deployment_conflict'));
+    expect(writes).toHaveLength(4);
+    const refreshed = onChanged.mock.calls.length;
+    expect(screen.findHostByTestId(`${prefix}.argv.input`)!.props.value).toBe('migrate\n--older-draft');
+    // "Review latest changes" leaves the draft for the saved command; repeating the refused revision could only fail again.
+    await screen.pressByTestIdAsync('project-deployments.outcome.refused.other.action');
+    expect(screen.findByTestId(`${prefix}.argv.input`)).toBeNull();
+    expect(screen.getTextContent()).toContain('migrate · --newer');
+    expect(onChanged).toHaveBeenCalledTimes(refreshed + 1);
+    await screen.pressByTestIdAsync(`${prefix}.edit`);
+    expect(screen.findHostByTestId(`${prefix}.argv.input`)!.props.value).toBe('migrate\n--newer');
+    await screen.pressByTestIdAsync(`${prefix}.cancel`);
 
     await screen.pressByTestIdAsync(`${prefix}.remove`);
     await vi.waitFor(() => expect(writes.at(-1)).toEqual({ migration: null }));
