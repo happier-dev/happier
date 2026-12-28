@@ -207,6 +207,32 @@ export function useSessionForkStrategyFlow(params: Readonly<{
         onNavigated();
     }, [applyPhase, navigate, onNavigated, request]);
 
+    const reconcileFork = React.useCallback(async (
+        route: SessionForkOperationRoute,
+        checked: boolean,
+    ): Promise<void> => {
+        if (!mountedRef.current) return;
+        const lookup = findForkChildForRequest({
+            candidates: readSessionCandidates(),
+            parentSessionId: request.parentSessionId,
+            forkPoint: request.forkPoint,
+            route,
+            requestId: requestIdFor(route),
+            knownChildSessionIds: knownChildrenRef.current,
+        });
+        if (lookup.type === 'found') {
+            // Only an exact reconciled request can carry the external Session's typed draft.
+            await openChild(route, lookup.childSessionId, request.restoredDraftAccountLifetime !== undefined);
+            return;
+        }
+        applyPhase({
+            type: 'unknown',
+            route,
+            checking: false,
+            lastCheck: lookup.type === 'ambiguous' ? 'ambiguous' : checked ? 'none' : null,
+        });
+    }, [applyPhase, openChild, request, requestIdFor]);
+
     const submit = React.useCallback(async (route: SessionForkOperationRoute): Promise<void> => {
         if (!execution.ready || inFlightRef.current) return;
         // An emitted request whose outcome is unknown must never be reissued:
@@ -262,17 +288,13 @@ export function useSessionForkStrategyFlow(params: Readonly<{
                     ...(action.effectAttempted === false ? { effectAttempted: false as const } : {}),
                     errorDetail: normalizeSpawnSessionErrorDetail(action.details && typeof action.details === 'object'
                         ? Reflect.get(action.details, 'errorDetail') : undefined) } };
-            if (!result.success) {
-                applyPhase({ type: 'unknown', route, checking: false, lastCheck: null });
-                return;
-            }
-            const outcome = classifySessionForkRpcOutcome(result.data);
+            const outcome = result.success ? classifySessionForkRpcOutcome(result.data) : { type: 'unknown' } as const;
             if (outcome.type === 'created') {
                 await openChild(route, outcome.childSessionId, true);
                 return;
             }
             if (outcome.type === 'unknown') {
-                applyPhase({ type: 'unknown', route, checking: false, lastCheck: null });
+                await reconcileFork(route, false);
                 return;
             }
             if (mountedRef.current) {
@@ -291,12 +313,12 @@ export function useSessionForkStrategyFlow(params: Readonly<{
             // The historical request was issued with a stable request id. An
             // ambiguous transport result reconciles that identity and never
             // replays the fork mutation.
-            applyPhase({ type: 'unknown', route, checking: false, lastCheck: null });
+            await reconcileFork(route, false);
         } finally {
             releaseUserRequestLease();
             inFlightRef.current = false;
         }
-    }, [applyPhase, executeAction, execution.ready, openChild, phase.type, request, requestIdFor]);
+    }, [applyPhase, executeAction, execution.ready, openChild, phase.type, reconcileFork, request, requestIdFor]);
 
     const checkForFork = React.useCallback(async (): Promise<void> => {
         if (inFlightRef.current) return;
@@ -312,29 +334,11 @@ export function useSessionForkStrategyFlow(params: Readonly<{
                 // A failed refresh only means the local view is still stale; the
                 // lookup below simply will not find anything yet.
             }
-            const lookup = findForkChildForRequest({
-                candidates: readSessionCandidates(),
-                parentSessionId: request.parentSessionId,
-                forkPoint: request.forkPoint,
-                route,
-                requestId: requestIdFor(route),
-                knownChildSessionIds: knownChildrenRef.current,
-            });
-            if (lookup.type === 'found') {
-                // Only an exact reconciled request can carry the external Session's typed draft.
-                await openChild(route, lookup.childSessionId, request.restoredDraftAccountLifetime !== undefined);
-                return;
-            }
-            applyPhase({
-                type: 'unknown',
-                route,
-                checking: false,
-                lastCheck: lookup.type === 'ambiguous' ? 'ambiguous' : 'none',
-            });
+            await reconcileFork(route, true);
         } finally {
             inFlightRef.current = false;
         }
-    }, [applyPhase, openChild, phase, request, requestIdFor]);
+    }, [applyPhase, phase, reconcileFork]);
 
     const retryOpen = React.useCallback(async (): Promise<void> => {
         if (inFlightRef.current) return;

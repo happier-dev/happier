@@ -15,7 +15,7 @@ import { SessionCreationCorrespondenceV1Schema} from '@happier-dev/protocol/sess
 import { SessionForkRpcParamsSchema} from '@happier-dev/protocol/sessions/fork';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { type ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
-import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -62,10 +62,12 @@ vi.mock('@/modal', async () => {
 let daemonAnswer: (request: SocketRpcRequestPayload) => unknown = () => { throw new Error('Unexpected daemon request'); };
 const targetPreflightAdmissionFailure = { ok: false, error: 'database_transaction_timeout', errorCode: 'database_transaction_timeout',
   effectAttempted: false, failureCause: { phase: 'rpc.admission', errorClass: 'Error', errorCode: 'database_transaction_timeout', httpStatus: 503 } } as const;
+const forkAcknowledgementLost = { ok: false, error: 'RPC target disconnected after request submission',
+  errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN } as const;
 const outgoing = installSessionActionRpcBoundary(request => daemonAnswer(request), {
-  // The Home refusal is the outer acknowledgement. No target daemon receives the request.
+  // These Home responses are outer acknowledgements, rather than target daemon results.
   transformAcknowledgement: acknowledgement => acknowledgement.result === targetPreflightAdmissionFailure
-    ? targetPreflightAdmissionFailure : acknowledgement,
+      || acknowledgement.result === forkAcknowledgementLost ? acknowledgement.result : acknowledgement,
 });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -431,6 +433,27 @@ describe('default Action executor Session lifecycle contracts', () => {
     })).toHaveProperty('requestId', expect.any(String));
     expect(attempts[1]).toHaveProperty('requestId', attempts[0]?.requestId);
     expect(attempts[2]?.requestId).not.toBe(attempts[0]?.requestId);
+  });
+
+  it('opens the exact listed replay fork when its acknowledgement is lost', async () => {
+    installSession();
+    await installForkRequestIdentityMachine();
+    daemonAnswer = request => {
+      const attempt = SessionForkRpcParamsSchema.parse(request.params);
+      if (!attempt.requestId) throw new Error('Expected exact emitted fork attempt identity');
+      installSession({ id: 'sess_other_child', metadata: { path: '/repo', host: 'tester.local', machineId: 'machine_1',
+        forkV1: { v: 1, parentSessionId: 'sess_parent', createdAtMs: 1, strategy: 'replay',
+          parentCutoffSeqInclusive: 11, requestId: 'other-attempt' } } });
+      installSession({ id: 'sess_child', metadata: { path: '/repo', host: 'tester.local', machineId: 'machine_1',
+        forkV1: { v: 1, parentSessionId: 'sess_parent', createdAtMs: 1, strategy: 'replay',
+          parentCutoffSeqInclusive: 11, requestId: attempt.requestId } } });
+      return forkAcknowledgementLost;
+    };
+    const { harness, navigate } = await mountForkFlow();
+    await act(async () => { await harness.getCurrent().submit('replay'); });
+    expect(harness.getCurrent().phase).toEqual({ type: 'navigated' });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('sess_child', { serverId });
+    expect(rpcRequests(RPC_METHODS.SESSION_FORK)).toHaveLength(1);
   });
 
   it('recovers the committed child without reissuing the fork or replacing its retained draft after seed consumption', async () => {
