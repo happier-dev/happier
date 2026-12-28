@@ -556,10 +556,10 @@ describe('shared Account workflow run owner', () => {
   });
 
   it.each([
-    { actionId: MACHINE_VITALS_GET_ACTION_ID_V1, refusedMachine: 'step-machine' },
-    { actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, refusedMachine: 'steering-machine' },
-    { actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1, refusedMachine: 'step-machine' },
-  ])('refuses $actionId on $refusedMachine for a Run-only coordinator before Start', async ({ actionId, refusedMachine }) => {
+    { actionId: MACHINE_VITALS_GET_ACTION_ID_V1, targetMachine: 'step-machine', sharedStart: 'allowed' },
+    { actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, targetMachine: 'steering-machine', sharedStart: 'refused' },
+    { actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1, targetMachine: 'step-machine', sharedStart: 'refused' },
+  ])('marks $actionId on $targetMachine as $sharedStart before Start on a Run-only coordinator', async ({ actionId, targetMachine, sharedStart }) => {
     const { encryption, census } = await currentE2eeRunAccountFixture();
     const plain = await currentRunAccountFixture('plain');
     const retained = retainedRunKeyFixture(encryption);
@@ -613,11 +613,18 @@ describe('shared Account workflow run owner', () => {
           result: { kind: 'json', schema: { type: 'string' } } }],
       })).resolves.toBeDefined();
     }
-    const error = { code: 'placement_requires_own_computer', details: { blockId: 'machine-action' } };
-    await expect(start(shared, literal(refusedMachine))).rejects.toMatchObject(error);
-    await expect(start(shared, { kind: 'input', name: 'computer' }, {
-      inputs: [{ name: 'computer', valueType: 'string', required: true }], values: { computer: refusedMachine },
-    })).rejects.toMatchObject(error);
+    const direct = start(shared, literal(targetMachine));
+    const fromInput = () => start(shared, { kind: 'input', name: 'computer' }, {
+      inputs: [{ name: 'computer', valueType: 'string', required: true }], values: { computer: targetMachine },
+    });
+    if (sharedStart === 'allowed') {
+      await expect(direct).resolves.toBeDefined();
+      await expect(fromInput()).resolves.toBeDefined();
+    } else {
+      const error = { code: 'placement_requires_own_computer', details: { blockId: 'machine-action' } };
+      await expect(direct).rejects.toMatchObject(error);
+      await expect(fromInput()).rejects.toMatchObject(error);
+    }
   });
 
   it.each([
