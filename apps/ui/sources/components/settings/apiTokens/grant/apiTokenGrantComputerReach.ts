@@ -6,6 +6,13 @@ import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/app
 import { isBuiltInReadOnlyProfileActionAllowedV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { isApiTokenGrantActionAllowedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
+/** A key calls through the API; an assistant's connection through MCP. */
+export type ApiTokenGrantAudience = 'api' | 'mcp';
+
+export function resolveApiTokenGrantAudience(grant: Pick<ApiTokenGrantV1, 'oauth'>): ApiTokenGrantAudience {
+    return grant.oauth ? 'mcp' : 'api';
+}
+
 /** Unknown when the grant inherits Account rules or an allowed capability cannot be resolved. */
 export type ApiTokenGrantComputerReach = 'reaches' | 'none' | 'unknown';
 
@@ -25,7 +32,7 @@ function reachesComputer(spec: ActionSpec): boolean {
 /** Reads the materialized grant for the credential's own surface. */
 export function readApiTokenGrantComputerReach(
     grant: ApiTokenGrantV1,
-    audience: ActionSurfaceKey = grant.oauth ? 'mcp' : 'api',
+    audience: ActionSurfaceKey = resolveApiTokenGrantAudience(grant),
 ): ApiTokenGrantComputerReach {
     const { actions, approvalProfile } = grant;
     if (approvalProfile?.profileId === READ_ONLY_APPROVAL_PROFILE_ID) return 'none';

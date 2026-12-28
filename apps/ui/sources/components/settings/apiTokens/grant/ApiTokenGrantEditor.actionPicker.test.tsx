@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { MANAGED_SESSION_HOOKS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
 import { resolveActionSettingsPlacement } from '@/components/settings/actions/actionSettingsFamily';
@@ -41,7 +42,7 @@ vi.mock('@/components/ui/lists/Item', async (importOriginal) => {
     }) };
 });
 
-const { ApiTokenGrantApproveRow, ApiTokenGrantEditor } = await import('./ApiTokenGrantEditor');
+const { ApiTokenGrantApproveRow, ApiTokenGrantEditor, ApiTokenGrantPickerBody } = await import('./ApiTokenGrantEditor');
 
 afterEach(() => { standardCleanup(); });
 
@@ -73,6 +74,49 @@ async function mountGrant(initialGrant: ApiTokenGrantV1) {
 }
 
 describe('choosing a token’s Actions', () => {
+    const custom: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [] } };
+    const oauth = { resource: 'https://home.example.test/mcp', scope: 'mcp' };
+
+    it('offers an unselected MCP-only Action in consent and saved assistant access, with API keys excluded', async () => {
+        const id = MANAGED_SESSION_HOOKS_ACTION_ID_V1;
+        const consent = await renderScreen(<ApiTokenGrantPickerBody picker="actionList" audience="mcp"
+            value={custom} onChange={() => {}} onPickerChange={() => {}} />);
+        await act(async () => { consent.findByTestId(`${PICKER}.search`)!.props.onChangeText(id); });
+        expect(consent.findByTestId(row(id))).toBeTruthy();
+        await consent.unmount();
+
+        const key = await mountGrant(custom);
+        await key.search(id);
+        expect(key.screen.findByTestId(row(id))).toBeNull();
+        await key.screen.unmount();
+
+        const assistant = await mountGrant({ ...custom, oauth });
+        await assistant.search(id);
+        expect(assistant.screen.findByTestId(row(id))).toBeTruthy();
+        await assistant.screen.pressByTestIdAsync(row(id));
+        expect(assistant.actions().ids).toEqual([id]);
+    });
+
+    it('shows MCP Account Off on a saved assistant when the same Action is available to an API key', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const before = storage.getState().settings;
+        const result = 'api-token-grant-action-result:session.list';
+        try {
+            await act(async () => { storage.setState({ settings: { ...before, actionsSettingsV1: normalizeActionsSettingsV1({
+                v: 1, actions: { 'session.list': { disabledSurfaces: ['mcp'] } },
+            }) } }); });
+            const key = await mountGrant(custom);
+            expect(key.screen.findByTestId(row('session.list'))).toBeTruthy();
+            expect(key.screen.findByTestId(result)).toBeNull();
+            await key.screen.unmount();
+
+            const assistant = await mountGrant({ ...custom, oauth });
+            expect(assistant.screen.findByTestId(result)?.props.children).toBe(t('actionPicker.accountOff'));
+        } finally {
+            await act(async () => { storage.setState({ settings: before }); });
+        }
+    });
+
     it('replaces stopped Profile rules with only the Action picked by hand', async () => {
         const picker = await mountPicker({ families: [], ids: ['artifact.list'] }, {
             approvalProfile: { profileId: 'profile-1', profileRevision: { headerVersion: 1, bodyVersion: 1 } },

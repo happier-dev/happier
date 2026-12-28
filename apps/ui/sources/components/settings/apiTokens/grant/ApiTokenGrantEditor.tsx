@@ -69,6 +69,7 @@ import { ApiTokenGrantActionsChooser, type ApiTokenGrantProfileSource } from './
 import { ActionPickerAccountAnswers } from '@/components/settings/actions/picker/ActionPickerAccountAnswers';
 import { useActionSettingsContributions } from '@/components/settings/actions/useActionSettingsContributions';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import { resolveApiTokenGrantAudience, type ApiTokenGrantAudience } from './apiTokenGrantComputerReach';
 import { buildApiTokenGrantActionCatalog, buildApiTokenGrantModelOptions, readApiTokenGrantActionCatalog, readApiTokenGrantSelectedActions, type ApiTokenGrantModelOption } from './apiTokenGrantCatalog';
 import {
     useApiTokenGrantEnvironmentName,
@@ -94,9 +95,6 @@ import { formatApiTokenAccessSummary, buildApiTokenAccessSummaryParts } from '..
 
 /** `actions` chooses where the Actions come from; `actionList` picks them for this key alone. */
 export type ApiTokenGrantPicker = 'actions' | 'actionList' | 'automations' | 'targets' | 'models';
-
-/** A key calls through the API; an assistant's connection through MCP. */
-export type ApiTokenGrantAudience = 'api' | 'mcp';
 
 export type ApiTokenGrantEditorProps = Readonly<{
     value: ApiTokenGrantV1;
@@ -240,7 +238,7 @@ export function ApiTokenGrantPickerBody(props: GrantPartProps & Readonly<{
         return <ApiTokenGrantActionsChooser value={value} onChange={onChange} disabled={disabled} profiles={props.profiles}
             onOpenList={() => props.onPickerChange('actionList')} />;
     }
-    if (picker === 'actionList') return <ApiTokenGrantActionsPicker value={value} onChange={onChange} disabled={disabled} audience={props.audience ?? 'api'}
+    if (picker === 'actionList') return <ApiTokenGrantActionsPicker value={value} onChange={onChange} disabled={disabled} audience={props.audience ?? resolveApiTokenGrantAudience(value)}
             onDetailsOpen={props.onActionDetailsOpen}
             onSavedAsProfile={props.onReturnToChoice ?? (() => props.onPickerChange('actions'))} />;
     if (picker === 'automations') return <ApiTokenGrantAutomationsPicker value={value} onChange={onChange} disabled={disabled} />;

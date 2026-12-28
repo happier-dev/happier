@@ -14,7 +14,7 @@ import { buildActionPickerCatalog, buildActionPickerPluginCategories, type Actio
 import { providerModelConnectionTitle } from '@/providers/models/providerModelConnectionTitle';
 import { memoizeForLanguage } from '@/text/memoizeForLanguage';
 
-import type { ApiTokenGrantAudience } from './ApiTokenGrantEditor';
+import type { ApiTokenGrantAudience } from './apiTokenGrantComputerReach';
 import { apiTokenGrantModelKey, readApiTokenGrantSelection } from './apiTokenGrantDraft';
 
 const grantCatalog = {

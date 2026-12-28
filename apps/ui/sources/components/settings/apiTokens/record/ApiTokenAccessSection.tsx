@@ -22,6 +22,7 @@ import { getMachineDisplayName, getMachineSentenceName } from '@/utils/sessions/
 import type { ApiTokenSettingsToken } from '../apiTokenSettingsController';
 import { opensOnlyOwnSessions } from '../apiTokenSettingsPresentation';
 import { useApiTokenSettingsScopeController } from '../collection/ApiTokenSettingsScope';
+import { resolveApiTokenGrantAudience } from '../grant/apiTokenGrantComputerReach';
 import { readApiTokenGrantActionCatalog, readApiTokenGrantSelectedActions } from '../grant/apiTokenGrantCatalog';
 import { apiTokenGrantModelKey, apiTokenGrantOffersAutomations } from '../grant/apiTokenGrantDraft';
 import { summarizeApiTokenGrantPermissionModes, useApiTokenGrantModeAgentType } from '../grant/apiTokenGrantPermissionModes';
@@ -111,7 +112,7 @@ function CustomCanDoFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     const { token } = props;
     const actions = token.grant.actions!;
     const saveAsProfile = useSaveAsProfile(token);
-    const catalog = readApiTokenGrantActionCatalog();
+    const catalog = readApiTokenGrantActionCatalog(resolveApiTokenGrantAudience(token.grant));
     const value = t('apiTokenRecord.custom', { count: actions.families.length + actions.ids.length });
     return <RecordFactColumn fact={{
         ...fact(CAN_DO),
@@ -133,7 +134,7 @@ function useSaveAsProfile(token: ApiTokenSettingsToken): () => void {
     return useEventCallback(() => showNewApprovalProfile({
         profileRows: [],
         write,
-        selection: readApiTokenGrantSelectedActions(token.grant, readApiTokenGrantActionCatalog()),
+        selection: readApiTokenGrantSelectedActions(token.grant, readApiTokenGrantActionCatalog(resolveApiTokenGrantAudience(token.grant))),
         ...(token.activeChildCount > 0 ? { note: t('approvalProfilePage.stopsEmbeds', { names: token.label, count: token.activeChildCount }) } : {}),
         onCreated: async (_profile, created) => {
             if (!scope) return;
