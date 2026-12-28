@@ -51,6 +51,7 @@ import { submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { answerPlatformProbe, createHostedPlainGuest, withPreparedImage } from './hostedPlainGuest.testkit';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 const homeId = `srv_${'b'.repeat(32)}`;
@@ -496,7 +497,7 @@ it.each([
     expect(creates[0]).not.toHaveProperty('ttlMinutes');
 });
 
-it.each(['consented', 'quiet-stop', 'deadline-stop', 'provider-paused', 'deleted-while-away', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'scheduled-cancelled-during-install', 'cancelled-after-enrollment-with-rejection', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'home-without-providers'] as const)(
+it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadline', 'provider-paused', 'deleted-while-away', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'scheduled-cancelled-during-install', 'cancelled-after-enrollment-with-rejection', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'home-without-providers'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reachUrl = 'https://reach.example.test';
@@ -529,7 +530,8 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'provider-paused', 'deleted
             const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
                 headers: { 'x-test-user-id': account.id }, payload: {
                     homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
-                    contentEncryptionMode: 'plain', retention: scenario === 'cancelled-after-enrollment-with-rejection' || scenario === 'provider-paused'
+                    contentEncryptionMode: 'plain', retention: scenario === 'cancelled-after-enrollment-with-rejection'
+                        || scenario === 'provider-paused' || scenario === 'manual-pause-before-deadline'
                         ? { kind: 'until-delete' } : { kind: 'unused', afterMs: scenario === 'deadline-stop' ? 30 * 60_000 : 60_000,
                             effect: scenario === 'quiet-stop' || scenario === 'deadline-stop' || scenario === 'deleted-while-away' ? 'stop' : 'delete' },
                     wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'E2B sandbox',
@@ -1093,6 +1095,7 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'provider-paused', 'deleted
                 return;
             }
             if (scenario !== 'consented' && scenario !== 'quiet-stop' && scenario !== 'deadline-stop' && scenario !== 'provider-paused'
+                && scenario !== 'manual-pause-before-deadline'
                 && scenario !== 'deleted-while-away' && !recoverSubmitted
                 && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
@@ -1135,15 +1138,9 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'provider-paused', 'deleted
             });
             if (!recoverSubmitted)
                 expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
-            if (scenario === 'deadline-stop' || scenario === 'provider-paused') {
+            if (scenario === 'deadline-stop' || scenario === 'provider-paused' || scenario === 'manual-pause-before-deadline') {
                 await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
                 const readMachine = () => db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
-                const start = async () => {
-                    const asleep = await readMachine();
-                    await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
-                        action: 'machines.managed.power.set', requestId: randomUUID(), input: { homeId, managedId: row.id,
-                            intent: 'resume', when: 'now', expectedRevision: asleep.intentRevision } } });
-                };
                 if (scenario === 'deadline-stop') {
                     const ordinary = { kind: 'unused', afterMs: 30 * 60_000, effect: 'stop' };
                     expect(projectManagedMachine(await readMachine()).retention).toEqual(ordinary);
@@ -1173,21 +1170,55 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'provider-paused', 'deleted
                     expect(acquireRequests).toBe(1);
                     return;
                 }
-                await worker.stop();
-                sandboxState = 'paused';
-                await db.machine.update({ where: { id: enrolled.id }, data: { active: false, daemonStateVersion: 1, lastActiveAt: new Date(Date.now() - 3 * 60_000) } });
-                await db.managedMachine.update({ where: { id: row.id }, data: { observation: {
-                    ...row.observation as object, observedAt: Date.now() - 4 * 60_000,
-                } } });
-                const watching = startWorkerAnHourAgo({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+                const deadline = { kind: 'deadline', at: Date.now() + 60_000, effect: 'stop' } as const;
+                await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                    action: MANAGED_RETENTION_UPDATE_ACTION_ID_V1, requestId: randomUUID(), input: { homeId, managedId: row.id,
+                        retention: deadline, wakeOnAcceptedMessage: true, expectedIntentRevision: row.intentRevision } } });
+                await worker.settled();
+                let watching = worker;
+                if (scenario === 'manual-pause-before-deadline') {
+                    await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                        action: MANAGED_POWER_SET_ACTION_ID_V1, requestId: randomUUID(), input: { homeId, managedId: row.id,
+                            intent: 'suspend', when: 'now', expectedRevision: (await readMachine()).intentRevision } } });
+                } else {
+                    await worker.stop();
+                    sandboxState = 'paused';
+                    await db.machine.update({ where: { id: enrolled.id }, data: { active: false, daemonStateVersion: 1, lastActiveAt: new Date(Date.now() - 3 * 60_000) } });
+                    await db.managedMachine.update({ where: { id: row.id }, data: { observation: {
+                        ...row.observation as object, observedAt: Date.now() - 4 * 60_000,
+                    } } });
+                    watching = startWorkerAnHourAgo({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+                }
                 try {
                     await watching.settled();
                     expect(sandboxState).toBe('paused');
-                    expect(serializeManagedInputRuntime({ id: enrolled.id, managedResource: await readMachine() })).toMatchObject({ state: 'asleep' });
-                    await start();
+                    const asleep = await readMachine();
+                    expect(serializeManagedInputRuntime({ id: enrolled.id, managedResource: asleep })).toMatchObject({ state: 'asleep' });
+                    expect(asleep.retention).toEqual(deadline);
+
+                    // The originally requested time passes while the provider is already paused.
+                    vi.useFakeTimers({ toFake: ['Date'], now: deadline.at + 1 });
+                    const next = await scheduleRun();
+                    expect(next?.kind).toBe('admitted');
+                    if (next?.kind !== 'admitted') throw new Error('Scheduled Run admission failed');
+                    emitHostedPresetWake({ kind: 'run', runId: next.run.id });
+                    await vi.waitFor(async () => {
+                        expect(await readMachine()).toMatchObject({ observation: { power: 'running' } });
+                        await markEnrolledMachinesReady();
+                    });
+                    await watching.settled();
+                    await db.machine.update({ where: { id: enrolled.id }, data: { managedActivityKind: 'busy' } });
+                    watching.wake({ kind: 'machine', machineId: enrolled.id });
                     await watching.settled();
                     expect(sandboxState).toBe('running');
-                } finally { await watching.stop(); }
+                    expect((await readMachine()).retention).toEqual({ kind: 'until-delete' });
+                    expect(await db.automationRunAssignment.findFirst({ where: { runId: next.run.id } }))
+                        .toMatchObject({ machineId: enrolled.id });
+                    expect(acquireRequests).toBe(1);
+                } finally {
+                    vi.useRealTimers();
+                    await watching.stop();
+                }
                 return;
             }
             if (scenario === 'deleted-while-away') {

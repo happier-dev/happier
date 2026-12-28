@@ -730,12 +730,18 @@ export async function updateManagedHostedLifecycleInTx(
     }> = {},
 ): Promise<StoredManagedMachine> {
     const admitted = readManagedAdmissionState(row.admittedInput);
+    // A deadline that passed while the computer was parked belongs to the previous start.
+    const wake = options.observation?.power === 'running' ? options.observation : undefined;
+    const policy = wake && RetentionV1Schema.parse(row.retention);
+    const ordinaryRetention = wake && policy?.kind === 'deadline' && policy.effect === 'stop' && policy.at < wake.observedAt
+        ? await readHomeMadePresetRetentionInTx(tx, row) : undefined;
     const current = await tx.managedMachine.update({
         where: { id: row.id },
         data: {
             admittedInput: { ...admitted, hostedLifecycle },
             ...(options.desired ? { desired: options.desired, desiredWhen: 'now', desiredAfterMs: null } : {}),
             ...(options.observation ? { observation: options.observation } : {}),
+            ...(ordinaryRetention ? { retention: ordinaryRetention } : {}),
         },
     });
     await invalidateManagedMachineInTx(tx, row);

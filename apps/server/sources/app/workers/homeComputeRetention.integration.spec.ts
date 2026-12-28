@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -96,6 +97,40 @@ async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(ent
 }
 
 const day = 24 * 60 * 60_000;
+
+it.each(['before', 'after'] as const)('starts a Home-provided computer %s its fixed suspend time', async when => {
+    const { web, press, lease, signedIn, look, power, post, row } = await openHome([entry('first')]);
+    const { body: { machine: { id } } } = await press();
+    await signedIn(id);
+    await worker.settled();
+    const deadline = { kind: 'deadline', at: Date.now() + 60_000, effect: 'stop' } as const;
+    const retention = await post('/v1/machines/managed/controller/admit-control', {
+        action: MANAGED_RETENTION_UPDATE_ACTION_ID_V1, requestId: randomUUID(), input: { homeId, managedId: id,
+            expectedIntentRevision: (await row(id)).intentRevision, retention: deadline, wakeOnAcceptedMessage: true },
+    });
+    expect(retention.status, JSON.stringify(retention.body)).toBe(200);
+    expect(await power(id, 'stop')).toMatchObject({ status: 200 });
+    await worker.settled();
+    expect(await lease(id)).toMatchObject({ status: 'hibernated' });
+    expect(await row(id)).toMatchObject({ retention: deadline });
+
+    const passDeadline = () => vi.useFakeTimers({ toFake: ['Date'], now: deadline.at + 1 });
+    try {
+        if (when === 'after') passDeadline();
+        expect(await power(id, 'start')).toMatchObject({ status: 200 });
+        await worker.settled();
+        await look(id);
+        expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['running']);
+        expect(await lease(id)).toMatchObject({ status: 'running' });
+        if (when === 'before') {
+            expect(await row(id)).toMatchObject({ retention: deadline });
+            passDeadline();
+            await look(id);
+            expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['paused']);
+        }
+        expect(await row(id)).toMatchObject({ retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' } });
+    } finally { vi.useRealTimers(); }
+}, 60_000);
 
 it('keeps the files of a stopped computer for 30 days, says so from the start, and then deletes it', async () => {
     const { web, press, lease, signedIn, clock, look, power, post, row } = await openHome([entry('first')]);
