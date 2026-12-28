@@ -69,7 +69,7 @@ describe.each(['mcp_server', 'skill'] as const)('%s reach rules authoring', kind
         expect(await write).toEqual({ ok: false, code: 'conflict', message: 'conflict' });
         expect(hook.getCurrent().rules).toEqual([initial]);
     });
-    it('serializes rapid writes from the last written value and Undo resends the returned previous rules', async () => {
+    it('serializes rapid writes from the last written value and Undo returns the last changed place to its previous state', async () => {
         const first = createDeferred<unknown>();
         boundary.execute.mockReturnValueOnce(first.promise);
         const hook = await renderHook(() => useReachRules(kind, 'server'));
@@ -93,10 +93,10 @@ describe.each(['mcp_server', 'skill'] as const)('%s reach rules authoring', kind
         await act(async () => { await hook.getCurrent().undoLast(); });
         expect(boundary.execute.mock.calls.at(-1)).toEqual([kind === 'skill' ? 'skills.rules.set' : 'mcp.rules.set', {
             items: [{ [kind === 'skill' ? 'skillId' : 'serverId']: 'server' }],
-            change: { kind: 'replace', rules: [{ target: off.target, enabled: false }] } }]);
+            change: { kind: 'write', write: { place: machine.target, state: 'inherit' } } }]);
         expect(hook.getCurrent().rules).toEqual([off]);
     });
-    it('offers notice Undo only after acknowledgement and restores the server-returned previous rules', async () => {
+    it('offers notice Undo only after acknowledgement and restores the server-returned previous state', async () => {
         const pending = createDeferred<unknown>();
         const concurrent = { ...initial, enabled: false, updatedAt: 2 };
         const written = { ...initial, updatedAt: 3 };
@@ -113,7 +113,7 @@ describe.each(['mcp_server', 'skill'] as const)('%s reach rules authoring', kind
         await act(async () => { readPresentationNotice()?.undo?.run(); });
         expect(boundary.execute.mock.calls.at(-1)?.[1]).toEqual({
             items: [{ [kind === 'skill' ? 'skillId' : 'serverId']: 'server' }],
-            change: { kind: 'replace', rules: [{ target: initial.target, enabled: false }] } });
+            change: { kind: 'write', write: { place: initial.target, state: 'off' } } });
     });
     it('keeps an unreadable catalog unavailable rather than presenting an empty ready value', async () => {
         const hook = await renderHook(() => useReachRules(kind, 'server'));

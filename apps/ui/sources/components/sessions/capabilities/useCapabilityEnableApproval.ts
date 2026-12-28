@@ -22,7 +22,7 @@ type SharedLatest = Readonly<{ alwaysWrite: ReachRuleWriteV1 | null; key: string
 type SharedController = Readonly<{ controller: CapabilityEnableApprovalController;
     rules: ReturnType<typeof createReachRulesController> }>;
 type MountedView = React.RefObject<{ current: SharedLatest; source: ReachRulesSource; scope: ServerAccountScope | null }>;
-type Receipt = Readonly<{ snapshot: CapabilityEnableApprovalSnapshot; previousRules: ReturnType<SharedController['rules']['getUndoRules']> }>;
+type Receipt = Readonly<{ snapshot: CapabilityEnableApprovalSnapshot; undoChange: ReturnType<SharedController['rules']['getUndoChange']> }>;
 const idle: CapabilityEnableApprovalSnapshot = { status: 'idle', approved: false, errorCode: null, alwaysWrite: null };
 /**
  * One decision per approval: the attention tray and the transcript row both draw this request, and the tray's
@@ -34,7 +34,7 @@ const sharedControllers = createRequestOwnedControllerStore<SharedController, Mo
     create(readView, receipt) {
         const { current, source, scope } = readView()!.current;
         const key = current.key;
-        const rules = createReachRulesController(source, createRequestOwnedActionExecution(scope), undefined, receipt?.previousRules);
+        const rules = createReachRulesController(source, createRequestOwnedActionExecution(scope), undefined, receipt?.undoChange);
         const controller = createCapabilityEnableApprovalController({
             get alwaysWrite() {
                 const view = readView()?.current.current;
@@ -53,7 +53,7 @@ const sharedControllers = createRequestOwnedControllerStore<SharedController, Mo
     checkpoint(shared) {
         const snapshot = shared.controller.getSnapshot();
         return snapshot.status === 'always_saved' || snapshot.status === 'always_failed'
-            ? { snapshot, previousRules: snapshot.status === 'always_saved' ? shared.rules.getUndoRules() : null } : null;
+            ? { snapshot, undoChange: snapshot.status === 'always_saved' ? shared.rules.getUndoChange() : null } : null;
     },
 });
 
