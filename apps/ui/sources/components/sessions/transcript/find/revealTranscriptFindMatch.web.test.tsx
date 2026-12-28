@@ -203,6 +203,94 @@ describe('web Find reveal through the real jump owner', () => {
         } finally { releaseSurface(); releaseRuntime(); model.dispose(); await act(async () => root.unmount()); await hook.unmount(); }
     });
 
+    it('lands Navigate and the wrapped Find match on the inherited prompt when the fork also has turn one', async () => {
+        const { runSessionMessagesPagePipeline } = await import('@/sync/engine/sessions/sessionMessagesPagePipeline');
+        const { getForkedTranscriptSnapshotCached } = await import('@/sync/domains/sessionFork/forkedTranscriptSnapshot');
+        const { buildForkAwareMessageDescriptors } = await import('../forkContext/buildForkAwareMessageDescriptors');
+        const { buildTranscriptNavigationLoadedMessages } = await import('../navigation/buildTranscriptNavigationLoadedMessages');
+        const { deriveTranscriptNavigationEntries } = await import('../navigation/deriveTranscriptNavigationEntries');
+        const { readTranscriptNavigationJumpHandler } = await import('../navigation/transcriptNavigationPaneStore');
+        const { transcriptJumpPage } = await import('../viewport/jump/host/transcriptJumpHostTestHarness');
+        const parentSessionId = 's2';
+        const sessionId = 's1';
+        getStorage().setState(state => ({
+            sessions: { ...state.sessions, [sessionId]: { ...state.sessions[sessionId]!, metadata: {
+                path: '/repo', host: 'dev', forkV1: { v: 1, parentSessionId, parentCutoffSeqInclusive: 1,
+                    createdAtMs: 2, strategy: 'replay' },
+            } } },
+            sessionMessagesHistoryStartLoaded: { ...state.sessionMessagesHistoryStartLoaded, [sessionId]: true },
+        }));
+        for (const [id, wireId] of [[parentSessionId, 'inherited-prompt'], [sessionId, 'fork-prompt']] as const) {
+            await runSessionMessagesPagePipeline({
+                sessionId: id, purpose: 'older', lifecyclePolicy: 'suppress',
+                page: { direction: 'older', requestPath: '/messages', scope: 'main' }, sessionEncryptionMode: 'plain',
+                getSessionEncryption: () => null, request: async () => Response.json(transcriptJumpPage(1, wireId)),
+                sessionReceivedMessages: new Map(),
+                applyMessages: (loadedSessionId, rows) => getStorage().getState().applyMessages(loadedSessionId, rows), log: { log() {} },
+            });
+        }
+        const fork = getForkedTranscriptSnapshotCached(getStorage().getState(), sessionId);
+        if (!fork) throw new Error('Expected the replay fork to project its parent');
+        const { metadataByMessageId, messageIdsOldestFirst, messagesById } = buildForkAwareMessageDescriptors(fork);
+        const messages = messageIdsOldestFirst.map(id => messagesById[id]!);
+        expect(messages.map(message => message.seq)).toEqual([1, 1]);
+        const items = buildChatListItems({ messageIdsOldestFirst, messagesById, pendingMessages: [] });
+        const entries = deriveTranscriptNavigationEntries({ sessionId, mode: 'all', pins: [], remoteMessages: [], turnEnds: [],
+            loadedMessages: buildTranscriptNavigationLoadedMessages({ sessionId, messageIdsOldestFirst, messagesById,
+                forkMetadataByMessageId: metadataByMessageId }) });
+        expect(entries.map(entry => entry.routeMessageId)).toEqual(['server:inherited-prompt', 'server:fork-prompt']);
+
+        const harness = createTranscriptJumpHostTestHarness({ sessionId, rows: items, messages: messagesById });
+        const layout = items.map((item, index) => ({ id: item.id, top: 500 + index * 1000, height: 80 }));
+        harness.metrics.current = createTranscriptJumpWebMetrics({ rows: layout, scrollTop: 1400, scrollHeight: 2400 });
+        const element = harness.metrics.current.element;
+        const rows = layout.map(({ id, top, height }) => {
+            const node = element.querySelector<HTMLElement>('[data-testid="transcript-item-' + id + '"]')!;
+            node.getBoundingClientRect = () => ({
+                top: top - element.scrollTop, bottom: top + height - element.scrollTop,
+                height, width: 800, left: 0, right: 800, x: 0, y: top - element.scrollTop, toJSON() {},
+            });
+            return { node, root: createRoot(node) };
+        });
+        const hook = await harness.render({ platformOS: 'web', forkedTranscriptEnabled: true,
+            forkMessageMetadataById: metadataByMessageId, transcriptNavigationEntries: entries });
+        const model: ReturnType<typeof createTranscriptFindModel> = createTranscriptFindModel({
+            readCorpus: () => ({ messages, history: { isLoaded: true, hasOlder: false, isLoadingOlder: false } }),
+            loadPage: null, jumpToTarget: hook.getCurrent().jumpToTranscriptTarget,
+            reveal: (match, context) => revealTranscriptFindMatch(match, { items,
+                setToolCallsGroupExpanded() {}, setThinkingExpanded() {}, readClearancePx: () => 96,
+                waitForVisualUpdate: async () => {
+                    flushSync(() => rows.forEach(({ root }, index) => root.render(<FindHighlightedText text="Prompt 1"
+                        ranges={model.rowStore.getSnapshot(messages[index]!.id)?.blocks[0]?.sourceRanges} />)));
+                }, jumpToTarget: hook.getCurrent().jumpToTranscriptTarget }, context),
+        });
+        try {
+            const navigate = readTranscriptNavigationJumpHandler(sessionId)!;
+            await act(async () => { expect(await navigate(entries[1]!)).toMatchObject({ status: 'scrolled' }); });
+            await act(async () => {
+                expect.soft(await navigate(entries[0]!)).toMatchObject({ status: 'scrolled' });
+                expect.soft(rows[0]!.node.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+                expect.soft(rows[0]!.node.getBoundingClientRect().bottom).toBeLessThan(element.clientHeight);
+            });
+            await act(async () => { model.setQuery('Prompt 1'); await model.settled(); });
+            if (model.status.kind === 'results' && model.status.current === 1) {
+                await act(async () => { model.step(1); await model.settled(); });
+            }
+            expect(model.status).toMatchObject({ current: 2, total: 2 });
+            expect(rows[1]!.node.querySelector('[data-testid="find-match-current"]')).not.toBeNull();
+            expect(rows[1]!.node.getBoundingClientRect().top).toBe(96);
+            await act(async () => { model.step(1); await model.settled(); });
+            expect(model.status).toMatchObject({ current: 1, total: 2 });
+            expect(rows[0]!.node.querySelector('[data-testid="find-match-current"]')).not.toBeNull();
+            expect(rows[0]!.node.getBoundingClientRect().top).toBe(96);
+            expect(historyReads).toEqual([]);
+        } finally {
+            model.dispose();
+            await act(async () => rows.forEach(({ root }) => root.unmount()));
+            await hook.unmount();
+        }
+    });
+
     it.each(['first-row', 'tall-card'] as const)('lands a complete-coverage %s after the renderer bootstrap changes scrollTop', async (kind) => {
         const tall = kind === 'tall-card';
         const output = `${'diff line\n'.repeat(55)}must not remount the modal\n${'diff line\n'.repeat(20)}`;

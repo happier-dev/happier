@@ -8,6 +8,7 @@ import {
     getStorage,
     useSetting,
 } from '@/sync/domains/state/storage';
+import type { StorageState } from '@/sync/store/types';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { Message } from "@happier-dev/session-core/messages";
 import { buildSessionMessageRouteId } from "@happier-dev/session-core/messages";
@@ -146,6 +147,14 @@ type RouteJumpOperation = Readonly<{
 }>;
 const TRANSCRIPT_SCROLL_JUMP_TO_BOTTOM_REVEAL_VIEWPORT_RATIO = 0.4;
 
+function resolveMessageStorageSessionId(
+    messageId: string,
+    sessionId: string,
+    forkMessageMetadataById: TranscriptForkMessageMetadataById | null | undefined,
+): string {
+    return forkMessageMetadataById?.[messageId]?.originSessionId ?? sessionId;
+}
+
 /**
  * `seq` numbers a position within ONE session. A forked transcript renders a concatenation of
  * segments — read-only ancestor context above this session's own rows — and each segment counts
@@ -163,9 +172,7 @@ export function isMessageOnSessionSeqAxis(
     sessionId: string,
     forkMessageMetadataById: TranscriptForkMessageMetadataById | null | undefined,
 ): boolean {
-    if (!forkMessageMetadataById) return true;
-    const originSessionId = forkMessageMetadataById[messageId]?.originSessionId;
-    return originSessionId === undefined || originSessionId === sessionId;
+    return resolveMessageStorageSessionId(messageId, sessionId, forkMessageMetadataById) === sessionId;
 }
 
 export function useTranscriptJumpWindowFacts(params: Readonly<{
@@ -504,35 +511,36 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     const jumpRevealOffsetThresholdPx = Math.max(pinThresholdPx, Math.trunc(jumpToBottomGeometry.viewportHeightPx * TRANSCRIPT_SCROLL_JUMP_TO_BOTTOM_REVEAL_VIEWPORT_RATIO));
     const jumpAnimateScroll = transcriptScrollJumpToBottomAnimateScroll !== false;
 
+    const readMessageSession = React.useCallback((
+        messageId: string,
+        sessionMessages: StorageState['sessionMessages'] | undefined,
+    ) => {
+        const storageSessionId = resolveMessageStorageSessionId(messageId, sessionId, forkMessageMetadataById);
+        return sessionMessages?.[storageSessionId];
+    }, [forkMessageMetadataById, sessionId]);
+
     const resolveRouteMessageIdForMessageId = React.useCallback((messageId: string): string | null => {
-        const state = getStorage().getState();
-        const session = state?.sessionMessages?.[sessionId];
+        const session = readMessageSession(messageId, getStorage().getState()?.sessionMessages);
         const stateMessagesById = (session?.messagesById ?? session?.messagesMap ?? {}) as Readonly<Record<string, Message>>;
         return buildSessionMessageRouteId({
             messageId,
             messagesById: stateMessagesById,
             reducerState: session?.reducerState ?? null,
         });
-    }, [sessionId]);
+    }, [readMessageSession]);
 
     const resolveTranscriptBlockIndexForMessageId = React.useCallback((messageId: string): number | null => {
-        const state = getStorage().getState();
-        const session = state?.sessionMessages?.[sessionId];
+        const session = readMessageSession(messageId, getStorage().getState()?.sessionMessages);
         const message = session?.messagesById?.[messageId] ?? session?.messagesMap?.[messageId] ?? null;
         const index = message?.transcriptBlockIndex;
         return typeof index === 'number' && Number.isFinite(index) ? Math.trunc(index) : null;
-    }, [sessionId]);
+    }, [readMessageSession]);
 
     const resolveRoleForMessageId = React.useCallback((messageId: string): TranscriptJumpTargetRole | null => {
-        const state = getStorage().getState();
-        const session = state?.sessionMessages?.[sessionId];
-        const storedMessage = session?.messagesById?.[messageId] ?? session?.messagesMap?.[messageId] ?? null;
-        if (storedMessage?.kind === 'user-text') return 'user';
-        if (storedMessage?.kind === 'agent-text') return 'assistant';
-        if (storedMessage?.kind === 'tool-call') return 'tool';
-        if (storedMessage?.kind === 'agent-event') return 'system';
-        return storedMessage ? 'unknown' : null;
-    }, [sessionId]);
+        const session = readMessageSession(messageId, getStorage().getState()?.sessionMessages);
+        const message = session?.messagesById?.[messageId] ?? session?.messagesMap?.[messageId];
+        return message ? transcriptNavigationRoleForMessage(message) : null;
+    }, [readMessageSession]);
 
     const isOnSessionSeqAxis = React.useMemo(() => forkMessageMetadataById
         ? (messageId: string) => isMessageOnSessionSeqAxis(messageId, sessionId, forkMessageMetadataById)
@@ -638,21 +646,20 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     }, []);
 
     const transcriptNavigationRenderedSources = React.useMemo(() => {
-        const state = getStorage().getState();
-        const session = state?.sessionMessages?.[sessionId];
-        const stateMessagesById = (session?.messagesById ?? session?.messagesMap ?? {}) as Readonly<Record<string, Message>>;
-        const reducerState = session?.reducerState ?? null;
+        const sessionMessages = getStorage().getState()?.sessionMessages;
         return listData.flatMap((item, sourceIndex) => {
             const messageIds = collectTranscriptNavigationMessageIdsForItem(item);
             const messages = messageIds.flatMap((messageId) => {
-                const message = messagesById[messageId] ?? stateMessagesById[messageId] ?? null;
+                const session = readMessageSession(messageId, sessionMessages);
+                const stateMessagesById = session?.messagesById ?? session?.messagesMap;
+                const message = messagesById[messageId] ?? stateMessagesById?.[messageId] ?? null;
                 if (!message) return [];
                 return [{
                     messageId,
                     routeMessageId: buildSessionMessageRouteId({
                         messageId,
                         messagesById: { [messageId]: message },
-                        reducerState,
+                        reducerState: session?.reducerState ?? null,
                     }),
                     seq: typeof message.seq === 'number' && Number.isFinite(message.seq)
                         ? Math.trunc(message.seq)
@@ -671,7 +678,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
                 messages,
             }];
         });
-    }, [listData, messagesById, sessionId]);
+    }, [listData, messagesById, readMessageSession]);
 
     const commitJumpToBottomDistanceForVisibility = React.useCallback((distanceFromBottom: number, viewportHeightPx = listLayoutHeight) => {
         jumpToBottomDistanceFromBottomRef.current = distanceFromBottom;
