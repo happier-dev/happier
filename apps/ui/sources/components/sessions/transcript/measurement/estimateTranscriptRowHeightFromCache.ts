@@ -24,7 +24,6 @@ import { resolveSessionMediaInlineImageLayout } from '@/components/sessions/medi
 import { resolveSessionMediaInlineRenderableImageMimeType } from '@/components/sessions/media/presentation';
 import { findStructuredMessageRenderer } from '@/components/sessions/transcript/structured/structuredMessageRegistry';
 import { resolveMessageComposerAttachments, resolveMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
-import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import type { Message } from "@happier-dev/session-core/messages";
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 // Type-only: the chrome variant is DECIDED by `resolveToolCallsGroupChromeVariant` in that module
@@ -154,12 +153,7 @@ function committedRowPaintsChromeBeyondTheBubble(
     message: Extract<Message, { kind: 'user-text' }>,
 ): boolean {
     const primaryEnvelope = parseHappierMetaEnvelope(message.meta);
-    // Media and attachments each live under a primary envelope OR their own legacy meta key, exactly
-    // as `MessageView` reads them.
-    const mediaEnvelope = primaryEnvelope?.kind === 'session_media.v1'
-        ? primaryEnvelope
-        : parseHappierMetaEnvelope(message.meta, 'happierMedia');
-    if (parseSessionMediaMessageMeta(mediaEnvelope) !== null) return true;
+    if (readTranscriptSessionMediaMeta(message.meta) !== null) return true;
     const attachmentsEnvelope = primaryEnvelope?.kind === 'attachments.v1'
         ? primaryEnvelope
         : parseHappierMetaEnvelope(message.meta, 'happierAttachments');

@@ -1,4 +1,4 @@
-import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
+import { readStoredSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import { sortTranscriptMessagesOldestFirst, type Message } from '@happier-dev/session-core/messages';
 
 export type TranscriptExportFormat = 'markdown' | 'json';
@@ -37,7 +37,7 @@ function transcriptRecord(
     includeSubagents: boolean,
     requestedToolOutput: boolean,
 ): TranscriptRecord {
-    const inlineImages = parseSessionMediaMessageMeta(message.meta)?.inlineImages ?? [];
+    const inlineImages = readStoredSessionMediaMessageMeta(message.meta)?.inlineImages ?? [];
     const identity = {
         ...(inlineImages.length ? { attachments: inlineImages.map(image => ({ name: image.name, ...(image.status === 'unavailable' ? {} : { path: image.path }) })) } : {}),
         id: message.realID ?? message.id,

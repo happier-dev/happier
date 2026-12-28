@@ -7,8 +7,7 @@ import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, scanInlineReferenceTokensV1 } fr
 import { readComposerReferenceMentionV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 import { formatSessionInputMentionMarkerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import type { MarkdownInlineReference } from '@/components/markdown/markdownInlineReferences';
-import { parseHappierMetaEnvelope, readTranscriptAttachmentsMeta } from '../structured/happierMetaEnvelope';
-import { parseSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
+import { readTranscriptAttachmentsMeta, readTranscriptSessionMediaMeta } from '../structured/happierMetaEnvelope';
 import { resolveSessionMediaInlineRenderableImageMimeType } from '@/components/sessions/media/presentation';
 import { parseMarkdownSyntax } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
 
@@ -203,8 +202,7 @@ export function resolveMessageStructuredReferences(input: MessageReferenceInput)
     const tokens = readEligibleMessageInlineReferenceTokens(input.text);
     const inline = new Map<string, InlineMessageReference & { tokenStarts: Set<number> }>();
     const attachments = readTranscriptAttachmentsMeta(input.meta)?.attachments ?? [];
-    const primary = parseHappierMetaEnvelope(input.meta);
-    const media = parseSessionMediaMessageMeta(primary?.kind === 'session_media.v1' ? primary : parseHappierMetaEnvelope(input.meta, 'happierMedia'));
+    const media = readTranscriptSessionMediaMeta(input.meta);
     const mediaById = new Map((media?.inlineImages ?? []).filter(item => item.status !== 'unavailable').map(item => [item.id, item]));
     const imageNumbers = new Map<string, number>();
     const addImage = (id: string) => { if (!imageNumbers.has(id)) imageNumbers.set(id, imageNumbers.size + 1); };
