@@ -173,6 +173,64 @@ it('offers a checkout, a Machine first, before discovering repository workflows'
     await screen.unmount();
 });
 
+it.each(['phone', 'sidebar'] as const)('keeps the first checkout through %s search and clears it on a new Home', async (surface) => {
+    const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
+    const { CollectionShellColumnScope } = await import('@/components/ui/lists/collection/CollectionList');
+    const { WorkflowsColumn } = await import('../column/WorkflowsColumn');
+    const { WorkflowProjectTargetControl } = await import('../editor/WorkflowProjectTargetControl');
+    const { WorkflowRepositorySection, WorkflowRepositoryTarget } = await import('./WorkflowRepositorySection');
+    const { createMachineFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { sync } = await import('@/sync/sync');
+    const sidebar = surface === 'sidebar';
+    windowSize.width = sidebar ? 1440 : 390;
+    const project = { machineId: 'm1', directory: '/repo' };
+    execute.mockImplementation(async (id: string) => {
+        if (id === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+        if (id === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
+        if (id === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+        return { ok: false, errorCode: 'unexpected', error: 'Unexpected Action' };
+    });
+    const screen = await renderScreen(<AppShellColumnContext.Provider value={{ present: sidebar, columnVisible: sidebar }}>
+        {sidebar ? <CollectionShellColumnScope><WorkflowsColumn surface="plane" /></CollectionShellColumnScope> : null}
+        <WorkflowsDestinationIndex />
+    </AppShellColumnContext.Provider>, { wrapper: Wrapper,
+        createNodeMock: () => ({
+            measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(40, 40, 120, 40),
+            scrollTo: () => {},
+        }),
+    });
+    try {
+        const field = sidebar ? 'workflows-column:search' : 'workflows-search';
+        const firstVisit = () => screen.findByTestId('workflows-home:firstVisit');
+        const target = () => screen.findAllByType(WorkflowRepositoryTarget)[0]?.props.target;
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(firstVisit()).not.toBeNull();
+        });
+        const machine = createMachineFixture({ id: project.machineId, activeAt: Date.now() });
+        machineRows = [createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine })];
+        await act(async () => { await sync.refreshMachines(); });
+        await vi.waitFor(() => expect(screen.findAllByType(WorkflowProjectTargetControl)).not.toHaveLength(0));
+        await act(async () => { screen.findByType(WorkflowProjectTargetControl).props.onChange(project); });
+        expect(target()).toEqual(project);
+        const section = screen.findByType(WorkflowRepositorySection);
+        if (!screen.findHostByTestId(field)) await screen.pressByTestIdAsync(`${field}:toggle`);
+        const search = (query: string) => act(async () => {
+            screen.findAllByTestId(field).find(node => typeof node.props.onChangeText === 'function')!.props.onChangeText(query);
+        });
+        await search('checks.yaml');
+        await vi.waitFor(() => expect(firstVisit()).toBeNull());
+        expect(screen.findByType(WorkflowRepositorySection) === section).toBe(true);
+        await search('');
+        await vi.waitFor(() => expect(firstVisit()).not.toBeNull());
+        expect(target()).toEqual(project);
+
+        const originalHome = httpBoundary!.serverId;
+        await act(async () => { await openWorkflowLibraryTestHome(); });
+        expect(storage.getState().profileScope?.serverId).not.toBe(originalHome);
+        await vi.waitFor(() => expect(target()).toBeNull());
+    } finally { await screen.unmount(); }
+});
 beforeEach(async () => {
     machineRows = [];
     installShippedNativeFrameScheduler();
@@ -180,6 +238,11 @@ beforeEach(async () => {
     previousAppliedSnapshot = getAppliedActiveServerSnapshot();
     previousRuntimeAvailable = isAppliedActiveServerRuntimeAvailable();
     singleton = await loadSyncSingletonForTests();
+    await openWorkflowLibraryTestHome();
+});
+
+async function openWorkflowLibraryTestHome() {
+    await httpBoundary?.dispose();
     const runtime = await import('@/sync/domains/server/serverRuntime');
     appliedSnapshot = runtime.getActiveServerSnapshot;
     // Each HTTP fixture is a distinct Home: admitted Account/collection state
@@ -210,7 +273,7 @@ beforeEach(async () => {
     const defaultSpace = resolveCollectionSpacesV1(storage.getState().settings.collectionSpacesV1, 'workflow')[0]!;
     expect(await selectCollectionSpace({ serverId: home.id, accountId: 'account-a' }, 'workflow', defaultSpace.id)).toBeUndefined();
     httpBoundary.prime();
-});
+}
 afterEach(async () => {
     await standardCleanup();
     (await import('./workflowLibraryReads')).resetWorkflowLibraryReadsForTests();

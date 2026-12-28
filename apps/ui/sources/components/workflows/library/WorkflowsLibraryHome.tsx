@@ -352,10 +352,6 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     }, [carriedRowKey, deepLinkedRowKey]);
 
     const firstVisit = firstVisitEligible && history.status === 'loaded' && history.runIds.length === 0;
-    const repository = <WorkflowRepositorySection lifetime={libraryView.lifetime} focused={focused} needle={needle}
-        onNewWorkflow={newWorkflow} />;
-    if (firstVisit) return <WorkflowsFirstVisit onNewWorkflow={newWorkflow} onImport={importWorkflow}
-        onCreateWithAgent={createWithAgent} repository={repository} />;
 
     const search = <CompactSearchField testID="workflows-home:search" accessibilityLabel={t('workflows.destination.searchPlaceholder')}
         placeholder={t('workflows.destination.searchPlaceholder')} value={query} onChangeText={libraryView.setSearchQuery} style={phone ? styles.searchPhone : styles.search} />;
@@ -466,6 +462,9 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                     {/* The content column sits inside the Collection scope, so its sections and the rows take one inset. */}
                     <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
                     <PageContentColumn>
+                        {firstVisit ? (
+                            <WorkflowsFirstVisit onNewWorkflow={newWorkflow} onCreateWithAgent={createWithAgent} />
+                        ) : <>
                             {header}
                             {libraryStateBesideRows ? empty : null}
                             <Collection<LibraryRow>
@@ -492,26 +491,41 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 loading={libraryLoading}
                                 empty={empty}
                             />
-                        <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} sourceSummaries={libraryView.sourceSummaries} />
-                        {accountFailed ? <SurfaceFreshnessLine testID="workflows-home:account-failed" tone="warning"
-                            reason={t('workflows.triggers.section.accountLoadFailed')}
-                            action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: libraryView.accountWorkflows.retry }} /> : null}
-                        <AddressedAccountTriggers triggerLinkAnchor={libraryFrame} />
-                        {repository}
-                        <WorkflowBuiltinsSection isVisible={libraryView.isVisible}
-                            cards={display.presentation === 'grid' ? BUILTIN_CARDS : null} />
-                        {/* Secondary on a returning library: one compact row, the whole catalog one press away. */}
-                        <WorkflowExamplesSection presentation="strip" isVisible={libraryView.isDefinitionVisible} />
-                        <SelectionActionBarReserve store={model.selectionStore!} />
+                            <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} sourceSummaries={libraryView.sourceSummaries} />
+                            {accountFailed ? <SurfaceFreshnessLine testID="workflows-home:account-failed" tone="warning"
+                                reason={t('workflows.triggers.section.accountLoadFailed')}
+                                action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: libraryView.accountWorkflows.retry }} /> : null}
+                            <AddressedAccountTriggers triggerLinkAnchor={libraryFrame} />
+                        </>}
+                        <WorkflowRepositorySection lifetime={libraryView.lifetime} focused={focused} needle={needle}
+                            onNewWorkflow={newWorkflow} />
+                        {firstVisit ? (
+                            <View style={styles.importLine}>
+                                <Text style={styles.importPrompt}>{t('workflows.destination.importPrompt')}</Text>
+                                <RoundButton
+                                    testID="workflows-home:firstVisit:import"
+                                    size="small"
+                                    display="inverted"
+                                    title={t('workflows.destination.import')}
+                                    onPress={importWorkflow}
+                                />
+                            </View>
+                        ) : <>
+                            <WorkflowBuiltinsSection isVisible={libraryView.isVisible}
+                                cards={display.presentation === 'grid' ? BUILTIN_CARDS : null} />
+                            {/* Secondary on a returning library: one compact row, the whole catalog one press away. */}
+                            <WorkflowExamplesSection presentation="strip" isVisible={libraryView.isDefinitionVisible} />
+                            <SelectionActionBarReserve store={model.selectionStore!} />
+                        </>}
                     </PageContentColumn>
                     </CoreCollectionScope>
                 </ItemList>
                 {/* The page's frame, not its scroll content: the bar floats over the page bottom while the rows scroll. */}
-                <WorkflowCollectionSelection kind="workflowDefinition" store={model.selectionStore!}
+                {!firstVisit ? <WorkflowCollectionSelection kind="workflowDefinition" store={model.selectionStore!}
                     spaceId={libraryView.selectedSpaceId}
-                    rows={ownedDefinitions} lifetime={libraryView.lifetime} />
+                    rows={ownedDefinitions} lifetime={libraryView.lifetime} /> : null}
                 </View>
-                {accountEditor.popover}
+                {firstVisit ? null : accountEditor.popover}
             </AccountWorkflowRowsContext.Provider>
         </LibraryRowCommandsContext.Provider>
     );
@@ -933,36 +947,23 @@ async function exportDefinition(definitionId: string): Promise<void> {
  * First visit (lab `nav-N3`): show, guide, confirm. One primary, and a quiet way in for a file. The
  * examples use the same catalog as the returning home and column picker (08 §6).
  */
-function WorkflowsFirstVisit(props: Readonly<{ onNewWorkflow: () => void; onImport: () => void; onCreateWithAgent: () => void; repository: React.ReactNode }>) {
+function WorkflowsFirstVisit(props: Readonly<{ onNewWorkflow: () => void; onCreateWithAgent: () => void }>) {
     return (
-        <ItemList pageColumn="wide">
-            <PageContentColumn>
-                <EmptyState
-                    testID="workflows-home:firstVisit"
-                    layout="page"
-                    namesPage
-                    scene="noWorkflows"
-                    title={t('workflows.destination.firstVisitTitle')}
-                    subtitle={t('workflows.destination.firstVisitBody')}
-                    primaryAction={{ label: t('workflows.newWorkflow'), onPress: props.onNewWorkflow, testID: 'workflows-home:firstVisit:new', shortcutCommandId: 'session.new' }}
-                    secondaryAction={{ label: t('workflows.authoring.create'), onPress: props.onCreateWithAgent, testID: 'workflows-home:firstVisit:agent' }}
-                />
-                {/* The examples lead, followed by the standalone Built-in section. */}
-                <WorkflowExamplesSection presentation="featured" />
-                <WorkflowBuiltinsSection />
-                {props.repository}
-                <View style={styles.importLine}>
-                    <Text style={styles.importPrompt}>{t('workflows.destination.importPrompt')}</Text>
-                    <RoundButton
-                        testID="workflows-home:firstVisit:import"
-                        size="small"
-                        display="inverted"
-                        title={t('workflows.destination.import')}
-                        onPress={props.onImport}
-                    />
-                </View>
-            </PageContentColumn>
-        </ItemList>
+        <>
+            <EmptyState
+                testID="workflows-home:firstVisit"
+                layout="page"
+                namesPage
+                scene="noWorkflows"
+                title={t('workflows.destination.firstVisitTitle')}
+                subtitle={t('workflows.destination.firstVisitBody')}
+                primaryAction={{ label: t('workflows.newWorkflow'), onPress: props.onNewWorkflow, testID: 'workflows-home:firstVisit:new', shortcutCommandId: 'session.new' }}
+                secondaryAction={{ label: t('workflows.authoring.create'), onPress: props.onCreateWithAgent, testID: 'workflows-home:firstVisit:agent' }}
+            />
+            {/* The examples lead, followed by the standalone Built-in section. */}
+            <WorkflowExamplesSection presentation="featured" />
+            <WorkflowBuiltinsSection />
+        </>
     );
 }
 
