@@ -129,10 +129,14 @@ export function resolveBrowserServicePageTarget(
     resource: Pick<LocalServicePreviewResourceV1, 'target' | 'initialPath' | 'originMode'>,
 ): BrowserViewTargetV1 | null {
     const { scheme, host, port } = resource.target;
-    const shown = resource.originMode === 'host' ? parseHttpUrl(withoutPreviewAdmission(view.currentUrl ?? view.pendingUrl ?? '')) : null;
+    const origin = `${scheme}://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`;
+    const location = view.currentUrl ?? view.pendingUrl ?? '';
+    // Without a route here the view still holds the location its tab was opened with, relative to the service.
+    const shown = location.startsWith('/') ? parseHttpUrl(origin + location)
+        : resource.originMode === 'host' ? parseHttpUrl(withoutPreviewAdmission(location)) : null;
     const page = shown ? new URL(shown) : null;
     const path = page ? `${page.pathname}${page.search}${page.hash}` : `${resource.initialPath.pathname}${resource.initialPath.search}`;
-    return resolveExternalUrlTargetFromInput(`${scheme}://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}${path}`);
+    return resolveExternalUrlTargetFromInput(origin + path);
 }
 
 export function normalizeBrowserAddressInput(

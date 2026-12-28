@@ -20,6 +20,17 @@ describe('browser address normalization', () => {
         expect(resolveBrowserViewPageTarget({ ...streamed, currentUrl: null })).toBeNull();
         expect(resolveBrowserViewPageTarget({ ...streamed, target: { kind: 'simulatorPreview', targetId: 'sim' } as never })).toBeNull();
     });
+    it('hands a service page the Home has no route to over with the path, query and fragment it was opened with', async () => {
+        const { resolveBrowserServicePageTarget } = await import('./address');
+        const { createBrowserViewDetailsTab } = await import('@/components/browser/surfaces/browserSurfaceDetailsTabModel');
+        const tab = createBrowserViewDetailsTab({
+            target: { kind: 'localServicePreview', targetId: 'web', machineId: 'machine-1' }, viewId: 'view-1',
+            currentUrl: 'http://localhost:5173/docs?tab=1#intro',
+        });
+        const resource = { target: { scheme: 'http', host: '127.0.0.1', port: 5173 }, initialPath: { pathname: '/', search: '' }, originMode: 'host' } as const;
+        expect(resolveBrowserServicePageTarget({ currentUrl: (tab.resource as { currentUrl: string }).currentUrl, pendingUrl: null }, resource))
+            .toMatchObject({ kind: 'externalUrl', url: 'http://127.0.0.1:5173/docs?tab=1#intro' });
+    });
     it('normalizes absolute URLs, localhost addresses, domain-like input, and configured search terms', async () => {
         const mod = await import('./address').catch(() => null);
 
