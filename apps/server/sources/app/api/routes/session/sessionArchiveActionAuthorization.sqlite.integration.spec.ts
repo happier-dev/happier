@@ -14,6 +14,8 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { executeAdmittedHomeDomainAction } from '@/app/api/routes/actions/executeAdmittedHomeDomainAction';
+import type { SessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { registerSessionArchiveRoutes } from './registerSessionArchiveRoutes';
 import { registerSessionResponsibilityRoutes } from './registerSessionResponsibilityRoutes';
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
@@ -74,14 +76,32 @@ it.each([
         homeId: 'archive-test-home', accountId: account.id, sessionId: session.id,
         machineId: machine.id, installationId: machine.installationId,
     } } });
-    const { app } = await createApp(async () => machine.id);
+    const { app } = await createApp(async () => machine.id, routes => {
+        routes.post<{ Body: { actionId: SessionSectionActionIdV1; input: unknown } }>(
+            '/__test/admitted-folder-action', { preHandler: [routes.authenticate] },
+            async request => executeAdmittedHomeDomainAction(routes, request, request.body.actionId, request.body.input, {
+                encryptionMode: 'plain', signal: new AbortController().signal,
+            }),
+        );
+    });
     try {
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/archive`,
-            payload: {}, headers: { authorization: `Bearer ${token}` } });
+        const headers = { authorization: `Bearer ${token}` };
+        const folderAction = async (actionId: SessionSectionActionIdV1, input: unknown) =>
+            (await app.inject({ method: 'POST', url: '/__test/admitted-folder-action', headers, payload: { actionId, input } })).json();
+        const section = await folderAction('session.folders.create', { name: 'Archive candidates' });
+        expect(section).toMatchObject({ ok: true, result: { folder: { folderId: expect.any(String) } } });
+        const folderId = section.result.folder.folderId;
+        expect(await folderAction('session.folder.set', { folderId, sessionIds: [session.id] })).toMatchObject({
+            ok: true, result: { results: [{ ok: true, sessionId: session.id }] },
+        });
+        const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/archive`, payload: {}, headers });
         if (machineOnline) {
             expect(response.statusCode, response.body).toBe(409);
             expect(response.json()).toEqual({ error: 'session-active' });
+            expect(await folderAction('session.folders.archive', { folderId })).toMatchObject({
+                ok: true, result: { archivedSessionIds: [], failures: [{ sessionId: session.id, code: 'session_active' }] },
+            });
             return;
         }
         expect(response.statusCode, response.body).toBe(200);
@@ -93,6 +113,19 @@ it.each([
             archivedAt: persisted.archivedAt?.getTime(),
             stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'target_daemon_unavailable' },
         });
+        if (sessionActive) {
+            const changes = await db.accountChange.findMany({ where: { accountId: account.id } });
+            await db.machine.update({ where: { id: machine.id }, data: { active: true } });
+            const repeated = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/archive`,
+                payload: {}, headers: { authorization: `Bearer ${token}` } });
+            expect(repeated.statusCode, repeated.body).toBe(200);
+            expect(repeated.json()).toEqual({ success: true, archivedAt: persisted.archivedAt?.getTime() });
+            expect(await folderAction('session.folders.archive', { folderId })).toEqual({
+                ok: true, result: { archivedSessionIds: [session.id], failures: [], unknownSessionIds: [] },
+            });
+            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(persisted);
+            expect(await db.accountChange.findMany({ where: { accountId: account.id } })).toEqual(changes);
+        }
     } finally {
         await app.close();
     }
@@ -310,12 +343,16 @@ async function createFixture() {
     return { account, machine, keyPair };
 }
 
-async function createApp(resolveCurrentSessionMachine: () => Promise<string | null>) {
+async function createApp(
+    resolveCurrentSessionMachine: () => Promise<string | null>,
+    extend?: (app: ReturnType<typeof createAuthenticatedTestApp>) => void,
+) {
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     app.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
     registerExternalActionRoutes(app, { dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }) });
     registerSessionArchiveRoutes(app);
     registerSessionPatchRoute(app);
+    extend?.(app);
     await app.ready();
     return { app };
 }

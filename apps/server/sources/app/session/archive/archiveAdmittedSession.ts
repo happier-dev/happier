@@ -72,7 +72,7 @@ export async function archiveAdmittedSession(input: Readonly<{
             && readMachineOnlineAvailabilityDiagnostic(machine, true)
             ? { status: "physical_stop_unconfirmed", reason: "target_daemon_unavailable" } as const
             : undefined;
-        if (session.active && !stopOutcome) {
+        if (session.active && session.archivedAt === null && !stopOutcome) {
             return { ok: false as const, error: "session-active" as const };
         }
 
