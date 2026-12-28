@@ -154,7 +154,9 @@ export type PlainDeploymentContentReadInput<T = unknown> = Readonly<{
     open: (reference: DeploymentContentReference, artifact: DeploymentArtifactDocumentV1) => DeploymentArtifactReadResultV1<T>;
 }>;
 
-export type PlainDeploymentContentReadResult<T> = Readonly<{ ok: true; content: T | null }> | DeploymentFailure;
+export type PlainDeploymentContentReadResult<T> = Readonly<{
+    ok: true; content: T | null; artifactOwner: ArtifactForCaller['owner'];
+}> | DeploymentFailure;
 
 /** Batched plain content reads share the canonical Artifact batch reader, custody admission and projection. */
 export async function readPlainDeploymentContentsInTx<const TInputs extends readonly PlainDeploymentContentReadInput<any>[]>(
@@ -179,7 +181,8 @@ export async function readPlainDeploymentContentsInTx<const TInputs extends read
         if (!hasDeploymentArtifactContentV1(input.reference)) return deploymentFailure('deployment_content_unavailable');
         const read = reads.get(input.reference.contentArtifactId);
         if (!read?.ok) return deploymentFailure('deployment_content_unavailable');
-        return projectPlainDeploymentStoredContent(read.artifact, input.reference, input.open);
+        const projected = projectPlainDeploymentStoredContent(read.artifact, input.reference, input.open);
+        return projected.ok ? { ...projected, artifactOwner: read.artifact.owner } : projected;
     }) as never;
 }
 
@@ -188,7 +191,7 @@ async function readPlainDeploymentContentInTx<T>(tx: Tx, actorAccountId: string,
     reference: RetainedDeploymentArtifactContentReferenceV1, expectedStoredKind: string,
     open: (reference: DeploymentContentReference, artifact: DeploymentArtifactDocumentV1) => DeploymentArtifactReadResultV1<T>,
     preserveOwnerMode?: true,
-): Promise<Readonly<{ ok: true; content: T | null }> | DeploymentFailure> {
+): Promise<PlainDeploymentContentReadResult<T>> {
     return (await readPlainDeploymentContentsInTx(tx, actorAccountId, [
         { owner, reference, expectedStoredKind, access: 'write', open, preserveOwnerMode },
     ]))[0]!;

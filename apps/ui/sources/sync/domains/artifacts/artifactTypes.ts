@@ -1,4 +1,5 @@
 import type { ApprovalRequestPublicRead } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import type { ArtifactBodySavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import type { ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactBodyEnvelopeV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
 import type { ArtifactPublicAudienceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -134,6 +135,7 @@ export interface DecryptedArtifactBase {
     /** Target-bound public read for Session presentation only. */
     embeddedPublicApproval?: ApprovalRequestPublicRead;
     provenance?: ArtifactRevisionProvenanceV1;
+    bodySavedBy?: ArtifactBodySavedByV1;
     /** The one Account the Home saw write this content. Exact reads only. */
     bodyWrittenBy?: string;
     /** The exact open-approval revision failed body admission before the body was evicted. */

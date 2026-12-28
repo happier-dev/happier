@@ -161,6 +161,162 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         } finally { await app.close(); }
     });
 
+    it('shows encrypted Team revisions to their editor with session-free Agent attribution', async () => {
+        const { artifactWriteAttributionFromActionContextV1 } = await import('@happier-dev/protocol/artifacts/artifactBinaryV1');
+        const { DESIGN_WORK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { createCliArtifactActions } = await import('../../../../cli/src/session/actions/artifactActions');
+        const { readDesignWorkDocument } = await import('../../../../../packages/plugins/design/src/ui/designArtifactReads');
+        const { DesignWorkV1Schema, restoreDesignWork } = await import('../../../../../packages/plugins/design/src/artifacts/designWorkV1');
+        const { createDesignLayerHistory, reconcileObservedDesignSaves } = await import('../../../../../packages/plugins/design/src/ui/editor/designLayerHistory');
+        const [owner, member] = await Promise.all([createRotatedE2eeAccount({ seed: 70 }), createRotatedE2eeAccount({ seed: 71 })]);
+        const team = await db.team.create({ data: { name: 'Design Team', memberships: { create: [
+            { accountId: owner.accountId, role: 'owner' }, { accountId: member.accountId, role: 'member' },
+        ] } } });
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async request => {
+            const payload = String(request.headers.authorization).split('.')[1] ?? '';
+            request.headers['x-test-user-id'] = JSON.parse(Buffer.from(payload, 'base64url').toString()).sub;
+        });
+        artifactsRoutes(app);
+        kvRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        try {
+            await runWithServerHttpBaseUrl(origin, async () => {
+                const storeOf = (account: typeof owner) => createAccountArtifactStore({ serverIdentityId, getAccountEncryptionMode: async () => 'e2ee',
+                    credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: account.accountId })).toString('base64url')}.signature`,
+                        encryption: { type: 'dataKey', publicKey: account.retiredContent.publicKey, machineKey: account.retiredContent.secretKey,
+                            contentRoot: account.rotatedRoot } } });
+                const memberStore = storeOf(member);
+                const ownerStore = storeOf(owner);
+                const sessionId = crypto.randomUUID();
+                const author = { kind: 'agent', accountId: member.accountId, sessionId };
+                const attribution = artifactWriteAttributionFromActionContextV1({
+                    authority: 'present_user', surface: 'ui', runtimeAccountId: member.accountId,
+                    approvedActionReplay: { artifactId: crypto.randomUUID(), origin: {
+                        surface: 'agent', accountId: member.accountId, caller: { kind: 'session', sessionId },
+                    } },
+                }, true);
+                expect(attribution).toEqual({ authorityCeiling: 'account_automation', savedBy: author });
+                const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Design' };
+                const design = (text: string, frameRevision: number) => DesignWorkV1Schema.parse({
+                    v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['desktop'], viewports: [], themeModes: [], assets: [],
+                    nodes: { desktop: { kind: 'frame', title: 'Desktop', children: [] } },
+                    frames: { desktop: { frameId: 'desktop', frameRevision, styles: {}, stylesheet: '',
+                        layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text } } } } },
+                });
+                const saveTwice = async (artifactId: string) => {
+                    const initial = await memberStore.read(artifactId, { prepareRecipients: false });
+                    const before = initial?.revision;
+                    if (!initial || !before) throw new Error('Expected the member to open the Design');
+                    for (let step = 1; step <= 2; step++) {
+                        const saved = await memberStore.update({ artifactId, expectedRevision: { ...before,
+                            headerVersion: before.headerVersion + step - 1, bodyVersion: before.bodyVersion + step - 1 },
+                            header: initial.header, body: `Agent save ${step}`, ...attribution });
+                        expect(saved).toMatchObject({ ok: true, revision: { bodyVersion: before.bodyVersion + step } });
+                    }
+                };
+                const personal = await memberStore.create({ header, body: 'Original' });
+                await saveTwice(personal.artifactId);
+                const checkAuthors = async (store: typeof ownerStore, artifactId: string, reader: string, teamOwned = false) => {
+                    const expected = teamOwned ? { bodySavedBy: { kind: 'agent', accountId: member.accountId } }
+                        : { provenance: { savedBy: author } };
+                    const latest = await store.read(artifactId, { prepareRecipients: false });
+                    const retained = await store.read(artifactId, { prepareRecipients: false, bodyVersion: 2 });
+                    const history = await store.revisions.list({ artifactId });
+                    if (teamOwned) {
+                        expect.soft(latest?.bodySavedBy, reader).toStrictEqual({ kind: 'agent', accountId: member.accountId });
+                    } else {
+                        expect.soft(latest?.bodySavedBy, reader).toBeUndefined();
+                    }
+                    expect.soft(latest, `${reader} head`).toMatchObject({ body: 'Agent save 2', ...expected });
+                    expect.soft(retained, `${reader} exact version`).toMatchObject({ body: 'Agent save 1', ...expected });
+                    expect.soft(history, `${reader} revision list`).toMatchObject({ revisions: expect.arrayContaining([
+                        expect.objectContaining({ bodyVersion: 2, ...expected }),
+                    ]) });
+                };
+                await checkAuthors(memberStore, personal.artifactId, 'Personal Account');
+                const shared = await ownerStore.create({ owner: { kind: 'team', teamId: team.id }, header, body: 'Original',
+                    savedBy: { kind: 'person', accountId: owner.accountId } });
+                await db.artifactGrant.create({ data: { principalKind: 'team', teamId: team.id, artifactId: shared.artifactId,
+                    accessLevel: 'edit', createdByAccountId: owner.accountId } });
+                const editorEnvelope = await db.artifactKeyEnvelope.findUniqueOrThrow({ where: {
+                    artifactId_recipientAccountId: { artifactId: shared.artifactId, recipientAccountId: member.accountId },
+                } });
+                expect(editorEnvelope.encryptedProvenanceDataKey).toBeNull();
+                await saveTwice(shared.artifactId);
+                await checkAuthors(memberStore, shared.artifactId, 'Team editor', true);
+                await checkAuthors(ownerStore, shared.artifactId, 'Team owner', true);
+
+                const work = await ownerStore.create({ owner: { kind: 'team', teamId: team.id }, header,
+                    body: JSON.stringify(design('Original', 1)) });
+                await db.artifactGrant.create({ data: { principalKind: 'team', teamId: team.id, artifactId: work.artifactId,
+                    accessLevel: 'edit', createdByAccountId: owner.accountId } });
+                const action = createCliArtifactActions({ store: memberStore, beforeDelete: async () => {},
+                    resolvePublishCaller: async () => null });
+                const signal = new AbortController().signal;
+                const readWork = async (revision?: { headerVersion: number; bodyVersion: number }) => {
+                    const { artifact, work: opened, savedBy } = await readDesignWorkDocument((_id, input) => action({
+                        actionId: 'artifact.get', input, signal, readOnly: true,
+                        context: { authority: 'present_user', surface: 'ui', runtimeAccountId: member.accountId },
+                    }), undefined, work.artifactId, { revision }, { signal });
+                    return { revision: artifact.revision, work: opened, savedBy };
+                };
+                const save = async (store: typeof ownerStore, expectedRevision: Awaited<ReturnType<typeof readWork>>['revision'],
+                    text: string, actor: typeof attribution) => {
+                    const result = await store.update({ artifactId: work.artifactId, expectedRevision, header,
+                        body: JSON.stringify(design(text, expectedRevision.bodyVersion + 1)), ...actor });
+                    if (!result.ok) throw new Error(result.error);
+                    return result.revision;
+                };
+                const original = await readWork();
+                const typedRevision = await save(memberStore, original.revision, 'Typed by the member',
+                    { savedBy: { kind: 'person', accountId: member.accountId } });
+                const typed = await readWork();
+                const firstAgentRevision = await save(memberStore, typedRevision, 'First Agent change', attribution);
+                await save(memberStore, firstAgentRevision, 'Second Agent change', attribution);
+                const latest = await readWork();
+                const history = createDesignLayerHistory<{ bodyVersion: number; work: typeof typed.work }>();
+                const reconcile = (previous: typeof typed, opened: typeof typed) => reconcileObservedDesignSaves({
+                    previous: previous.work, previousBodyVersion: previous.revision.bodyVersion, opened,
+                    selfAccountId: member.accountId, readHistoricalWork: readWork, isCurrent: () => true,
+                    recordRestore: (bodyVersion, work) => history.record({ bodyVersion, work }),
+                    invalidateOverlaps: () => {},
+                });
+                await reconcile(typed, latest);
+
+                let head = latest;
+                for (const previous of [firstAgentRevision, typedRevision]) {
+                    const step = history.peek('undo');
+                    expect(step?.bodyVersion).toBe(previous.bodyVersion);
+                    if (!step) throw new Error('Expected the Agent save to be undoable');
+                    const retained = await readWork(previous);
+                    const restored = restoreDesignWork(head.work, retained.work, head.revision.bodyVersion + 1);
+                    const result = await memberStore.update({ artifactId: work.artifactId, expectedRevision: head.revision, header,
+                        body: JSON.stringify(restored), savedBy: { kind: 'person', accountId: member.accountId } });
+                    expect(result.ok).toBe(true);
+                    history.record(step, { direction: 'undo', entry: step });
+                    head = await readWork();
+                }
+                expect(history.peek('undo')).toBeUndefined();
+                expect(head.work.frames.desktop?.layerTree?.nodes.label).toMatchObject({ text: 'Typed by the member' });
+
+                const otherAuthor = artifactWriteAttributionFromActionContextV1({
+                    authority: 'present_user', surface: 'ui', runtimeAccountId: owner.accountId,
+                    approvedActionReplay: { artifactId: crypto.randomUUID(), origin: {
+                        surface: 'agent', accountId: owner.accountId, caller: { kind: 'session', sessionId: crypto.randomUUID() },
+                    } },
+                }, true);
+                await save(ownerStore, head.revision, 'Other person’s Agent change', otherAuthor);
+                const other = await readWork();
+                expect(other.savedBy).toEqual({ kind: 'agent', accountId: owner.accountId });
+                await reconcile(head, other);
+                expect(history.peek('undo')).toBeUndefined();
+            });
+        } finally { await app.close(); }
+    });
+
     it('publishes both Artifact kinds when an admitted header edit changes its list membership', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const artifactId = crypto.randomUUID();

@@ -1,4 +1,5 @@
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import type { ArtifactDocumentV1Schema, ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { designLayerEditUsesMode, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 
 export type DesignLayerHistoryStep = Readonly<{ frameId: string; inverse: DesignLayerEditV1[]; allowLocked?: boolean }>;
@@ -31,6 +32,47 @@ export function createDesignLayerHistory<Entry = DesignLayerHistoryEntry>() {
       stacks.redo = stacks.redo.filter(entry => !predicate(entry, 'redo'));
     },
   };
+}
+
+type ObservedDesignRevision = Readonly<{
+  revision: ArtifactRevisionV1;
+  work: DesignWorkV1;
+  savedBy?: ReturnType<typeof ArtifactDocumentV1Schema.parse>['displaySavedBy'];
+}>;
+
+export async function reconcileObservedDesignSaves(input: Readonly<{
+  previous: DesignWorkV1;
+  previousBodyVersion: number;
+  opened: ObservedDesignRevision;
+  selfAccountId?: string | null;
+  readHistoricalWork?: (revision: ArtifactRevisionV1) => Promise<ObservedDesignRevision | undefined | null>;
+  isCurrent: () => boolean;
+  recordRestore: (priorBodyVersion: number, work: DesignWorkV1) => void;
+  invalidateOverlaps: (previous: DesignWorkV1, opened: DesignWorkV1) => void;
+}>): Promise<void> {
+  const { bodyVersion, headerVersion } = input.opened.revision;
+  const versions = [input.opened];
+  // A push can cover several saves. Recover only the contiguous retained versions leading up to this one.
+  if (input.readHistoricalWork) {
+    for (let missing = bodyVersion - 1; missing > input.previousBodyVersion; missing--) {
+      const saved = await input.readHistoricalWork({ headerVersion, bodyVersion: missing }).catch(() => undefined);
+      if (!input.isCurrent()) return;
+      if (saved?.revision.bodyVersion !== missing) break;
+      versions.push(saved);
+    }
+  }
+  let before = input.previous;
+  let beforeVersion = input.previousBodyVersion;
+  for (const saved of versions.reverse()) {
+    if (saved.revision.bodyVersion === beforeVersion + 1
+      && saved.savedBy?.kind === 'agent' && saved.savedBy.accountId === input.selfAccountId) {
+      input.recordRestore(beforeVersion, saved.work);
+    } else {
+      input.invalidateOverlaps(before, saved.work);
+    }
+    before = saved.work;
+    beforeVersion = saved.revision.bodyVersion;
+  }
 }
 
 export function designHistoryOverlaps(entry: DesignLayerHistoryEntry, previous: DesignWorkV1 | undefined,

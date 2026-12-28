@@ -30,6 +30,7 @@ import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/trans
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { artifactSavedByFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentEnvironmentArtifactV1, resolveDeploymentBackupConfigurePlacementV1, withDeploymentEnvironmentRecipientDeliveryV1 } from '@happier-dev/deployments';
@@ -453,7 +454,8 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             if (!opened.ok) return failure(opened.error);
             if (!artifact.sealArtifactJsonBody) return failure('deployment_content_unavailable');
             sealedContent = {
-                body: await artifact.sealArtifactJsonBody(JSON.stringify(withDeploymentHostedEventsV1(opened.content, eventsPublicKey))),
+                body: await artifact.sealArtifactJsonBody(JSON.stringify(withDeploymentHostedEventsV1(opened.content, eventsPublicKey)),
+                    artifactSavedByFromActionContextV1({ ...context, runtimeAccountId: account.accountId })),
                 ...(eventsPublicKey ? { eventsPublicKeyHash: bytesToHex(sha256(utf8ToBytes(eventsPublicKey))) } : {}),
             };
         }

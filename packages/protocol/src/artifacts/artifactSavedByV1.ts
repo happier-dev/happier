@@ -4,17 +4,33 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import type { ArtifactRevisionProvenanceV1 } from './artifactBinaryV1.js';
 
-/** Save attribution is private metadata, outside public-share content custody. */
+const accountId = preservedBoundedNfcString(191, 'Account ids');
+
+/** Full attribution stays in private revision metadata. */
 export const ArtifactSavedByPersonV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('person'), accountId: preservedBoundedNfcString(191, 'Account ids'),
+  kind: z.literal('person'), accountId,
 }));
 export type ArtifactSavedByPersonV1 = z.infer<typeof ArtifactSavedByPersonV1Schema>;
 export const ArtifactSavedByV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   ArtifactSavedByPersonV1Schema,
-  z.strictObject({ kind: z.literal('agent'), accountId: preservedBoundedNfcString(191, 'Account ids'),
+  z.strictObject({ kind: z.literal('agent'), accountId,
     sessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')) }),
 ]));
 export type ArtifactSavedByV1 = z.infer<typeof ArtifactSavedByV1Schema>;
+
+/** A document editor's display claim, with no private revision details. */
+export const ArtifactBodySavedByV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.enum(['person', 'agent']),
+  accountId,
+}));
+export type ArtifactBodySavedByV1 = z.infer<typeof ArtifactBodySavedByV1Schema>;
+
+export function readArtifactRevisionDisplayAuthorV1(revision: Readonly<{
+  provenance?: ArtifactRevisionProvenanceV1;
+  bodySavedBy?: ArtifactBodySavedByV1;
+}>): ArtifactSavedByV1 | undefined {
+  return revision.provenance?.savedBy ?? revision.bodySavedBy;
+}
 
 /** What a reader knows about who wrote the content it opened, besides the note inside it. */
 export type ArtifactAuthorFactsV1 = Readonly<{

@@ -32,7 +32,7 @@ import type { ArtifactAccessActionTransportV1 } from '@happier-dev/protocol/acti
 import type { ArtifactActionInputV1, StorageInventoryInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
-import type { ArtifactBlobReferenceV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { createArtifactBodyEnvelopeV1, type ArtifactBlobReferenceV1, type ArtifactSavedByV1, type ArtifactWorkspaceSourceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactPublicLinkKeyholdingResourceV1, WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions';
 import type { RoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import type { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -163,7 +163,7 @@ export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinit
     /** Local capability bound to this admitted resource's exact mode/key; never serialized. */
     openAssociatedContent?: (content: Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>) => Promise<unknown>;
     sealAssociatedContent?: (value: unknown) => Promise<Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>>;
-    sealArtifactJsonBody?: (body: string) => Promise<string>;
+    sealArtifactJsonBody?: (body: string, savedBy?: ArtifactSavedByV1) => Promise<string>;
     associatedContentCommitment?: (domain: string, components: readonly string[]) => string;
     storageMode: 'plain' | 'e2ee';
     ownerDisplayName?: DecryptedArtifact['ownerDisplayName'];
@@ -1183,7 +1183,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         };
         // Document bodies and Review-associated prose share this exact admitted codec.
         const associatedContentCodec = (artifactId: string, storageMode: 'plain' | 'e2ee', associatedDataKey: Uint8Array | undefined,
-            operationSignal?: AbortSignal, assertAssociatedContentCurrent = assertCurrent) => ({
+            operationSignal?: AbortSignal, assertAssociatedContentCurrent = assertCurrent, owner?: ArtifactOwnerV1) => ({
             openAssociatedContent: async (content: Readonly<
                 { t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>): Promise<unknown> => {
                 assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
@@ -1204,10 +1204,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const c = await new ArtifactEncryption(associatedDataKey).encryptHeader(value as Record<string, unknown>);
                 assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
                 return { t: 'encrypted' as const, c };
-            }, sealArtifactJsonBody: async (body: string) => {
+            }, sealArtifactJsonBody: async (body: string, savedBy?: ArtifactSavedByV1) => {
                 assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
                 if (storageMode !== 'e2ee' || !associatedDataKey) throw artifactContentUnavailable();
-                const sealed = await new ArtifactEncryption(associatedDataKey).encryptBody({ body });
+                const sealed = await new ArtifactEncryption(associatedDataKey).encryptBody(createArtifactBodyEnvelopeV1(body, owner, savedBy));
                 assertAssociatedContentCurrent(); throwIfAborted(operationSignal);
                 return sealed;
             }, associatedContentCommitment: (domain: string, components: readonly string[]) => {
@@ -1262,7 +1262,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 throwIfAborted(options?.signal);
                 return { artifact, artifactId: artifact.id, header, body: artifact.body, storageMode,
                     ...(options?.includeAssociatedContentOpener ? associatedContentCodec(artifactId, storageMode,
-                        artifactDataKeys.get(artifactId)?.dataKey, options.signal, assertAssociatedContentCurrent) : {}),
+                        artifactDataKeys.get(artifactId)?.dataKey, options.signal, assertAssociatedContentCurrent, artifact.owner) : {}),
                     ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
                     ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: artifact.sharedTeamIds }),
                     provenance: artifact.provenance, updatedAt: artifact.updatedAt,

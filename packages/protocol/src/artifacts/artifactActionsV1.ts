@@ -17,6 +17,7 @@ import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResp
   PublicShareReviewOwnerReplyV1Schema, PublicShareReviewMutationResultV1Schema, PublicShareReviewCommentResultV1Schema,
   PublicShareReviewOwnerOpenedCommentsV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { ArtifactBlobReferenceV1Schema, ArtifactBodyV1Schema, ArtifactRevisionProvenanceV1Schema } from './artifactBinaryV1.js';
+import { ArtifactBodySavedByV1Schema, type ArtifactBodySavedByV1 } from './artifactSavedByV1.js';
 import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 export { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 import { ArtifactSharedFolderV1Schema } from './artifactSharedFolderV1.js';
@@ -193,12 +194,15 @@ export const ArtifactDocumentV1Schema = lazyZodSchema(() => (<T extends z.ZodMin
   body: z.nullable(ArtifactBodyV1Schema), revision: ArtifactRevisionV1Schema,
   storageMode: z.optional(z.enum(['plain', 'e2ee'])),
   provenance: z.optional(ArtifactRevisionProvenanceV1Schema),
+  /** Author for version display and document undo. This claim never grants authority. */
+  displaySavedBy: z.optional(ArtifactBodySavedByV1Schema),
   /** Diagnostic projection from an admitted current audience, not caller authority. */
   shared: z.optional(z.boolean()),
 })));
 /** Project admitted native document rows onto the ordinary Action's strict document DTO. */
-export function projectArtifactDocumentV1(value: unknown): z.output<typeof ArtifactDocumentV1Schema> {
-  return (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(ArtifactDocumentV1Schema).parse(projectArtifactActionOwner(value));
+export function projectArtifactDocumentV1(value: unknown, bodySavedBy?: ArtifactBodySavedByV1): z.output<typeof ArtifactDocumentV1Schema> {
+  const { displaySavedBy: _displaySavedBy, ...document } = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(ArtifactDocumentV1Schema).parse(projectArtifactActionOwner(value));
+  return bodySavedBy && !document.provenance?.savedBy ? { ...document, displaySavedBy: bodySavedBy } : document;
 }
 export const ArtifactQuotaExceededV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.literal('quota_exceeded'), budget: z.enum(['document', 'account']),
@@ -340,6 +344,7 @@ export const ArtifactRevisionHeadersResponseV1Schema = lazyZodSchema(() => z.str
 }));
 export const ArtifactBodyRevisionV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ArtifactStoredBodyRevisionV1Schema, {
   body: z.nullable(ArtifactBodyV1Schema), provenance: z.optional(ArtifactRevisionProvenanceV1Schema),
+  bodySavedBy: z.optional(ArtifactBodySavedByV1Schema),
 })));
 
 export const ArtifactActionInputSchemasV1 = {

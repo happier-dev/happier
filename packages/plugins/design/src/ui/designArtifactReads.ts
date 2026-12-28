@@ -5,6 +5,7 @@
  * needed (R2 M-N2, M-N7).
  */
 import { computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { readArtifactRevisionDisplayAuthorV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import {
   ArtifactDocumentV1Schema,
@@ -168,7 +169,9 @@ export async function readDesignWorkDocument(
     : undefined;
   // The page can render the opened Work before its optional breakpoint context settles.
   void breakpointProjection?.catch(() => undefined);
-  return { ...decoded, breakpointProjection, initialDiscussions, storeCopy: readStoreCopy(artifact) };
+  return { ...decoded, breakpointProjection, initialDiscussions, storeCopy: readStoreCopy(artifact),
+    savedBy: readArtifactRevisionDisplayAuthorV1({ provenance: artifact.provenance, bodySavedBy: artifact.displaySavedBy }),
+  };
 }
 
 /** A saved design system, from a JSON body or a Design package. */

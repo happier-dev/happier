@@ -127,6 +127,25 @@ describe('applySocketArtifactUpdate stale guards', () => {
         expect(withoutPrivateCustody.provenance).toBe(existingArtifact.provenance)
     })
 
+    it('keeps Team attribution tied to the opened body version when private custody is absent', async () => {
+        const existingArtifact = buildArtifact({
+            owner: { kind: 'team', teamId: 'team' },
+            provenance: { savedBy: { kind: 'person', accountId: 'owner' } },
+        })
+        const savedBy = { kind: 'agent' as const, accountId: 'editor' }
+        const updated = await applySocketArtifactUpdate({
+            existingArtifact, createdAt: 1000, dataEncryptionKey: key,
+            body: { version: 21, value: await codec.encryptBody({ body: 'Agent changes', savedBy }) },
+        })
+        expect(updated).toMatchObject({ bodyVersion: 21, body: 'Agent changes', bodySavedBy: savedBy })
+        expect(updated.provenance).toBeUndefined()
+        const legacy = await applySocketArtifactUpdate({
+            existingArtifact: updated, createdAt: 1001, dataEncryptionKey: key,
+            body: { version: 22, value: await codec.encryptBody({ body: 'Legacy changes' }) },
+        })
+        expect(legacy.bodySavedBy).toBeUndefined()
+    })
+
     it('returns existing artifact when no newer header/body fields are provided', async () => {
         const existingArtifact = buildArtifact()
         const res = await applySocketArtifactUpdate({

@@ -3864,7 +3864,9 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(await store.update({ artifactId: team.id, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: { title: 'Sealed guide' }, body: 'new',
       savedBy: { kind: 'person', accountId: 'member' } })).toMatchObject({ ok: true });
     const [[, write]] = mockPost.mock.calls;
-    expect(decryptWithDataKey(decodeBase64(write.body), dataKey)).toEqual({ body: 'new' });
+    expect(decryptWithDataKey(decodeBase64(write.body), dataKey)).toEqual({
+      body: 'new', savedBy: { kind: 'person', accountId: 'member' },
+    });
     expect(write).not.toHaveProperty('provenance');
     expect(write).not.toHaveProperty('provenanceDataEncryptionKey');
   });

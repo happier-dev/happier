@@ -58,7 +58,7 @@ import {
 import { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
 import { designImproveSetup, designPanelEngineList, type ReadDesignSessionEngine } from './designImproveResults.js';
 import { designImageResolver } from './designPanelCard.js';
-import { createDesignLayerHistory, designHistoryOverlaps, designHistorySteps, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
+import { createDesignLayerHistory, designHistoryOverlaps, designHistorySteps, reconcileObservedDesignSaves, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
 import type { DesignAppearanceSource } from './designAppearance.js';
 import { designLockEdits, type DesignLayerInsertTarget } from './editor/designLayerCommands.js';
 import {
@@ -150,7 +150,7 @@ export type DesignArtifactEditorOpened = Readonly<{
   artifactId: string;
   revision: ArtifactRevisionV1;
   storageMode?: 'plain' | 'e2ee';
-  savedBy?: NonNullable<ReturnType<typeof ArtifactDocumentV1Schema.parse>['provenance']>['savedBy'];
+  savedBy?: ReturnType<typeof ArtifactDocumentV1Schema.parse>['displaySavedBy'];
   title: string;
   /** The Project the Work is linked to (`header.projectKey`); absent for a Work linked to none. */
   projectKey?: string;
@@ -2927,30 +2927,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);
   }
 
-  async function reconcileObservedSaves(previous: DesignWorkV1, previousBodyVersion: number, opened: DesignArtifactEditorOpened) {
-    const { bodyVersion, headerVersion } = opened.revision;
-    const versions = [opened];
-    // A push can cover several saves. Recover only the contiguous retained versions leading up to this one.
-    if (input.readHistoricalWork) {
-      for (let missing = bodyVersion - 1; missing > previousBodyVersion; missing--) {
-        const saved = await input.readHistoricalWork({ headerVersion, bodyVersion: missing }).catch(() => undefined);
-        if (!root || input.signal.aborted) return;
-        if (saved?.revision.bodyVersion !== missing) break;
-        versions.push(saved);
-      }
-    }
-    let before = previous;
-    let beforeVersion = previousBodyVersion;
-    for (const saved of versions.reverse()) {
-      if (saved.revision.bodyVersion === beforeVersion + 1
-        && saved.savedBy?.kind === 'agent' && saved.savedBy.accountId === input.selfAccountId) {
-        layerHistory.record({ restore: { bodyVersion: beforeVersion, work: saved.work } });
-      } else {
-        layerHistory.invalidate(entry => historyLost(entry, before, saved.work));
-      }
-      before = saved.work;
-      beforeVersion = saved.revision.bodyVersion;
-    }
+  function reconcileObservedSaves(previous: DesignWorkV1, previousBodyVersion: number, opened: DesignArtifactEditorOpened) {
+    return reconcileObservedDesignSaves({
+      previous, previousBodyVersion, opened, selfAccountId: input.selfAccountId,
+      readHistoricalWork: input.readHistoricalWork, isCurrent: () => !!root && !input.signal.aborted,
+      recordRestore: (bodyVersion, work) => layerHistory.record({ restore: { bodyVersion, work } }),
+      invalidateOverlaps: (before, after) => layerHistory.invalidate(entry => historyLost(entry, before, after)),
+    });
   }
 
   async function reopen(accepted?: { frameId: string; frameRevision: number }, requested?: ArtifactRevisionV1,

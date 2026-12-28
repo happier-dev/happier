@@ -82,7 +82,8 @@ import { openCliDiscussionKey } from '@/discussions/taskDiscussionKeys';
 import { createPublicReviewDiscussionCodec } from '@/discussions/storedContent';
 import { createReviewLinkMaterialRegistry, resolveReviewLinkMaterialWithFallback, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { createCliArtifactSignedInLinkJoinAction } from './artifactSignedInLinkJoin';
-import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema, ArtifactBlobReferenceV1Schema, ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import type { ArtifactBodySavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
+import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, artifactSavedByFromActionContextV1, createArtifactBodyEnvelopeV1, readArtifactBodySavedByV1, ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema, ArtifactBlobReferenceV1Schema, ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { openResourceBinaryContent, sealResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
 import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
@@ -211,6 +212,7 @@ export type AccountArtifact = ArtifactOwnerAccess & Readonly<{
   artifactId: string;
   header: Readonly<Record<string, unknown>>;
   body: ArtifactBodyV1 | null;
+  bodySavedBy?: ArtifactBodySavedByV1;
   encryptionMode?: 'plain' | 'e2ee';
   authoredBy?: 'account';
   /** The one Account the Home saw write this content. */
@@ -460,11 +462,15 @@ function encodeHeader(codec: Codec, artifactId: string, header: Readonly<Record<
   return codec.encode(codec.mode === 'e2ee' ? sealArtifactHeaderForV1(header, { ...kept, artifactId }) : header);
 }
 
-function decodeBody(codec: Codec, value: string): ArtifactBodyV1 | null {
+function decodeBodyEnvelope(codec: Codec, value: string) {
   const decoded = decode(codec, value);
   const parsed = ArtifactBodyEnvelopeV1StoredSchema.safeParse(decoded);
   if (!parsed.success) throw new ArtifactEncryptionMaterialUnavailableError();
-  return parsed.data.body;
+  return parsed.data;
+}
+
+function decodeBody(codec: Codec, value: string): ArtifactBodyV1 | null {
+  return decodeBodyEnvelope(codec, value).body;
 }
 
 export type ArtifactWriteContent = Readonly<{ body: ArtifactBodyV1; binary?: never } | {
@@ -531,7 +537,7 @@ export type AccountArtifactUpdateHandle = Readonly<{
   artifact: AccountArtifact;
   storageMode: Codec['mode'];
   prepareJsonUpdate: (content: Pick<AccountArtifact, 'header'> & Readonly<{ body: ArtifactBodyV1; beforeWrite?: () => void | Promise<void> }>) => Promise<AccountArtifactPreparedJsonUpdate>;
-  sealArtifactJsonBody: (body: string) => string;
+  sealArtifactJsonBody: (body: string, savedBy?: ArtifactSavedByV1) => string;
   openAssociatedContent: (input: Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; content: ArtifactAssociatedStoredContent }>) => unknown;
   sealAssociatedContent: (input: Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; value: unknown }>) => ArtifactAssociatedStoredContent;
   associatedContentCommitment: (domain: string, components: readonly string[]) => string;
@@ -1395,14 +1401,15 @@ export function createAccountArtifactStore(params: Readonly<{
     options?.signal?.throwIfAborted();
     const codec = openedCodec ?? await timeWebLatencyPhase('artifact.read.open', () => openStored(stored, undefined, options,
       stored.access === 'owner' && options?.prepareRecipients === false ? readPassiveAccountMode(options) : undefined, history));
-    const { header, sealedFor, authoredBy, body, provenance } = await timeWebLatencyPhase('artifact.read.decode', async () => {
+    const { header, sealedFor, authoredBy, body, bodySavedBy, provenance } = await timeWebLatencyPhase('artifact.read.decode', async () => {
       const opened = openHeader(codec, stored.header, stored.id);
       const authoredBy = readAuthoredBy(codec, opened.header);
       if (options?.ownerAuthorshipRecovery && stored.access === 'owner' && codec.mode === 'e2ee') {
         requireSavedContentAuthorship(authoredBy, options.ownerAuthorshipRecovery,
           !hasResourceContentRoot(contentCredentials.encryption));
       }
-      return { ...opened, authoredBy, body: decodeBody(codec, stored.body),
+      const envelope = decodeBodyEnvelope(codec, stored.body);
+      return { ...opened, authoredBy, body: envelope.body, bodySavedBy: readArtifactBodySavedByV1(envelope, stored.owner),
         provenance: await readStoredProvenance(stored, history, openedProvenance) };
     });
     if (!header || typeof header !== 'object' || Array.isArray(header)) throw new ArtifactEncryptionMaterialUnavailableError();
@@ -1428,6 +1435,7 @@ export function createAccountArtifactStore(params: Readonly<{
       publicAudience: stored.publicAudience,
       ...(sharing ? { shared: sharing.shared } : {}),
       body,
+      ...(bodySavedBy ? { bodySavedBy } : {}),
       encryptionMode: codec.mode,
       ...(authoredBy ? { authoredBy } : {}),
       ...(stored.bodyWrittenBy === undefined ? {} : { bodyWrittenBy: stored.bodyWrittenBy }),
@@ -1878,7 +1886,9 @@ export function createAccountArtifactStore(params: Readonly<{
       }
       const blob: ArtifactBlobWriteV1 | null | undefined = content.blob
         ?? (ArtifactBlobReferenceV1Schema.safeParse(decodeBody(codec, stored.body)).success ? null : undefined);
-      const body = codec.encode({ body: content.body });
+      const envelope = createArtifactBodyEnvelopeV1(content.body, stored.owner,
+        input.savedBy === undefined ? params.savedBy : input.savedBy);
+      const body = codec.encode(envelope);
       const provenanceCodec = cannotOpenAuthorNote ? null : await openProvenanceCodec(stored, history);
       const source = cannotOpenAuthorNote ? undefined : readProvenance(provenanceCodec, stored.provenance, stored.id, stored.bodyVersion)?.source;
       const provenance = await writeProvenance({ artifactId: input.artifactId, header: nextHeader, bodyVersion: input.expectedRevision.bodyVersion + 1,
@@ -1889,7 +1899,7 @@ export function createAccountArtifactStore(params: Readonly<{
       const wire = { ...revisionWire, ...(transcriptVisualPublication ? { transcriptVisualPublication } : {}),
         body, expectedHeaderVersion: input.expectedRevision.headerVersion,
         expectedBodyVersion: input.expectedRevision.bodyVersion, ...provenance.wire };
-      return { ok: true, stored, codec, blob, header, body, nextHeader, contentBody: content.body, kind, provenance, wire, afterCommit: async () => {
+      return { ok: true, stored, codec, blob, header, body, nextHeader, contentBody: content.body, bodySavedBy: envelope.savedBy, kind, provenance, wire, afterCommit: async () => {
         await provenance.prepareRecipients?.(header);
         if (input.prepareRecipients) await prepare({ ...stored, header, provenance: provenance.wire.provenance ?? stored.provenance,
           provenanceDataEncryptionKey: provenance.wire.provenanceDataEncryptionKey ?? stored.provenanceDataEncryptionKey },
@@ -2034,9 +2044,9 @@ export function createAccountArtifactStore(params: Readonly<{
           expectedRevision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion },
           ...(options?.signal ? { signal: options.signal } : {}),
           ...(options?.authorizationHeaders ? { authorizationHeaders: options.authorizationHeaders } : {}) }, stored, codec),
-      sealArtifactJsonBody: body => {
+      sealArtifactJsonBody: (body, savedBy) => {
         options?.signal?.throwIfAborted();
-        return codec.encode({ body });
+        return codec.encode(createArtifactBodyEnvelopeV1(body, stored.owner, savedBy));
       },
       /** The admitted resource supplies its mode/key, never the recipient Account's codec. */
       openAssociatedContent: (input): unknown => {
@@ -2089,6 +2099,7 @@ export function createAccountArtifactStore(params: Readonly<{
           ...artifactBase,
           header: res.prepared.nextHeader,
           body: res.prepared.contentBody,
+          bodySavedBy: res.prepared.bodySavedBy,
           ...(provenance.decoded ? { provenance: provenance.decoded } : {}),
           revision: res.revision,
           seq: nextStored.seq,
@@ -2191,7 +2202,8 @@ export function createAccountArtifactStore(params: Readonly<{
     const ownerAccountId = input.owner?.kind === 'account' ? input.owner.accountId : contentAccountId;
     const header = encodeHeader(codec, artifactId, nextHeader, sealedTeam ? { teamId: sealedTeam.teamId } : ownerAccountId ? { ownerAccountId } : null);
     const kind = await writeKind(nextHeader);
-    const body = codec.encode({ body: content.body });
+    const body = codec.encode(createArtifactBodyEnvelopeV1(content.body, input.owner,
+      input.savedBy === undefined ? params.savedBy : input.savedBy));
     const privateMetadata = await writeProvenance({ artifactId, header: nextHeader, bodyVersion: 1, savedBy: input.savedBy, source: input.source, signal: input.signal, authorizationHeaders: input.authorizationHeaders,
       readOwnerSealRecipient: readCreateOwnerSealRecipient, ...(sealedTeam ? { initializeTeamKey: true } : {}) }, undefined, codec);
     const provenance = privateMetadata.wire;
@@ -2683,7 +2695,9 @@ export function createAccountArtifactStore(params: Readonly<{
         const revisions = parsed.data.revisions.map((value) => {
           const provenance = readProvenance(provenanceCodec, value.provenance, input.artifactId, value.bodyVersion);
           const { provenance: _sealedProvenance, ...revision } = value;
-          return { ...revision, body: decodeBody(codec, value.body), ...(provenance ? { provenance } : {}) };
+          const envelope = decodeBodyEnvelope(codec, value.body);
+          const bodySavedBy = readArtifactBodySavedByV1(envelope, stored.owner);
+          return { ...revision, body: envelope.body, ...(bodySavedBy ? { bodySavedBy } : {}), ...(provenance ? { provenance } : {}) };
         });
         if (options?.retained) {
           const retained = options.retained;
@@ -2728,6 +2742,8 @@ export function createAccountArtifactStore(params: Readonly<{
         const response = await axios.post(`${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(input.artifactId)}/revisions/${input.bodyVersion}/restore`,
           { expectedHeaderVersion: input.expectedRevision.headerVersion, expectedBodyVersion: input.expectedRevision.bodyVersion,
             header: savedHeader,
+            ...(stored.owner?.kind === 'team' ? { body: codec.encode(createArtifactBodyEnvelopeV1(retained.body, stored.owner,
+              input.savedBy === undefined ? params.savedBy : input.savedBy)) } : {}),
             ...(kind === undefined ? {} : { kind, ...(artifactKindCarriesApprovalSessionHintV1(nextHeader.kind)
               ? deriveApprovalArtifactQueryHintsV1(nextHeader) : {}) }),
             ...provenance.wire }, accessConfig(signal));
@@ -3039,7 +3055,8 @@ export function createAccountArtifactStore(params: Readonly<{
           const candidate = prepare(proposal, { header: artifact.header, body: artifact.body, revision: artifact.revision }, bytes);
           const content = await prepareWriteContent(codec, typeof candidate === 'string' ? { body: candidate } : { binary: candidate });
           const preparation = { canvas: { ref: { serverId: request.proposalRef.discussion.serverId, artifactId },
-            revision: request.expectedRevision }, body: codec.encode({ body: content.body }) };
+            revision: request.expectedRevision }, body: codec.encode(createArtifactBodyEnvelopeV1(content.body, stored.owner,
+              artifactSavedByFromActionContextV1(context))) };
           if (!content.blob?.content) return send(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.accept, { ...request, preparation });
           const framed = encodeArtifactUploadFrameV1({ ...request, kind: 'canvas-proposal-accept', artifactId,
             blobId: content.blob.blobId, preparation }, content.blob.content);
@@ -3050,6 +3067,7 @@ export function createAccountArtifactStore(params: Readonly<{
     /** The public Action stays reference-only; only the admitted keyholding host supplies preparation. */
     decideDocEditProposal: async (args: (Readonly<{ actionId: 'doc.edit.accept'; input: DocEditAcceptHostInputV1 }>
       | Readonly<{ actionId: 'doc.edit.decline'; input: DocEditDeclineInputV1 }>) & Readonly<{
+        savedBy?: ArtifactSavedByV1;
         signal?: AbortSignal;
         authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
       }>): Promise<DocEditDecisionResultV1> => {
@@ -3062,7 +3080,8 @@ export function createAccountArtifactStore(params: Readonly<{
           if (!stored) throw Object.assign(new Error('not_found'), { code: 'not_found' });
           const { codec } = await openStoredForWrite(stored, { authorizationHeaders: args.authorizationHeaders, signal: args.signal });
           body = DocEditAcceptTransportInputV1Schema.parse({ ...input,
-            preparation: { ...input.preparation, body: codec.encode({ body: input.preparation.body }) } });
+            preparation: { ...input.preparation,
+              body: codec.encode(createArtifactBodyEnvelopeV1(input.preparation.body, stored.owner, args.savedBy)) } });
         } else body = DocEditAcceptTransportInputV1Schema.parse(input);
       } else body = DocEditDeclineTransportInputV1Schema.parse(args.input);
       const path = args.actionId === 'doc.edit.accept' ? DOC_EDIT_PROPOSAL_HTTP_PATHS_V1.accept : DOC_EDIT_PROPOSAL_HTTP_PATHS_V1.decline;

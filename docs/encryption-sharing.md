@@ -1011,6 +1011,15 @@ retains the existing private provenance when a skill creator is present, rather
 than inventing a new revision actor. Missing metadata means unknown attribution,
 not the last known actor. Header-only edits do not invent a new body save.
 
+Team-owned body revisions also carry an optional display author with a kind and
+Account id. For E2EE, the document key seals it with the version and the Home
+cannot open it. Plaintext bodies use the existing server-at-rest protection.
+History and Design Undo can use this claim when private provenance is unavailable.
+An editor can forge the claim for that document, so it grants no authority.
+Personal bodies omit it. Native public links require a Personal Artifact.
+Frozen Design previews and file exports use the authored content and omit the
+revision envelope.
+
 For newly written skill records in 0.3 development, optional
 `ArtifactRevisionProvenanceV1.skillCreator` uses the existing `ArtifactSavedByV1`
 shape to retain the admitted record creator independently of `savedBy`. The

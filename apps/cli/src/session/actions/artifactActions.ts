@@ -86,6 +86,7 @@ export function createCliArtifactActions(params: Readonly<{
       switch (args.actionId) {
         case 'doc.edit.accept':
           return await params.store.decideDocEditProposal({ actionId: args.actionId, input: DocEditAcceptHostInputV1Schema.parse(args.input), signal,
+            savedBy: artifactSavedByFromActionContextV1(args.context),
             ...(resolveAuthorization ? { authorizationHeaders: async request => resolveAuthorization(args.context,
               request.method === 'GET' ? 'artifact.get' : args.actionId)(request) } : {}) });
         case 'doc.edit.decline':
@@ -158,7 +159,7 @@ export function createCliArtifactActions(params: Readonly<{
               bodyVersion: input.revision?.bodyVersion, minimumHeaderVersion: input.revision?.headerVersion, openBinary: !!opened,
               ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}),
             });
-            const artifact = result ? projectArtifactDocumentV1(result.artifact) : null;
+            const artifact = result ? projectArtifactDocumentV1(result.artifact, result.artifact.bodySavedBy) : null;
             if (input.revision && !result) throw Object.assign(new Error('The exact Artifact revision is unavailable.'), { code: 'artifact_revision_unavailable' });
             if (handoff && artifact) {
               const resource = await params.store.readKeyholdingContent(input.artifactId, { signal,
@@ -190,7 +191,7 @@ export function createCliArtifactActions(params: Readonly<{
             }
             throw error;
           });
-          return { artifact: artifact ? projectArtifactDocumentV1(artifact) : null };
+          return { artifact: artifact ? projectArtifactDocumentV1(artifact, artifact.bodySavedBy) : null };
         }
         case 'artifact.export': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);

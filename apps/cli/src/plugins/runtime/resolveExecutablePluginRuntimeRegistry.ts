@@ -5781,14 +5781,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return async (input, prepare) => {
                 const errorCode = 'doc_edit_proposal_present_person_required';
                 const credentials = await readSessionCredentials();
-                if (!credentials || !await authority.isCurrent()
-                    || !await canUseLocalRuntimeAccount(context, readAccountIdFromToken(credentials.token), serverId))
+                const accountId = credentials ? readAccountIdFromToken(credentials.token) : null;
+                if (!credentials || !await authority.isCurrent() || !await canUseLocalRuntimeAccount(context, accountId, serverId))
                     return { ok: false, errorCode, error: errorCode };
                 const { createDiscussionActionDeps } = await import('@/discussions/discussionActionDeps');
                 const discussion = createDiscussionActionDeps({ credentials, serverId: requestedHome, serverHttpBaseUrl: authority.serverUrl,
                     ...(authority.readHomeFeatures ? { resolveServerFeaturesSnapshot: authority.readHomeFeatures } : {}) }).discussionAction;
                 return await runWithServerHttpBaseUrl(authority.serverUrl, () =>
-                    createCredentialedAccountArtifactStore(credentials).decideCanvasEditProposal(input, context, args => discussion({ ...args,
+                    createCredentialedAccountArtifactStore(credentials).decideCanvasEditProposal(input,
+                        { ...context, runtimeAccountId: accountId ?? context.runtimeAccountId }, args => discussion({ ...args,
                         context: { ...args.context, externalActionExecutionAuthorization: undefined } }), prepare));
             };
         },

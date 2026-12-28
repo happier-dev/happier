@@ -2,7 +2,7 @@ import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1, readDesignP
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ARTIFACT_UPDATE_ACTION_ID_V1, isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -34,7 +34,7 @@ import { prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prom
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptHostInputV1Schema, DocEditAcceptTransportInputV1Schema,
     DocEditDeclineTransportInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBodyEnvelopeV1StoredSchema, createArtifactBodyEnvelopeV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { openSealedArtifactHeader } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { readArtifactWorkspaceSourceSessionId } from './artifactWorkspaceSource';
@@ -447,8 +447,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         if (!resource) return { ok: false, errorCode: 'not_found', error: 'not_found' };
                         if (resource.encryptionMode === 'e2ee' && !resource.dataKey)
                             return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
-                        const encodedBody = resource.encryptionMode === 'plain' ? encodePlainArtifactStoredContent({ body: preparation.body })
-                            : await new ArtifactEncryption(resource.dataKey!).encryptBody({ body: preparation.body });
+                        const envelope = createArtifactBodyEnvelopeV1(preparation.body, resource.owner,
+                            artifactSavedByFromActionContextV1(attributionContext));
+                        const encodedBody = resource.encryptionMode === 'plain' ? encodePlainArtifactStoredContent(envelope)
+                            : await new ArtifactEncryption(resource.dataKey!).encryptBody(envelope);
                         body = DocEditAcceptTransportInputV1Schema.parse({ ...acceptInput, preparation: { ...preparation, body: encodedBody } });
                     }
                     account.assertCurrent();
@@ -521,13 +523,13 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     }
                     if (!artifact.isDecrypted) throw artifactContentUnavailable(artifact);
                     if (!artifact.rawHeader || artifact.bodyVersion === undefined) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
-                    const document = ArtifactDocumentV1Schema.parse({ artifactId: artifact.id, header: artifact.rawHeader, body: artifact.body,
+                    const document = projectArtifactDocumentV1({ artifactId: artifact.id, header: artifact.rawHeader, body: artifact.body,
                         storageMode: artifact.storageMode,
                         provenance: artifact.provenance,
                         ...projectArtifactOwnerFacts(artifact), access: artifact.access, seq: artifact.seq,
                         publicAudience: artifact.publicAudience,
                         createdAt: artifact.createdAt, updatedAt: artifact.updatedAt,
-                        revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } });
+                        revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } }, artifact.bodySavedBy);
                     if (handoff) {
                         const resource = await account.readArtifactPublicLinkResource(args.artifactId, signal, { prepareRecipientKeys: false });
                         if (!resource) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
