@@ -132,7 +132,9 @@ export const withClaudeEngine = (
   };
   const askPermission = async (name: string, input: unknown, toolUseId?: string) => {
     const id = randomUUID();
-    await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: toolUseId ?? `tool-${id}`, input } });
+    await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: toolUseId ?? `tool-${id}`, input,
+      // Claude marks both tools this way in every recorded conversation.
+      ...(name === 'ExitPlanMode' || name === 'AskUserQuestion' ? { requires_user_interaction: true } : {}) } });
     return await readPermissionAnswer(id);
   };
   const exec = { ...base, clients: { ...base.clients, spawn: (async (request: { launch: { args?: readonly string[] } }) => {

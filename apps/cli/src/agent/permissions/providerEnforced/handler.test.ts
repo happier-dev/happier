@@ -274,7 +274,7 @@ describe('QA Edit button payloads at the native permission owner', () => {
 describe('native Agent tool approval policy', () => {
   describe('leaving a native plan', () => {
     const readOnlyAnswer = expect.stringMatching(/read-only.*no plan to approve.*report your findings/i);
-    const planSession = (permissionMode: 'default' | 'read-only' | 'plan', agentMode?: 'plan') => {
+    const planSession = (permissionMode: 'default' | 'read-only' | 'plan' | 'yolo', agentMode?: 'plan') => {
       const session = new FakeSession();
       session.metadata = createTestMetadata({ flavor: 'claude' });
       if (agentMode) session.metadata = applyAcpSessionModeIntentSessionMetadata(session.metadata, { v: 1, modeId: agentMode, updatedAt: 1 });
@@ -301,10 +301,14 @@ describe('native Agent tool approval policy', () => {
       ['Plan', 'plan', undefined, 'ExitPlanMode'],
       ['Plan beside Read only', 'read-only', 'plan', 'ExitPlanMode'],
       ['Default', 'default', undefined, 'ExitPlanMode'],
+      ['Plan beside Full access', 'yolo', 'plan', 'ExitPlanMode'],
       ['Read only with another tool', 'read-only', undefined, 'Edit'],
     ] as const)('still asks the person in %s', async (_name, permissionMode, agentMode, toolName) => {
       const { session, handler, engine } = planSession(permissionMode, agentMode);
-      const pending = engine.canCallTool(toolName, { plan: 'My plan' }, { toolUseId: 'asked' });
+      const pending = engine.canCallTool(toolName, { plan: 'My plan' }, {
+        // Claude sends this with every plan proposal.
+        toolUseId: 'asked', ...(toolName === 'ExitPlanMode' ? { requireExplicitApproval: true as const } : {}),
+      });
       try {
         await vi.waitFor(() => expect(session.agentState.requests.asked).toMatchObject({ tool: toolName }));
       } finally {

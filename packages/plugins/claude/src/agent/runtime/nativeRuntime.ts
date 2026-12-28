@@ -1305,7 +1305,9 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           };
         }
       }
-      const modeChanged = configuration.mode.value !== (appliedConfiguration?.mode.value ?? null);
+      // An approved plan ends without an update here, so choosing the same Mode again must still reach Claude.
+      const modeChanged = configuration.mode.value !== (appliedConfiguration?.mode.value ?? null)
+        || (configuration.mode.value !== null && configuration.mode.updatedAtMs !== appliedConfiguration?.mode.updatedAtMs);
       const permissionChanged = configuration.permissionIntent.value !== appliedConfiguration?.permissionIntent.value
         || configuration.permissionIntent.updatedAtMs !== appliedConfiguration?.permissionIntent.updatedAtMs;
       const result = await operations.updateProviderConfiguration({

@@ -47,6 +47,7 @@ import { join } from 'node:path';
 
 import {
     createClaudePermissionEngine,
+    isExitPlanModeToolName,
     type ClaudePermissionEngine,
 } from '../../../permissions/createClaudePermissionEngine.js';
 import {
@@ -2227,6 +2228,12 @@ export function createClaudeAgentSdkTurnOperations(
             // An approval updates the receiving Claude process. Other live queries
             // and future launches still use their own configured mode.
             synchronizedNativePermissionMode = null;
+            // An approved plan is over here too, or the next permission change would return Claude to it.
+            // With Accept edits the note stays: the clear that follows reads it to keep that exact choice.
+            if (isExitPlanModeToolName(toolName) && currentPermission.agentModeId === 'plan'
+                && !result.updatedPermissions.some((update: unknown) => isRecord(update) && update.mode === 'acceptEdits')) {
+                currentPermission = { ...currentPermission, agentModeId: null };
+            }
         }
         return result;
     }

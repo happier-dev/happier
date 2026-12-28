@@ -1972,7 +1972,8 @@ and exact request retirement separate.
 
 In unreleased 0.3, the Claude SDK bridge carries provider-required answers into
 the existing Session and Run permission owners. Those prompts offer one approval
-for the current tool call. Existing causal and workspace refusals still apply,
+for the current tool call. A plan proposal also offers Claude's next permission
+mode, because Claude requires an answer to every plan. Existing causal and workspace refusals still apply,
 and the selected answer returns through the existing native callback.
 
 ### 4) App agents catalog: `apps/ui/sources/agents/catalog/catalog.ts`

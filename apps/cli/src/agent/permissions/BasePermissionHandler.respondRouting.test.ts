@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildClaudePermissionChoices } from '../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
 import { accountSettingsParse, buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema, createActionExecutor,  type ActionExecutorDeps } from '@happier-dev/protocol/actions';
 
@@ -947,6 +948,23 @@ describe('native offered permission ingress', () => {
           nativeChoice: { choiceId: 'approve:bypassPermissions' } });
       } finally { await handler.reset(); }
     });
+  });
+
+  it("lets another person approve Claude's plan with a plain yes, but not choose its next mode", async () => {
+    const session = new FakeSession();
+    const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Shared plan]' });
+    const pending = handler.requestNative(undefined,
+      buildClaudePermissionChoices({ requestId: 'plan', toolName: 'ExitPlanMode', toolInput: {} }));
+    void pending.catch(() => undefined);
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['native-pending']).toBeDefined());
+      const answer = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+      const context = sharedApproverContext(session.sessionId);
+      await expect(answer(buildSessionPermissionRespondRpcParamsV1({ id: 'native-pending',
+        nativeChoice: { requirementId: 'plan', choiceId: 'approve:default' } }), context)).resolves.toMatchObject({ ok: false });
+      await expect(answer({ id: 'native-pending', approved: true, decision: 'approved' }, context)).resolves.toBeUndefined();
+      await expect(pending).resolves.toMatchObject({ decision: 'approved', nativeChoice: { choiceId: 'allow' } });
+    } finally { await handler.reset(); }
   });
 
   it('settles Allow once after the Session RPC routes are registered again', async () => {

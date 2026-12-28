@@ -100,10 +100,22 @@ describe('createClaudePermissionEngine', () => {
         });
     });
 
-    it.each([
-        { toolName: 'mcp__records__publish', input: { record: 'fixture' }, planExit: false },
-        { toolName: 'ExitPlanMode', input: { plan: 'Make the change' }, planExit: true },
-    ])('offers only per-call approval when Claude requires an answer for $toolName', async ({ toolName, input, planExit }) => {
+    it('still offers the next modes when Claude requires an answer to a plan', async () => {
+        const { ctx, requestDecision } = createContextFixture('approved');
+        await createClaudePermissionEngine(ctx).canCallTool('ExitPlanMode', { plan: 'Make the change' }, {
+            toolUseId: 'toolu_plan', requireExplicitApproval: true,
+        });
+        const request = requestDecision.mock.calls[0]?.[0];
+        expect(request).toMatchObject({ requestId: 'toolu_plan', requireExplicitApproval: true });
+        expect(request.source).not.toBe('native_tool_approval_once');
+        expect(request.nativeChoices.choices.map((choice: { id: string }) => choice.id)).toEqual([
+            'allow', 'approve:default', 'approve:acceptEdits', 'approve:bypassPermissions', 'deny', 'stop',
+        ]);
+    });
+
+    it('offers only per-call approval when Claude requires an answer for an MCP tool', async () => {
+        const toolName = 'mcp__records__publish';
+        const input = { record: 'fixture' };
         const { ctx, requestDecision } = createContextFixture('approved');
         const result = await createClaudePermissionEngine(ctx).canCallTool(toolName, input, {
             requestId: 'native-envelope',
@@ -119,11 +131,7 @@ describe('createClaudePermissionEngine', () => {
         });
         expect(request.nativeChoices.choices.filter((choice: { response: { approved: boolean } }) => choice.response.approved))
             .toEqual([expect.objectContaining({ id: 'allow', scope: 'once' })]);
-        expect(result).toEqual({
-            behavior: 'allow',
-            updatedInput: input,
-            ...(planExit ? { updatedPermissions: [{ type: 'setMode', mode: 'default' }] } : {}),
-        });
+        expect(result).toEqual({ behavior: 'allow', updatedInput: input });
     });
 
     it('projects single- and multi-select AskUserQuestion arrays into Claude answer strings', async () => {
@@ -248,7 +256,7 @@ describe('createClaudePermissionEngine', () => {
         expect(result).toEqual({
             behavior: 'allow',
             updatedInput: { plan: 'do the thing' },
-            updatedPermissions: [{ type: 'setMode', mode: 'default' }],
+            updatedPermissions: [{ type: 'setMode', mode: 'default', destination: 'session' }],
         });
     });
 

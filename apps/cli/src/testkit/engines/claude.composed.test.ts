@@ -39,6 +39,36 @@ it('resumes with Ask first and applies live Mode changes over the Claude SDK tra
 const askFirstEdit = { name: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } };
 const askFirstBash = { name: 'Bash', input: { command: 'mv draft.txt revised.txt' } };
 
+it('returns to Build after the person allows a plan once', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'Plan the draft revision', createTestMetadata({
+    path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
+    permissionMode: 'default', permissionModeUpdatedAt: 1,
+    sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 1 },
+  }));
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const exit = vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Revise the draft' } });
+    void exit.catch(() => undefined);
+    await conversation.answer('approved');
+    await exit;
+    expect(conversation.readMetadata()).toMatchObject({
+      permissionMode: 'default', permissionModeUpdatedAt: 1, sessionModeOverrideV1: { modeId: null },
+    });
+    expect(vendor.readEffectivePermissionMode()).toBe('default');
+    await conversation.updateConfiguration({ permissionMode: 'safe-yolo' });
+    expect(vendor.readEffectivePermissionMode()).toBe('auto');
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+    await conversation.chooseMode('plan');
+    await conversation.send('Plan another revision');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    expect(vendor.readEffectivePermissionMode()).toBe('plan');
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+  } finally { await conversation.dispose(); }
+}));
+
 it.each([
   { choiceId: 'approve:acceptEdits', nativeMode: 'acceptEdits', savedPermission: 'safe-yolo' },
   { choiceId: 'approve:default', nativeMode: 'default', savedPermission: 'default' },
@@ -78,6 +108,12 @@ it.each([
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
       expect(vendor.readEffectivePermissionMode()).toBe(nativeMode);
       expect(vendor.readLivePermissionModes().slice(priorUpdates).filter(mode => mode !== nativeMode)).toEqual([]);
+      await vendor.finishTurn();
+      expect((await conversation.outcome()).status).toBe('completed');
+      await conversation.chooseMode('plan');
+      await conversation.send('Plan another revision');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
+      expect(vendor.readEffectivePermissionMode()).toBe('plan');
       await vendor.finishTurn();
       expect((await conversation.outcome()).status).toBe('completed');
     } finally { await conversation.dispose(); }

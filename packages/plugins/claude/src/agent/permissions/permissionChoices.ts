@@ -21,7 +21,7 @@ export function buildClaudePermissionChoices(input: Readonly<{
 }>) {
     const { toolName } = input;
     const exitPlan = toolName === 'ExitPlanMode' || toolName === 'exit_plan_mode';
-    const choices: NativePermissionChoicesV1['choices'][number][] = exitPlan && input.allowSessionPersistence !== false ? [] : [{
+    const choices: NativePermissionChoicesV1['choices'][number][] = [{
         id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once',
         response: { approved: true, decision: 'approved' },
     }];

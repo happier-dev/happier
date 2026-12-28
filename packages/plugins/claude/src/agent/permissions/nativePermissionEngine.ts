@@ -9,7 +9,7 @@ import type {
 
 import type { PermissionResult } from '../sdk/types.js';
 import { isAskUserQuestionToolName } from './askUserQuestion.js';
-import { completeClaudePlanModeBestEffort, resolveClaudePermissionResult, type ClaudePermissionContext, type ClaudePermissionEngine, type ClaudePermissionDecision } from './createClaudePermissionEngine.js';
+import { completeClaudePlanModeBestEffort, isExitPlanModeToolName, resolveClaudePermissionResult, type ClaudePermissionContext, type ClaudePermissionEngine, type ClaudePermissionDecision } from './createClaudePermissionEngine.js';
 import { buildClaudePermissionChoices, CLAUDE_NATIVE_EDIT_TOOLS, isClaudeExternalMcpTool } from './permissionChoices.js';
 
 type QuestionRecord = Readonly<{
@@ -158,8 +158,7 @@ async function answerClaudeQuestions(
 
 export function allowsClaudeNativeSessionPersistence(toolName: string): boolean {
   // Explicit next-mode operations last for the Session; ordinary native tool grants remain once-only.
-  return toolName === 'ExitPlanMode' || toolName === 'exit_plan_mode'
-    || isClaudeExternalMcpTool(toolName);
+  return isExitPlanModeToolName(toolName) || isClaudeExternalMcpTool(toolName);
 }
 
 export async function requestClaudeNativePermissionDecision(
@@ -173,8 +172,10 @@ export async function requestClaudeNativePermissionDecision(
   const toolCallId = readString(options.toolUseId) ?? readString(options.requestId);
   const requirementId = toolCallId ?? randomUUID();
   const requireExplicitApproval = options.requireExplicitApproval === true;
-  const allowSessionPersistence = !requireExplicitApproval && (allowsClaudeNativeSessionPersistence(toolName)
-    || (options.offerSessionEditApproval === true && CLAUDE_NATIVE_EDIT_TOOLS.includes(toolName)));
+  // Claude always requires an answer to a plan. That answer still chooses the next Mode.
+  const allowSessionPersistence = isExitPlanModeToolName(toolName)
+    || (!requireExplicitApproval && (allowsClaudeNativeSessionPersistence(toolName)
+      || (options.offerSessionEditApproval === true && CLAUDE_NATIVE_EDIT_TOOLS.includes(toolName))));
   let nativeChoices = buildClaudePermissionChoices({
     requestId: requirementId, toolName, toolInput: input, allowSessionPersistence,
   });

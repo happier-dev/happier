@@ -78,7 +78,7 @@ function resolveRequestId(toolName: string, toolUseId?: string | null, requestId
     return `claude:${toolName}:${Date.now().toString(36)}`;
 }
 
-function isExitPlanModeToolName(toolName: string): boolean {
+export function isExitPlanModeToolName(toolName: string): boolean {
     const normalized = typeof toolName === 'string' ? toolName.trim() : '';
     return normalized === 'ExitPlanMode' || normalized === 'exit_plan_mode';
 }
@@ -90,10 +90,9 @@ function resolveAllowUpdatedPermissions(
     if (Array.isArray(result.updatedPermissions) && result.updatedPermissions.length > 0) {
         return result.updatedPermissions;
     }
-    // Historical responses did not carry the follow-up mode. Native selections
-    // carry their complete setMode effect in the producer-owned offer above.
-    if (!result.nativeChoice && isExitPlanModeToolName(toolName)) {
-        return [{ type: 'setMode', mode: 'default' }];
+    // An approval that names no next mode still ends Claude's plan mode.
+    if (isExitPlanModeToolName(toolName)) {
+        return [{ type: 'setMode', mode: 'default', destination: 'session' }];
     }
     return undefined;
 }
@@ -150,11 +149,13 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
             const requestId = resolveRequestId(toolName, options.toolUseId, options.requestId);
             const requireExplicitApproval = options.requireExplicitApproval === true
                 && !isAskUserQuestionToolName(toolName);
+            // Claude always requires an answer to a plan. That answer still chooses the next Mode.
+            const onceOnly = requireExplicitApproval && !isExitPlanModeToolName(toolName);
             const choiceInput = {
                 requestId,
                 toolName,
                 toolInput: publishedInput,
-                allowSessionPersistence: !requireExplicitApproval,
+                allowSessionPersistence: !onceOnly,
                 nativePermissionMode: options.nativePermissionMode ?? null,
             };
             const result = await ctx.sessions.current.permissions.requestDecision({
@@ -165,7 +166,7 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
                 input: publishedInput,
                 ...(requireExplicitApproval ? {
                     requireExplicitApproval: true,
-                    source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+                    ...(onceOnly ? { source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } : {}),
                 } : {}),
                 ...(!isAskUserQuestionToolName(toolName) ? { nativeChoices: buildClaudePermissionChoices(choiceInput) } : {}),
             }, { signal: options.signal,
