@@ -482,7 +482,7 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                                 if (!token || !authorization) throw new Error('Home did not authorize the Restricted guest’s Session birth');
                                 await expectOnlyOwnManagedRead(authorization, guest.machineId);
                                 const stopAfterBirth = new Error('Durable birth reached');
-                                await commitDaemonLaunchSession({
+                                const committed = await commitDaemonLaunchSession({
                                     api: { getOrCreateSession: async () => { throw new Error('Expected the signed Restricted birth'); } },
                                     credentials: { token, encryption: null }, options, directory: options.directory,
                                     onCommitted: birth => {
@@ -491,6 +491,7 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                                         throw stopAfterBirth;
                                     },
                                 }).catch(error => { if (error !== stopAfterBirth) throw error; });
+                                if (committed && !committed.ok) return committed.result;
                                 if (!launchedSessionId) throw new Error('The Restricted guest did not create its Session');
                                 return { type: 'success', sessionId: launchedSessionId,
                                     sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
