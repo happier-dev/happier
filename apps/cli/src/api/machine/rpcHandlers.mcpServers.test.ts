@@ -201,8 +201,11 @@ describe('Machine MCP Test pipeline', () => {
     const schema = { type: 'object', properties: { order: { type: 'object', properties: {
       text: { type: 'string' }, choice: { type: 'string', enum: ['alpha', 'bravo'] },
     } } } };
-    const descriptor = { name: 'orders.created', delivery: ['webhook', 'poll'], inputSchema: schema, payloadSchema: schema };
-    let eventAnswer: unknown = { events: [descriptor] };
+    const descriptor = { name: 'orders.created', title: 'Live 7 A sample', delivery: ['webhook', 'poll'], inputSchema: schema, payloadSchema: schema };
+    const webhookDescriptor = { ...descriptor, delivery: ['webhook'] };
+    const listedTools = [{ name: 'read_orders', inputSchema: { type: 'object' } }];
+    let eventAnswer: unknown = { events: [webhookDescriptor] };
+    let tools = listedTools;
     let listCalls = 0;
     let eventFailure: 'refused' | 'no_answer' | undefined;
     const tls = privateCa ? await createEphemeralTlsServerFixture() : undefined;
@@ -233,7 +236,7 @@ describe('Machine MCP Test pipeline', () => {
           capabilities: { tools: {}, ...(offersEvents ? { extensions: { [MCP_EVENTS_EXTENSION_ID]: {} } } : {}) },
           _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'shop', version: '1' } } }
           : body.method === 'events/list' ? eventAnswer as object
-            : { tools: [{ name: 'read_orders', inputSchema: { type: 'object' } }] };
+            : { tools };
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', ...result } }));
       })();
@@ -260,6 +263,22 @@ describe('Machine MCP Test pipeline', () => {
         const saved = owner.readStoredCatalog();
         return readMachineMcpServerEventsObservationV1(saved.servers[0]!, saved.bindings, machineId)?.descriptors;
       };
+      tools = [];
+      const webhookReceipt = await owner.test(request);
+      expect(webhookReceipt).toMatchObject({ ok: true, toolCount: 0 });
+      expect(webhookReceipt).not.toHaveProperty('eventListFailure');
+      expect(events()).toEqual([webhookDescriptor]);
+      expect(events('m2')).toBeUndefined();
+      const [webhookEntry] = projectMcpEventsToAutomationCatalog({
+        serverId: 'server', events: events()!, webhookContributionLocalId: 'ingress',
+      });
+      expect(webhookEntry?.event).toMatchObject({
+        automation: { source: { supportedObservationTransports: ['durablePush'] } },
+        payloadSchema: { properties: { data: schema } },
+      });
+      tools = listedTools;
+      eventAnswer = { events: [descriptor] };
+      resetInMemoryAccountSettingsContextForTests();
       expect(await owner.test(request)).toMatchObject({ ok: true, tools: [{ name: 'read_orders' }] });
       expect(events()).toEqual([descriptor]);
       expect(events('m2')).toBeUndefined();
@@ -286,6 +305,7 @@ describe('Machine MCP Test pipeline', () => {
           expect(events()).toEqual([descriptor]);
         }
       }
+      expect(webhookEntry?.event.automation?.source.supportedObservationTransports).toEqual(['durablePush']);
       offersEvents = false;
       resetInMemoryAccountSettingsContextForTests();
       expect(await owner.test(request)).toMatchObject({ ok: true });
@@ -293,6 +313,9 @@ describe('Machine MCP Test pipeline', () => {
       if (!tls) expect(resolveExecutable).not.toHaveBeenCalled();
       expect(malformedReceipts).toEqual([expect.objectContaining({ ok: true, eventListFailure: 'wrong_answer' }),
         expect.objectContaining({ ok: true, eventListFailure: 'wrong_answer' })]);
+      expect([entry?.event.title, webhookEntry?.event.title]).toEqual([
+        'MCP event · server: Live 7 A sample', 'MCP event · server: Live 7 A sample',
+      ]);
     } finally {
       resolveExecutable.mockRestore();
       await new Promise<void>((resolve, reject) => { remote.close(error => error ? reject(error) : resolve()); remote.closeAllConnections(); });

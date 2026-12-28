@@ -153,7 +153,7 @@ export function projectMcpEventsToAutomationCatalog(
         identity: { pluginId, localId },
         occurrenceId,
         sourceCustody,
-        title: `MCP event · ${serverLabel}: ${event.name}`,
+        title: `MCP event · ${serverLabel}: ${event.title?.trim() || event.name}`,
         description,
         payloadSchema,
         automation: {
