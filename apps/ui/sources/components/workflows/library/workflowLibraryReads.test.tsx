@@ -933,24 +933,61 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         await act(async () => held.resolve());
     });
 
-    it('shares a recovering Run read without reporting the previous outage while it loads', async () => {
-        home.answer(serverId, route, { body: await runPage([run('retained-run')]) });
+    it('keeps the Run window failure through a materialized update and until its retry succeeds', async () => {
+        const runId = 'retained-run';
+        const initial = run(runId);
+        home.answer(serverId, route, { body: await runPage([initial]) });
         const first = await renderHook(() => useWorkflowRunWindow('all'));
         await waitLoaded(first);
+
+        const materialize = async (revision: number) => {
+            await act(async () => {
+                storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...initial, revision })]);
+                publishHomeAccountChange(serverId, [`workflow-run:${runId}`], { workflowRunsMaterialized: true });
+            });
+            expect(first.getCurrent().rows[0]?.revision).toBe(revision);
+        };
+        const before = home.requestsFor(route).length;
+        await materialize(initial.revision + 1);
+        expect(home.requestsFor(route)).toHaveLength(before);
+
         home.answer(serverId, route, { status: 503, body: { error: 'storage_unavailable' } });
-        await act(async () => { void first.getCurrent().retry(); });
-        await waitForHomeGovernance(() => expect(first.getCurrent().status).toBe('failed'));
+        await act(async () => { await first.getCurrent().retry(); });
+        expect(first.getCurrent().status).toBe('failed');
+        const failure = first.getCurrent().failure;
+        expect(failure).not.toBeNull();
+        await materialize(initial.revision + 2);
+        expect(first.getCurrent()).toMatchObject({ status: 'failed', failure, runIds: [runId] });
+
         const held = createDeferred<void>();
-        home.answer(serverId, route, { body: await runPage([run('retained-run')]), respondAfter: held.promise });
+        const pending = { ...initial, revision: initial.revision + 2 };
+        home.answer(serverId, route, { body: await runPage([pending]), respondAfter: held.promise });
+        const readsBeforeRetry = home.requestsFor(route).length;
         const second = await renderHook(() => useWorkflowRunWindow('all'));
-        await waitForHomeGovernance(() => expect(first.getCurrent().status).toBe('loading'));
-        expect(second.getCurrent().status).toBe('loading');
-        expect(first.getCurrent().failure).toBeNull();
-        expect(first.getCurrent().runIds).toEqual(['retained-run']);
+        await waitForHomeGovernance(() => expect(home.requestsFor(route)).toHaveLength(readsBeforeRetry + 1));
+        expect(first.getCurrent()).toMatchObject({ status: 'failed', failure, runIds: [runId] });
+        expect(second.getCurrent()).toMatchObject({ status: 'failed', failure });
         await act(async () => held.resolve());
         await waitLoaded(second);
+        expect(first.getCurrent().failure).toBeNull();
+
+        // Left while it had failed, and one of its rows changed meanwhile: opening it reads the list again.
+        home.answer(serverId, route, { status: 503, body: { error: 'storage_unavailable' } });
+        await act(async () => { await first.getCurrent().retry(); });
+        expect(first.getCurrent().status).toBe('failed');
         await first.unmount();
         await second.unmount();
+        const focused = await renderHook(() => useWorkflowRunWindow('active'));
+        home.answer(serverId, route, { body: await runPage([{ ...initial, revision: initial.revision + 3 }]) });
+        await act(async () => {
+            storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...initial, revision: initial.revision + 3 })]);
+            publishHomeAccountChange(serverId, [`workflow-run:${runId}`], { workflowRunsMaterialized: true });
+        });
+        const reopened = await renderHook(() => useWorkflowRunWindow('all'));
+        await waitLoaded(reopened);
+        expect(reopened.getCurrent().failure).toBeNull();
+        await reopened.unmount();
+        await focused.unmount();
     });
 
     it('Retry replaces a stuck Run read and late old data cannot replace the fresh rows', async () => {

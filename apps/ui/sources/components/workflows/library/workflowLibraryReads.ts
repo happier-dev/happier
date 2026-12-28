@@ -917,7 +917,6 @@ export function refreshRunWindow(
     invalidate = false,
     accountLifetime?: ServerAccountScopeLifetime | null,
     change?: WorkflowRunListInvalidation,
-    options?: Readonly<{ preserveFailed?: boolean }>,
 ): Promise<SessionListFailure | undefined> {
     // No selection means the producer requested a coarse reset (for example reconnect).
     if (!change?.runIds && !change?.sourceArtifactIds) change = undefined;
@@ -949,11 +948,12 @@ export function refreshRunWindow(
     // Latest Runs restates its fixed first page. Its cursor reports coverage to Home.
     const loadedBoundary = windowId === 'automationLatest' ? undefined
         : previousWindow?.frontier ?? (previousTail ? workflowRunListFrontier(previousTail) : undefined);
-    const keepFailedOnRetry = options?.preserveFailed === true && ownedBefore && previous.status === 'failed';
+    // A materialized update may need no read. Only a successful read can clear the failure.
+    const keepFailedOnRetry = ownedBefore && previous.status === 'failed';
     if (!keepFailedOnRetry && (!ownedBefore || promoting || previous.knownAt === null)) setRunWindowStatus(storeId, { ...INITIAL_RUN_STATUS, scopeKey,
         knownAt: ownedBefore ? previous.knownAt : null });
-    else if (!keepFailedOnRetry && (previous.status === 'failed' || previous.loadingMore || previous.loadMoreFailed)) setRunWindowStatus(storeId, {
-        ...previous, status: previous.status === 'failed' ? 'loading' : previous.status,
+    else if (!keepFailedOnRetry && (previous.loadingMore || previous.loadMoreFailed)) setRunWindowStatus(storeId, {
+        ...previous,
         failure: null, loadingMore: false, loadMoreFailed: false, listFailure: undefined,
     });
     const readRunWindow = async (): Promise<SessionListFailure | undefined> => {
@@ -1123,8 +1123,8 @@ export type WorkflowRunWindow = Readonly<{
 }>;
 
 function retainRunWindow(windowId: WorkflowRunListWindowId, lifetime: ServerAccountScopeLifetime, {
-    membershipOnly = false, complete = false, reopeningRetained = false, retainWhileClosed = true,
-}: Readonly<{ membershipOnly?: boolean; complete?: boolean; reopeningRetained?: boolean; retainWhileClosed?: boolean }> = {}): () => void {
+    membershipOnly = false, complete = false, retainWhileClosed = true,
+}: Readonly<{ membershipOnly?: boolean; complete?: boolean; retainWhileClosed?: boolean }> = {}): () => void {
     const storeId = workflowRunListWindowStoreKey(windowId, lifetime.scope);
     const releaseDemand = membershipOnly || windowId === 'automationAttention' || windowId === 'automationLatest'
         ? () => {}
@@ -1146,8 +1146,8 @@ function retainRunWindow(windowId: WorkflowRunListWindowId, lifetime: ServerAcco
             windowId,
             false,
             lifetime,
-            stale === false || stale === 'all' ? undefined : stale,
-            reopeningRetained ? { preserveFailed: true } : undefined,
+            // One changed row can't settle a list that failed; opening it reads the list again.
+            stale === false || stale === 'all' || known.status === 'failed' ? undefined : stale,
         );
     }
     reader.unsubscribe ??= subscribeVisibleWorkflowRunListInvalidation({
@@ -1340,12 +1340,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
 
     React.useEffect(() => {
         if (!demanded || !current || lifetime === null) return;
-        let hasActivatedOnce = false;
-        const startDemand = () => {
-            const reopeningRetained = hasActivatedOnce;
-            hasActivatedOnce = true;
-            return retainRunWindow(windowId, lifetime, { membershipOnly, complete, reopeningRetained });
-        };
+        const startDemand = () => retainRunWindow(windowId, lifetime, { membershipOnly, complete });
         if (demandSignal) {
             return followSignal(demandSignal, active => active ? startDemand() : undefined);
         }
