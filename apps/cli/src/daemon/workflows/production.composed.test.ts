@@ -1506,12 +1506,13 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
 it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'failed recovery', 'never alarmed',
   'partial delivery', 'partial delivery with removed recipient', 'partial delivery with added recipient', 'partial delivery after cooldown', 'recovery after quiet hours',
   'threshold above', 'threshold below', 'skipped anomaly', 'skipped percentage change', 'skipped threshold',
-  'partial recovery with selected destinations', 'partial recovery with default destinations',
+  'partial recovery with selected destinations', 'partial recovery with default destinations', 'called alert', 'sibling called alerts',
 ] as const)('carries alert observations through a later interruption (%s)', async scenario => {
   const finishesWithNoWork = scenario.startsWith('skipped');
   const defaultRecovery = scenario === 'partial recovery with default destinations';
   const selectedRecovery = scenario === 'partial recovery with selected destinations';
-  const thresholdDirection = scenario === 'threshold above' || scenario === 'skipped threshold' ? 'above'
+  const calledAlerts = scenario === 'called alert' || scenario === 'sibling called alerts';
+  const thresholdDirection = scenario === 'threshold above' || scenario === 'skipped threshold' || calledAlerts ? 'above'
     : scenario === 'threshold below' ? 'below' : undefined;
   const seriesAction = thresholdDirection === undefined && !finishesWithNoWork && !defaultRecovery && !selectedRecovery
     ? undefined : await (async () => {
@@ -1586,7 +1587,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     return {};
   });
   const notify = vi.spyOn(notificationDeps, 'notificationsNotifyMe');
-  const definition = (): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {
+  const definition = (destination = routedDestinations[0]!): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
     conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
   }, blocks: [
@@ -1598,7 +1599,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     { kind: 'action', id: 'alert', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
       input: { title: { kind: 'literal', value: 'Metric changed' },
         ...(thresholdDirection
-          ? { channelDestinations: { kind: 'literal', value: [routedDestinations[0]!] } }
+          ? { channelDestinations: { kind: 'literal', value: [destination] } }
           : scenario.startsWith('partial delivery') || selectedRecovery
           ? { channelDestinations: { kind: 'literal', value: selectedDestinations } }
           : defaultRecovery ? {}
@@ -1614,6 +1615,8 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
         seasonality: 'none', cooldownMs: repeatAfterCooldown ? 0 : 7 * day } },
     finishesWithNoWork ? { kind: 'finish', id: 'quiet', outcome: 'no_work' } : { ...onlyStep, id: 'follow-up' },
   ] });
+  const children = new Map((calledAlerts ? routedDestinations.slice(0, scenario === 'called alert' ? 1 : 2) : [])
+    .map(destination => [randomUUID(), definition(destination)] as const));
   const history: ReturnType<typeof createWorkflowRunStorageTestkit>[] = [];
   const runAt = async (period: number, metric: number, interrupt: boolean, viewId = 'view-a', scheduleOffset = 0,
     expectDeliveryFailure = false, manual = false) => {
@@ -1626,8 +1629,36 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }) });
     const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
       origin: { kind: 'automation', automationId, cause: automationCause } });
+    const historyOwner = createWorkflowAccountRunActionOwner({
+      resolveAccountId: async () => accountId,
+      resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      definitions: { get: async () => { throw new Error('History must use retained Runs'); } },
+      normalizeAbsolutePath: path => path,
+      randomBytes: () => { throw new Error('Plain Account requires no key'); },
+      storage: {
+        observeChanges: quietStorageChanges,
+        async execute(operation, options) {
+          if (operation.operation === 'list') {
+            return { projection: 'membership', runs: history.map(prior => prior.run()).filter(run => operation.request.states?.includes(run.state)) };
+          }
+          if (operation.operation !== 'invocations.list') throw new Error(`Unexpected history operation: ${operation.operation}`);
+          const prior = history.find(candidate => candidate.run().id === operation.runId);
+          if (!prior) throw new Error('Requested Run was not retained');
+          return prior.execute(operation, options);
+        },
+      },
+    });
     // The Home filters summaries and opens the stored root at its Action boundary.
     const readHistory: WorkflowProductionExecutionDeps['detachedRun']['actionExecutor']['execute'] = async (actionId, input) => {
+      if (calledAlerts) {
+        if (actionId === 'workflow.run.list') return { ok: true, result: await historyOwner.execute({
+          actionId, input: getActionSpec(actionId).inputSchema.parse(input), context: {},
+        }) };
+        if (actionId === 'workflow.run.invocations.list') return { ok: true, result: await historyOwner.execute({
+          actionId, input: getActionSpec(actionId).inputSchema.parse(input), context: {},
+        }) };
+        throw new Error(`Unexpected Home Action: ${actionId}`);
+      }
       if (actionId === 'workflow.run.list') {
         const { states } = getActionSpec(actionId).inputSchema.parse(input);
         return { ok: true, result: { projection: 'membership', metadataByRunId: {},
@@ -1681,7 +1712,13 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
         project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
       resolveMaterializationHost: async input => {
         const host = await productionMaterializationHost(input);
-        return { ...host, effects: { ...host.effects, readActionContract: async id =>
+        return { ...host, effects: { ...host.effects,
+          readWorkflowDefinition: async ref => {
+            const sourceKey = formatWorkflowDefinitionRefV1(ref);
+            const child = children.get(sourceKey);
+            return child ? { sourceKey, definition: child } : null;
+          },
+          readActionContract: async id =>
           freezeWorkflowActionContractV1(seriesAction && id === seriesAction.action.id
             ? seriesAction.action : actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } };
       },
@@ -1692,7 +1729,9 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     });
     const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, automationId, automationCause,
       accountCurrentness, causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
-        inlineDefinition: definition(), workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+        inlineDefinition: calledAlerts ? { version: 1, blocks: [...children.keys()].map((workflowRef, index) => ({
+          kind: 'workflow', id: `check-${index}`, workflowRef, input: {},
+        })) } : definition(), workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
       } }) });
     const expectedState = finishesWithNoWork ? 'skipped' : interrupt || expectDeliveryFailure ? 'interrupted' : 'succeeded';
     expect(result, 'reason' in result ? result.reason : undefined).toMatchObject({ state: expectedState });
@@ -1742,6 +1781,17 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     ]);
     await runAt(8, 10, false);
     expect(sends()).toHaveLength(5);
+    return;
+  }
+  if (calledAlerts) {
+    await runAt(6, 60, false);
+    await runAt(6, 60, false, 'view-a', 1);
+    for (const [index, value] of [60, 10, 10].entries()) await runAt(7 + index, value, false);
+    for (const { destination } of routedDestinations.slice(0, children.size)) {
+      expect(send.mock.calls.filter(([request]) => request.destination
+        && (request.destination as typeof destination).roomId === destination.roomId).map(([{ title }]) => title))
+        .toEqual(['Metric changed', 'Back to normal: Metric changed']);
+    }
     return;
   }
   if (thresholdDirection === 'below') {

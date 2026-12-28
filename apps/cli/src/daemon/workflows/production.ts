@@ -3442,9 +3442,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       // Retention or explicit deletion resets this history.
       let priorAlertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
       if (claim.automationId && claim.automationCause?.kind === 'trigger'
-        && walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition)).some(block =>
-          block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
-          && isWorkflowSeriesCondition(block.onlyWhen))) {
+        && [accepted.authoredDefinition, ...Object.values(accepted.frozenChildren)].some(definition =>
+          walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).some(block =>
+            block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
+            && isWorkflowSeriesCondition(block.onlyWhen)))) {
         const actionContext = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
         const executeContext = { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) };
         // Multi-row keyset page size for `workflow.run.list` (server accepts any positive page preference
