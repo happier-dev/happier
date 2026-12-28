@@ -1,517 +1,203 @@
-/* Round 11 · CLI, API, External MCP & SDK. Every rule is scoped under .ed--cli-sdk.
-   Colours come from the shared theme tokens (which flip between dark and light), so both themes
-   follow without per-theme overrides; syntax colours are mixed from those same tokens. */
-
-.ed--cli-sdk {
-  --cs-mono: var(--mono, ui-monospace, 'SF Mono', Menlo, Consolas, monospace);
-  --cs-radius: var(--r-4, 20px);
-  --cs-flag: color-mix(in srgb, var(--azure) 72%, var(--fg));
-  --cs-str: var(--sun-ink);
-}
-
-/* Hero & brand wall */
-.ed--cli-sdk .ed-hero__words--center h1 {
-  max-width: min(20ch, 960px, 100%);
-}
-.ed--cli-sdk .ed-hero__words--center .ed-hero__lede {
-  max-width: min(68ch, 760px, 100%);
-}
-.ed--cli-sdk .ed-eco__wall {
-  column-gap: clamp(24px, 3vw, 48px);
-  max-width: 960px;
-}
-@media (max-width: 639px) {
-  .ed--cli-sdk .ed-eco__wall {
-    gap: 22px 2%;
-  }
-  .ed--cli-sdk .ed-eco__fig {
-    flex: 0 0 31%;
-    min-width: 0;
-  }
-  .ed--cli-sdk .ed-eco__fig span {
-    font-size: 12.5px;
-    white-space: normal;
-    text-wrap: balance;
-  }
-  .ed--cli-sdk .ed-eco__fig small {
-    font-size: 11.5px;
-  }
-}
-
-/* Four-up benefit rows on wide screens (the shared rule drops them to two columns below 1040px). */
-@media (min-width: 1041px) {
-  .ed--cli-sdk #ways-in .ed-bn,
-  .ed--cli-sdk #same-rules .ed-bn {
-    --bn-cols: 4;
-  }
-}
-
-/* Inline code in body copy, spotlights and FAQ */
-.ed--cli-sdk .cs__info code,
-.ed--cli-sdk .ed-spot__pts code,
-.ed--cli-sdk .ed-qa code {
-  padding: 1px 6px;
-  border-radius: 6px;
-  font: 400 0.86em/1.2 var(--cs-mono);
-  color: var(--fg);
-  background: var(--fill-2);
-  overflow-wrap: anywhere;
-}
-.ed--cli-sdk .ed-spot__pts strong {
-  font-weight: 500;
-  color: var(--fg);
-}
-
-/* ── #console: CLI / External MCP / SDK / API keys switcher ──────────────────────────────────────────────────────── */
-.ed--cli-sdk .cs {
-  display: grid;
-  gap: 14px;
-}
-
-.ed--cli-sdk .cs__tabs {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-  padding: 6px;
-  border-radius: calc(var(--cs-radius) - 2px);
-  background: var(--fill);
-  box-shadow: 0 0 0 1px var(--line) inset;
-}
-.ed--cli-sdk .cs__tab {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  min-height: 60px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  text-align: left;
-  color: var(--fg-3);
-  scroll-margin-top: 96px;
-  transition:
-    color 0.18s,
-    background-color 0.18s,
-    box-shadow 0.18s;
-}
-.ed--cli-sdk .cs__tab canvas {
-  display: block;
-  flex: none;
-  width: 22px;
-  height: 22px;
-  opacity: 0.7;
-  transition: opacity 0.18s;
-}
-.ed--cli-sdk .cs__tabtext {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-.ed--cli-sdk .cs__tabtext b {
-  font-size: 15px;
-  font-weight: 500;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
-  color: inherit;
-}
-.ed--cli-sdk .cs__tabtext small {
-  overflow: hidden;
-  font-size: 12.5px;
-  line-height: 1.3;
-  color: var(--fg-3);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.ed--cli-sdk .cs__tab:hover {
-  color: var(--fg);
-  background: var(--fill);
-}
-.ed--cli-sdk .cs__tab[aria-selected='true'] {
-  color: var(--fg);
-  background: var(--bg-1);
-  box-shadow:
-    0 0 0 1px var(--line-2) inset,
-    0 1px 2px rgba(0, 0, 0, 0.08);
-}
-.ed--cli-sdk .cs__tab[aria-selected='true'] canvas {
-  opacity: 1;
-}
-.ed--cli-sdk .cs__tab:focus-visible,
-.ed--cli-sdk .cs__chip:focus-visible,
-.ed--cli-sdk .cs__copy:focus-visible,
-.ed--cli-sdk .cs__docs:focus-visible,
-.ed--cli-sdk .cs__code pre:focus-visible {
-  outline: 2px solid var(--azure);
-  outline-offset: 2px;
-}
-
-.ed--cli-sdk .cs__panel {
-  display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  overflow: hidden;
-  border-radius: var(--cs-radius);
-  background: var(--sheet);
-  box-shadow: 0 0 0 1px var(--sheet-edge) inset;
-}
-.ed--cli-sdk .cs__panel[hidden] {
-  display: none;
-}
-.ed--cli-sdk .cs__panel[data-on] {
-  animation: cs-in 0.32s var(--ease-out, cubic-bezier(0.2, 0.8, 0.2, 1));
-}
-@keyframes cs-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-.ed--cli-sdk .cs__info {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: clamp(24px, 2.8vw, 40px);
-  border-right: 1px solid var(--line);
-}
-.ed--cli-sdk .cs__info h3 {
-  margin: 0;
-  font-size: clamp(21px, 1.8vw, 26px);
-  font-weight: 500;
-  line-height: 1.2;
-  letter-spacing: -0.025em;
-  color: var(--fg);
-  text-wrap: balance;
-}
-.ed--cli-sdk .cs__info > p {
-  margin: 12px 0 0;
-  font-size: 15.5px;
-  line-height: 1.55;
-  color: var(--fg-2);
-  text-wrap: pretty;
-}
-.ed--cli-sdk .cs__pts {
-  list-style: none;
-  margin: 20px 0 0;
-  padding: 0;
-  display: grid;
-  gap: 11px;
-}
-.ed--cli-sdk .cs__pts li {
-  position: relative;
-  padding-left: 18px;
-  font-size: 14.5px;
-  line-height: 1.5;
-  color: var(--fg-2);
-  text-wrap: pretty;
-}
-.ed--cli-sdk .cs__pts li::before {
-  content: '';
-  position: absolute;
-  left: 2px;
-  top: 0.62em;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--sun);
-}
-.ed--cli-sdk .cs__pts strong {
-  font-weight: 500;
-  color: var(--fg);
-}
-.ed--cli-sdk .cs__docs {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  margin-top: auto;
-  padding-top: 24px;
-  font-size: 14.5px;
-  font-weight: 500;
-  color: var(--sun-ink);
-  text-decoration: none;
-}
-.ed--cli-sdk .cs__docs span {
-  transition: transform 0.18s;
-}
-.ed--cli-sdk .cs__docs:hover span {
-  transform: translateX(3px);
-}
-
-.ed--cli-sdk .cs__work {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-width: 0;
-  padding: clamp(18px, 2.2vw, 28px);
-}
-.ed--cli-sdk .cs__chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.ed--cli-sdk .cs__chip {
-  min-height: 34px;
-  padding: 6px 13px;
-  border-radius: 999px;
-  font-size: 13.5px;
-  font-weight: 500;
-  line-height: 1.2;
-  color: var(--fg-3);
-  background: transparent;
-  box-shadow: 0 0 0 1px var(--line) inset;
-  transition:
-    color 0.15s,
-    background-color 0.15s,
-    box-shadow 0.15s;
-}
-.ed--cli-sdk .cs__chip:hover {
-  color: var(--fg);
-  background: var(--fill);
-}
-.ed--cli-sdk .cs__chip[aria-pressed='true'] {
-  color: var(--fg);
-  background: var(--fill-2);
-  box-shadow: 0 0 0 1px var(--line-2) inset;
-}
-
-/* The window stacks every example in one grid cell, so switching examples never shifts the page. */
-.ed--cli-sdk .cs__win {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto 1fr;
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  border-radius: 14px;
-  background: var(--bg-1);
-  box-shadow:
-    var(--shadow-window, 0 12px 32px rgba(0, 0, 0, 0.18)),
-    0 0 0 1px var(--line-2) inset;
-}
-.ed--cli-sdk .cs__bar {
-  grid-row: 1;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  height: 42px;
-  padding: 0 8px 0 14px;
-  border-bottom: 1px solid var(--line);
-}
-.ed--cli-sdk .cs__dots {
-  display: inline-flex;
-  gap: 6px;
-  flex: none;
-}
-.ed--cli-sdk .cs__dots i {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--fg-4);
-  opacity: 0.55;
-}
-.ed--cli-sdk .cs__file {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  font: 500 12.5px/1 var(--cs-mono);
-  color: var(--fg-3);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.ed--cli-sdk .cs__copy {
-  flex: none;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 8px;
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1;
-  color: var(--fg-2);
-  background: var(--fill);
-  box-shadow: 0 0 0 1px var(--line) inset;
-  transition:
-    color 0.18s,
-    background-color 0.18s;
-}
-.ed--cli-sdk .cs__copy:hover {
-  color: var(--fg);
-  background: var(--fill-2);
-}
-.ed--cli-sdk .cs__copy[data-done] {
-  color: var(--live);
-}
-
-.ed--cli-sdk .cs__code {
-  grid-row: 2;
-  grid-column: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  visibility: hidden;
-}
-.ed--cli-sdk .cs__code[data-on] {
-  visibility: visible;
-}
-.ed--cli-sdk .cs__code pre {
-  flex: 1;
-  margin: 0;
-  padding: 16px 18px 18px;
-  overflow-x: auto;
-  tab-size: 2;
-  font: 400 13px/1.65 var(--cs-mono);
-  letter-spacing: 0;
-  color: var(--fg);
-  white-space: pre;
-}
-.ed--cli-sdk .cs__note {
-  margin: 0;
-  padding: 12px 18px 14px;
-  border-top: 1px solid var(--line);
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--fg-3);
-  text-wrap: pretty;
-}
-.ed--cli-sdk .cs__status {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-/* Syntax: comments recede, strings and flags carry the warm/cool accents, commands stay strong. */
-.ed--cli-sdk .cs-c,
-.ed--cli-sdk .cs-d {
-  color: var(--fg-3);
-}
-.ed--cli-sdk .cs-s {
-  color: var(--cs-str);
-}
-.ed--cli-sdk .cs-f {
-  color: var(--cs-flag);
-}
-.ed--cli-sdk .cs-k {
-  color: var(--fg);
-  font-weight: 600;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ed--cli-sdk .cs__panel[data-on] {
-    animation: none;
-  }
-  .ed--cli-sdk .cs__tab,
-  .ed--cli-sdk .cs__chip,
-  .ed--cli-sdk .cs__copy,
-  .ed--cli-sdk .cs__docs span {
-    transition: none;
-  }
-}
-
-@media (max-width: 1023px) {
-  .ed--cli-sdk .cs__tabs {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .ed--cli-sdk .cs__panel {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .ed--cli-sdk .cs__info {
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-  }
-  .ed--cli-sdk .cs__docs {
-    margin-top: 0;
-    padding-top: 18px;
-  }
-}
-@media (max-width: 639px) {
-  .ed--cli-sdk .cs__tabs {
-    gap: 4px;
-    padding: 4px;
-  }
-  .ed--cli-sdk .cs__tab {
-    gap: 9px;
-    min-height: 52px;
-    padding: 8px 10px;
-  }
-  .ed--cli-sdk .cs__tab canvas {
-    width: 18px !important;
-    height: 18px !important;
-  }
-  .ed--cli-sdk .cs__tabtext b {
-    font-size: 14px;
-  }
-  .ed--cli-sdk .cs__tabtext small {
-    font-size: 11.5px;
-    white-space: normal;
-    text-overflow: clip;
-  }
-  .ed--cli-sdk .cs__info {
-    padding: 22px 18px;
-  }
-  .ed--cli-sdk .cs__work {
-    padding: 14px 12px 16px;
-  }
-  .ed--cli-sdk .cs__chip {
-    min-height: 32px;
-    padding: 6px 11px;
-    font-size: 12.5px;
-  }
-  .ed--cli-sdk .cs__code pre {
-    padding: 14px;
-    font-size: 11.5px;
-  }
-  .ed--cli-sdk .cs__note {
-    padding: 11px 14px 13px;
-    font-size: 12.5px;
-  }
-}
-
-/* ── Hero (R13): the same session from a terminal and in the app. Terminal reuses the console window; the app side is .aui. ── */
-.ed--cli-sdk .ed-hero__stage { flex: 1 1 auto; width: 100%; min-width: 0; }
-.ed--cli-sdk .cs-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1.05fr) auto minmax(0, 1fr); align-items: center; gap: 0; width: 100%; max-width: 1120px; margin: 0 auto; }
-.ed--cli-sdk .cs-hero__term { box-shadow: var(--shadow-float); text-align: left; }
-.ed--cli-sdk .cs-hero__term .cs__code pre { font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
-.ed--cli-sdk .cs-hero__link { display: grid; place-items: center; width: 92px; height: 100%; position: relative; }
-.ed--cli-sdk .cs-hero__link::before { content: ''; position: absolute; left: 6px; right: 6px; top: 50%; border-top: 1px dashed var(--line-2); }
-.ed--cli-sdk .cs-hero__link span { position: absolute; top: calc(50% + 10px); width: 84px; text-align: center; font-size: 11.5px; line-height: 1.35; color: var(--fg-3); }
-.ed--cli-sdk .cs-hero__app { width: 100%; text-align: left; box-shadow: var(--shadow-float); }
+/* CLI, API & SDK. The live scenes are in src/r11/scenes/cli-sdk; painted grounds keep their colours in both themes, a step deeper in the dark. */
+.ed--cli-sdk { --cs-mono: var(--mono, ui-monospace, 'SF Mono', Menlo, Consolas, monospace); --cs-flag: color-mix(in srgb, var(--azure) 72%, var(--fg)); --cs-str: var(--sun-ink); }
+.ed--cli-sdk .cx { position: relative; }
+.ed--cli-sdk .cx > canvas { display: block; width: 100%; }
+.ed--cli-sdk .cx :is(p, pre, ul, li) { margin: 0; padding: 0; list-style: none; max-width: none; }
+.ed--cli-sdk .cx :is(b, strong) { font-weight: 500; }
+.ed--cli-sdk .cx :is(i, em) { font-style: normal; }
+/* The one line under a scene */
+.ed--cli-sdk p.cx-say.cx-say { justify-items: center; margin-top: 26px; padding-inline: var(--gutter); font-size: 18px; line-height: 1.4; text-align: center; color: var(--say, var(--fg-2)); }
+.ed--cli-sdk .cx-say b { color: var(--loud, var(--fg)); }
+.ed--cli-sdk .cx-say code { font-size: .9em; }
+.ed--cli-sdk :is(.cx-say, .sc-facts, .ed-lede, .ed-qa, .cs__info, .ed-spot__text) code { padding: 1px 6px; border-radius: 6px; font: 400 .88em/1.2 var(--cs-mono); color: var(--loud, var(--fg)); background: color-mix(in srgb, currentColor 13%, transparent); overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.ed--cli-sdk .ed-spot__pts strong { font-weight: 500; color: var(--fg); }
+/* A terminal: dark in both themes, as most are */
+.ed--cli-sdk .cx-term { overflow: hidden; border-radius: 11px; text-align: left; color: #f1efe9; background: #131211; box-shadow: 0 0 0 1px rgba(255, 255, 255, .11), 0 30px 60px -30px rgba(0, 0, 0, .75); --cs-flag: #8ab4ff; --cs-str: #f4c46a; --fg: #f1efe9; --fg-3: #96918a; }
+.ed--cli-sdk .cx-term pre { padding: 16px 20px 18px; font: 400 14px/1.62 var(--cs-mono); letter-spacing: 0; white-space: pre; }
+.ed--cli-sdk .cx-term u { text-decoration: none; }
+.ed--cli-sdk .cx-bar { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 13px; font: 500 12.5px/1 var(--sans); color: #a8a39b; background: #282624; }
+.ed--cli-sdk .cx-bar > i { width: 11px; height: 11px; border-radius: 50%; background: #ff5f57; }
+.ed--cli-sdk .cx-bar > i:nth-child(2) { background: #febc2e; }
+.ed--cli-sdk .cx-bar > i:nth-child(3) { background: #28c840; }
+.ed--cli-sdk .cx-bar > span { flex: 1; text-align: center; margin-right: 47px; }
+.ed--cli-sdk .cx-dir { color: #8ab4ff; }
+.ed--cli-sdk .cx-ps, .ed--cli-sdk .cx-ok { color: #6bd98a; }
+/* Code in its colours: comments recede, strings and flags carry the accents */
+.ed--cli-sdk :is(.cs-c, .cs-d) { color: var(--fg-3); }
+.ed--cli-sdk .cs-s { color: var(--cs-str); }
+.ed--cli-sdk .cs-f { color: var(--cs-flag); }
+.ed--cli-sdk .cs-k { color: #ff9d73; }
+/* The cannon */
+.ed--cli-sdk .ed-hero__words--center .ed-hero__lede { max-width: min(68ch, 760px, 100%); }
+.ed--cli-sdk .ed-hero__scene { margin-inline: calc(-1 * var(--out)); }
+.ed--cli-sdk .cx-gun > canvas { height: 412px; }
+.ed--cli-sdk .cx-gun__t { position: absolute; left: max(var(--gutter), (100% - 1240px) / 2); top: 6px; width: min(500px, 37vw); }
+.ed--cli-sdk .cx-enter { position: absolute; right: 18px; bottom: 16px; min-height: 48px; padding: 0 20px; display: flex; align-items: center; gap: 8px; border-radius: 10px; font-size: 16px; font-weight: 600; color: #26221d; background: #fff6e4; box-shadow: 0 6px 0 #b9a98a, 0 12px 20px -6px rgba(0, 0, 0, .6); transition: translate .1s, box-shadow .1s, background .2s; }
+.ed--cli-sdk .cx-enter:hover { background: #fff; }
+.ed--cli-sdk .cx-enter:is(:active, [data-hit]) { translate: 0 5px; box-shadow: 0 1px 0 #b9a98a; }
+.ed--cli-sdk .cx-gun__m button { position: absolute; transform: translateX(-50%); min-height: 40px; padding: 0 16px; border-radius: 10px; font-size: 15px; font-weight: 600; white-space: nowrap; color: #17261d; background: rgba(255, 255, 255, .55); transition: background .2s; }
+:root[data-theme="dark"] .ed--cli-sdk .cx-gun__m button { color: #e6f2e8; background: rgba(8, 20, 14, .45); }
+.ed--cli-sdk .cx-gun__m button:hover { background: rgba(255, 255, 255, .8); }
+:root[data-theme="dark"] .ed--cli-sdk .cx-gun__m button:hover { background: rgba(8, 20, 14, .7); }
+.ed--cli-sdk .cx-gun__m button[aria-pressed="true"] { color: #26221d; background: #f4b942; }
+/* Painted grounds */
+.ed--cli-sdk :is(#ways-in, #same-sessions, #ci-workflows, #one-job-keys, #same-rules) { overflow: clip; margin-top: clamp(96px, 9vw, 144px); padding-block: clamp(72px, 7vw, 112px); --say: rgba(255, 255, 255, .8); --loud: #fff; }
+.ed--cli-sdk :is(#ways-in, #same-sessions, #ci-workflows, #one-job-keys, #same-rules) h2 { color: var(--loud); }
+.ed--cli-sdk :is(#ways-in, #same-sessions, #ci-workflows, #one-job-keys, #same-rules) :is(.ed-lede, .sc-facts) { color: var(--say); border-color: color-mix(in srgb, var(--loud) 22%, transparent); }
+.ed--cli-sdk :is(#ways-in, #same-sessions, #ci-workflows, #one-job-keys, #same-rules) .sc-facts :is(b, a) { color: var(--loud); }
+.ed--cli-sdk :is(#ways-in, #same-sessions, #ci-workflows, #one-job-keys, #same-rules) .sc-facts a { text-decoration-color: color-mix(in srgb, var(--loud) 40%, transparent); }
+.ed--cli-sdk #ways-in { background: #1d5a66; }
+:root[data-theme="dark"] .ed--cli-sdk #ways-in { background: #12404a; }
+.ed--cli-sdk #same-sessions { background: #46265c; }
+:root[data-theme="dark"] .ed--cli-sdk #same-sessions { background: #311a42; }
+.ed--cli-sdk #ci-workflows { background: #f6cdb9; }
+:root[data-theme="light"] .ed--cli-sdk #ci-workflows { --say: #6d3f30; --loud: #3a1810; }
+:root[data-theme="dark"] .ed--cli-sdk #ci-workflows { background: #5a2f29; }
+.ed--cli-sdk #one-job-keys { background: #232b63; }
+:root[data-theme="dark"] .ed--cli-sdk #one-job-keys { background: #161b45; }
+.ed--cli-sdk #same-rules { background: #1f5242; }
+:root[data-theme="dark"] .ed--cli-sdk #same-rules { background: #16392f; }
+/* A scene's one button */
+.ed--cli-sdk .cx-go { justify-items: center; min-height: 46px; margin: 22px auto 0; padding: 0 24px; border-radius: 13px; align-content: center; font-size: 16px; font-weight: 600; white-space: nowrap; color: #1d2140; background: #ffd37a; box-shadow: 0 5px 0 #b9771a; transition: background .2s, translate .12s, box-shadow .12s; }
+.ed--cli-sdk .cx-go:hover { background: #ffdf9b; }
+.ed--cli-sdk .cx-go:active { translate: 0 4px; box-shadow: 0 1px 0 #b9771a; }
+/* The fondue */
+.ed--cli-sdk .cx-pot > canvas { height: clamp(484px, 30vw, 560px); }
+.ed--cli-sdk .cx-pot__k button { position: absolute; transform: translate(-50%, -50%); min-width: 84px; min-height: 44px; padding: 0 16px; border-radius: 10px; font-size: 17px; font-weight: 700; color: #26221d; background: #fff6e4; box-shadow: 0 4px 0 rgba(0, 0, 0, .25); transition: background .2s, box-shadow .2s; }
+.ed--cli-sdk .cx-pot__k button:hover { background: #fff; }
+.ed--cli-sdk .cx-pot__k button[aria-pressed="true"] { background: #ffd873; }
+.ed--cli-sdk .cx-pot__c { position: absolute; left: 50%; bottom: 60px; width: min(660px, 100% - 2 * var(--gutter)); transform: translateX(-50%); display: grid; }
+.ed--cli-sdk .cx-pot__c .cx-bar { grid-area: 1 / 1; }
+.ed--cli-sdk .cx-pot__c pre { grid-area: 2 / 1; padding: 12px 20px 14px; visibility: hidden; }
+.ed--cli-sdk .cx-pot__c pre[data-on] { visibility: visible; }
+/* The hats */
+.ed--cli-sdk .cx-hat > canvas { height: 446px; }
+.ed--cli-sdk .cx-hat__k button { position: absolute; transform: translate(-50%, -100%); min-height: 44px; padding: 0 18px; border-radius: 11px; font-size: 16px; font-weight: 600; white-space: nowrap; color: #fff; background: rgba(20, 5, 14, .4); transition: background .2s, color .2s; }
+.ed--cli-sdk .cx-hat__k button:hover { background: rgba(20, 5, 14, .62); }
+.ed--cli-sdk .cx-hat__k button[aria-pressed="true"] { color: #2a1408; background: #f4b942; }
+.ed--cli-sdk .cx-hat__c { position: absolute; width: 272px; height: 138px; transform-origin: 50% 100%; opacity: 0; color: #f1efe9; }
+.ed--cli-sdk .cx-hat__c[data-on] { opacity: 1; }
+.ed--cli-sdk .cx-hat__c > div { box-sizing: border-box; height: 100%; }
+.ed--cli-sdk .cx-hat__c > u { position: absolute; top: -9px; left: 34px; z-index: 1; width: 25px; height: 23px; border-radius: 12px 12px 9px 9px; background: #fffdf8; box-shadow: inset 0 -5px 0 #e9e1d6; }
+.ed--cli-sdk .cx-hat__c > u + u { left: auto; right: 34px; }
+.ed--cli-sdk .cx-hat__c .cx-term pre { padding: 11px 15px; font-size: 13px; line-height: 1.55; }
+.ed--cli-sdk .cx-hat__c .cx-bar { height: 28px; }
+.ed--cli-sdk .cx-hat__w { padding: 12px 10px; border-radius: 13px; background: #1b1919; box-shadow: 0 0 0 1px rgba(255, 255, 255, .1), 0 24px 40px -20px rgba(0, 0, 0, .8); font-size: 14px; }
+.ed--cli-sdk .cx-hat__w p { padding: 0 8px 6px; font-size: 15px; font-weight: 600; }
+.ed--cli-sdk .cx-hat__r { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 8px; border-radius: 8px; color: #a8a39b; }
+.ed--cli-sdk .cx-hat__r:nth-child(2) { color: #f1efe9; background: #2b2929; }
+.ed--cli-sdk .cx-hat__r b { flex: 1; }
+.ed--cli-sdk .cx-hat__r em { font-size: 12.5px; }
+.ed--cli-sdk .cx-hat__dot { width: 8px; height: 8px; border-radius: 50%; background: #f4b942; }
+.ed--cli-sdk .cx-hat__n { display: grid; align-content: center; gap: 3px; padding: 11px 15px; border-radius: 20px; color: #1c1b19; background: #f6f1ea; box-shadow: 0 24px 40px -20px rgba(0, 0, 0, .8); font-size: 13.5px; }
+.ed--cli-sdk .cx-hat__n p { display: flex; align-items: center; gap: 7px; font-size: 13px; color: #6b655c; }
+.ed--cli-sdk .cx-hat__n p svg { color: #1c1b19; }
+.ed--cli-sdk .cx-hat__n p i { margin-left: auto; }
+.ed--cli-sdk .cx-hat__n small { font-size: 13px; }
+.ed--cli-sdk .cx-hat__n strong { font-size: 15px; font-weight: 600; }
+.ed--cli-sdk .cx-hat__n code { font: 400 12.5px/1 var(--cs-mono); }
+.ed--cli-sdk .cx-hat__n > span { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+.ed--cli-sdk .cx-hat__n > span b { padding: 6px; border-radius: 9px; font-weight: 600; text-align: center; background: #e4ddd1; }
+.ed--cli-sdk .cx-hat__n > span b[data-go] { color: #fff; background: #1c1b19; }
+/* The avocados */
+.ed--cli-sdk .cx-avo > canvas { height: 350px; }
+.ed--cli-sdk .cx-avo__k button { position: absolute; top: 120px; height: 170px; transform: translateX(-50%); border-radius: 60px; cursor: pointer; }
+.ed--cli-sdk .cx-avo__k button:disabled { cursor: default; }
+/* The petrol station */
+.ed--cli-sdk .cx-gas > canvas { height: 452px; }
+.ed--cli-sdk .cx-gas__k button:not([hidden]) { position: absolute; transform: translateX(-50%); display: flex; align-items: flex-start; justify-content: center; border-radius: 8px; color: #fff6e4; }
+.ed--cli-sdk .cx-gas__k span { display: grid; place-items: center; min-height: 44px; padding: 0 12px; border-radius: 7px; font-size: 14.5px; font-weight: 600; line-height: 1.2; text-align: center; text-wrap: balance; background: #2a2f55; box-shadow: 0 3px 0 rgba(0, 0, 0, .25); transition: background .2s, color .2s; }
+.ed--cli-sdk .cx-gas__k button:hover span { background: #3c4479; }
+.ed--cli-sdk .cx-gas__k button[aria-pressed="true"] span { color: #2a1f06; background: #f4c84f; }
+/* The lift */
+.ed--cli-sdk .cx-lift > canvas { height: 430px; }
+.ed--cli-sdk .cx-call { position: absolute; width: 54px; height: 54px; transform: translate(-50%, calc(-50% + 8px)); border-radius: 50%; background: #fff3d6; box-shadow: 0 0 0 5px #7a5a1e, inset 0 -5px 0 rgba(120, 80, 10, .3); transition: background .15s; }
+.ed--cli-sdk .cx-call::before { content: ""; position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; border: solid #7a5a1e; border-width: 4px 0 0 4px; transform: translate(-50%, -25%) rotate(45deg); }
+.ed--cli-sdk .cx-call[data-lit] { background: #ffd25a; }
+.ed--cli-sdk .cx-call:is(:active, [data-hit]) { background: #fff; box-shadow: 0 0 0 5px #7a5a1e, inset 0 4px 0 rgba(120, 80, 10, .35); }
+.ed--cli-sdk .cx-call > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Examples to copy: the ways as words, the words beside a terminal, what else is true below */
+.ed--cli-sdk .cs__tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-bottom: 44px; }
+.ed--cli-sdk .cs__tab { display: flex; align-items: center; gap: 11px; min-height: 52px; padding: 7px 18px; border-radius: 13px; text-align: left; color: var(--fg-3); scroll-margin-top: 96px; transition: color .18s, background .18s; }
+.ed--cli-sdk .cs__tab canvas { width: 22px; height: 22px; opacity: .7; }
+.ed--cli-sdk .cs__tabtext { display: grid; gap: 1px; }
+.ed--cli-sdk .cs__tabtext b { font-size: 16px; font-weight: 500; line-height: 1.25; }
+.ed--cli-sdk .cs__tabtext small { font-size: 12.5px; line-height: 1.3; color: var(--fg-3); }
+.ed--cli-sdk .cs__tab:hover { color: var(--fg); }
+.ed--cli-sdk .cs__tab[aria-selected="true"] { color: var(--fg); background: var(--fill-2); }
+.ed--cli-sdk .cs__tab[aria-selected="true"] canvas { opacity: 1; }
+.ed--cli-sdk :is(.cs__tab, .cs__chip, .cs__copy, .cs__docs, .cs__code pre):focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ed--cli-sdk .cs__panel { display: grid; grid-template-columns: minmax(0, 4.6fr) minmax(0, 7.4fr); gap: 0 clamp(36px, 4.6vw, 72px); align-items: center; }
+.ed--cli-sdk .cs__panel[hidden] { display: none; }
+.ed--cli-sdk .cs__info h3 { margin: 0; max-width: 17ch; font-size: var(--t2); font-weight: 500; line-height: 1.1; letter-spacing: -.04em; text-wrap: balance; }
+.ed--cli-sdk .cs__info > p { margin: 16px 0 0; font-size: 17px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+.ed--cli-sdk .cs__chips { display: grid; justify-items: start; gap: 2px; margin: 22px 0 0 -14px; }
+.ed--cli-sdk .cs__chip { min-height: 40px; padding: 0 14px; border-radius: 10px; font-size: 16px; font-weight: 500; text-align: left; color: var(--fg-3); transition: color .15s, background .15s; }
+.ed--cli-sdk .cs__chip:hover { color: var(--fg); }
+.ed--cli-sdk .cs__chip[aria-pressed="true"] { color: var(--fg); background: var(--fill-2); }
+.ed--cli-sdk .cs__docs { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; margin-top: 12px; font-size: 15px; font-weight: 500; color: var(--fg-2); }
+.ed--cli-sdk .cs__docs:hover { color: var(--fg); }
+.ed--cli-sdk .cs__win { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; min-width: 0; }
+.ed--cli-sdk .cs__win .cx-bar { height: 40px; padding-right: 7px; }
+.ed--cli-sdk .cs__file { font: 500 13px/1 var(--cs-mono); margin: 0 !important; text-align: left !important; padding-left: 8px; }
+.ed--cli-sdk .cs__copy { height: 30px; min-width: 62px; padding: 0 12px; border-radius: 8px; font-size: 13px; font-weight: 500; color: #f1efe9; background: rgba(255, 255, 255, .1); transition: background .18s, color .18s; position: relative; }
+.ed--cli-sdk .cs__copy::after { content: ""; position: absolute; inset: -5px 0; }
+.ed--cli-sdk .cs__copy:hover { background: rgba(255, 255, 255, .18); }
+.ed--cli-sdk .cs__copy[data-done] { color: #6bd98a; }
+.ed--cli-sdk .cs__code { grid-area: 2 / 1; display: flex; flex-direction: column; min-width: 0; visibility: hidden; }
+.ed--cli-sdk .cs__code[data-on] { visibility: visible; animation: cx-in .35s var(--ease-out, ease-out); }
+@keyframes cx-in { from { opacity: 0; translate: 0 6px; } }
+.ed--cli-sdk .cx-term.cs__win pre { flex: 1; margin: 0; padding: 18px 20px 20px; overflow-x: auto; tab-size: 2; font-size: 13.5px; line-height: 1.65; }
+.ed--cli-sdk .cs__note { margin: 0; padding: 13px 20px 16px; border-top: 1px solid rgba(255, 255, 255, .1); font-size: 14px; line-height: 1.5; color: #b8b2a9; text-wrap: pretty; }
+.ed--cli-sdk .cs__panel > .sc-facts { grid-column: 1 / -1; width: 100%; margin-top: 60px; }
+.ed--cli-sdk .cs__status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* The key's own page in the app */
 .ed--cli-sdk .cs-sheet { width: 100%; }
 .ed--cli-sdk .cs-sheet .aui-body { padding-top: 18px; }
 .ed--cli-sdk .cs-sheet__seg > span { min-height: 24px; padding: 0 9px; font-size: 12px; }
-@media (max-width: 900px) {
-  .ed--cli-sdk .cs-hero { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .ed--cli-sdk .cs-hero__link { width: 100%; height: 44px; }
-  .ed--cli-sdk .cs-hero__link::before { left: 50%; right: auto; top: 6px; bottom: 6px; border-top: 0; border-left: 1px dashed var(--line-2); }
-  .ed--cli-sdk .cs-hero__link span { top: 50%; transform: translateY(-50%); left: calc(50% + 12px); width: auto; text-align: left; }
+@media (prefers-reduced-motion: reduce) { .ed--cli-sdk .cs__code[data-on] { animation: none; } }
+@media (min-width: 820px) and (max-width: 1320px) {
+  .ed--cli-sdk .cx-gun .cx-term pre { padding: 14px 16px 16px; font-size: 13px; }
 }
-
-/* Phones (R13): sheet rows wrap their words instead of truncating, as the app's rows do on a phone. */
-@media (max-width: 760px) {
-  .ed--cli-sdk .cs-sheet .aui-row__t b, .ed--cli-sdk .cs-sheet .aui-row__t small { white-space: normal; text-wrap: pretty; }
+@media (min-width: 820px) and (max-width: 1099px) {
+  .ed--cli-sdk .cx-gun__t { width: 372px; }
+  .ed--cli-sdk .cx-gun .cx-dir { display: none; }
+  .ed--cli-sdk .cx-gun .cx-term pre { font-size: 12px; }
+  .ed--cli-sdk .cx-enter { right: 12px; bottom: 13px; min-height: 42px; padding: 0 14px; font-size: 14.5px; }
+  .ed--cli-sdk .cx-gun__m button { padding: 0 7px; font-size: 12px; }
+}
+@media (max-width: 819px) {
+  .ed--cli-sdk .cx-gun > canvas { height: 560px; }
+  .ed--cli-sdk .cx-gun__t { left: 16px; right: 16px; top: 0; width: auto; }
+  .ed--cli-sdk .cx-term pre { padding: 13px 14px 16px; font-size: 12px; }
+  .ed--cli-sdk .cx-enter { right: 12px; bottom: 12px; min-height: 44px; padding: 0 15px; font-size: 14.5px; }
+  .ed--cli-sdk .cx-gun__m button { padding: 0 8px; font-size: 12.5px; }
+  .ed--cli-sdk p.cx-say.cx-say { font-size: 16px; }
+  .ed--cli-sdk .cx-gun .cx-dir { display: none; }
+  .ed--cli-sdk .cx-gun .cx-term pre { font-size: 11.6px; }
+  .ed--cli-sdk .cx-pot > canvas { height: 500px; }
+  .ed--cli-sdk .cx-pot__k { position: absolute; inset: 0 var(--gutter) auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .ed--cli-sdk .cx-pot__k button { position: static; transform: none; min-width: 0; padding: 0; font-size: 15px; box-shadow: 0 4px 0 var(--hue); }
+  .ed--cli-sdk .cx-pot__c { bottom: 78px; width: calc(100% - 24px); }
+  .ed--cli-sdk .cx-pot__c pre { padding: 11px 12px 13px; font-size: 11px; white-space: pre-wrap; }
+  .ed--cli-sdk .cx-hat > canvas { height: 390px; }
+  .ed--cli-sdk .cx-hat__c { top: 14px; transform: translateX(-50%); transition: opacity .2s; }
+  .ed--cli-sdk .cx-hat__c > u { display: none; }
+  .ed--cli-sdk .cx-hat__k button { width: 23.5vw; padding: 0 4px; font-size: 13px; line-height: 1.15; white-space: normal; }
+  .ed--cli-sdk .cx-avo > canvas { height: 300px; }
+  .ed--cli-sdk .cx-avo__k button { top: 120px; height: 140px; }
+  .ed--cli-sdk .cx-gas > canvas { height: 380px; }
+  .ed--cli-sdk .cx-gas__k span { width: 100%; padding: 0 4px; font-size: 11.5px; }
+  .ed--cli-sdk .cx-lift > canvas { height: 380px; }
+  .ed--cli-sdk .cs__tabs { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 30px; }
+  .ed--cli-sdk .cs__tab { padding: 7px 10px; }
+  .ed--cli-sdk .cs__panel { grid-template-columns: minmax(0, 1fr); gap: 26px; }
+  .ed--cli-sdk .cs__chips { display: flex; flex-wrap: wrap; }
+  .ed--cli-sdk .cs__chip { font-size: 14.5px; }
+  .ed--cli-sdk .cx-term.cs__win { margin-inline: calc(12px - var(--gutter)); }
+  .ed--cli-sdk .cx-term.cs__win pre { padding: 14px; font-size: 12px; }
+  .ed--cli-sdk .cs__panel > .sc-facts { margin-top: 24px; }
+  .ed--cli-sdk .cs-sheet .aui-row__t :is(b, small) { white-space: normal; text-wrap: pretty; }
   .ed--cli-sdk .cs-sheet .aui-row { flex-wrap: wrap; row-gap: 6px; }
   .ed--cli-sdk .cs-sheet .aui-row:has(> .ed-seg) > .aui-row__t { flex: 1 0 100%; }
-}
-
-/* R19 · #console on phones: start, steer and script sessions from any shell. Each surface keeps its sentence, link and
-   terminal; the surface tiles' sub-lines, the three point bullets and the note under each snippet return on wider
-   screens. The terminal keeps its tallest snippet's height, so switching snippets never moves the page. */
-@media (max-width: 720px) {
-  .ed--cli-sdk .cs__pts, .ed--cli-sdk .cs__note, .ed--cli-sdk .cs__tabtext small { display: none; }
-}
-
-/* R19 X3 · #one-job-keys on phones: the key and what it can do. The key's description and Revoke token return on
-   wider screens. */
-@media (max-width: 720px) {
-  .ed--cli-sdk #one-job-keys .aui-group__d, .ed--cli-sdk #one-job-keys .aui-body > .aui-group:nth-child(3) { display: none; }
-}
-
-/* R19 X3 · the hero on phones: the script and the session it started; the composer's agent and machine chips return on
-   wider screens. */
-@media (max-width: 720px) {
-  .ed--cli-sdk .cs-hero__app .aui-comp__row { display: none; }
 }

@@ -1,13 +1,7 @@
-// Round 19 · Build & Extend Happier: everything a person can add, from a form in Settings to a full plugin.
-// Story (R19 extensibility audit, .project/tmp/website-r12/lanes/r19-ext-audit.md "2. Page proposal"):
-//   1 #start      how far you go: Settings → Skill → Bot template → declared agent → full plugin (the ladder)
-//   2 #tools      MCP into your agents, and your editor and scripts calling Happier's Actions
-//   3 #events     a verified delivery becomes an event, a rule picks it up and a typed Action runs as a Workflow step
-//   4 #surface-map where a plugin draws inside the app
-//   5 #templates  starters, project setup layers and app templates
-//   6 #look       theme packs, imported themes, pets and sounds; DESIGN.md systems for Happier Design
-//   7 #publish    registries you add, and Store kinds a plugin adds
-//   8 #catalog    every contribution family, grouped by what you add, each group linked to its SDK reference
+// Round 19 · Build & Extend Happier: everything a person can add, from a form in Settings to a full plugin, and how a plugin is made.
+// A live scene opens the chapters (../scenes/extensibility): the plug-in potato, the kitchen counter (#start), the wheel changed while the car
+// drives (#dev), the shape sorter (#types), the sandbag that jumps first (#tests), the real app with your pieces in yellow (#surface-map),
+// the pinball machine (#events) and the market street (#publish). The drawn app windows, the code and the lists follow them.
 // Domain owners keep the full walkthroughs (Plugins, CLI & SDK, Actions, Workflows, Machines, Deployments, Design, Store).
 // Grounding: packages/protocol/src/plugins/contributions/{catalog,families,webhooks,events,ui/surfaceRegistry,ui/v2}.ts,
 // packages/protocol/src/workflows/workflowV1.ts (action leaf), packages/protocol/src/registries/registrySourcesV1.ts
@@ -15,6 +9,16 @@
 // and project setup layers; packages/plugin-sdk/examples and packages/plugins/* (declaration shapes).
 // Images are `real:` captures only (both -dark/-light verified on disk); every other demo is an .aui app recreation.
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
+import { facts } from '../scenes/markup.js';
+import { bar, esc, highlight } from '../scenes/cli-sdk/parts.js';
+import * as canyon from '../scenes/extensibility/canyon.js';
+import * as kitchen from '../scenes/extensibility/kitchen.js';
+import * as map from '../scenes/extensibility/map.js';
+import * as pinball from '../scenes/extensibility/pinball.js';
+import * as potato from '../scenes/extensibility/potato.js';
+import * as sorter from '../scenes/extensibility/sorter.js';
+import * as stalls from '../scenes/extensibility/stalls.js';
+import * as wheel from '../scenes/extensibility/wheel.js';
 import { theme } from '../engines/runtime.ts';
 import {
   icon as aIcon,
@@ -31,11 +35,6 @@ import {
   state as aState,
 } from '../engines/aui.js';
 
-const esc = (s) =>
-  String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/"/g, '&quot;');
 const dotIcon = (name, size) =>
   `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"></canvas>`;
 const paintIcons = (root) =>
@@ -49,16 +48,16 @@ const paintIcons = (root) =>
       accent: 0.5,
     });
   });
-const codeBox = (title, text, cls = '') =>
-  `<div class="ed-code${cls ? ` ${cls}` : ''}"><div class="ed-code__bar"><span>${esc(title)}</span></div><pre><code>${esc(text)}</code></pre></div>`;
+const langOf = (title, text) => (/^[\[{"]/.test(text) ? 'json' : title.endsWith('.md') ? 'text' : 'ts');
+const codeBox = (title, text, lang = langOf(title, text)) =>
+  `<div class="xs-term">${bar(esc(title))}<pre tabindex="0"><code>${lang === 'text' ? esc(text) : highlight(text, lang)}</code></pre></div>`;
 const go = (href, label) =>
   `<a class="xx-go" href="${href}"${href.startsWith('http') ? ' rel="noopener"' : ''}>${esc(label)}<span aria-hidden="true"> →</span></a>`;
 
 const DOCS = 'https://docs.happier.dev';
 
-// Verified pairs in public/r11/real/ (2880×1800 captures; crops and 'win', the window, are in that space).
-const SESSION_VIEW = { real: 'session-view.hero', crop: 'win' };
-const THEMES = { real: 'theme-profiles.hero', crop: [840, 300, 1240, 1000] };
+// Verified pairs in public/r11/real/ (2880×1800 captures; crops are in that space).
+const THEMES = { real: 'theme-profiles.hero', crop: [824, 400, 1236, 1096] };
 
 /* One choice among panels (tabs, rails, segmented toggles): buttons carry data-<k>t="i", panels data-<k>p="i".
    Arrow keys walk the buttons; the chosen panel gets data-on and the others `hidden` unless `keep` (then CSS decides,
@@ -222,31 +221,18 @@ Never publish; leave the draft for review.`,
   },
 ];
 
-const ladderHTML = () => `<div class="xl" data-xl>
-  <div class="xl__side">
-    <ol class="xl__rungs" role="tablist" aria-label="Ways to extend Happier" aria-orientation="vertical">${RUNGS.map(
-      (r, i) => `<li role="presentation"><button type="button" class="xl__rung" role="tab" id="xl-t-${r.id}" aria-controls="xl-p-${r.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}"${i === 0 ? ' data-on' : ''} data-xlt="${i}">
-        <span class="xl__n tnum" aria-hidden="true">${i}</span><span class="xl__rt"><b>${esc(r.name)}</b><small>${esc(r.effort)}</small></span>
-      </button></li>`,
-    ).join('')}</ol>
-    <p class="xl__cli"><code>happier plugins create</code> scaffolds a plugin, <code>dev</code> reloads it on your daemon while you work, and <code>pack</code> packages it to share.</p>
-  </div>
-  <div class="xl__stage ed-sheet">${RUNGS.map(
-    (r, i) => `<div class="xl__panel" role="tabpanel" id="xl-p-${r.id}" aria-labelledby="xl-t-${r.id}"${i === 0 ? ' data-on' : ''} data-xlp="${i}">
-      <p class="xl__text">${r.text}</p>
-      <div class="xl__demo">${r.demo ? r.demo() : codeBox(r.code.title, r.code.text, 'xl__code')}</div>
-      <p class="xl__links">${r.links.map(([h, l]) => go(h, l)).join('')}</p>
-    </div>`,
-  ).join('')}</div>
-</div>`;
+const ladderHTML = () => `${kitchen.html(RUNGS.map((r) => [r.id, esc(r.name), esc(r.effort)]))}<div class="xs-wrap xl">${RUNGS.map(
+  (r, i) => `<div class="xl__panel" role="tabpanel" id="xl-p-${r.id}" aria-labelledby="xl-t-${r.id}"${i === 0 ? ' data-on' : ''} data-xlp="${i}">
+    <div class="xl__w"><h3>${esc(r.name)}</h3><p>${r.text}</p><p class="xs-links">${r.links.map(([h, l]) => go(h, l)).join('')}</p></div>
+    <div class="xl__demo">${r.demo ? r.demo() : codeBox(r.code.title, r.code.text)}</div>
+  </div>`,
+).join('')}</div>`;
 
 function mountLadder(sec) {
-  const root = sec.querySelector('[data-xl]');
-  if (!root) return;
-  const stage = root.querySelector('.xl__stage');
-  // The stage keeps its tallest panel's height (every panel shares one grid cell), so picking a rung moves nothing.
-  choose(root, 'xl', { keep: true, onPick: () => stage.scrollTo?.({ top: 0 }) });
-  const tryEl = root.querySelector('[data-xl-try]');
+  // Every panel shares one grid cell and keeps the tallest one's height, so picking a dish moves nothing.
+  choose(sec, 'xl', { keep: true });
+  kitchen.mount(sec);
+  const tryEl = sec.querySelector('[data-xl-try]');
   const set = (picked) => {
     tryEl.toggleAttribute('data-picked', picked);
     tryEl.querySelector('[data-xl-view="form"]').setAttribute('aria-hidden', String(picked));
@@ -312,15 +298,12 @@ const toolsHTML = () => `<div class="xt" data-xt>
       <div class="xt__stage">${TOOL_OUT}</div>
     </figure>
   </div>
-  <div class="xt__more">
-    ${codeBox('The same Action from a script', TOOL_CODE, 'xt__code')}
-    <ul class="xt__facts">
-      <li><b>From a plugin</b><span><code>mcp.servers</code> brings hosted or managed servers, and <code>mcp.discoverySources</code> finds more while Happier runs. Inline MCP Apps use the Session’s tool permissions.</span></li>
-      <li><b>From your editor</b><span><code>happier mcp serve</code> lists the Actions you enable in Settings → Actions. Your approval rules stay as they are.</span></li>
-      <li><b>From your own app</b><span>Call <code>POST /v1/actions/:actionId</code> with a scoped API key, or embed a scoped Conversation on an allowed origin with its authorized controls.</span></li>
-    </ul>
-    <p class="xt__links">${go('/features/cli-sdk', 'CLI, API and SDK')}${go('/features/plugins', 'MCP servers and the Store')}${go(`${DOCS}/extending/embed`, 'Embed a Session')}</p>
-  </div>
+  <div class="xt__code">${codeBox('The same Action from a script', TOOL_CODE)}</div>
+  ${facts([
+    ['From a plugin', `<code>mcp.servers</code> brings hosted or managed servers, and <code>mcp.discoverySources</code> finds more while Happier runs. Inline MCP Apps use the Session’s tool permissions. <a href="/features/plugins">MCP servers and the Store</a>`],
+    ['From your editor', '<code>happier mcp serve</code> lists the Actions you enable in Settings → Actions. Your approval rules stay as they are. <a href="/features/cli-sdk">CLI, API and SDK</a>'],
+    ['From your own app', `Call <code>POST /v1/actions/:actionId</code> with a scoped API key, or embed a scoped Conversation on an allowed origin with its authorized controls. <a href="${DOCS}/extending/embed" rel="noopener">Embed a Session</a>`],
+  ])}
 </div>`;
 
 const mountTools = (sec) => {
@@ -334,6 +317,7 @@ const mountTools = (sec) => {
 const EV_STEPS = [
   {
     id: 'delivery',
+    short: 'Signature',
     t: 'A delivery arrives',
     s: 'GitHub sends a pull request. Happier checks its signature before anything runs.',
     keys: ['webhooks'],
@@ -350,6 +334,7 @@ const EV_STEPS = [
   },
   {
     id: 'rule',
+    short: 'Rule',
     t: 'A rule matches it',
     s: 'The plugin names the event. People pick the repository it watches from a list the plugin fills in.',
     keys: ['events', 'subjectKinds'],
@@ -369,6 +354,7 @@ const EV_STEPS = [
   },
   {
     id: 'action',
+    short: 'Action',
     t: 'A typed Action runs as a step',
     s: 'Any Action can be a Workflow step. Its inputs bind to the event, so the step gets a real version and repository.',
     keys: ['actions', 'inputTypes'],
@@ -389,6 +375,7 @@ const EV_STEPS = [
   },
   {
     id: 'result',
+    short: 'Run',
     t: 'Its result lands in the Run',
     s: 'The Run shows what the step found, and the next step can read it. You can pause there to review.',
     keys: ['workflows'],
@@ -406,22 +393,16 @@ const EV_STEPS = [
   },
 ];
 
-const eventsHTML = () => `<div class="xe" data-xe>
-  <ol class="xe__steps" role="tablist" aria-label="From an event to a Workflow step" aria-orientation="vertical">${EV_STEPS.map(
-    (s, i) => `<li role="presentation"><button type="button" class="xe__step" role="tab" id="xe-t-${s.id}" aria-controls="xe-p-${s.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}"${i === 0 ? ' data-on' : ''} data-xet="${i}">
-      <span class="xe__n tnum" aria-hidden="true">${i + 1}</span>
-      <span class="xe__t"><b>${esc(s.t)}</b><small>${esc(s.s)}</small><span class="xe__keys">${s.keys.map((k) => `<code>${esc(k)}</code>`).join('')}</span></span>
-    </button></li>`,
-  ).join('')}</ol>
-  <div class="xe__stage ed-sheet">${EV_STEPS.map(
-    (s, i) => `<div class="xe__panel" role="tabpanel" id="xe-p-${s.id}" aria-labelledby="xe-t-${s.id}"${i === 0 ? ' data-on' : ''} data-xep="${i}">${s.view || codeBox(s.code.title, s.code.text, 'xe__code')}</div>`,
-  ).join('')}</div>
-</div>
-<p class="xe__links">${go('/features/workflows', 'Build the Workflow')}${go('/features/actions', 'Every Action, and who can run it')}${go(`${DOCS}/plugins/guides/webhooks`, 'Webhooks in the SDK')}</p>`;
+const eventsHTML = () => `${pinball.html(EV_STEPS.map((s) => [s.id, esc(s.short)]))}<div class="xs-wrap xl">${EV_STEPS.map(
+  (s, i) => `<div class="xl__panel" role="tabpanel" id="xe-p-${s.id}" aria-labelledby="xe-t-${s.id}"${i === 0 ? ' data-on' : ''} data-xep="${i}">
+    <div class="xl__w"><h3>${esc(s.t)}</h3><p>${esc(s.s)}</p><p class="xs-keys">${s.keys.map((k) => `<code>${esc(k)}</code>`).join('')}</p></div>
+    <div class="xl__demo">${s.view || codeBox(s.code.title, s.code.text)}</div>
+  </div>`,
+).join('')}</div>
+<p class="xs-links xs-links--mid">${go('/features/workflows', 'Build the Workflow')}${go('/features/actions', 'Every Action, and who can run it')}${go(`${DOCS}/plugins/guides/webhooks`, 'Webhooks in the SDK')}</p>`;
 
 const mountEvents = (sec) => {
-  const root = sec.querySelector('[data-xe]');
-  if (root) choose(root, 'xe', { keep: true });
+  pinball.mount(sec, choose(sec, 'xe', { keep: true }));
 };
 
 /* ── 4. Interactive UI Surface Extension Map (#surface-map) ───────────────────────────────────────────────────────── */
@@ -652,104 +633,38 @@ await hostApi.openSurface('releases', undefined, {
   },
 ];
 
-// Decorative wireframe rows; widths in % so the shell scales with its container.
-const rows = (ws) => ws.map((w) => `<i class="xm__ln" style="--w:${w}%"></i>`).join('');
-
-const hot = (id, cls, inner, tag) => {
-  const r = REGIONS.find((x) => x.id === id);
-  return `<button type="button" class="xm__hot ${cls}" data-xr="${id}" tabindex="-1" aria-label="${esc(r.name)}" aria-controls="xm-p-${id}">
-    <span class="xm__wire" aria-hidden="true">${inner}</span>
-    <span class="xm__tag" aria-hidden="true">${esc(tag || r.short)}</span>
-  </button>`;
-};
-
-const shellHTML = () => `<div class="xm__shell" role="group" aria-label="Happier app, with the regions a plugin can extend">
-  <div class="xm__chrome" aria-hidden="true"><i></i><i></i><i></i></div>
-  ${hot('notch', 'xm__hot--notch', '<i class="xm__dot"></i><i class="xm__ln" style="--w:46%"></i><i class="xm__pill"></i>')}
-  <div class="xm__body">
-    <div class="xm__rail" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-    ${hot('settings', 'xm__hot--settings', '<i class="xm__gear"></i>')}
-    ${hot('sidebar', 'xm__hot--sidebar', `<i class="xm__h"></i>${rows([82, 64, 74, 58])}<i class="xm__sep"></i>${rows([70, 52, 66])}<i class="xm__page"><b></b>${rows([60])}</i>`)}
-    <div class="xm__main">
-      ${hot('session', 'xm__hot--session', `<i class="xm__h"></i><span class="xm__msg">${rows([86, 72, 40])}</span><span class="xm__msg xm__msg--me">${rows([90, 54])}</span><span class="xm__msg">${rows([78, 64])}</span>`)}
-      ${hot('composer', 'xm__hot--composer', '<i class="xm__ln" style="--w:44%"></i><span class="xm__chips"><i></i><i></i><i></i></span>')}
-    </div>
-    <div class="xm__aside">
-      ${hot('panels', 'xm__hot--details', `<span class="xm__tabs"><i></i><i></i><i></i></span>${rows([80, 62, 70, 48])}`)}
-      ${hot('widgets', 'xm__hot--widgets', '<span class="xm__wg"><i></i><i></i><i class="xm__wg--wide"></i></span>')}
-    </div>
-  </div>
-  ${hot('palette', 'xm__hot--palette', `<i class="xm__search"></i>${rows([76, 58, 66])}`)}
+const panelHTML = (r, i) => `<div class="xm__panel" role="tabpanel" id="xm-p-${r.id}" aria-labelledby="xm-t-${r.id}"${i === 0 ? ' data-on' : ''} data-xp="${r.id}">
+  <div class="xl__w"><h3>${esc(r.name)}</h3><p>${esc(r.summary)}</p><ul class="xm__adds">${r.adds.map((a) => `<li>${esc(a)}</li>`).join('')}</ul><p class="xs-links">${go(`${DOCS}${r.doc}`, 'Read the guide')}</p></div>
+  <div class="xl__demo">${codeBox(r.code.title, r.code.text)}<p class="xs-keys" aria-label="Manifest keys">${r.keys.map((k) => `<code>${esc(k)}</code>`).join('')}</p></div>
 </div>`;
 
-const panelHTML = (r, i) => `<div class="xm__panel" role="tabpanel" id="xm-p-${r.id}" aria-labelledby="xm-t-${r.id}"${i === 0 ? ' data-on' : ' hidden'} data-xp="${r.id}">
-  <p class="xm__eyebrow">What a plugin adds here</p>
-  <h3>${esc(r.name)}</h3>
-  <p class="xm__sum">${esc(r.summary)}</p>
-  <ul class="xm__adds">${r.adds.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>
-  <ul class="xm__keys" aria-label="Manifest keys">${r.keys.map((k) => `<li><code>${esc(k)}</code></li>`).join('')}</ul>
-  <div class="ed-code xm__code"><div class="ed-code__bar"><span>${esc(r.code.title)}</span></div><pre><code>${esc(r.code.text)}</code></pre></div>
-  <a class="xm__doc" href="${DOCS}${r.doc}" rel="noopener">Read the guide<span aria-hidden="true"> →</span></a>
-</div>`;
-
-const surfaceMapHTML = () => `<div class="xm" data-xm>
-  <div class="xm__left">
-    <div class="xm__stage">${shellHTML()}</div>
-    <div class="xm__rail-tabs" role="tablist" aria-label="Regions of the Happier app">
-      ${REGIONS.map(
-        (r, i) =>
-          `<button type="button" class="xm__chip" role="tab" id="xm-t-${r.id}" aria-controls="xm-p-${r.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-xt="${r.id}">${esc(r.name)}</button>`,
-      ).join('')}
-    </div>
-    <p class="xm__hint">Hover or tap any region of the app.<span class="xm__hint-more"> Every region reads live data the same way: your plugin’s Resources push updates to its pages, widgets and panels.</span></p>
-  </div>
-  <div class="xm__right">${REGIONS.map(panelHTML).join('')}</div>
+const surfaceMapHTML = () => `<div class="xm" data-xm>${map.html(REGIONS)}
+  <div class="xs-wrap"><div class="xm__tabs" role="tablist" aria-label="Regions of the Happier app">${REGIONS.map((r, i) => `<button type="button" class="xm__chip" role="tab" id="xm-t-${r.id}" aria-controls="xm-p-${r.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-xt="${r.id}">${esc(r.short)}</button>`).join('')}</div>
+  <div class="xm__panels">${REGIONS.map(panelHTML).join('')}</div>
+  <p class="xm__hint">Every region reads live data the same way: your plugin’s Resources push updates to its pages, widgets and panels.</p></div>
 </div>`;
 
 function mountSurfaceMap(sec) {
-  const root = sec.querySelector('[data-xm]');
-  if (!root) return;
-  const ids = REGIONS.map((r) => r.id);
-  const tabs = [...root.querySelectorAll('[data-xt]')];
-  const panels = [...root.querySelectorAll('[data-xp]')];
-  const hots = [...root.querySelectorAll('[data-xr]')];
-  const shell = root.querySelector('.xm__shell');
-  let pinned = ids[0];
-  const show = (id) => {
-    root.dataset.active = id;
+  const root = sec.querySelector('[data-xm]'), ids = REGIONS.map((r) => r.id);
+  const tabs = [...root.querySelectorAll('[data-xt]')], panels = [...root.querySelectorAll('[data-xp]')], hots = [...root.querySelectorAll('[data-xr]')];
+  const centre = map.mount(root);
+  const show = (id, focus = false) => {
     hots.forEach((h) => h.toggleAttribute('data-on', h.dataset.xr === id));
-    tabs.forEach((t) => {
-      const on = t.dataset.xt === id;
-      t.setAttribute('aria-selected', String(on));
-      t.tabIndex = on ? 0 : -1;
-    });
-    panels.forEach((p) => {
-      const on = p.dataset.xp === id;
-      p.toggleAttribute('data-on', on);
-      p.hidden = !on;
-    });
+    tabs.forEach((t) => { const on = t.dataset.xt === id; t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1; if (on && focus) t.focus({ preventScroll: true }); });
+    panels.forEach((p) => p.toggleAttribute('data-on', p.dataset.xp === id));
+    centre(id);
   };
-  const pin = (id, focus = false) => {
-    pinned = id;
-    show(id);
-    if (focus) tabs.find((t) => t.dataset.xt === id)?.focus({ preventScroll: true });
-  };
-  const canHover = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
-  hots.forEach((h) => {
-    h.addEventListener('click', () => pin(h.dataset.xr));
-    if (canHover) h.addEventListener('pointerenter', () => show(h.dataset.xr));
-  });
-  if (canHover) shell.addEventListener('pointerleave', () => show(pinned));
+  hots.forEach((h) => h.addEventListener('click', () => show(h.dataset.xr)));
   tabs.forEach((t, i) => {
-    t.addEventListener('click', () => pin(t.dataset.xt));
+    t.addEventListener('click', () => show(t.dataset.xt));
     t.addEventListener('keydown', (e) => {
       const to = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
       if (to === undefined) return;
       e.preventDefault();
-      pin(ids[(to + ids.length) % ids.length], true);
+      show(ids[(to + ids.length) % ids.length], true);
     });
   });
-  show(pinned);
+  show(ids[0]);
 }
 
 /* ── 5. Start projects from templates (#templates) ───────────────────────────────────────────────────────────────── */
@@ -804,11 +719,11 @@ const templatesHTML = () => `<div class="xp" data-quiet>
       <div class="aui aui--sheet xp__win" aria-hidden="true"><div class="aui-body">${c.body}</div></div>
     </li>`,
   ).join('')}</ol>
-  <ul class="xp__facts">
-    <li><b>Starters</b><span>Publish a catalog of maintained repository templates. People start a project from one in the Store.</span>${go('/store#kind-starter', 'Starters in the Store')}</li>
-    <li><b>Project setup</b><span>Scripts, services and toolchains come from the repository’s files, a shared setup and personal choices. <code>projectNativeAdapters</code> reads a toolchain Happier does not know.</span>${go('/features/machines', 'Machines and setup')}</li>
-    <li><b>App templates</b><span>Package services, setup and secrets as an app. Happier asks which Machine to deploy it on and shows every service it will start.</span>${go('/features/deployments', 'Deployments')}</li>
-  </ul>
+  ${facts([
+    ['Starters', 'Publish a catalog of maintained repository templates. People start a project from one in the Store. <a href="/store#kind-starter">Starters in the Store</a>'],
+    ['Project setup', 'Scripts, services and toolchains come from the repository’s files, a shared setup and personal choices. <code>projectNativeAdapters</code> reads a toolchain Happier does not know. <a href="/features/machines">Machines and setup</a>'],
+    ['App templates', 'Package services, setup and secrets as an app. Happier asks which Machine to deploy it on and shows every service it will start. <a href="/features/deployments">Deployments</a>'],
+  ])}
 </div>`;
 
 /* ── 6. Your look and your design system (#look) ─────────────────────────────────────────────────────────────────── */
@@ -862,29 +777,25 @@ const STORE_KIND = `<div class="aui xu__win" aria-hidden="true">
   </div>
 </div>`;
 
-const publishHTML = () => `<div class="xu" data-xu>
-  <div class="ed-seg xu__seg" role="tablist" aria-label="Two ways to publish">
-    <button type="button" role="tab" aria-selected="true" data-on data-xut="0" aria-controls="xu-a">Add a registry</button>
-    <button type="button" role="tab" aria-selected="false" tabindex="-1" data-xut="1" aria-controls="xu-b">Add a Store kind</button>
-  </div>
-  <div class="xu__pair">
-    <figure class="xu__card" id="xu-a" role="tabpanel" data-on data-xup="0" aria-label="Adding a registry">
-      <figcaption class="xu__cap"><b>Add a registry</b><span>Paste a link to a Git repository, a Happier catalog, a Claude marketplace, an MCP or ACP registry, or a DESIGN.md catalog. Its items show up in the Store.</span></figcaption>
-      <div class="xu__stage">${ADD_REGISTRY}</div>
-      <p class="xu__keys"><code>registrySources</code> lets a plugin add a source in one of these formats.</p>
-    </figure>
-    <figure class="xu__card" id="xu-b" role="tabpanel" data-xup="1" aria-label="A Store kind a plugin added">
-      <figcaption class="xu__cap"><b>Add a Store kind</b><span>A plugin can add a kind of its own, with a browse view, a detail page and its own Actions, beside the built-in kinds.</span></figcaption>
-      <div class="xu__stage">${STORE_KIND}</div>
-      <p class="xu__keys"><code>storeKinds</code> declares the kind, its view and the Actions on each item.</p>
-    </figure>
-  </div>
-  <p class="xu__links">${go('/store', 'Browse the Store')}${go('/features/plugins', 'Install, trust and update')}${go(`${DOCS}/extending/registries`, 'Registries in the docs')}</p>
-</div>`;
+const WAYS = [
+  { id: 'a', name: 'Add a registry', text: 'Paste a link to a Git repository, a Happier catalog, a Claude marketplace, an MCP or ACP registry, or a DESIGN.md catalog. Its items show up in the Store.', key: '<code>registrySources</code> lets a plugin add a source in one of these formats.', view: ADD_REGISTRY },
+  { id: 'b', name: 'Add a Store kind', text: 'A plugin can add a kind of its own, with a browse view, a detail page and its own Actions, beside the built-in kinds.', key: '<code>storeKinds</code> declares the kind, its view and the Actions on each item.', view: STORE_KIND },
+];
+const publishHTML = () => `${stalls.html(WAYS.map((w) => [w.id, w.name]))}<div class="xs-wrap xl">${WAYS.map(
+  (w, i) => `<div class="xl__panel" role="tabpanel" id="xu-${w.id}" aria-labelledby="xu-t-${w.id}"${i === 0 ? ' data-on' : ''} data-xup="${i}">
+    <div class="xl__w"><h3>${w.name}</h3><p>${w.text}</p><p>${w.key}</p></div><div class="xl__demo">${w.view}</div>
+  </div>`,
+).join('')}</div>
+${facts([
+  ['Pack it', '<code>happier plugins pack</code> writes one <code>.tgz</code> with its SHA-256 beside it. The manifest in it can be read before any code runs.'],
+  ['Share it', `Send the file, put it on npm, or list it in a registry your team adds. <a href="${DOCS}/extending/registries" rel="noopener">Registries in the docs</a>`],
+  ['Plugins are trusted code', 'Whoever installs yours sees who published it and what it can access, and says yes once. <a href="/features/plugins">Install, trust and update</a>'],
+  ['Everybody’s Store', 'Yours stands beside the built-in kinds, in the same list. <a href="/store">Browse the Store</a>'],
+])}`;
 
 const mountPublish = (sec) => {
-  const root = sec.querySelector('[data-xu]');
-  if (root) choose(root, 'xu', { keep: true });
+  choose(sec, 'xu', { keep: true });
+  stalls.mount(sec);
 };
 
 /* ── 8. Every contribution family (#catalog) ─────────────────────────────────────────────────────────────────────── */
@@ -1089,63 +1000,109 @@ function mountFamilies(sec) {
 export default {
   docs: `${DOCS}/plugins`,
 
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['scenes'],
+
   hero: {
     layout: 'center',
-    title: 'Make Happier yours. Every surface, every step.',
-    lede: 'Use your own model, give agents a new tool, turn an event into a Workflow step, put a page in the sidebar or publish a catalog. Start with a form in Settings or a 10-line Skill, and grow into a plugin on the SDK behind every built-in one.',
-    desk: {
-      ...SESSION_VIEW,
-      alt: 'Happier desktop app with the sidebar, a Session transcript, the composer and the details rail, every region a plugin can extend.',
-    },
-    cap: 'Sidebar, Session, composer and details: every region here takes plugin contributions.',
-    disc: '0.5,0.12,1.15',
+    title: 'Make Happier yours.<br>Plug something in.',
+    lede: 'Your own model, a new tool, a page in the sidebar, a step in a Workflow. Start with a form in Settings or a 10-line Skill, and grow into a plugin on the SDK behind every built-in one.',
+    scene: potato.html,
+    mount: potato.mount,
   },
 
   sections: [
     {
       type: 'custom',
       id: 'start',
-      eyebrow: 'Start small',
-      title: 'Start in Settings. Grow into a plugin.',
-      lede: 'Pick how far you want to go. Each step reaches further into Happier, and none asks you to throw the last one away.',
+      title: 'Three minutes,<br>or a wedding cake.',
+      lede: 'Start in Settings and grow into a plugin. Each step reaches further into Happier, and none asks you to throw the last one away.',
       html: ladderHTML(),
       mount: mountLadder,
+      bleed: true,
     },
-    {
-      type: 'custom',
-      id: 'tools',
-      eyebrow: 'Tools both ways',
-      title: 'Add a tool, then decide who can call it.',
-      lede: 'An MCP server reaches the Agents you choose, whether it came from the Store, a plugin or your own setup. The other way round, your editor and scripts call Happier’s Actions, and every way in keeps your Ask first rules.',
-      html: toolsHTML(),
-      mount: mountTools,
-    },
-    {
-      type: 'custom',
-      id: 'events',
-      eyebrow: 'Events and Workflows',
-      title: 'Turn an event into a Workflow step.',
-      lede: 'A plugin verifies the delivery, names the event and exposes a typed Action. In a Workflow, that Action is a step like any other, and its result lands in the Run.',
-      html: eventsHTML(),
-      mount: mountEvents,
-    },
+
     {
       type: 'custom',
       id: 'surface-map',
-      eyebrow: 'Inside the app',
-      title: 'Point at any part of the app. See what you can add there.',
-      lede: 'Eight regions of Happier take plugin contributions. Pick one to see what it holds in plain words, and the few lines that put it there.',
+      title: 'Everything yellow<br>is yours.',
+      lede: 'Eight regions of the app take plugin contributions. Press one to see what you can add there, and the few lines that put it there.',
       html: surfaceMapHTML(),
       mount: mountSurfaceMap,
+      bleed: true,
     },
+
+    {
+      type: 'custom',
+      id: 'dev',
+      title: 'Change the wheel.<br>Keep driving.',
+      lede: 'Save a file, and your plugin reloads on your daemon while everything else goes on. Try a mistake, too.',
+      html: `${wheel.html}${facts([
+        ['One command to begin', `<code>happier plugins create</code> scaffolds a plugin with a page, an Action and a test, <code>dev</code> reloads it on your daemon while you work, and <code>pack</code> packages it to share. <a href="${DOCS}/plugins/quickstart" rel="noopener">Plugin quickstart</a>`],
+        ['One file is enough', 'A single <code>.ts</code> file is a plugin already. Point <code>happier plugins dev</code> at it, without a <code>package.json</code>.'],
+        ['A mistake stays yours', 'If a save doesn’t build, the version before it keeps running until you fix the file.'],
+        ['Your agent can write it', 'Every new plugin comes with a guide for the coding agent you write it with.'],
+      ])}`,
+      mount: wheel.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'types',
+      title: 'The wrong piece<br>doesn’t go in.',
+      lede: 'You say once what an Action takes and what it gives back. Everything that calls it is held to that, people, agents and scripts alike.',
+      html: `${sorter.html}${facts([
+        ['One schema, every door', 'The same input shape is the form people fill in, the tool agents see, the CLI’s flags and what the SDK sends.'],
+        ['Checked before it runs', 'Input is checked against your schema first. Your handler gets what it was promised.'],
+        ['Your editor knows, too', 'Types come from <code>@happier-dev/plugin-sdk</code>, and <code>happier plugins dev typecheck .</code> reads the whole plugin.'],
+      ])}`,
+      mount: sorter.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'tests',
+      title: 'The sandbag<br>jumps first.',
+      lede: 'Every new plugin comes with a test that runs. Find out there, not from the people who use it.',
+      html: `${canyon.html}${facts([
+        ['No daemon needed', '<code>happier plugins test .</code> loads your plugin and calls its Action, without touching what you have installed.'],
+        ['The whole jump', 'With <code>--packed</code> it packs the plugin, installs it in a throwaway home, restarts the daemon there and calls it again.'],
+        ['Nothing is left behind', 'The throwaway home is removed afterwards. Your own is never read or changed.'],
+      ])}`,
+      mount: canyon.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'tools',
+      title: 'Add a tool.<br>Decide who may call it.',
+      lede: 'An MCP server reaches the Agents you choose. The other way round, your editor and scripts call Happier’s Actions. Every way in keeps your Ask first rules.',
+      html: toolsHTML(),
+      mount: mountTools,
+    },
+
+    {
+      type: 'custom',
+      id: 'events',
+      title: 'Something happens.<br>Your code is in play.',
+      lede: 'Turn an event into a Workflow step: a plugin verifies the delivery, names the event and exposes a typed Action, and its result lands in the Run.',
+      html: eventsHTML(),
+      mount: mountEvents,
+      bleed: true,
+    },
+
     {
       type: 'custom',
       id: 'templates',
-      eyebrow: 'Projects and templates',
-      title: 'Start projects from templates you publish.',
+      title: 'Start projects from<br>your own templates.',
       lede: 'A starter creates the repository, the project’s setup says what it runs, and an app template deploys it. Each one comes from a catalog you or a plugin adds.',
       html: templatesHTML(),
     },
+
     {
       type: 'spotlights',
       id: 'look',
@@ -1154,7 +1111,6 @@ export default {
         {
           id: 'spot-themes',
           flip: false,
-          eyebrow: 'Themes, pets and sounds',
           title: 'Restyle the whole app with data alone',
           text: 'A theme pack is a plugin with no code at all. Its themes appear in the library labelled with your plugin, and anyone can duplicate one and make it their own.',
           points: [
@@ -1164,14 +1120,13 @@ export default {
           ],
           pic: {
             ...THEMES,
-            alt: 'Theme library with light and dark mode choices such as Crisp, Paper, Catppuccin and Tokyo Night.',
+            alt: 'Theme library with light and dark mode choices such as Crisp, Paper, GitHub, Catppuccin and Tokyo Night.',
           },
           cap: 'The theme library, where plugin theme packs sit beside the built-ins.',
         },
         {
           id: 'spot-design',
           flip: true,
-          eyebrow: 'Design systems',
           title: 'Hand your agents a design system',
           text: 'Pick a DESIGN.md system from a catalog such as Open Design or Awesome Design MD, or import Figma data with its style modes. Happier Design reads its colors, type and spacing, and agents in the project follow your brand rules. Export your design system as DESIGN.md or CSS variables. <a class="ed-inline-link" href="/features/design">Happier Design →</a>',
           points: [
@@ -1184,29 +1139,30 @@ export default {
         },
       ],
     },
+
     {
       type: 'custom',
       id: 'publish',
-      eyebrow: 'Catalogs and the Store',
-      title: 'Publish what you build.',
-      lede: 'Point Happier at a registry, and its skills, plugins, agents or design systems show up in your Store. A plugin can go further and add a kind of its own.',
+      title: 'Open a stall<br>in the Store.',
+      lede: 'Publish what you build. Point Happier at a registry, and its skills, plugins, agents or design systems show up in your Store.',
       html: publishHTML(),
       mount: mountPublish,
+      bleed: true,
     },
+
     {
       type: 'custom',
       id: 'catalog',
-      eyebrow: 'Reference',
-      title: 'Everything a plugin can declare.',
-      lede: `${FAMILY_TOTAL} manifest keys, grouped by what you add. A plugin declares only the ones it needs, and Happier reads the manifest before any code runs.`,
+      title: 'Everything a plugin<br>can declare.',
+      lede: `${FAMILY_TOTAL} manifest keys, grouped by what you add. A plugin declares only the ones it needs, and Happier reads the manifest before any code runs. Happier’s own agents, model providers and channels use the same ones.`,
       html: familiesHTML(),
       mount: mountFamilies,
     },
+
     {
       type: 'faq',
       id: 'faq',
-      eyebrow: 'Questions',
-      title: 'Questions about building on Happier',
+      title: 'Questions about<br>building on Happier',
       items: [
         [
           'Do I need a plugin to extend Happier?',
