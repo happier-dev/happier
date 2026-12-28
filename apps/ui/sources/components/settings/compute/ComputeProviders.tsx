@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchoredListOrderV1';
 
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { FactStrip } from '@/components/ui/lists/FactStrip';
 import { Item } from '@/components/ui/lists/Item';
@@ -160,7 +160,7 @@ function ProviderRow(props: Readonly<{
                 )}
                 keepChevronWithRightElement
                 showDivider={props.showDivider}
-                onPress={() => router.push(providerPath(entry.id))}
+                onPress={() => router.push(providerPath(entry.id) as Href)}
               />
             </ItemGroupRowPositionBoundary>
           </View>

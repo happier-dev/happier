@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -95,7 +95,7 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
     setIsRemoving(true);
     const result = await owner.remove(entry.id);
     setIsRemoving(false);
-    if (result.kind === 'saved') return router.replace(owner.listPath);
+    if (result.kind === 'saved') return router.replace(owner.listPath as Href);
     await alertComputeFailure(result);
   };
   const { lastStart } = row;
