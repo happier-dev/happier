@@ -51,6 +51,16 @@ export type CaddyRoute = {
     terminal?: boolean;
 };
 
+function readCaddyDialAddress(dial: string): { host: string; port: number } | undefined {
+    // URL normalizes away port 80. Caddy dials carry the explicit port.
+    const portText = /^[^/?#\\@\s]+:(\d+)$/.exec(dial)?.[1];
+    if (!portText) return;
+    const port = Number(portText);
+    if (port < 1 || port > 65535) return;
+    try { return { host: new URL(`http://${dial}`).hostname, port }; }
+    catch { return; }
+}
+
 /** Only collector routes retain private relays. Ordinary Domain upstreams
  * are never rebound by the receiver on daemon startup. */
 export function readCaddyTelemetryCollectorBridges(configuration: unknown): readonly Readonly<{
@@ -68,11 +78,8 @@ export function readCaddyTelemetryCollectorBridges(configuration: unknown): read
             if (object(marker) && typeof marker.happierTelemetryCollectorNetwork === 'string' && object(proxy) && Array.isArray(proxy.upstreams)) {
                 for (const upstream of proxy.upstreams) {
                     if (!object(upstream) || typeof upstream.dial !== 'string') continue;
-                    try {
-                        const address = new URL(`http://${upstream.dial}`);
-                        if (address.port && address.pathname === '/' && !address.username && !address.password)
-                            result.push({ networkId: marker.happierTelemetryCollectorNetwork, host: address.hostname, port: Number(address.port) });
-                    } catch { /* Native malformed upstreams stay unavailable to the Domain owner. */ }
+                    const address = readCaddyDialAddress(upstream.dial);
+                    if (address) result.push({ networkId: marker.happierTelemetryCollectorNetwork, ...address });
                 }
             }
         }
@@ -200,8 +207,7 @@ export function materializeCaddyDomainRemovalV1(input: CaddyDomainRouteRemovalIn
     if (dials === undefined) return;
     let replicaContainerPort = input.domain.target.containerPort;
     if (local && input.domain.target.kind === 'telemetry') {
-        try { replicaContainerPort = Number(new URL(`http://${dials[0]}`).port) || undefined; }
-        catch { return; }
+        replicaContainerPort = dials[0] === undefined ? undefined : readCaddyDialAddress(dials[0])?.port;
         if (!replicaContainerPort) return;
     }
     const suffix = `:${replicaContainerPort}`;
