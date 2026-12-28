@@ -600,7 +600,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // The computer was taking over the Account's new state, for example after encryption was switched, and started nothing.
     if (code === 'requester_account_context_unavailable' && record.effectAttempted === false) return t('errors.tryAgain');
     if (code === 'setting_not_bound' || code === 'action_account_scope_changed'
-        || code === 'account_settings_mutation_conflict') return t('settings.writeContextChanged');
+        || code === 'account_settings_mutation_conflict' || code === 'space_not_found') return t('settings.writeContextChanged');
     if (code === 'settings-conflict') return t('settings.writeConcurrentChange');
     if (code === 'mcp_catalog_conflict' || code === 'acp_catalog_conflict' || code === 'revision_conflict'
         || code === 'resource_changed' || code === 'settings_conflict' || code === 'references_conflict'

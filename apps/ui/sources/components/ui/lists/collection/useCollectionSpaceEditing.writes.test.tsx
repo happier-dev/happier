@@ -8,11 +8,15 @@ import {
 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 
 import { renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 
 // Boundaries: credential-bound Action execution and the app's modal presenter. Form state and mutation
 // construction stay real.
-const execute = vi.fn(async (_actionId: string, _input: unknown) => ({
+const execute = vi.fn<(actionId: string, input: unknown) => Promise<
+  | { ok: true; result: { status: string; reason?: string } }
+  | { ok: false; errorCode: string }
+>>(async () => ({
   ok: true as const,
   result: { status: 'completed' },
 }));
@@ -23,12 +27,12 @@ vi.mock('@/components/approvals/useMountedActionExecution', () => ({
     isCurrent: () => true,
   }),
 }));
-const { confirm } = vi.hoisted(() => ({ confirm: vi.fn(async () => false) }));
+const { alert, confirm } = vi.hoisted(() => ({ alert: vi.fn(), confirm: vi.fn(async () => false) }));
 vi.mock(
   '@/modal',
   async () =>
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
-      spies: { confirm },
+      spies: { alert, confirm },
     }).module,
 );
 vi.mock('react-native', async () => {
@@ -110,6 +114,7 @@ const deletions = () =>
 describe('space form writes', () => {
   beforeEach(() => {
     execute.mockClear();
+    alert.mockClear();
     confirm.mockReset();
   });
 
@@ -161,6 +166,27 @@ describe('space form writes', () => {
     expect(execute.mock.calls.at(-1)?.[1]).toHaveProperty('input.mutation', {
       op: 'resetDefault',
     });
+  });
+
+  it('shows why Save changes was refused after the menu closes', async () => {
+    const screen = await renderForm({ selectedSpace: release });
+    await screen.pressByTestIdAsync('space-cancel');
+    execute.mockResolvedValueOnce({ ok: false, errorCode: 'account_settings_mutation_conflict' });
+    await act(async () => { await editing.saveChanges(); });
+    expect(alert).toHaveBeenCalledWith(expect.any(String), t('settings.writeContextChanged'));
+  });
+
+  it.each([
+    ['reset', base, 'setting_not_bound'],
+    ['delete', release, 'space_not_found'],
+  ] as const)('shows a refused %s next to its existing control without relabelling Save', async (_operation, space, reason) => {
+    const screen = await renderForm({ selectedSpace: space });
+    confirm.mockResolvedValueOnce(true);
+    execute.mockResolvedValueOnce({ ok: true, result: { status: 'unavailable', reason } });
+    await screen.pressByTestIdAsync('space-delete');
+    expect(screen.getTextContent()).toContain(t('settings.writeContextChanged'));
+    expect(screen.getTextContent()).toContain(t('sessionsList.spacesSaveChanges'));
+    expect(screen.getTextContent()).not.toContain(t('common.retry'));
   });
 
   it('explains why a space cannot be saved without an Account and submits nothing', async () => {

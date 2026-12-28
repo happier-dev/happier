@@ -39,6 +39,7 @@ export type CollectionSpaceFormProps = Readonly<{
   membershipDescriptions?: Readonly<{ smart: string; manual: string }>;
   busy?: boolean;
   error?: string | null;
+  retrySave?: boolean;
   /** Why nothing can be saved here (no Account to hold the space); the form stays readable and submits nothing. */
   disabledReason?: string | null;
   /** The default space can be reset but never deleted. */
@@ -280,7 +281,7 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
           testID={`${props.testIDPrefix}-submit`}
           label={
             // A refused save keeps the form and its values; the same press tries again (P6 §7.2 Offline).
-            props.error
+            props.error && props.retrySave !== false
               ? t('common.retry')
               : props.mode === 'create'
                 ? t('sessionsList.spacesAdd')
