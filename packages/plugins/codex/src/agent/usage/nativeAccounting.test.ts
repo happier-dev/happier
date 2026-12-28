@@ -1,6 +1,6 @@
 import type { AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
 import { createWriteStream } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
@@ -52,6 +52,38 @@ it('discovers and accounts a compressed-only rollout once, then replays a replac
     .resolves.toMatchObject({ ok: true, value: { outcome: 'advanced', observations: first.value.observations, coverage: { complete: true } } });
   await expect(contribution.readAccounting?.({ ...request, cursor: fresh.value.nextCursor, changedFiles: [`${file}.zst`] }))
     .resolves.toEqual({ ok: true, value: { outcome: 'unchanged' } });
+});
+
+it.each(['append', 'create'] as const)('reads only the named log after an %s in a history folder that the home links', async kind => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')));
+  roots.push(base);
+  const homePath = join(base, 'profile');
+  const history = join(base, 'history');
+  await mkdir(homePath);
+  await mkdir(history);
+  await symlink(history, join(homePath, 'sessions'), 'junction');
+  const reply = (id: string) => JSON.stringify({ type: 'token_usage_record', timestamp: '2026-01-01T00:00:01.000Z', payload: {
+    thread_id: id, response_id: `reply-${id}`, model: 'gpt-5.4', usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+  } }) + '\n';
+  await writeFile(join(history, 'rollout-first.jsonl'), reply('first'));
+  const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } });
+  const request = accountingRequest(homePath);
+  const initial = await contribution.readAccounting?.(request);
+  if (!initial?.ok || initial.value.outcome !== 'advanced') throw new Error('Missing accounting cursor');
+  const { nextCursor: cursor } = initial.value;
+
+  const name = kind === 'append' ? 'rollout-first.jsonl' : 'rollout-live.jsonl';
+  await appendFile(join(history, name), reply('live'));
+  const source = await contribution.resolveSource?.(request);
+  const watched = source?.ok ? source.value.accountingSource?.watchFileChanges?.files : undefined;
+  const changedFiles = watched?.filter(path => path.endsWith(name));
+  expect(changedFiles).toEqual([join(history, name)]);
+  const full = await contribution.readAccounting?.({ ...request, cursor });
+  expect(full).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'reply-live' }] } });
+
+  // Only a read of the whole history would find this one.
+  await writeFile(join(history, 'rollout-unnamed.jsonl'), reply('unnamed'));
+  expect(await contribution.readAccounting?.({ ...request, cursor, changedFiles })).toEqual(full);
 });
 
 it('resumes bounded archive pages using the plain rollout’s legacy observation keys', async () => {

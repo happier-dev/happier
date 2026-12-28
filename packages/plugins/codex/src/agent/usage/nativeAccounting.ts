@@ -1,8 +1,8 @@
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isRecord, parseTimestampMs, readString } from '@happier-dev/plugin-sdk';
 import { discoverAgentAccountingJsonlSource, readAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { canonicalizePath } from '@happier-dev/plugin-sdk/fs';
+import { canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import type { AgentExternalSessionAccountingObservation, AgentExternalSessionsInvocation, AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
 import { withCodexCompressedRolloutReadView } from '../rollout/discovery/compressed.js';
 import { homeEntries } from '../rollout/discovery/homeEntries.js';
@@ -67,10 +67,21 @@ export async function discoverCodexNativeAccountingSource(homes: readonly string
   return { roots, inventory };
 }
 
+/** A change names the physical log. The cursor knows it by its path in the home, which can link the folder. */
+async function toLogicalPaths(changedFiles: readonly string[], roots: readonly string[]): Promise<string[]> {
+  const folders = await Promise.all(roots.map(async root => ({ root, physical: await canonicalizePath(root) })));
+  return changedFiles.map(path => {
+    const folder = folders.find(({ physical }) => isCanonicalAbsolutePathInsideRoot(physical, path));
+    return folder ? join(folder.root, relative(folder.physical, path)) : path;
+  });
+}
+
 export async function readCodexNativeAccounting(request: AgentExternalSessionsReadAccountingRequest, source: CodexExternalSessionSource, env: NodeJS.ProcessEnv) {
   const homes = await homeEntries({ source, env, signal: request.signal, deadlineAtMs: request.deadlineAtMs });
   const roots = accountingRoots(homes.map(({ codexHome }) => codexHome));
-  return readAgentAccountingJsonlSource({ roots, sourceKey: JSON.stringify(roots), projection: CODEX_ACCOUNTING_PROJECTION, invocation: request, fileFormat: codexAccountingFileFormat,
+  const invocation = request.changedFiles?.length
+    ? { ...request, changedFiles: await toLogicalPaths(request.changedFiles, roots) } : request;
+  return readAgentAccountingJsonlSource({ roots, sourceKey: JSON.stringify(roots), projection: CODEX_ACCOUNTING_PROJECTION, invocation, fileFormat: codexAccountingFileFormat,
     ...(request.cursor ? { cursor: request.cursor } : {}),
     projectRecord(record, state, filePath, recordOffsetBytes) {
       if (!isRecord(record)) return { state, observations: [], incomplete: true };
