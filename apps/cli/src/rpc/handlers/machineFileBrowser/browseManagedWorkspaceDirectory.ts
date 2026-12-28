@@ -1,13 +1,13 @@
 import type { Duplex } from 'node:stream';
 
 import { DaemonFilesystemListDirectoryRequestSchema } from '@happier-dev/protocol/machines/fileBrowser';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import { readFilesystemEffectRequesterAccountId, type FilesystemEffectSessionContext } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { attachSessionHolderWorkspaceChannel } from '@/subprocess/supervision/sessionHolder';
 import type { ProjectOpenRuntime } from '@/workspaces/activation/openProject';
 import { mapHolderWorkspacePath } from '@/workspaces/source/holderWorkspaceCommand';
 import { createHolderWorkspaceSource } from '@/workspaces/source/holderWorkspaceSource';
+import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 import { listMachineDirectoryAt } from './listMachineBrowseDirectory';
@@ -43,7 +43,7 @@ export async function browseManagedWorkspaceDirectory(input: Readonly<{
       input.limits ?? resolveMachineFileBrowserConfig()));
     return response.ok ? response : { ...response, errorCode: response.errorCode ?? 'workspace_target_unavailable' };
   } catch (error) {
-    const errorCode = readRpcErrorCode(error) ?? 'workspace_target_unavailable';
+    const errorCode = readManagedWorkspaceFailureCode(error) ?? 'workspace_target_unavailable';
     return { ok: false as const, errorCode, error: errorCode };
   } finally {
     if (channel && !channel.destroyed) {

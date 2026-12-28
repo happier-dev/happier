@@ -16,7 +16,7 @@ const buildInput = { operationId: 'operation-one', input: {
 
 // Only native HTTP and the remote guest process boundary are substituted.
 // The real provider owns acquisition, sizing, power and exact native identity.
-function vendor({ capacityRefusedAfterStart = false } = {}) {
+function vendor({ capacityRefusedAfterStart = false, deleteExit = 0 } = {}) {
   let present = false, status = 'stopped', holdDelete = false, losePull = false, stopWorks = true, sshReady = true, holdStart = false;
   const effects: string[] = [], requests: string[] = [];
   const clones = new Map<string, string>();
@@ -64,8 +64,8 @@ function vendor({ capacityRefusedAfterStart = false } = {}) {
     executable: { kind: 'managedDependency', id: { pluginId: 'happier.machine.lume', localId: 'lume-cli' } },
     exec: { run: async () => {
       effects.push('lume delete');
-      if (!holdDelete) present = false;
-      return lumeProcessResult();
+      if (!holdDelete && deleteExit === 0) present = false;
+      return lumeProcessResult(deleteExit);
     } },
   } });
   const executed: Parameters<LumePreparationBuildExecution>[0][] = [];
@@ -209,6 +209,16 @@ describe('Lume credential-free image preparation', () => {
   it('does not publish a completed guest as ready when stopping remains unconfirmed', async () => {
     const v = vendor(); v.failStop();
     expect(await client(v).build(buildInput)).toMatchObject({ kind: 'unknown', code: 'lume_preparation_stop_unconfirmed' });
+  });
+  it('keeps projected native deletion failure with the owned cleanup reference', async () => {
+    const v = vendor({ deleteExit: 19 }); v.setPresent('stopped');
+    expect(await client(v).destroy({ nativeOperation: operation })).toMatchObject({
+      kind: 'unknown', code: 'native_command_failed', nativeCause: { command: 'delete', exitCode: 19 },
+      nativeOperationRef: { value: operation },
+    });
+    expect(await client(v).inspect({ operationId: buildInput.operationId, launch })).toMatchObject({
+      kind: 'failed', nativeOperationRef: { value: operation },
+    });
   });
   it('confirms destruction only after the exact owned VM is absent', async () => {
     const v = vendor(); v.setPresent('stopped'); v.holdDelete();

@@ -3,9 +3,9 @@ import { Buffer } from 'node:buffer';
 import { posix } from 'node:path';
 import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { ExecService } from '@happier-dev/plugin-sdk/exec';
+import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
-import { buildMachineProvisionerPreparationInstallScript, projectMachineProvisionerActionFailure, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { buildMachineProvisionerPreparationInstallScript, projectMachineProvisionerActionFailure, projectMachineProvisionerGuestCommandFailure, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { createDockerSandboxesNativeClient } from './nativeClient.js';
 import { DOCKER_SANDBOXES_PREPARATION_BUILDER_PREFIX as builderPrefix, DOCKER_SANDBOXES_PREPARATION_TEMPLATE_PREFIX as templatePrefix,
   DockerSandboxesPreparationInputSchema, DockerSandboxesPreparedArtifactSchema, DockerSandboxesPreparationOperationSchema } from './schemas.js';
@@ -20,6 +20,12 @@ export function createDockerSandboxesPreparation(exec: Pick<ExecService, 'run'>,
   const native = createDockerSandboxesNativeClient(exec, executable);
   const reference = <T>(value: T) => ({ contributionRef, schemaVersion: 1, value });
   const unknown = (operation: Operation, code: string) => ({ kind: 'unknown' as const, code, nativeOperationRef: reference(operation) });
+  const failedSetup = (operation: Operation, code: string, process: PluginProcessResult) => {
+    const { observed, requestedBy } = process.termination;
+    const exitCode = observed.kind === 'exit' && requestedBy.kind === 'none' ? observed.exitCode : null;
+    // Guest setup can print private data. Retain the process outcome only.
+    return { ...unknown(operation, code), nativeCause: projectMachineProvisionerGuestCommandFailure({ command: 'run', exitCode }) };
+  };
   const ready = (operation: Operation) => {
     const templateId = `${templatePrefix}${operation.operationId}`;
     return { kind: 'ready' as const, artifact: reference({ templateId, launch: { ...operation.launch, templateId } }) };
@@ -57,20 +63,21 @@ export function createDockerSandboxesPreparation(exec: Pick<ExecService, 'run'>,
           started.status === 'unknown' && started.nativeCause.command === 'run' ? 'docker_sandbox_prepare_start_failed' : failureCode);
         failureCode = 'docker_sandbox_prepare_setup_failed';
         const directory = `/tmp/${builder.sandboxName}`;
-        if (!isSuccessfulProcessResult(await native.exec(builder, ['mkdir', '-p', '--', directory], signal))) return unknown(operation, failureCode);
+        const staged = await native.exec(builder, ['mkdir', '-p', '--', directory], signal);
+        if (!isSuccessfulProcessResult(staged)) return failedSetup(operation, failureCode, staged);
         signal?.throwIfAborted();
         const settledUploads = await Promise.allSettled(input.cli.files.map(async (file) => {
           signal?.throwIfAborted();
           const guestPath = posix.join(directory, file.path);
-          return isSuccessfulProcessResult(await native.exec(builder, ['sh', '-eu', '-c',
+          return native.exec(builder, ['sh', '-eu', '-c',
             'mkdir -p -- "$1"; umask 077; cat > "$2"', 'happier-prepare-file', posix.dirname(guestPath), guestPath],
-            signal, Buffer.from(file.contentsBase64, 'base64')));
+            signal, Buffer.from(file.contentsBase64, 'base64'));
         }));
         for (const entry of settledUploads) {
           if (entry.status === 'rejected') throw entry.reason;
-          if (!entry.value) {
+          if (!isSuccessfulProcessResult(entry.value)) {
             signal?.throwIfAborted();
-            return unknown(operation, failureCode);
+            return failedSetup(operation, failureCode, entry.value);
           }
         }
         signal?.throwIfAborted();
@@ -78,9 +85,8 @@ export function createDockerSandboxesPreparation(exec: Pick<ExecService, 'run'>,
         // the working directory. No provider credential acquisition occurs here.
         const script = buildMachineProvisionerPreparationInstallScript({ cli: input.cli, stageDirectory: directory, setupScript: input.setupScript })
           + 'rm -rf -- ' + quote(directory) + '\n';
-        if (!isSuccessfulProcessResult(await native.exec(builder, ['sh', '-eu', '-s'], signal, new TextEncoder().encode(script)))) {
-          return unknown(operation, failureCode);
-        }
+        const installed = await native.exec(builder, ['sh', '-eu', '-s'], signal, new TextEncoder().encode(script));
+        if (!isSuccessfulProcessResult(installed)) return failedSetup(operation, failureCode, installed);
         failureCode = 'docker_sandbox_prepare_stop_failed';
         if (!isSuccessfulProcessResult(await run(['stop', builder.sandboxName]))) return unknown(operation, failureCode);
         failureCode = 'docker_sandbox_prepare_save_failed';

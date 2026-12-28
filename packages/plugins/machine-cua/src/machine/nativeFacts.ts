@@ -134,7 +134,7 @@ export function createCuaNativeFacts(native: CuaNativeClient) {
             const selectors = CuaLocalOptionsQueryV1Schema.parse(input);
             const [doctor, images] = await Promise.all([readDoctor(signal), readImages(signal)]);
             const dimensions: MachineProvisionerOptionsResultV1['dimensions'] = { size: [], image: [], location: [], network: [], duration: [] };
-            if (doctor.kind === 'unknown' || images.kind === 'unknown') return { dimensions };
+            if (doctor.kind === 'unknown' || images.kind === 'unknown') return { dimensions, code: 'provider_unavailable' };
             const nativeArch = doctor.value.host.arch === 'x86_64' ? 'amd64' : 'arm64';
             const size = selectors.size;
             const sizeIdentity = size ? { id: `${size.cpu}:${size.memoryBytes}:${size.diskBytes ?? 'image'}`, title: machinePresentationLabel('customSize') } : undefined;

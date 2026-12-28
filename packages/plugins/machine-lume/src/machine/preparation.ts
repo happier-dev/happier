@@ -25,10 +25,14 @@ type DestroyResult = ReturnType<typeof PREPARATION_SCHEMAS.destroyResult.parse>;
 const contributionRef = { pluginId: LUME_PLUGIN_ID, localId: LUME_PROVISIONER_ID };
 const reference = <T>(value: T) => ({ contributionRef, schemaVersion: 1, value });
 
-function nativeCode(result: Readonly<{ kind: string; reason?: string; code?: string;
-  nativeCause?: MachineProvisionerNativeCauseV1 }>, fallback: string) {
-  if (result.nativeCause && 'localCause' in result.nativeCause) return result.nativeCause.localCause;
-  return result.code ?? result.reason ?? fallback;
+type NativeFailure = Readonly<{ code: string; nativeCause?: MachineProvisionerNativeCauseV1 }>;
+
+function nativeFailure(result: Readonly<{ kind: string; reason?: string; code?: string;
+  nativeCause?: MachineProvisionerNativeCauseV1 }>, fallback: string): NativeFailure {
+  const { nativeCause } = result;
+  const code = nativeCause && 'localCause' in nativeCause
+    ? nativeCause.localCause : result.code ?? result.reason ?? fallback;
+  return { code, ...(nativeCause ? { nativeCause } : {}) };
 }
 function operationFor(operationId: string, launch: LumeLaunchV1): Operation {
   return LumePreparationOperationSchema.parse({ storage: launch.storage, vmName: `happier-prepared-${operationId}` });
@@ -48,8 +52,9 @@ export function createLumePreparationClient(options: Readonly<{
 }>) {
   const { native, signal } = options;
   const provider = createLumeProvider({ native, observedAt: options.observedAt, signal });
-  function unknown(operation: Operation, code: string) {
-    return { kind: 'unknown' as const, code, nativeOperationRef: reference(operation) };
+  function unknown(operation: Operation, failure: string | NativeFailure) {
+    return { kind: 'unknown' as const, ...(typeof failure === 'string' ? { code: failure } : failure),
+      nativeOperationRef: reference(operation) };
   }
   function failure(error: unknown, operation: Operation, code: string) {
     signal?.throwIfAborted();
@@ -65,17 +70,18 @@ export function createLumePreparationClient(options: Readonly<{
         // An interrupted invocation is cleaned by the host's next admission,
         // never pulled over or treated as a successful completed guest build.
         if (before.kind === 'present') return unknown(operation, 'lume_preparation_incomplete');
-        if (before.kind !== 'absent') return unknown(operation, nativeCode(before, 'lume_preparation_read_unconfirmed'));
+        if (before.kind !== 'absent') return unknown(operation, nativeFailure(before, 'lume_preparation_read_unconfirmed'));
         const acquired = await provider.acquire(launch, `prepared-${input.operationId}`);
-        if (acquired.kind === 'rejected') return { kind: 'refused', code: acquired.code };
-        if (acquired.kind !== 'bound') return unknown(operation, nativeCode(acquired, 'lume_preparation_acquire_unconfirmed'));
+        if (acquired.kind === 'rejected') return { kind: 'refused', code: acquired.code,
+          ...(acquired.nativeCause ? { nativeCause: acquired.nativeCause } : {}) };
+        if (acquired.kind !== 'bound') return unknown(operation, nativeFailure(acquired, 'lume_preparation_acquire_unconfirmed'));
         const resource = acquired.resource.value;
         let startPending = acquired.startPending === true;
         for (;;) {
           signal?.throwIfAborted();
           const connection = await native.connection(operation, signal, { startPending });
           if (connection.kind === 'connection') break;
-          if (connection.kind !== 'pending') return unknown(operation, nativeCode(connection, 'lume_preparation_connection_unavailable'));
+          if (connection.kind !== 'pending') return unknown(operation, nativeFailure(connection, 'lume_preparation_connection_unavailable'));
           if (connection.running) startPending = false;
           // Native DHCP/SSH readiness has no push stream. The host owns this
           // active invocation's cadence and cancellation, with no local timer.
@@ -85,10 +91,10 @@ export function createLumePreparationClient(options: Readonly<{
           ...(definition.setupScript === undefined ? {} : { setupScript: definition.setupScript }),
           ...(signal === undefined ? {} : { signal }) });
         const stopped = await native.stopPresent(operation, signal);
-        if (stopped.kind !== 'stop-accepted') return unknown(operation, nativeCode(stopped, 'lume_preparation_stop_unconfirmed'));
+        if (stopped.kind !== 'stop-accepted') return unknown(operation, nativeFailure(stopped, 'lume_preparation_stop_unconfirmed'));
         const after = await native.inspect(operation, signal);
         if (after.kind !== 'present' || after.vendorStatus !== 'stopped') {
-          return unknown(operation, nativeCode(after, 'lume_preparation_stop_unconfirmed'));
+          return unknown(operation, nativeFailure(after, 'lume_preparation_stop_unconfirmed'));
         }
         return { kind: 'ready', artifact: reference({ ...operation, launch: { ...launch,
           // Prepared clones always complete key-only access. The original
@@ -109,7 +115,7 @@ export function createLumePreparationClient(options: Readonly<{
         // ready response leaves a visible orphan for cleanup and fresh retry.
         return observed.kind === 'present'
           ? { kind: 'failed', code: 'lume_preparation_incomplete', nativeOperationRef: reference(operation) }
-          : unknown(operation, nativeCode(observed, 'lume_preparation_read_unconfirmed'));
+          : unknown(operation, nativeFailure(observed, 'lume_preparation_read_unconfirmed'));
       } catch (error) { return failure(error, operation, 'lume_preparation_read_unconfirmed'); }
     },
     async destroy(input: { artifact?: Artifact; nativeOperation?: Operation }): Promise<DestroyResult> {
@@ -122,7 +128,7 @@ export function createLumePreparationClient(options: Readonly<{
         if (removed.kind === 'unknown' && removed.reason === 'native_pending') {
           return { kind: 'pending', nativeOperationRef: reference(operation) };
         }
-        return unknown(operation, nativeCode(removed, 'lume_preparation_delete_unconfirmed'));
+        return unknown(operation, nativeFailure(removed, 'lume_preparation_delete_unconfirmed'));
       } catch (error) { return failure(error, operation, 'lume_preparation_delete_unconfirmed'); }
     },
   };

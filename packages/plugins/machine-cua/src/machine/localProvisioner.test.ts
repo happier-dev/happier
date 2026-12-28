@@ -859,6 +859,17 @@ describe('consumed Cua local provisioner roles', () => {
         await expect(h.action('sandbox-exec')({ resource: { ...resource, runtimeId: 'gvisor' }, argv: ['true'], processConfig }, h.context))
             .rejects.toMatchObject({ code: 'cua_guest_daemon_hold_unavailable' });
     });
+    it.each(['sandbox', 'space'] as const)('distinguishes an unreadable %s catalog from an unavailable choice', async prefix => {
+        const native = harness();
+        let unreadable = true;
+        const h = await activated(true, request => unreadable && request.args?.includes('images')
+            ? Promise.resolve(result(null)) : native.run(request));
+        const acquire = (choice: typeof launch) => h.action(`${prefix}-acquire`)({ launch: choice, managedId }, h.context);
+        expect(await acquire(launch)).toEqual({ kind: 'rejected', code: 'provider_unavailable' });
+        unreadable = false;
+        expect(await acquire({ ...launch, imageId: 'ghcr.io/trycua/cloud:1' })).toEqual({ kind: 'rejected', code: 'invalid_request' });
+        expect(native.requests.some(request => request.args?.includes('create'))).toBe(false);
+    });
     it('rejects unavailable native setup before acquisition without inventing a recovery resource', async () => {
         const h = await activated(false);
         expect(await h.action('sandbox-acquire')({ launch, managedId }, h.context)).toEqual({ kind: 'rejected', code: 'provider_unavailable' });

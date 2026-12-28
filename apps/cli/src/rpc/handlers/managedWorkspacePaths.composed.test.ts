@@ -9,6 +9,7 @@ import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/nod
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { DaemonFilesystemListDirectoryResponseSchema } from '@happier-dev/protocol/machines/fileBrowser';
 import type { RpcHandlerContext } from '@/api/rpc/types';
+import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -31,6 +32,19 @@ const admission = { actorAccountId: 'requester', custodianAccountId: 'requester'
     installationId: 'installation', role: 'manage', encryptionMode: 'plain' } satisfies NonNullable<RpcHandlerContext['machineAdmission']>;
 const context = { machineAdmission: admission, callerAuthority: 'present_user', signal: new AbortController().signal,
     verifyMachineAdmissionCurrent: async () => true } satisfies RpcHandlerContext;
+
+it.each(['ssh_password_authentication_failed', 'ssh_host_key_unverified', 'provider_unavailable'])(
+    'returns the controller failure %s to the managed folder picker', async code => {
+        const browser = createMachineFileBrowserActionExecutor({ workingDirectory: '/work', deps: {
+            openManagedProjectWorkspace: async () => { throw new ManagedMachineControllerError(code); },
+        } });
+        const workspace = { v: 2, kind: 'managed', serverId: 'home', managedId: 'guest', rootPath: '/work',
+            controller: { machineId: 'controller', installationId: 'installation' } };
+        expect(await browser.execute(FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory,
+            { path: { workspace, directory: '/work' }, includeFiles: false }, context))
+            .toMatchObject({ ok: false, errorCode: code });
+    },
+);
 
 describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('managed workspace paths', () => {
     let directory: string;

@@ -373,6 +373,7 @@ export async function putSshFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileIn
     stagedPromise.catch(() => {});
     try {
         return await withInvocationSshAndTool(context, 'scp', remoteHostId, async (connection, executable, fingerprint) => {
+            const unavailable = () => ({ kind: 'unknown' as const, code: 'provider_unavailable' });
             try {
                 const scopeKey = remoteHostId ?? `${connection.target}:${connection.port ?? 22}`;
                 const control = await acquireControlMaster(scopeKey, connection, fingerprint, { context });
@@ -386,13 +387,14 @@ export async function putSshFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileIn
                     result = await runOpenSshExecutable(context, executable, invocation);
                 }
                 context.signal.throwIfAborted();
-                if (result.termination.requestedBy.kind === 'none' && result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0) {
-                    return { kind: 'confirmed' as const };
+                if (result.termination.requestedBy.kind === 'none' && result.termination.observed.kind === 'exit') {
+                    if (result.termination.observed.exitCode === 0) return { kind: 'confirmed' as const };
+                    throwOpenSshSignInFailure(result, connection);
                 }
-                return { kind: 'unknown' as const, code: 'provider_unavailable' };
-            } catch {
+                return unavailable();
+            } catch (error) {
                 context.signal.throwIfAborted();
-                return { kind: 'unknown' as const, code: 'provider_unavailable' };
+                return projectMachineProvisionerActionFailure(error, unavailable);
             }
         });
     } finally {

@@ -91,6 +91,7 @@ export function createCuaLocalProvisioner(native: CuaNativeClient, localId: CuaL
             if (!parsed.success) return { kind: 'rejected', code: 'invalid_request' };
             const launch = parsed.data;
             const options = await this.options({ runtimeId: launch.runtimeId, imageId: launch.imageId, size: launch.size });
+            if (options.code) return { kind: 'rejected', code: options.code };
             const selected = projectMachineProvisionerSelectionV1({ options, launchSchema: CuaLocalLaunchV1Schema.jsonSchema,
                 selection: { size: options.dimensions.size[0]?.id, image: launch.imageId, location: launch.runtimeId } });
             if (selected.kind !== 'ready') return { kind: 'rejected', code: selected.unavailableReason?.code ?? 'invalid_request' };
