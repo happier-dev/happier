@@ -590,6 +590,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     editedEntries?.get(index) ?? baseComputed.baseEntries[index];
 
   const loadSource = (source: DesignBulkSource, text: string) => {
+    if (draft.getSnapshot().creating) return;
     const emptyEdits = new Map<number, DesignBulkRecord>();
     editedRecordsRef.current = emptyEdits;
     setOverrides(null);
@@ -602,7 +603,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     } });
   };
   const edit = (index: number, column: string, value: string) => {
-    if (!bulk) return;
+    if (!bulk || draft.getSnapshot().creating) return;
     const previous = bulk.editedRecords.get(index) ?? bulk.baseRecords[index];
     if (!previous) return;
     const nextRecord: DesignBulkRecord = { ...previous, [column]: value };
@@ -624,7 +625,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     });
   };
   const map = (column: string, key: string | null) => {
-    if (!bulk) return;
+    if (!bulk || draft.getSnapshot().creating) return;
     setOverrides(null);
     draft.set({ bulk: {
       ...bulk,
@@ -637,6 +638,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
     } });
   };
   const addRow = () => {
+    if (draft.getSnapshot().creating) return;
     if (bulk) {
       draft.set({ bulk: { ...bulk, baseRecords: [...bulk.baseRecords, {}] } });
     } else {
@@ -1002,6 +1004,7 @@ function BulkTable(props: {
   onEdit: (index: number, column: string, value: string) => void;
   onAddRow: () => void;
   outcomes: BulkOutcomes | undefined;
+  creating: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const { range, onScroll } = useDesignRowWindow(scrollRef, ROW_HEIGHT);
@@ -1073,6 +1076,7 @@ function BulkTable(props: {
                   className="dcf-cell"
                   aria-label={name}
                   value={editing.draft}
+                  disabled={props.creating}
                   autoFocus
                   onChange={(event) =>
                     setEditing({
@@ -1097,7 +1101,7 @@ function BulkTable(props: {
             <span key={column} role="cell">
               <button
                 type="button"
-                disabled={props.outcomes?.[index] !== undefined}
+                disabled={props.creating || props.outcomes?.[index] !== undefined}
                 className={`dcf-cellv${missing ? ' miss' : ''}`}
                 aria-label={name}
                 onClick={() =>
@@ -1123,7 +1127,7 @@ function BulkTable(props: {
       <div className="gh">
         <b>{say('plugins.design.ui.rows', 'Rows')}</b>
         <span>{sayCount(props.length, ['plugins.design.ui.1Row', '1 row'], ['plugins.design.ui.rows2', '{count} rows'])}{props.outcomes ? null : say('plugins.design.ui.pressACellToEdit', ' · press a cell to edit')}</span>
-        {props.outcomes ? null : <button type="button" className="dce-btn ghost" onClick={props.onAddRow}>{say('plugins.design.ui.addRow', 'Add row')}</button>}
+        {props.outcomes ? null : <button type="button" className="dce-btn ghost" disabled={props.creating} onClick={props.onAddRow}>{say('plugins.design.ui.addRow', 'Add row')}</button>}
       </div>
       <div className="dcf-th" role="row" style={template}>
         <span role="columnheader" />
@@ -1494,9 +1498,9 @@ export function DesignFill(props: {
     </button>
   ) : null;
   const addRow = !batch && (
-    <button type="button" className="dce-btn ghost" onClick={bulk.addRow}>{say('plugins.design.ui.addRow', 'Add row')}</button>
+    <button type="button" className="dce-btn ghost" disabled={creating} onClick={bulk.addRow}>{say('plugins.design.ui.addRow', 'Add row')}</button>
   );
-  const phoneRecord = editingPhoneRow && !batch?.outcomes[selected] ? bulk.recordAt(selected) : undefined;
+  const phoneRecord = editingPhoneRow && !creating && !batch?.outcomes[selected] ? bulk.recordAt(selected) : undefined;
   const outputChoice = !batch && controls.canCreatePerRow && slides > 0 ? (
     <Segmented name={say('plugins.design.ui.bulkOutput', 'Bulk output')} value={perRow ? 'per-row' : 'single-work'}
       options={[['single-work', say('plugins.design.ui.oneWork', 'One design')], ['per-row', say('plugins.design.ui.oneWorkPerRow', 'One design per row')]]}
@@ -1574,6 +1578,7 @@ export function DesignFill(props: {
         <DesignMenu
           label={say('plugins.design.ui.format', 'Format')}
           triggerLabel={say('plugins.design.ui.format2', 'Format: {Frame}', { Frame: formatName(bulkFormat) })}
+          disabled={creating}
           triggerClassName="dce-f dce-fmtpick"
           menuClassName="dce-fmtmenu"
           trigger={
@@ -1847,6 +1852,7 @@ export function DesignFill(props: {
             />
           )}
           <BulkTable
+            creating={creating}
             outcomes={batch?.outcomes}
             bulk={bulk.bulk}
             length={bulk.length}

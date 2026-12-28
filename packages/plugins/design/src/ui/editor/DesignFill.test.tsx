@@ -447,6 +447,30 @@ describe('Design Fill', () => {
     expect(kit.onCreatedWork).not.toHaveBeenCalled();
   });
 
+  it.each(['studio', 'touch'] as const)('Bulk (%s) keeps the submitted values with the creation result', async chrome => {
+    const response = Promise.withResolvers<JsonValue>();
+    const kit = await mountKit(chrome, undefined, { templateApply: true, dispatch: () => response.promise });
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!, 'headline\nSubmitted');
+    await kit.press('Use rows');
+    await kit.press('One design per row');
+    if (chrome === 'touch') await kit.press('Select row 1');
+    await kit.press('Create 1 design');
+    if (chrome === 'studio') await kit.press('Row 1 headline');
+    const editor = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]');
+    if (editor && !editor.disabled) {
+      await kit.type(editor, 'Unsubmitted');
+      await act(async () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    }
+    await act(async () => response.resolve({ works: [{ ref: { serverId: 'home', artifactId: 'created' }, revision, title: 'Submitted', frames: [] }],
+      outcomes: [{ rowIndex: 0, status: 'created', ref: { serverId: 'home', artifactId: 'created' }, revision, title: 'Submitted' }] }));
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: [{ title: 'Submitted', values: { headline: 'Submitted' } }] })]);
+    expect(kit.host.textContent).toContain('1 design created');
+    expect(kit.host.textContent).not.toContain('Unsubmitted');
+  });
+
   it.each(['Single', 'Single with a refused edit', 'Bulk'] as const)('%s Create settles the edit still saving', async flow => {
     const work = createFillTemplate();
     work.assets = [];
