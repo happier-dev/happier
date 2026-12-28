@@ -466,7 +466,7 @@ describe('/oauth/[provider] (connect flow)', () => {
                 .toBe('local-certificate-admission');
             expect(await TokenStorage.getCredentialsForServerUrl('https://home-b.example.test', { serverId: 'srv_server-b' }))
                 .toEqual({ token: createAccountTokenForTests('home-b-token', finalize ? { currentAccount: true } : undefined) });
-            expect(getActiveServerSnapshot().serverUrl).toBe('http://default.example.test');
+            expect(getActiveServerSnapshot().serverUrl).toBe(oauthDefaultHome.serverUrl);
             expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('t'), secret: OAUTH_SECRET });
         });
     });

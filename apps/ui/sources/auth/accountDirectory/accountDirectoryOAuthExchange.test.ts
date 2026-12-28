@@ -131,7 +131,7 @@ describe('Account Directory OAuth exchange custody', () => {
         const input = { endpointUrl: fixture.service.endpointUrl, endpointServerIdentityId: fixture.service.serverIdentityId,
             canonicalServerUrl: fixture.service.canonicalServerUrl, providerId: 'github', mode: 'keyless' as const,
             entryIntent: { kind: 'enter' as const, target: { kind: 'automatic' as const } }, returnTo: '/setup/wizard',
-            transport: { runtimeOrigin: 'http://127.0.0.1:43210' },
+            transport: { runtimeOrigin: 'https://connection.directory.example.test' },
         };
         const started = await accountDirectoryAuthClient.startOAuth(input);
         expect(boundary.request.mock.calls.map(([endpoint]) => endpoint)).toEqual([input.transport.runtimeOrigin]);
@@ -140,7 +140,7 @@ describe('Account Directory OAuth exchange custody', () => {
             serverIdentityId: input.endpointServerIdentityId,
         });
         expect(stored).toEqual(started.pending);
-        expect(JSON.stringify(stored)).not.toContain('127.0.0.1');
+        expect(JSON.stringify(stored)).not.toContain(input.transport.runtimeOrigin);
     });
     it('returns from the browser to the exact link opened signed out, with the Home address it names', async () => {
         const entry = `/?${new URLSearchParams({

@@ -45,7 +45,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const HOME_A_URL = 'https://home-a.example.test';
 const HOME_B_URL = 'https://home-b.example.test';
-const HOME_C_URL = 'http://192.0.2.10:3005';
+const HOME_C_URL = 'http://192.168.2.10:3005';
 const HOME_D_URL = 'https://home-d.tail1234.ts.net';
 const HOME_URLS = { a: HOME_A_URL, b: HOME_B_URL, c: HOME_C_URL, d: HOME_D_URL };
 type HomeKey = keyof typeof HOME_URLS;

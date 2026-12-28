@@ -7,7 +7,7 @@ vi.mock('@/text', async () => {
     return createTextModuleMock();
 });
 
-const SERVICE_URL = 'http://192.168.5.15:53288';
+const SERVICE_URL = 'https://service.example.test:53288';
 
 function home(overrides: Partial<ServerProfile>): ServerProfile {
     return { id: 'home-a', name: '', serverUrl: SERVICE_URL, createdAt: 0, updatedAt: 0, lastUsedAt: 0, ...overrides };

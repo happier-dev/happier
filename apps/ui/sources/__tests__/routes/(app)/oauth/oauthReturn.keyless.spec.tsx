@@ -59,11 +59,6 @@ afterEach(async () => {
 async function startPasswordEnrollment() {
     installPasswordKdfWorkerBoundary();
     const credentials = { token: createAccountTokenForTests('account-1') };
-    setActiveServerSnapshot({ serverId: 'srv_home-a', serverUrl: 'https://home-a.example.test' });
-    setAuthState({ isAuthenticated: true, credentials });
-    await prepareOAuthHarness();
-    const snapshot = getActiveServerSnapshot();
-    const target = { serverId: snapshot.serverId, serverUrl: snapshot.serverUrl };
     const targetCredential = PlainAccountPasswordCredentialV1Schema.parse({
         v: 1, kind: 'password_verifier', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" }, authVerifier: { v: 1, hash: {
             v: 1, algorithm: 'scrypt', parameters: { n: 2 ** 14, r: 8, p: 5, keyLength: 32 },
@@ -71,7 +66,7 @@ async function startPasswordEnrollment() {
             digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)),
         } },
     });
-    setRuntimeFetch(async (input) => {
+    const request = setRuntimeFetch(async (input) => {
         const url = new URL(String(input));
         if (url.pathname === '/v1/auth/entry') return Response.json(AuthEntryProjectionV1Schema.parse({
             v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
@@ -81,6 +76,14 @@ async function startPasswordEnrollment() {
         if (url.pathname === '/v1/auth/password/mutation/challenge') return Response.json(PasswordMutationPreparationResponseV1Schema.parse({ targetCredential }));
         if (url.pathname === '/v1/auth/external/github/params') return Response.json(ExternalOAuthParamsResponseSchema.parse({ url: 'https://github.example.test/authorize' }));
         return new Response('{}', { status: 404 });
+    });
+    setActiveServerSnapshot({ serverId: 'srv_home-a', serverUrl: 'https://home-a.example.test' });
+    setAuthState({ isAuthenticated: true, credentials });
+    await prepareOAuthHarness();
+    const snapshot = getActiveServerSnapshot();
+    const target = { serverId: snapshot.serverId, serverUrl: snapshot.serverUrl };
+    connection = await restoreServerAccountForTest({
+        serverUrl: target.serverUrl, serverIdentityId: target.serverId, accountId: 'account-1', credentials, request,
     });
     await expect(startAccountPasswordEnrollmentExternalAuth({
         accountId: 'account-1', currentCredentials: credentials, linkedProviderIds: ['github'],
@@ -569,7 +572,7 @@ describe('oauth/[provider] return (keyless)', () => {
                 && url.includes('/v1/auth/external/github/finalize-keyless'),
             )).toBe(true);
             expect(recordTeamInvitationPostAuthContinuationMock).toHaveBeenCalled();
-            await expect(TokenStorage.getCredentialsForServerUrl('http://default.example.test')).resolves.toEqual({ token: createAccountTokenForTests('team-account') });
+            await expect(TokenStorage.getCredentialsForServerUrl(oauthDefaultHome.serverUrl)).resolves.toEqual({ token: createAccountTokenForTests('team-account') });
             expect(replaceSpy).toHaveBeenCalledWith(
                 '/teams/team-1/sign-in?target=srv_server-a&postAuthInvitation=1',
             );
@@ -623,7 +626,7 @@ describe('oauth/[provider] return (keyless)', () => {
             provider: 'github',
             proof: 'proof_team',
             serverId: overrides.homeServerIdentityId ?? 'srv_server-a',
-            serverUrl: overrides.serverUrl ?? 'http://default.example.test',
+            serverUrl: overrides.serverUrl ?? oauthDefaultHome.serverUrl,
             teamContinuation: {
                 v: 1 as const,
                 purpose: 'team_admission' as const,

@@ -61,7 +61,7 @@ vi.mock('expo-secure-store', () => ({
     deleteItemAsync: async (key: string) => { nativeStore.values.delete(key); },
 }));
 
-export const oauthDefaultHome = { serverId: 'srv_server-a', serverUrl: 'http://default.example.test' };
+export const oauthDefaultHome = { serverId: 'srv_server-a', serverUrl: 'https://default.example.test' };
 /** Every Home a case saves states its own identity: the App compares it before a sign-in goes to a plain-HTTP address. */
 const homeIdentities = new Map<string, string>();
 let preparations = Promise.resolve();
