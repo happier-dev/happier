@@ -3070,7 +3070,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             const quoted = new Map<string, Map<string, CappedStatement>>();
             const rootQuotes = new Map<string, CappedStatement>();
             quoted.set('$root', rootQuotes);
-            const boards = new Map<string, NonNullable<ReturnType<typeof ReportsBoardDigestDeliveryInputV1Schema.parse>['admittedSources']>>();
+            type AdmittedBoardSources = NonNullable<ReturnType<typeof ReportsBoardDigestDeliveryInputV1Schema.parse>['admittedSources']>;
+            const boards = new Map<string, Map<string, AdmittedBoardSources>>();
             let finalQuote: Readonly<{ blockId: string; input: CappedStatement }> | undefined;
             const acceptedSnapshot = created.snapshot;
             // A frozen root Action outside repetition can consume its quote once, including
@@ -3093,7 +3094,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               if (paid.kind === 'board') {
                 const operand = ReportsBoardDigestDeliveryInputV1Schema.safeParse(paid.input);
                 const quoteBoard = params.execution.detachedRun.actionExecutor.quoteBoardDigest;
-                if (!operand.success || !quoteBoard || !isOneShotAction(leaf)) return decisionRequired(leaf.blockId);
+                if (!operand.success || !quoteBoard) return decisionRequired(leaf.blockId);
                 const result = await quoteBoard(operand.data, { ...quoteContext, executionRunTargetMachineId: params.machineId },
                   remaining === undefined ? {} : { maximumUsd: remaining });
                 if ('ok' in result) return refuse('paid_automatic_work', result.failureCause?.errorCode ?? result.errorCode, leaf.blockId);
@@ -3103,6 +3104,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
                     sources.push({ slot: source.slot, input: source.input, pricing: { kind: 'free' } });
                     continue;
                   }
+                  if (!isOneShotAction(leaf)) return decisionRequired(leaf.blockId);
                   const parsed = DatabaseStatementCostV1ProtocolSchema.safeParse(source.cost);
                   if (!parsed.success) return decisionRequired(leaf.blockId);
                   const { estimatedBytes, estimatedUsd, maximumBytesBilled, preview } = parsed.data;
@@ -3119,7 +3121,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
                   sources.push({ slot: source.slot, input: source.input,
                     pricing: { kind: 'execute', preview, maximumBytesBilled: estimatedBytes } });
                 }
-                boards.set(leaf.blockId, sources);
+                const sourceBoards = boards.get(leaf.sourceKey) ?? new Map<string, AdmittedBoardSources>();
+                sourceBoards.set(leaf.blockId, sources);
+                boards.set(leaf.sourceKey, sourceBoards);
                 continue;
               }
               const isView = paid.kind !== 'statement';
@@ -3185,12 +3189,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               const keep = <T,>(value: T): T => value;
               const bindPricing = (definition: WorkflowDefinitionV1, sourceKey: string): WorkflowDefinitionV1 => {
                 const sourceQuotes = quoted.get(sourceKey);
-                const isRoot = sourceKey === '$root';
-                if (!sourceQuotes?.size && !(isRoot && boards.size)) return definition;
+                const sourceBoards = boards.get(sourceKey);
+                if (!sourceQuotes?.size && !sourceBoards?.size) return definition;
                 const annotate = (block: WorkflowBlock): WorkflowBlock => {
                   if (block.kind === 'action') {
                     const admitted = sourceQuotes?.get(block.id);
-                    const admittedSources = isRoot ? boards.get(block.id) : undefined;
+                    const admittedSources = sourceBoards?.get(block.id);
                     if (admitted !== undefined) return { ...block, input: { ...block.input,
                       ...(admitted.wrapper ? { input: { kind: 'literal', value: { ...admitted.input, pricing: admitted.pricing } } }
                         : { pricing: { kind: 'literal', value: admitted.pricing } }) } };
@@ -3210,7 +3214,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               created = { ...created, snapshot: { ...created.snapshot,
                 materializedLeaves: created.snapshot.materializedLeaves.map(leaf => {
                   const admitted = quoted.get(leaf.sourceKey)?.get(leaf.blockId);
-                  const admittedSources = leaf.sourceKey === '$root' ? boards.get(leaf.blockId) : undefined;
+                  const admittedSources = boards.get(leaf.sourceKey)?.get(leaf.blockId);
                   if (admitted !== undefined) {
                     const operand = { ...admitted.input, pricing: admitted.pricing };
                     return { ...leaf, actionInput: admitted.wrapper ? { ...admitted.wrapper, input: operand } : operand };

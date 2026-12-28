@@ -1151,6 +1151,127 @@ it.each([
   }
 });
 
+it.each([
+  { location: 'loop', policy: { mode: 'manual' } },
+  { location: 'child', policy: { mode: 'manual' } },
+  { location: 'loop', policy: { mode: 'bounded', perRunUsd: 1, perMonthUsd: 1 } },
+  { location: 'child', policy: { mode: 'bounded', perRunUsd: 1, perMonthUsd: 1 } },
+] as const)('runs a free Board in a $location under $policy.mode and refuses its paid replacement', async ({ location, policy }) => {
+  const { randomUUID } = await import('node:crypto');
+  const { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const { ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } = await import('@happier-dev/plugin-sdk/resources');
+  const { WorkBoardV1Schema } = await import('@happier-dev/protocol/boards/workBoardV1');
+  const { BoardReportSnapshotV1Schema } = await import('@happier-dev/protocol/reports/reportSnapshotV1');
+  const { createCliReportBoardDigestAction } = await import('./createReportBoardDigestAction');
+  const boardId = 'operations';
+  const board = WorkBoardV1Schema.parse({
+    id: boardId, name: 'Operations', source: { picked: [] }, positionsByItemRef: {}, pinnedInSessions: false,
+    widgets: [{ kind: 'widget', size: 'medium',
+      ref: { surface: { serverId: 'server-1', accountId, owner: { kind: 'workBoard', boardId } }, instanceId: 'view' },
+      instance: { v: 1, id: 'view', definition: { kind: 'installed', surface: {
+        pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID,
+      } }, bindings: { artifactId: { kind: 'value', value: 'saved-view' } } } }],
+  });
+  const automationId = 'board-reports';
+  const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
+  const childId = randomUUID();
+  const digest: WorkflowDefinitionV1['blocks'][number] = {
+    kind: 'action', id: 'digest', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
+    input: { boardId: { kind: 'literal', value: boardId } },
+  };
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: location === 'loop'
+    ? [{ kind: 'loop', id: 'repeat', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [digest] }]
+    : [{ kind: 'workflow', id: 'report', workflowRef: childId, input: {} }] };
+  const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+  const create = vi.fn(async ({ body }: { body: string }) => {
+    const snapshot = BoardReportSnapshotV1Schema.parse(JSON.parse(body));
+    expect(snapshot.widgets).toEqual([expect.objectContaining({ kind: 'snapshot' })]);
+    return { artifactId: randomUUID() };
+  });
+  const deliver = vi.fn(async () => ({ attemptedChannels: 1, deliveredChannels: 1 }));
+  let priced = false;
+  const resource = vi.fn(async ({ context }: { context: { launchInput: { pricing?: { kind: string } } } }) => {
+    const { pricing } = context.launchInput;
+    if (pricing?.kind !== 'estimate') expect(pricing).toEqual({ kind: 'free' });
+    const data = pricing?.kind === 'estimate' ? {
+      kind: 'source-estimate', ...(priced ? { cost: { estimatedBytes: '1024', estimatedUsd: 0.01 } } : {}),
+    } : { version: 1, root: { kind: 'text', text: 'Ready' } };
+    return { kind: 'json', contentType: 'application/json', digest: 'view', bytes: new TextEncoder().encode(JSON.stringify(data)) };
+  });
+  const reportsBoardDigest = createCliReportBoardDigestAction({
+    accountId, serverHttpBaseUrl: 'https://board-home.example',
+    boardArtifacts: { readBoardAccess: async () => ({ board, revision: { headerVersion: 1, bodyVersion: 1 },
+      canEdit: true, isShared: false, othersCanWrite: false }) },
+    widgetDefinitionArtifacts: { get: async () => null },
+    readInstalledWidget: async () => ({ title: 'Saved View', availability: 'available',
+      inputs: { fields: [{ path: 'artifactId', title: 'Saved View', widget: 'text', required: true }] },
+      inputSchema: { type: 'object', properties: { artifactId: { type: 'string' } }, required: ['artifactId'], additionalProperties: false },
+      documentSource: { kind: 'resource', resourceId: ANALYTICS_VIEW_DOCUMENT_ID } }),
+    artifactStore: { readCreateMode: async () => 'plain', create },
+    resolveAuthorizationHeaders: async () => ({}),
+    acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'view-runtime',
+      readUiResource: resource }, release: async () => {} })) as never,
+  });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), reportsBoardDigest, notificationsNotifyMe: deliver });
+  const post = vi.mocked(axios.post).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation((url, body, config) => url === 'https://board-home.example/v1/reports/board-digest/render'
+    ? Promise.resolve({ status: 200, data: { html: '<p>Ready</p>', attachments: [] } }) : post(url, body, config));
+  const runAt = async (scheduledFor: number) => {
+    const runId = randomUUID();
+    const evidence = { v: 1, kind: 'schedule', scheduledFor } as const;
+    const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1,
+      occurredAt: scheduledFor, evidence: { scheduledFor }, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }) });
+    const stored = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
+      origin: { kind: 'automation', automationId, cause: automationCause } });
+    const storage: Pick<typeof stored, 'execute' | 'observeChanges'> = { ...stored, async execute(operation, options) {
+      if (operation.operation === 'usage.month') return { settledUsd: serializeUsageCostUsd(usageMoneyFromNumber(1)) };
+      return stored.execute(operation, options);
+    } };
+    const resolveCaller = async () => ({ surface: 'cli' as const, authority: 'account_automation' as const,
+      runtimeAccountId: accountId, serverId: 'server-1', serverIdentityId: 'srv_home',
+      paidAutomaticWorkV1: accountSettingsParse({ paidAutomaticWorkV1: policy }).paidAutomaticWorkV1 });
+    const execution = productionExecution();
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
+      resolveControllerContext: resolveCaller, resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: {
+        project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationHost: async input => {
+        const host = await productionMaterializationHost(input);
+        return { ...host, effects: { ...host.effects,
+          readWorkflowDefinition: async ref => formatWorkflowDefinitionRefV1(ref) === childId
+            ? { sourceKey: childId, definition: { version: 1, blocks: [digest] } } : null,
+          readActionContract: async actionId => freezeWorkflowActionContractV1(
+            actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+        } };
+      },
+      execution: { ...execution, serverIdentityId: 'srv_home',
+        action: { executor, buildContext: async source => ({ ...buildWorkflowActionContext(source), ...await resolveCaller() }),
+          observeRun: async () => { throw new Error('No detached Run expected'); } },
+        detachedRun: { ...execution.detachedRun, actionExecutor: { ...executor, quoteBoardDigest: reportsBoardDigest.quote } },
+      },
+    });
+    return coordinate({ runId, attempt: 0, expectedRevision: 0, automationId, accountCurrentness, automationCause,
+      causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+        inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+      } }) });
+  };
+  try {
+    const freeRun = await runAt(1);
+    expect(freeRun, JSON.stringify(freeRun)).toMatchObject({ state: 'succeeded' });
+    const deliveries = location === 'loop' ? 2 : 1;
+    expect(create).toHaveBeenCalledTimes(deliveries);
+    expect(deliver).toHaveBeenCalledTimes(deliveries);
+    priced = true;
+    expect(await runAt(2)).toMatchObject({ admission: 'refused', reason: 'paid_automatic_work_requires_person' });
+    expect(resource.mock.calls.map(([request]) => request.context.launchInput.pricing?.kind))
+      .toEqual(['estimate', ...Array<string>(deliveries).fill('free'), 'estimate']);
+    expect(create).toHaveBeenCalledTimes(deliveries);
+    expect(deliver).toHaveBeenCalledTimes(deliveries);
+  } finally { vi.mocked(axios.post).mockImplementation(post); }
+});
+
 it('settles an available Board bill while another source still needs provider metadata', async () => {
   const { createWorkflowPaidWorkSettlement } = await import('./paidWorkAction');
   const { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
