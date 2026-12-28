@@ -32,12 +32,16 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 
 // The JS host the app runs in is a platform boundary. The shared runtime-fetch owner is loaded by the global
 // test setup against the node stub, so a test that is a browser says so here; every other test keeps the real answer.
-const runtimeHost = vi.hoisted(() => ({ current: null as 'browser' | 'native' | null, reads: vi.fn() }));
+const runtimeHost = vi.hoisted(() => ({
+  current: null as 'browser' | 'native' | null,
+  deferred: vi.fn<(input: RequestInfo | URL) => Promise<'browser' | 'native'> | undefined>(),
+  reads: vi.fn(),
+}));
 vi.mock('@/utils/system/runtimeFetch', async (importActual) => {
   const actual = await importActual<typeof import('@/utils/system/runtimeFetch')>();
   return { ...actual, readRuntimeFetchHost: (input: RequestInfo | URL) => {
     runtimeHost.reads(input);
-    return runtimeHost.current ? Promise.resolve(runtimeHost.current) : actual.readRuntimeFetchHost(input);
+    return runtimeHost.deferred(input) ?? (runtimeHost.current ? Promise.resolve(runtimeHost.current) : actual.readRuntimeFetchHost(input));
   } };
 });
 // Navigation is the app shell's boundary: the picker's ways out are observed as the routes they open.
@@ -1939,6 +1943,62 @@ describe('provisioner picker demand', () => {
     await publishNoAccountProvisioners(serverId);
     return { serverId, reads, release, provisioners };
   }
+
+  it.each(['ready', 'unavailable'] as const)('checks computer offers while the Account host is pending, then %s', async hostResult => {
+    const home = `mixed-offers-${hostResult}`;
+    const { serverId, provisioners } = await arrangeCatalog({
+      home, declared: [['local', 'Local VM', 'VM'], ['account', 'Cloud server', 'Server', 'cloud', 'account']],
+    });
+    const [local, account] = provisioners;
+    const controller = { machineId: 'controller', installationId: 'controller-installation' };
+    // This Account recipe needs the host answer to decide placement. A browser places it on the computer.
+    const list = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [
+      local, { ...account, descriptor: { ...account!.descriptor, browserReachable: false } },
+    ] });
+    await answerExternalActionAccountForHome(harness, serverId, { ...controller, tokenEpoch: 0,
+      requesterInvocation: 'optional', actionId: 'machines.provisioners.list', execute: () => list });
+    const checked: string[] = [];
+    await answerControllerAction(serverId, '/v1/actions/machines.provisioners.check', {
+      select: async value => {
+        const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+        const execution = await checkExecution(request.input, contribution => {
+          checked.push(contribution.localId);
+          return { ok: true, result: contribution.localId === 'local' ? { available: false, prerequisites: [{
+            requirement: { kind: 'systemTool', id: 'vm-tool' }, status: 'unavailable',
+            repairAction: { action: { pluginId: 'custom.compute', localId: 'install' }, input: {} },
+          }] } : { available: true } };
+        });
+        return { body: { v: 1, actionId: 'machines.provisioners.check', requestId: request.requestId, execution } };
+      },
+    });
+    const host = createDeferred<'browser'>();
+    runtimeHost.deferred.mockImplementation(input => input === `https://${home}.example` ? host.promise : undefined);
+    onTestFinished(() => { runtimeHost.deferred.mockReset(); host.resolve('browser'); });
+    const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+    const { t } = await import('@/text');
+    const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} controller={controller} />);
+    const card = (id: string) => screen.tree.findAll(node => node.props.testID === 'managed-picker.provisioners')[0]
+      ?.props.cards.find((candidate: { id: string }) => candidate.id === `custom.compute/${id}`);
+    const repair = { readiness: 'needsInstall', action: { kind: 'repair', disabled: false } };
+    try {
+      await waitForHomeGovernance(() => expect(card('account')).toMatchObject({ checking: true, action: { disabled: true } }));
+      await waitForHomeGovernance(() => expect(card('local')).toMatchObject(repair));
+      expect(checked).toEqual(['local']);
+      expect(card('account')).toMatchObject({ checking: true, action: { disabled: true } });
+
+      await act(async () => {
+        if (hostResult === 'ready') host.resolve('browser');
+        else host.reject(new Error('Host detection failed'));
+      });
+      await waitForHomeGovernance(() => expect(card('account')).toMatchObject(hostResult === 'ready'
+        ? { readiness: 'ready', action: { kind: 'choose' } }
+        : { readiness: 'unavailable', status: { label: t('managedMachines.add.status.unavailable') }, action: { kind: 'retry' } }));
+      expect(card('account').checking).toBeUndefined();
+      expect(card('local')).toMatchObject(repair);
+      expect(checked).toEqual(hostResult === 'ready' ? ['local', 'account'] : ['local']);
+      expect(screen.findByTestId('managed-picker.unavailable')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
 
   it('keeps the attachment accounts loading until the catalog settles and never shows a retained controller id', async () => {
     const home = 'attachment-controller-label';
