@@ -227,7 +227,7 @@ export function useResourceAutomationPreview(subject: AutomationSubjectV1, readT
         accountLifetime, { demanded });
     const selectedRows = useSelectedAutomationRows(namesOwnSteps ? sessionRead.sets : read.sets, read.attachedPage,
         accountLifetime?.scope.accountId, titles, namesOwnSteps && sessionRead.status === 'loading');
-    return { selectedRows, status: read.status };
+    return { selectedRows, status: read.status, isComplete: read.attachedPage?.nextCursor === null };
 }
 
 const EMPTY_MACHINE_IDS: readonly string[] = [];

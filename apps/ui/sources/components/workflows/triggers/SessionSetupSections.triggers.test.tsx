@@ -176,6 +176,7 @@ let workflowInventory = WorkflowDefinitionListResultV1Schema.parse({ definitions
 let runListInputs: unknown[] = [];
 let subjectQueries: unknown[] = [];
 const contextAttachmentsBySession = new Map<string, WorkflowAttachedTriggerV1[]>();
+let attachmentContinuation: { cursor: string; rows: WorkflowAttachedTriggerV1[] } | null = null;
 
 /** The Home returns direct Session attachments and inherited all-Session Account habits. */
 function attachedTo(sessionId: string) {
@@ -197,9 +198,12 @@ const automationHttp = vi.fn(async (url: URL, init?: RequestInit): Promise<Respo
   if (body !== null && 'subject' in body) {
     if (failAutomationReads) return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
     subjectQueries.push(body.subject);
+    const continuation = attachmentContinuation && body.cursor === attachmentContinuation.cursor
+      ? attachmentContinuation : null;
     return Response.json(AutomationDefinitionListResponseSchema.parse({ automations: [],
-      attached: [...attachedTo(body.subject.sessionId), ...(contextAttachmentsBySession.get(body.subject.sessionId) ?? [])],
-      nextCursor: null, skippedNotSharedCount: 0 }));
+      attached: continuation ? continuation.rows
+        : [...attachedTo(body.subject.sessionId), ...(contextAttachmentsBySession.get(body.subject.sessionId) ?? [])],
+      nextCursor: continuation ? null : attachmentContinuation?.cursor ?? null, skippedNotSharedCount: 0 }));
   }
   const detailQuery = body === null ? null : AutomationDefinitionDetailsRequestSchema.parse(body);
   if ((method === 'GET' || detailQuery !== null) && failAutomationReads) return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
@@ -309,6 +313,7 @@ beforeEach(async () => {
   runListInputs = [];
   subjectQueries = [];
   contextAttachmentsBySession.clear();
+  attachmentContinuation = null;
   machineRow = createPlainMachineRowFixture({ id: 'machine-a', accountId: fixtureAccountId,
     machine: createMachineFixture({ id: 'machine-a', activeAt: Date.now(), accessClass: 'full' }) });
   fixtureSession = createSessionFixture({ id: 'session-1', serverId: home.serverId, active: true,
@@ -574,6 +579,36 @@ describe('the Session Info page Automations section', () => {
 
     const screen = await renderScreen(<SessionInfoSetup sessionId={session.id} />);
     await vi.waitFor(() => expect(screen.findByTestId('subject-triggers-empty')).not.toBeNull());
+  });
+
+  it('keeps Coming up available without showing a total from an incomplete attachment page', async () => {
+    const attachment = {
+      automationId: 'shared-set', workflowDefinitionId: null, relation: 'context', enabled: true, revision: 1,
+      summary: { kind: 'sessionLifecycle', events: ['parentTurnCompleted'] },
+      setUpBy: { accountId: 'other-account', displayName: 'Shared by a teammate' },
+    };
+    const completedAt = '2026-10-01T09:00:00.000Z';
+    contextAttachmentsBySession.set('session-1', [
+      WorkflowAttachedTriggerV1Schema.parse({ ...attachment, triggerId: 'first-page', lastRun: {
+        id: 'failed-run', state: 'failed', createdAt: completedAt, startedAt: completedAt,
+        workflowCustodyState: null, attentionRequired: true, failureUnseen: true, invocationAttentionRequired: false,
+      } }),
+    ]);
+    attachmentContinuation = { cursor: 'next-page', rows: [
+      WorkflowAttachedTriggerV1Schema.parse({ ...attachment, triggerId: 'second-page' }),
+    ] };
+    const openEditor = vi.fn();
+    const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
+      <AppPaneProvider><ItemList>
+        <SessionHabitsSection sessionId="session-1" serverId={home.serverId} onOpenEditor={openEditor} />
+        <SessionWorkComingUp sessionId="session-1" serverId={home.serverId} onOpenAutomations={openEditor} />
+      </ItemList></AppPaneProvider>
+    </InjectedAuthProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('session-work-coming-up:shared-set')).not.toBeNull());
+    expect(screen.findAllByProps({ testID: 'session-info-automations-summary' })
+      .find(node => typeof node.props.detail === 'string')?.props.detail).toBeUndefined();
+    await screen.pressByTestIdAsync('session-work-coming-up:all');
+    expect(openEditor).toHaveBeenCalledOnce();
   });
 
   it('shares the admitted failures with Work even when inherited triggers group into one editor row', async () => {
