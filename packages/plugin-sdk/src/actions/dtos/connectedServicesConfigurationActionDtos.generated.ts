@@ -110,9 +110,9 @@ export type ConnectedServicesConfigurationActionInputById = {
         selectedSecrets?: Record<string, null | ActionDtoShape_13f20e94d5ae45bd> | undefined;
     } | {
         target: ActionDtoShape_e735ec0fcd40ca64;
+        secretValues: Record<string, null | string>;
         expectedRevision: null | string;
         values: Record<string, unknown>;
-        secretValues: Record<string, string>;
         machineId?: string | undefined;
     } | {
         target: ActionDtoShape_cbe0761916adedc3;
