@@ -568,7 +568,7 @@ function AccountTriggerPopover(props: Readonly<{
                 if (write.observationOnly && write.trigger !== null && triggerId !== null) {
                     const { enabled: _enabled, ...definition } = write.trigger;
                     const saved = await updateWorkflowTrigger({ automationId: set.automationId, triggerId, expectedRevision,
-                        patch: { trigger: definition, enabled: value.enabled } },
+                        patch: { trigger: definition } },
                         props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
                     finish(saved);
                     return;
@@ -602,7 +602,7 @@ function AccountTriggerPopover(props: Readonly<{
                         ...(changed(target, base.target) ? { target } : {}),
                         ...(!set.deploymentEnvironment && changed(project, base.project) ? { project } : {}),
                         ...(triggerId === null || definition === null ? {} : { trigger: definition }),
-                        enabled: value.enabled,
+                        ...(needsReview ? { enabled: value.enabled } : {}),
                         ...(changed(executionTarget, base.context?.executionTarget) ? { executionTarget } : {}),
                         ...(changed(inputs, base.context?.inputs ?? {}) ? { inputs } : {}),
                     },

@@ -389,7 +389,7 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
       .toMatchObject({ policy: { kind: 'everyMatch' } });
   });
 
-  it('an edited saved trigger becomes an update without its enabled bit in the definition', () => {
+  it('an edited saved trigger updates its definition without writing an enabled bit', () => {
     const draft = commitWorkflowTriggerWhen({
       draft: EMPTY_WORKFLOW_TRIGGER_DRAFT,
       row: { kind: 'saved', triggerId: savedId },
@@ -397,7 +397,6 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
       enabled: false,
     });
     expect(draft?.updates[savedId]).toEqual({
-      enabled: false,
       trigger: {
         kind: 'schedule',
         schedule: {

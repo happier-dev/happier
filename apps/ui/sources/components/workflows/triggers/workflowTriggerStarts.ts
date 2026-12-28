@@ -431,7 +431,7 @@ export function commitWorkflowTriggerWhen(params: Readonly<{
         return editWorkflowTriggerDraft(params.draft, { kind: 'add', clientId: params.row.clientId, trigger, ...declaration });
     }
     const { enabled: _enabled, ...definition } = trigger;
-    return editWorkflowTriggerDraft(params.draft, { kind: 'update', triggerId: params.row.triggerId, trigger: definition, enabled, ...declaration });
+    return editWorkflowTriggerDraft(params.draft, { kind: 'update', triggerId: params.row.triggerId, trigger: definition, ...declaration });
 }
 
 let triggerClientSequence = 0;

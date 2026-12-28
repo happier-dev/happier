@@ -2728,10 +2728,14 @@ describe('Account Workflow Library and settings', () => {
         const target = buildTriggerTarget({ kind: 'notifyMe', title: 'Machine offline', message: 'Check this machine', channels: [] }, 'account');
         if (!target) throw new Error('Expected a notification target');
         await addWorkflowTrigger({ trigger, target, project });
+        expect(rows[0]?.triggers[0]?.enabled).toBe(true);
+        rows = [{ ...rows[0]!, enabled: false }];
         const saved = rows[0]!;
         const screen = await renderAccountScreen(<AccountTriggersSection />);
         await waitForHomeGovernance(() => expect(screen.findByTestId(`workflows-column:trigger:${saved.id}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`workflows-column:trigger:${saved.id}`);
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-history');
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-back');
         expect(screen.findByType(TriggerPopover).props.initial.when).toMatchObject({ kind: 'pluginEvent', value: null });
         expect(screen.findByType(TriggerRunsOnRow).props.target).toEqual(project);
         expect(screen.findByTestId('workflows-column-trigger-popover-submit')?.props.disabled).toBe(false);
@@ -2746,6 +2750,10 @@ describe('Account Workflow Library and settings', () => {
         await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
         expect(writes()[0]?.triggers).toEqual([{ kind: 'existing', triggerId: saved.triggers[0]!.id, expectedRevision: saved.triggers[0]!.revision }]);
         expect(rows[0]?.triggers).toEqual(saved.triggers);
+        expect(rows[0]?.enabled).toBe(false);
+        const { writeAccountTriggerEnabled } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { set } = await writeAccountTriggerEnabled({ automationId: saved.id, revision: rows[0]!.templateVersion }, null, true);
+        expect(set).toMatchObject({ enabled: true, triggers: [{ id: saved.triggers[0]!.id, enabled: true }] });
         expect(writtenContext(writes()[0]!)).toMatchObject({ inlineDefinition: { blocks: [{ input: {
             message: { kind: 'literal', value: 'The machine needs attention' },
         } }] } });
