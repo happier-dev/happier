@@ -1021,6 +1021,65 @@ describe('original Session input reply custody', () => {
         });
     });
 
+    it('admits a human Ask for the requester’s Session on a restricted Machine and gives recovery to the requester', async () => {
+        const [requester, custodian] = await Promise.all(['requester', 'custodian'].map(() =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const [source, target] = await Promise.all(['source', 'target'].map(() =>
+            db.session.create({ data: { accountId: requester.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } })));
+        const [restrictedMachine, requesterMachine] = await Promise.all([custodian.id, requester.id].map(accountId =>
+            db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId, kind: 'persistent',
+                accessClass: accountId === custodian.id ? 'restricted' : 'full',
+                metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1 } })));
+        await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: restrictedMachine.id,
+            principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
+        await db.accessKey.create({ data: { accountId: requester.id, machineId: restrictedMachine.id, sessionId: target.id, data: 'fixture-key' } });
+        const binding = { accountId: requester.id, machineId: restrictedMachine.id, sessionId: target.id };
+        expect(await inTx(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: requester.id, machineId: restrictedMachine.id })))
+            .toMatchObject({ kind: 'admitted', custodianAccountId: custodian.id, role: 'use' });
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error(`Restricted publisher did not register: ${JSON.stringify(registered)}`);
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+
+        const humanOrigin = { sessionId: source.id };
+        const reply = { mode: 'return' as const, humanOrigin };
+        const request: SessionInputRequestV1 = { ...buildTrustedHostSessionInputAdmissionV1('ui').request, replyIntent: reply };
+        const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'What did you find?' },
+            meta: withSessionInputRequestV1({}, request) } };
+        const localId = randomUUID();
+        await withAuthenticatedTestApp(app => { sessionPendingRoutes(app); machinesRoutes(app); }, async app => {
+            const headers = { 'x-test-user-id': requester.id };
+            const accepted = await app.inject({ method: 'POST', url: `/v2/sessions/${target.id}/pending`, headers,
+                payload: { localId, content, requestedAction: { v: 1, kind: 'send_now' }, reply } });
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            const original = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: target.id, localId } } });
+            expect(original.inputAdmissionReceipt).toMatchObject({ issuer: 'authenticatedAccount', actorAccountId: requester.id,
+                admittedTarget: { ...binding, installationId: restrictedMachine.installationId } });
+            const delivery = { actorUserId: requester.id, sessionId: target.id, publisherAuthority };
+            expect(await materializeNextPendingMessage({ ...delivery, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready',
+                foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+            const authority = settleSessionInputRequestV1({ request, currentSessionPermissionCeiling: 'default',
+                inputAdmissionReceipt: original.inputAdmissionReceipt });
+            const finalContent = { ...content, v: { ...content.v, meta: { ...withSessionInputAuthorityV1(content.v.meta, authority),
+                [SESSION_MESSAGE_PROVENANCE_META_KEY]: settleSessionMessageProvenanceV1({ request, requestedProvenance: null,
+                    inputAdmissionReceipt: original.inputAdmissionReceipt }) } } };
+            expect(await settlePendingInputAdmission({ ...delivery, localId, decision: { kind: 'admit', finalContent,
+                validation: { reply } } })).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+            expect(await resolveAcceptedPendingDelivery({ ...delivery, localId })).toMatchObject({ ok: true, didResolve: true });
+
+            const pendingReplies = (machineId: string, accountId: string) => app.inject({ method: 'GET',
+                url: `/v2/machines/${machineId}/session-message-replies/pending`, headers: { 'x-test-user-id': accountId } });
+            expect((await pendingReplies(requesterMachine.id, requester.id)).json()).toMatchObject({ entries: [{
+                requestSessionId: target.id, requestLocalId: localId, progress: { humanOrigin, outcome: { kind: 'terminal_no_result' } },
+            }] });
+            expect((await pendingReplies(restrictedMachine.id, custodian.id)).json()).toMatchObject({ entries: [] });
+        });
+    });
+
     it('binds an asserted primary causal input to its real turn user-message anchors', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });

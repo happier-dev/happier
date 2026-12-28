@@ -307,7 +307,7 @@ export function createSessionMessageDelivery(params: Readonly<{
           || requester != null && requester.accountId === account.accountId && requester.serverId === account.serverIdentityId);
       const allowsForgeEvidence = isApprovalResult ? !(pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine)
         : isRecipient && !pendingForHiddenMachine;
-      const humanOrigin = isRecipient && args.reply === 'return' && args.returnToSessionId
+      const humanOrigin = (isRecipient || pendingWithoutSignIn) && args.reply === 'return' && args.returnToSessionId
         && actionContext.surface === 'ui' && actionContext.authority === 'present_user' && !args.inputAdmission
         ? { sessionId: args.returnToSessionId } : undefined;
       const hostInputAdmission = humanOrigin && buildTrustedHostSessionInputAdmissionV1('ui');

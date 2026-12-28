@@ -39,12 +39,13 @@ import {
  */
 async function carryPendingCustodyFactsInTx(tx: Tx, sessionId: string, localId: string, messageId: string): Promise<void> {
     const pending = await tx.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } },
-        select: { replyProgress: true, replyTargetMachineId: true, turnStartWitnessId: true } });
+        select: { replyProgress: true, replyTargetMachineId: true, replySourceSessionId: true,
+            replySourceTurnId: true, turnStartWitnessId: true } });
     if (pending?.replyProgress != null) {
         const progress = SessionMessageReplyProgressV1Schema.parse(pending.replyProgress);
         await tx.sessionMessage.update({ where: { id: messageId }, data: { replyProgress: progress,
             replyDisposition: progress.disposition, replyTargetMachineId: pending.replyTargetMachineId,
-            replySourceSessionId: progress.sourceSession?.sourceSessionId ?? null, replySourceTurnId: progress.sourceSession?.sourceTurnId ?? null }, select: { id: true } });
+            replySourceSessionId: pending.replySourceSessionId, replySourceTurnId: pending.replySourceTurnId }, select: { id: true } });
     }
     if (pending?.turnStartWitnessId) {
         await tx.sessionMessage.updateMany({ where: { id: messageId, turnStartWitnessId: null },

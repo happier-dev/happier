@@ -3531,6 +3531,66 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
     expect(outgoing).toEqual([]);
   });
+  it.each(['single', 'matching'] as const)('admits a %s Ask for an owned Session running without the requester’s sign-in', async (kind) => {
+    const { normalizeSessionListFilterV1 } = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+    const sessionId = 'owned-session-on-shared-computer';
+    const originId = 'asking-session';
+    const machineId = 'borrowed-computer';
+    const metadata = { path: '/repo', host: 'Borrowed computer', machineId };
+    const row = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+    installSession(sessionId, metadata, serverId, 1, row);
+    installSession(originId, { machineId: 'machine-a' });
+    const access = { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain',
+      accessState: 'ready', sessionStart: 'scoped' } as const;
+    const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'bob' }), kind: 'persistent',
+      active: true, accessClass: 'restricted', installationId: 'bob-installation',
+      installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+      revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null, access };
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId, status: 'found', machine }] } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({
+      id: machineId, accountId: 'bob', machine: { activeAt: Date.now(), presenceProtocolVersion: 1, access },
+    })]);
+    const baseline = createRootLayoutFeaturesResponse();
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+      capabilities: { ...baseline.capabilities, session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 3 } } },
+    }) } });
+    homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
+    homes.answer(serverId, '/v2/sessions/query', { body: createSessionListSourceFixture({
+      sessions: [{ ...row, viewer: createSessionViewerFixture() }],
+      nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    }) });
+    homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: body => {
+      if (!body || typeof body !== 'object' || !('localId' in body) || !('requestedAction' in body)) throw new Error('Expected Pending input');
+      if (body.localId !== 'ordinary') {
+        const reply = { mode: 'return', humanOrigin: { sessionId: originId } };
+        expect(body).toMatchObject({ reply, content: { t: 'plain', v: {
+          meta: { happierInputRequestV1: { replyIntent: reply } },
+        } } });
+      }
+      return { body: { requestedAction: body.requestedAction, pending: { localId: body.localId } } };
+    } });
+    storage.setState({ sessions: {} });
+    const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
+    const actionContext = { ...context(), defaultSessionId: originId, expectedAccountId: 'alice' };
+    const requestedAction = { v: 1, kind: 'send_now' } as const;
+    const ordinary = await execute('session.message.send', { sessionId, message: 'Hello', localId: 'ordinary', reply: 'none',
+      requestedAction }, context());
+    expect(ordinary, JSON.stringify(ordinary)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+    const result = await execute('session.message.send', {
+      sessionId: kind === 'single' ? sessionId : { selector: 'matching', filter: normalizeSessionListFilterV1({
+        homeServerIds: ['srv_mode_home'], show: ['sessions'], scope: 'all_accessible',
+        startedBy: ['you', 'other_account', 'triggers', 'agents'],
+      }) },
+      message: 'What did you find?', localId: 'ask-operation', reply: 'return', returnToSessionId: originId, requestedAction,
+    }, actionContext);
+    const accepted = { ok: true, result: { status: 'accepted' } };
+    expect(result, JSON.stringify(result)).toMatchObject(kind === 'single' ? accepted : {
+      ok: true, result: { kind: 'fanout', results: [{ target: { sessionId }, result: accepted }] },
+    });
+    expect(outgoing).toEqual([]);
+  });
   it('names the asked Session’s exact offline computer in Matching failure copy', async () => {
     const { normalizeSessionListFilterV1 } = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');
     const { alertComposerActionResultFailure } = await import('@/components/sessions/composer/alertComposerFailure');

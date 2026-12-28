@@ -38,7 +38,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Modal } from '@/modal';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { t } from '@/text';
-import { describeSessionInputHeldCause } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeSessionInputHeldCause, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { HappierListRowRule, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 const EVENT_ICON_CONTAINER_SIZE = 20;
@@ -624,12 +624,16 @@ export function SessionAskRecordContent(
           style={styles.lines}
           testID={`session-ask-record-targets:${record.sourceRowId}`}
         >
-          {targets.map((target) => (
+          {targets.map((target) => {
+            const refusal = record.origin === 'composer' && reply === 'return' && target.status === 'failed' && target.code
+              ? resolveActionExecutionErrorMessage({ code: target.code }, '', { closedCodesOnly: true })
+              : '';
+            return (
             <View
               key={`${target.target.serverId}:${target.target.sessionId}`}
-              style={styles.line}
               testID={`session-ask-record-target:${target.target.sessionId}`}
             >
+              <View style={styles.line}>
               <TargetName target={target} serverId={props.serverId} mark />
               <TargetSnippet
                 text={
@@ -644,8 +648,13 @@ export function SessionAskRecordContent(
                 }
               />
               <TargetStatePill state={describeTargetState(target, reply)} testID={`session-ask-record-target-state:${target.target.sessionId}`} />
+              </View>
+              {refusal ? (
+                <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{refusal}</Text>
+              ) : null}
             </View>
-          ))}
+            );
+          })}
         </View>
       ) : null}
       {[...new Set(targets.flatMap((target) => target.status === 'held' ? [describeSessionInputHeldCause(target.code)] : []))]

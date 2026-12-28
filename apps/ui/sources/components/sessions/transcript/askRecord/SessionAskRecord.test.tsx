@@ -172,6 +172,27 @@ describe('Ask record row', () => {
         await screen.unmount();
     });
 
+    it('shows each composer Ask refusal beside the Session that was refused', async () => {
+        const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
+        await activateHome(serverId);
+        const message = composerEntry(serverId, { selector: 'siblings' }, [
+            ['a', { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }],
+            ['b', { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable' }],
+        ]);
+        const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
+            <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
+        </AppSessionTranscriptSourceProvider>);
+        const rowContains = (id: string, reason: string) => screen.findHostByTestId(`session-ask-record-target:${id}`)
+            ?.findAll(node => typeof node.type === 'string' && node.children.includes(reason)).length;
+        const unavailable = t('errors.actionTargetUnavailable');
+        const inputUnavailable = t('session.pendingMessages.admissionRejected.targetUnavailable');
+        expect(rowContains('a', unavailable)).toBeGreaterThan(0);
+        expect(rowContains('a', inputUnavailable)).toBe(0);
+        expect(rowContains('b', inputUnavailable)).toBeGreaterThan(0);
+        expect(rowContains('b', unavailable)).toBe(0);
+        await screen.unmount();
+    });
+
     it('shows an unresolved matching Ask as not sent without a recipient count', async () => {
         const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
         await activateHome(serverId);
