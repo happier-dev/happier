@@ -34,6 +34,7 @@ import {
 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { resolveFreshPluginMachineExecutionOrigin } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { readCurrentAppShellPluginUiExecutionOriginCandidates, subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { isOwnedCheckMachine } from '@/sync/domains/machines/reachability/useOwnedCheckMachine';
 import { readSeededPluginEventAutomationSetupFailure, readPluginEventAutomationWatcherFailure, resolvePluginEventAutomationObserverMaterialization,
     type PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
@@ -602,7 +603,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             const origin = getPluginExecutionOriginCandidateOrigin(candidate);
             const { machineId } = getPluginMachineExecutionOriginRef(origin);
             return machineSnapshots.some(snapshot => snapshot.kind === 'resolved' && snapshot.serverIdentityId === origin.serverIdentityId
-                && snapshot.machines.some(machine => machine.id === machineId && !machine.isShared));
+                && snapshot.machines.some(machine => machine.id === machineId && isOwnedCheckMachine(machine)));
         });
     }, [
         classifyRelease,

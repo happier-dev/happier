@@ -1459,7 +1459,8 @@ it.each([
     { peers: ['observer-one'], shared: false, allowed: ['service-machine', 'observer-one'], expected: 'observer-one' },
     { peers: ['observer-one', 'observer-two'], shared: false, allowed: ['service-machine', 'observer-one', 'observer-two'], expected: null },
     { peers: ['observer-one'], shared: true, allowed: ['observer-one'], expected: 'observer-one' },
-])('offers owned watchers and chooses an unambiguous default for a watched-service check ($peers, shared service Machine: $shared)', async ({ peers, shared, allowed, expected }) => {
+    { peers: ['observer-one'], shared: true, allowed: [], expected: null, pinned: true },
+])('offers owned watchers and chooses an unambiguous default for a watched-service check ($peers, shared: $shared, pinned: $pinned)', async ({ peers, shared, allowed, expected, pinned }) => {
     const { PluginEventAutomationEditor, InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
     const { storage } = await import('@/sync/domains/state/storage');
     const { subjectStarterEventSeed } = await import('@/components/workflows/triggers/subjectTriggerStarters');
@@ -1472,13 +1473,22 @@ it.each([
     const { resolveFreshMachineAdministrationExecutionTarget } = await import('@/sync/domains/machines/administration/executionTarget');
     const serverIdentityId = 'srv_watched_check_default';
     const accountId = 'watched-check-default';
-    const http = createHomeHubArtifactHttpBoundary(accountId);
+    const subject = { kind: 'service' as const, machineId: 'service-machine', serviceId: 'watched-service' };
+    const { createMachineFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } =
+        await import('@/dev/testkit/fixtures/machineFixtures');
+    const { sync } = await import('@/sync/sync');
+    const rows = [subject.machineId, ...peers].map(id => {
+        const machine = createMachineFixture({ id, activeAt: Date.now() });
+        return shared && id === subject.machineId
+            ? createPlainSharedMachineRowFixture({ id, machine, role: 'manage', custodianAccountId: 'service-owner' })
+            : createPlainMachineRowFixture({ id, machine, accountId });
+    });
+    const http = createHomeHubArtifactHttpBoundary(accountId, undefined, { machines: rows });
     const connection = await restoreAccount({ serverUrl: 'https://watched-check-default.test', serverIdentityId, accountId,
         request: (input, init) => ['/v1/features', '/v1/features/authenticated'].includes(new URL(String(input)).pathname)
             ? Promise.resolve(Response.json(createRootLayoutFeaturesResponse())) : http.request(input, init) });
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected the watched-check Account');
-    const subject = { kind: 'service' as const, machineId: 'service-machine', serviceId: 'watched-service' };
     const machines = [subject.machineId, ...peers].map(machineId => healthSetupFixture(connection.serverId, serverIdentityId, true,
         { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' }, PLUGIN_MANIFEST, machineId));
     const subjectMachine = machines[0]!;
@@ -1498,13 +1508,16 @@ it.each([
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
-        const activeAt = Date.now();
-        await publishMachineInventoryForTest(lifetime.scope, machines.map(row => ({ ...row.fresh.machineTarget.machine, activeAt,
-            ...(shared && row.machineId === subject.machineId ? { isShared: true } : {}) })));
+        await sync.refreshMachines();
+        expect(storage.getState().machines[subject.machineId]).toMatchObject({
+            isShared: shared, access: { role: 'manage', custodian: { accountId: shared ? 'service-owner' : accountId } },
+        });
         for (const { machineId } of machines) {
             expect(resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId, machineId }), machineId).not.toBeNull();
         }
-        const seed = subjectStarterEventSeed('addCheck', { subject });
+        const seed = subjectStarterEventSeed('addCheck', {
+            subject, ...(pinned ? { controllerMachineId: subject.machineId } : {}),
+        });
         if (!seed) throw new Error('Expected the watched-check setup seed');
         screen = await renderScreen(<PluginEventAutomationEditor automationId="new" clientId="watched-check" value={null} seed={null}
             serverId={connection.serverId} authoringMachineId={null} initialSetupSeed={seed} onComplete={vi.fn()} onCancel={vi.fn()} />);
@@ -1514,8 +1527,14 @@ it.each([
                 getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(candidate)).machineId).sort())
                 .toEqual([...allowed].sort());
             expect(model.selectedWatcherOrigin ? getPluginMachineExecutionOriginRef(model.selectedWatcherOrigin).machineId : null).toBe(expected);
+            if (pinned) {
+                expect(model.eventCatalogStatus).toBe('ready');
+                expect(model.sourceFailure).toMatchObject({
+                    code: 'event_observer_unavailable', reason: 'observer_binding_unavailable', retryable: false,
+                });
+            }
         });
-        if (expected === null) expect(screen.findByTestId('automation-event-watcher-picker')).not.toBeNull();
+        if (expected === null && !pinned) expect(screen.findByTestId('automation-event-watcher-picker')).not.toBeNull();
     } finally {
         await screen?.unmount();
         disposeProjection();

@@ -13,6 +13,7 @@ import { useMachineServicesList } from '@/components/machines/services/useMachin
 import { machineServiceDisplayName } from '@/components/machines/services/machineServicesPresentation';
 import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { useAlwaysOnLookAfter } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { useServiceCheckPlacement } from '@/components/machines/services/useServiceCheckPlacement';
 import { showHealthCheckSetup } from '@/components/projects/deployments/AddCheckSetup';
 import { isSameDeploymentName } from '@/components/projects/deployments/DeploymentEnvironmentCollection';
 import { ServiceCheckList, type ServiceCheckSelection } from '@/components/projects/deployments/ServiceCheckList';
@@ -169,7 +170,10 @@ function MachineChecksAndResponses(props: Readonly<{
     );
 }
 
-type CheckSubject = Readonly<{ id: string; title: string; open: (lifetime: ServerAccountScopeLifetime) => void }>;
+type CheckSubject = Readonly<{ id: string; title: string }> & (
+    | { open: (lifetime: ServerAccountScopeLifetime) => void; disabled?: never; subtitle?: never }
+    | { open?: never; disabled: true; subtitle: string }
+);
 
 /**
  * Add a check for what runs here: an Environment deployed on this Machine, or a service the Machine watches by itself.
@@ -190,10 +194,13 @@ function AddMachineCheck(props: Readonly<{
     const sourceIds = React.useMemo(() => [...new Set([...headers.values()].map(header => header.projectSourceId))].sort(), [headers]);
     const sourceNames = useMachineServiceSourceNames(serverId, sourceIds, props.active);
     const services = useMachineServicesList({ serverId, machineId, active: props.active }).rows;
+    const standaloneServices = React.useMemo(() => services?.filter(service =>
+        !service.environmentId && (service.watchId || service.authority === 'infrastructure')) ?? [], [services]);
+    const { place } = useServiceCheckPlacement(serverId, machineId, props.active && standaloneServices.length > 0);
     const subjects = React.useMemo<readonly CheckSubject[]>(() => {
-        const add = (subject: Parameters<typeof subjectStarterEventSeed>[1]['subject'], environmentName?: string,
-            deploymentEnvironment?: DeploymentEnvironmentRefV1) => (lifetime: ServerAccountScopeLifetime) => {
-            const seed = subjectStarterEventSeed('addCheck', { subject, environmentName, controllerMachineId: machineId });
+        const add = (subject: Parameters<typeof subjectStarterEventSeed>[1]['subject'], controllerMachineId?: string,
+            environmentName?: string, deploymentEnvironment?: DeploymentEnvironmentRefV1) => (lifetime: ServerAccountScopeLifetime) => {
+            const seed = subjectStarterEventSeed('addCheck', { subject, environmentName, controllerMachineId });
             if (seed) showHealthCheckSetup(lifetime, seed, deploymentEnvironment);
         };
         // Environments of different Projects share names, so a subject says its Project first, as every Environment row does.
@@ -203,16 +210,31 @@ function AddMachineCheck(props: Readonly<{
         };
         return [
             ...(homeId === null ? [] : [...headers].map(([environmentId, header]) => ({ id: `environment:${environmentId}`, title: named(header),
-                open: add({ kind: 'environment', environmentId, machineId }, header.title,
+                open: add({ kind: 'environment', environmentId, machineId }, machineId, header.title,
                     { serverId: homeId, projectSourceId: header.projectSourceId, environmentId }) }))),
-            ...(services ?? []).filter(service => !service.environmentId && (service.watchId || service.authority === 'infrastructure'))
-                .map(service => ({ id: `service:${service.serviceId}`, title: machineServiceDisplayName(service),
-                    open: add({ kind: 'service', machineId, serviceId: service.serviceId }) })),
+            ...standaloneServices.flatMap((service): CheckSubject[] => {
+                const placement = place(service.baseUrl, true);
+                const row = { id: `service:${service.serviceId}`, title: machineServiceDisplayName(service) };
+                if (placement.kind === 'refused') return [{ ...row, disabled: true, subtitle: placement.reason }];
+                if (placement.kind === 'unavailable') return [];
+                return [{ ...row, open: add({ kind: 'service', machineId, serviceId: service.serviceId }, placement.monitoringMachineId) }];
+            }),
         ];
-    }, [headers, homeId, machineId, services, sourceNames]);
+    }, [headers, homeId, machineId, standaloneServices, sourceNames, place]);
     const only = subjects.length === 1 ? subjects[0] : undefined;
-    const choose = (subject: CheckSubject | undefined) => { if (subject && binding?.isCurrent()) subject.open(binding); };
+    const choose = (subject: CheckSubject | undefined) => { if (binding?.isCurrent()) subject?.open?.(binding); };
     if (subjects.length === 0 || !binding) return null;
+    const reason = subjects.every(subject => subject.disabled) ? subjects.find(subject => subject.disabled)?.subtitle : undefined;
+    const button = (onPress?: () => void) => (
+        <RoundButton testID="machine-detail.checks.add" size="small" display="secondary"
+            title={t('projects.deployments.monitoring.addACheck')}
+            leading={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.primary} />}
+            disabled={!onPress} onPress={onPress} />
+    );
+    if (reason) return <View style={styles.addCheckUnavailable}>
+        {button()}
+        <Text variant="meta">{reason}</Text>
+    </View>;
     return (
         <DropdownMenu
             open={open}
@@ -224,12 +246,7 @@ function AddMachineCheck(props: Readonly<{
             popoverAnchorAlign="end"
             popoverPhonePresentation="sheet"
             popoverAccessibilityLabel={t('projects.deployments.monitoring.addACheck')}
-            trigger={({ toggle }) => (
-                <RoundButton testID="machine-detail.checks.add" size="small" display="secondary"
-                    title={t('projects.deployments.monitoring.addACheck')}
-                    leading={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.primary} />}
-                    onPress={() => { if (only) choose(only); else toggle(); }} />
-            )}
+            trigger={({ toggle }) => button(() => { if (only) choose(only); else toggle(); })}
         />
     );
 }
@@ -381,6 +398,7 @@ const styles = StyleSheet.create(theme => ({
     edit: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
     on: { color: theme.colors.text.primary, fontWeight: '500' },
     body: { gap: theme.space.s12 },
+    addCheckUnavailable: { gap: theme.space.s4, alignItems: 'flex-end', flexShrink: 1 },
     // The flow footer's anatomy: the quiet result note leads, Cancel, then the one primary naming the charge.
     footer: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     billed: { flex: 1, color: theme.colors.text.secondary },

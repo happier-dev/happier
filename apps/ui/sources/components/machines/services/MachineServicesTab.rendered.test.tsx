@@ -28,7 +28,7 @@ import { createDeferred, createMachineFixture, flattenTestStyle, flushHookEffect
 import { Modal } from '@/modal';
 import type { ServiceCommandSheetProps } from './command/ServiceCommandSheet';
 import { buildLocalServiceInventoryRow } from '@/dev/testkit/fixtures/localServices';
-import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installHostResourceWatchSocket, type SelectResourceWatchFixture } from '@/components/projects/deployments/resourceWatchSocket.testFixture';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
@@ -883,6 +883,69 @@ describe('MachineServicesTab rendered production wiring', () => {
             await screen.unmount();
         }
     }));
+
+    it.each([
+        { ownComputer: false, baseUrl: 'https://service.example.test', canOpen: false },
+        { ownComputer: true, baseUrl: 'https://service.example.test', canOpen: true },
+        { ownComputer: false, baseUrl: null, canOpen: false },
+        { ownComputer: true, baseUrl: null, canOpen: false },
+        { ownComputer: false, baseUrl: null, canOpen: true, owner: true },
+    ])('places the Machine checks header button (owner=$owner, own peer=$ownComputer, address=$baseUrl)', async ({ ownComputer, baseUrl, canOpen, owner }) => {
+        custodianAccountId = owner ? accountId : 'service-owner';
+        const peerId = 'my-online-watcher';
+        const serviceMachine = createHydratedPlainMachineFixture({ id: machineId, accountId: custodianAccountId, machine: {
+            active: true, activeAt: Date.now(), installationId: 'installation',
+            installationPublicKey: encodeBase64(installation.publicKey, 'base64'),
+        } });
+        const subject = owner ? createPlainMachineRowFixture({ id: machineId, accountId, machine: serviceMachine })
+            : createPlainSharedMachineRowFixture({ id: machineId, role: 'manage', custodianAccountId, machine: serviceMachine });
+        const owned = createPlainMachineRowFixture({ id: peerId, accountId,
+            machine: createMachineFixture({ id: peerId, active: true, activeAt: Date.now(), isShared: false }) });
+        homes.answer(serverId, '/v1/machines', { body: ownComputer ? [subject, owned] : [subject] });
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({ body:
+            await createMachineReadBatchResponseFixture(input, id => id === machineId ? subject : owned).json() }) });
+        homes.answer(serverId, '/v1/account/plan', { status: 404, body: { error: 'not_found' } });
+        homes.answer(serverId, '/v1/deployments/machine-references', { body: { homeId: serverIdentityId, machineId,
+            coverage: 'complete', nextCursor: null, references: [] } });
+        const { sync } = await import('@/sync/sync');
+        await act(async () => { await sync.refreshMachines(); });
+        expect(storage.getState().machines[machineId]).toMatchObject({
+            isShared: !owner, access: { role: 'manage', custodian: { accountId: custodianAccountId } },
+        });
+        if (ownComputer) expect(storage.getState().machines[peerId]).toMatchObject({ isShared: false });
+
+        const row = service('Web', { baseUrl });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { MachineLookedAfterBySection } = await import('@/components/machines/page/MachineLookedAfterBySection');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
+        const writer = await captureLazyActionAccountContext(serverId);
+        const scope = writer.accountLifetime.scope;
+        writer.dispose();
+        vi.mocked(Modal.show).mockClear();
+        const screen = await renderScreen(<InboxArtifactSourceBoundary><AppPaneProvider>
+            <MachineLookedAfterBySection serverId={serverId} machineId={machineId} machineName={machineName}
+                online provider={null} accountScope={scope} />
+        </AppPaneProvider></InboxArtifactSourceBoundary>);
+        try {
+            const buttonId = 'machine-detail.checks.add';
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(buttonId), screen.getTextContent()).not.toBeNull());
+            if (!canOpen) {
+                expect(screen.findHostByTestId(buttonId)?.props.accessibilityState?.disabled).toBe(true);
+                expect(screen.getTextContent()).toContain(baseUrl
+                    ? t('projects.deployments.monitoring.addCheckCollectorOwnership')
+                    : t('projects.deployments.monitoring.addCheckServiceAddressRequired'));
+                expect(Modal.show).not.toHaveBeenCalled();
+                return;
+            }
+            await screen.pressByTestIdAsync(buttonId);
+            const seed = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props?.seed;
+            expect(seed).toMatchObject({ setupInput: { subject: { kind: 'machineService', machineId, serviceId: row.serviceId } } });
+            if (owner) expect(seed).toHaveProperty('monitoringMachineId', machineId);
+            else expect(seed).not.toHaveProperty('monitoringMachineId');
+        } finally { await screen.unmount(); }
+    });
 
     it('offers Add Check in the watched Service menu to a Machine manager', async () => {
         await shareWith('manage');

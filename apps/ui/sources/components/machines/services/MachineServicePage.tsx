@@ -255,7 +255,7 @@ function MachineServicePresent(props: Readonly<{
         back={props.back}
         description={meta || null}
         // ⋯ is the head's own action on the name's line; the visible controls follow in one row beneath.
-        actions={menuStop || menuStart || runCommand || serviceActions.shell || serviceActions.addCheck || serviceActions.unwatch ? (
+        actions={menuStop || menuStart || runCommand || serviceActions.shell || serviceActions.addCheck || serviceActions.addCheckRefusal || serviceActions.unwatch ? (
           <ServiceMoreMenu
             serviceName={serviceName}
             stop={menuStop}
@@ -264,6 +264,7 @@ function MachineServicePresent(props: Readonly<{
             onOpenShell={serviceActions.shell}
             shellMembers={serviceActions.members}
             onAddCheck={serviceActions.addCheck}
+            addCheckRefusal={serviceActions.addCheckRefusal}
             onUnwatch={serviceActions.unwatch}
             disabled={control.pending !== null || serviceActions.pending}
             onRun={control.run}
@@ -475,6 +476,7 @@ function ServiceMoreMenu(props: Readonly<{
   onOpenShell: ((member?: string) => void) | null;
   shellMembers: readonly string[];
   onAddCheck: (() => Promise<void>) | null;
+  addCheckRefusal: string | null;
   onUnwatch: (() => Promise<void>) | null;
 }>) {
   const { theme } = useUnistyles();
@@ -490,8 +492,11 @@ function ServiceMoreMenu(props: Readonly<{
       } } : {}) }] : []),
     ...(props.start ? [{ id: 'start', testID: 'machine-service-start', title: t('machineServices.control.start'),
       icon: <Icon name="play" size={16} color={theme.colors.text.secondary} /> }] : []),
-    ...(props.onAddCheck ? [{ id: 'add-check', testID: 'machine-service-add-check', title: t('projects.deployments.settingsSections.addCheck'),
-      icon: <Icon name="pulse" size={16} color={theme.colors.text.secondary} /> }] : []),
+    ...(props.onAddCheck || props.addCheckRefusal ? [{
+      id: 'add-check', testID: 'machine-service-add-check', title: t('projects.deployments.settingsSections.addCheck'),
+      ...(props.addCheckRefusal ? { disabled: true, subtitle: props.addCheckRefusal } : {}),
+      icon: <Icon name="pulse" size={16} color={theme.colors.text.secondary} />,
+    }] : []),
     // Unwatching only stops Happier following the service; it keeps running, so it reads as "stop looking".
     ...(props.onUnwatch ? [{ id: 'unwatch', testID: 'machine-service-unwatch', title: t('machineServices.actions.unwatch'),
       icon: <Icon name="eye-slash" size={16} color={theme.colors.text.secondary} /> }] : []),
@@ -499,7 +504,7 @@ function ServiceMoreMenu(props: Readonly<{
     ...(props.stop ? [{ id: 'stop', testID: 'machine-service-stop', title: t('machineServices.control.stop'),
       category: 'stop', destructive: true,
       icon: <Icon name="stop" size={16} color={theme.colors.state.danger.foreground} /> }] : []),
-  ], [props.onRunCommand, props.onOpenShell, props.shellMembers, props.onAddCheck, props.onUnwatch, props.start, props.stop,
+  ], [props.onRunCommand, props.onOpenShell, props.shellMembers, props.onAddCheck, props.addCheckRefusal, props.onUnwatch, props.start, props.stop,
     theme.colors.text.secondary, theme.colors.state.danger.foreground]);
   return (
     <DropdownMenu
