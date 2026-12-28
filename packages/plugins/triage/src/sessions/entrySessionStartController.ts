@@ -76,6 +76,7 @@ import {
 import { requestTriageNewSessionDraft } from '../ui/header/newSessionDraftCommand.js';
 import { triageActionDefaultSeedV1, triageSessionCreationReviewV1, requestTriageNewSessionAuthoringV1 } from './newSessionAuthoring.js';
 import { readTriageEntrySessionFactsV1, type TriageEntrySessionSourceFactsV1 } from './readEntrySessionFacts.js';
+import { resolveTriageSourcePrepareReviewWorkspaceOperationV1 } from '../ui/detail/sourceSurface.js';
 import { buildTriageEntrySessionHandoffV1 } from './entrySessionHandoff.js';
 import { selectTriageSendRecipientV1 } from './entryStartChoices.js';
 import { projectTriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
@@ -870,7 +871,12 @@ export function createTriageEntrySessionStartController(
                     let input = retained.input;
                     let options: PluginUiActionExecutionOptions | undefined;
                     if (prepared !== null && preparedStart === undefined) {
-                        const operation = request.reviewWorkspace?.operation;
+                        const contributions = request.sourceContributions;
+                        const operation = request.reviewWorkspace?.operation
+                            ?? resolveTriageSourcePrepareReviewWorkspaceOperationV1(
+                                contributions && !('kind' in contributions) ? contributions : undefined,
+                                prepared.entryRef.source,
+                            );
                         if (operation === undefined) {
                             // Nothing reachable can authorize the retained
                             // request, and the first dispatch's outcome is still

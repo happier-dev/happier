@@ -1227,6 +1227,27 @@ describe('sparse review observation readiness', () => {
             operations: [PREPARED_OPERATION], surfaces: [],
         }] }] }],
     };
+    it('rejoins a sparse Review with its first revision and creation key after a lost reply', async () => {
+        const { reviewWorkspace: _missing, ...sparse } = SETTLED_PREPARED_REVIEW_SEND_REQUEST;
+        const { fixture, actionCalls } = await mountProbe({
+            request: { ...sparse, sourceContributions: contributions },
+            missingRevisionRead: 'ready',
+            startResults: ['lost', REJOINED_RESULT],
+            projects: [{ projectKey: { id: 'workspace-a' }, serverId: 'server-a', machineId: 'machine-a',
+                rootPath: '/workspaces/example', forge: START_REQUEST.repository, worktrees: [], reachable: true }],
+        });
+        const press = await fixture.getByRole('button', { name: 'Compose in worktree' });
+        await act(async () => { await fixture.press(press); });
+        await settle();
+        expect(notice).toBe('plugins.triage.surface.session.creationUnknown');
+        await act(async () => { await fixture.press(press); });
+        await settle();
+        expect(startInputs).toHaveLength(2);
+        expect(startInputs[1]?.destination).toEqual(startInputs[0]?.destination);
+        expect(actionCalls.filter(id => id === 'entries/reobserve-v1')).toHaveLength(1);
+        expect(notice).toBeNull();
+    });
+
     it.each(['ready', 'refused'] as const)('settles the missing revision source read as %s before preparation', async (read) => {
         const { reviewWorkspace: _missing, ...sparse } = PREPARED_REVIEW_START_REQUEST;
         const { fixture, actionCalls } = await mountProbe({
