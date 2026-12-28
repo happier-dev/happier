@@ -1089,6 +1089,8 @@ describe('Database Insights surfaces', () => {
     'renders the Activity waiter and blocker while the schema rail wait is pending (%s)', async condition => {
     const isPage = condition === 'page';
     const coverage = isPage ? 'complete' : condition;
+    let idleOnly = false;
+    const idle = { key: 'idle-old', state: 'idle', queryStartedAt: '2026-11-17T13:00:00Z', blockingKeys: [] };
     const activity = (): DatabaseStatsObservationV1 => ({
       v: 1, engineId: coverage === 'complete' ? 'postgresql' : 'mysql', observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
       scope: { database: 'billing_dev' }, intervalBasis: { ...basis, selectionKey: 'activity' },
@@ -1096,14 +1098,15 @@ describe('Database Insights surfaces', () => {
       completeness: isPage
         ? { complete: false, reason: 'page', continuation: { kind: 'stats', offset: WORKBENCH_DISPLAY_PAGE_ROWS } }
         : { complete: true },
-      data: [
+      data: idleOnly ? [idle] : [
         { key: 'holder', state: 'idle in transaction', shape: 'UPDATE invoices SET status = $1 WHERE id = $2',
-          transactionStartedAt: '2026-11-17T13:58:48Z', blockingKeys: [] },
+          queryStartedAt: '2026-11-17T14:04:59Z', transactionStartedAt: '2026-11-17T13:58:48Z', blockingKeys: [] },
         { key: 'waiter', state: 'active', shape: 'UPDATE invoices SET paid_at = now() WHERE id = $1', waitClass: 'Lock',
           queryStartedAt: '2026-11-17T14:00:20Z', blockingKeys: ['holder'],
           locks: [{ mode: 'AccessShareLock', granted: false, relation: 'public.invoices' }] },
         ...Array.from({ length: isPage ? WORKBENCH_DISPLAY_PAGE_ROWS - 2 : 0 }, (_, index) => ({
-          key: `idle-${index}`, state: 'idle', blockingKeys: [],
+          key: `idle-${index}`, state: idle.state, blockingKeys: [],
+          ...(index === 0 ? { queryStartedAt: idle.queryStartedAt } : {}),
         })),
       ],
     });
@@ -1187,6 +1190,14 @@ describe('Database Insights surfaces', () => {
       } else {
         expect(summary).toContain('Other connections: 2, 1 waiting · 1 idle in a transaction');
         expect(summary).toContain('Waiting on others: 1');
+      }
+      if (condition === 'complete') {
+        idleOnly = true;
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+        await settle();
+        const idleSummary = (await page.queryAllByRole('group')).map(group => group.name);
+        expect(idleSummary).toContain('Other connections: 1, 1 idle');
+        expect(idleSummary.some(name => name?.startsWith('Longest running'))).toBe(false);
       }
     } finally {
       width.mockRestore();
