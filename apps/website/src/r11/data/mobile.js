@@ -47,7 +47,7 @@ export default {
       type: 'custom',
       id: 'mobile-glance',
       title: 'Your lock screen says<br>only what you let it.',
-      lede: 'Know what needs you before you open the app. On iPhone, the question waiting on you stays on the Lock Screen, in the Dynamic Island and in the Sessions widget on your Home Screen. You choose how much each one shows.',
+      lede: 'The question waiting on you stays on the Lock Screen, in the Dynamic Island and in the Sessions widget. You choose how much each one shows, whoever is looking.',
       html: glance.html,
       mount: glance.mount,
       bleed: true,
@@ -56,8 +56,8 @@ export default {
       type: 'custom',
       id: 'mobile-widgets',
       title: 'Put the work you follow<br>on your Home Screen.',
-      lede: 'Seven kinds of widget, in every size. Touch and hold one and choose Edit Widget to pick what it shows, from a list that starts with what needs you now.',
-      html: `${widgets.html}<ul class="wg__f"><li><b>Graphs from your plugins.</b> A Metric widget draws a number and its trend from a connected plugin, such as one of your saved PostHog Insights.</li><li><b>Buttons behind unlock.</b> From the medium size up, a widget can offer Allow once, Approve, Retry, Mark seen or Later today. iOS asks you to unlock first.</li><li><b>Private when locked.</b> Amounts of money stay hidden on a locked phone and in StandBy unless you turn on Show amounts when locked. Every widget says when its data is out of date.</li></ul>`,
+      lede: 'Seven kinds of widget, in every size. Touch and hold one and choose Edit Widget: the list starts with what needs you&nbsp;now.',
+      html: widgets.html,
       mount: widgets.mount,
       bleed: true,
     },
@@ -65,7 +65,7 @@ export default {
       type: 'custom',
       id: 'mobile-everywhere',
       title: 'Everything from your desk.<br>Under one thumb.',
-      lede: 'Not a remote: the phone app is the same Happier. The same sessions, the same Workflows, Browser, Computer, deployments and teammates, laid out for one hand.',
+      lede: 'Not a remote: the phone app is the same Happier. The same sessions, Workflows, Browser, Computer, deployments and teammates, folded into one hand.',
       html: reach.html,
       mount: reach.mount,
       bleed: true,
@@ -139,7 +139,7 @@ export default {
       type: 'custom',
       id: 'mobile-quiet',
       title: 'Sleep through the night.<br>Wake up to the full picture.',
-      lede: 'Set the hours you do not want to be buzzed. Notifications stay silent, while your Live Activity, widgets and badge keep counting, so nothing is lost by morning.',
+      lede: 'Set the hours you do not want to be buzzed. Notifications go under the glass, and nothing is lost by&nbsp;morning.',
       html: lake.html,
       mount: lake.mount,
       bleed: true,
@@ -236,6 +236,32 @@ export default {
           ],
           cap: 'A live session on a phone, one view in focus.',
           pic: { phone: 'control-room.phone', alt: 'A live Claude Code session on a phone with two tool calls and the composer' },
+        },
+        {
+          title: 'Quiet hours, surface by surface',
+          claim: 'Only the sound stops. Everything you can look at stays up to date',
+          body: 'During quiet hours a notification is not sent to your phone; it waits in your Inbox, and the surfaces you glance at go on without a sound. By day your phone uses two tones: Urgent for permission requests and questions, Soft for everything else, such as finished turns, started sessions and tasks. You can set several windows a week in your own time zone, and a window may cross midnight.',
+          specs: [
+            ['Phone', 'By day the Urgent or Soft tone; at night not sent, waits in your Inbox'],
+            ['Live Activity', 'Updates by day, updates silently at night'],
+            ['Widgets', 'Update by day, update silently at night'],
+            ['App badge', 'Counts, and keeps counting'],
+            ['Desktop notch', 'Shows, and keeps showing'],
+            ['Webhooks', 'Delivered at any hour'],
+          ],
+          code: {
+            title: 'An example week, Amsterdam time',
+            html: `<span class="c-sun">Weeknights</span>   Mon to Fri   23:00 to 07:30
+<span class="c-sun">Weekends</span>     Sat and Sun  00:30 to 09:30
+
+<span class="c-dim">02:14  A Codex session asks to run a migration</span>
+       phone     not sent, waits in your Inbox
+       badge     3
+       widget    updated, no sound
+<span class="c-dim">07:30  The window ends</span>
+       phone     ready to ring again`,
+          },
+          cap: 'What one question does at two in the morning.',
         },
         {
           title: 'Add your phone',

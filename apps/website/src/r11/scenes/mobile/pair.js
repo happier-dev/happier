@@ -1,6 +1,6 @@
 // One code, made of dots as wide as the room. Your phone reads it, the dots cross over, and they settle as the sessions you already have.
 import { reserveHTML } from '../../engines/reserve.js';
-import { mark } from '../markup.js';
+import { facts, mark } from '../markup.js';
 import { STILL, clamp, ease, hash, ink, lerp, run, set } from '../scene.js';
 
 const N = 21, FLIGHT = 1.9;
@@ -9,26 +9,25 @@ const corner = (x, y) => { const f = (a, b) => { const r = Math.max(Math.abs(a -
 const BITS = Array.from({ length: N * N }, (_, i) => [i % N, Math.floor(i / N)]).filter(([x, y]) => corner(x, y) ?? hash(x * 57 + y * 131, 4) > 0.48);
 const SESSIONS = [['codex', 'Approve the production deploy', 'Needs you'], ['claude', 'Make webhook retries idempotent', 'Working'], ['antigravity', 'Migrate invoices to the v2 API', 'Working'], ['claude', 'Dark mode for the billing page', '42m']];
 const TIMER = { ready: 'New code in 4:48', adding: 'Adding…', joined: 'Added · code closed', cancelled: 'Code cancelled' };
-const STEPS = {
-  ready: [['Your computer shows a code', 'One QR code for this Home. It lasts a few minutes and renews while the panel is open.'], ['Your phone scans it', 'Point the camera at the code. Or start on the phone and pair the other way.'], ['Your phone joins your Home', 'No password, no key, nothing to type.']],
-  adding: [, ['Your phone scans it', 'iPhone 16 Pro scanned the code and is joining Studio MacBook.']],
-  joined: [, , ['Your phone joins your Home', 'iPhone 16 Pro is on Studio MacBook’s Home. Your sessions are already there.']],
-  cancelled: [, , ['Code cancelled', 'The code stopped working the moment you cancelled it.']],
+const NOW = {
+  ready: ['Your computer shows a code.', 'Point the camera at it.'], adding: ['Your phone scans it.', 'iPhone 16 Pro is joining Studio MacBook.'],
+  joined: ['Your phone joined your Home.', 'Your sessions are already there.'], cancelled: ['Code cancelled.', 'It stopped working the moment you cancelled it.'],
 };
-const all = (i) => Object.values(STEPS).map((s) => s[i]).filter(Boolean);
+const say = (s) => `<b>${NOW[s][0]}</b> ${NOW[s][1]}`;
 
 export const html = `<div class="pr" data-s="ready"><canvas class="pr__c" aria-hidden="true"></canvas>
   <div class="pr__q"><span class="pr__box" role="img" aria-label="An example of the code your computer shows"></span><p><b>Studio MacBook · Home</b><span class="ed-reserve"><span class="tnum" data-timer>${TIMER.ready}</span>${reserveHTML(Object.values(TIMER))}</span></p></div>
   <div class="pr__h"><p class="pr__n">On iPhone 16 Pro</p><ul>${SESSIONS.map(([id, name, state]) => `<li${state === 'Needs you' ? ' data-you' : ''}>${mark(id)}<b>${name}</b><span>${state}</span></li>`).join('')}</ul></div>
   <div class="pr__a"><button type="button" class="go" data-scan>Scan with iPhone</button><button type="button" data-cancel>Cancel code</button></div>
-  <ol class="pr__s">${STEPS.ready.map(([title, text], i) => `<li${i ? '' : ' data-on'}><h3 class="ed-reserve"><span>${title}</span>${reserveHTML(all(i).map((x) => x[0]))}</h3><p class="ed-reserve"><span>${text}</span>${reserveHTML(all(i).map((x) => x[1]))}</p></li>`).join('')}</ol></div>`;
+  <p class="pr__s ed-reserve"><span aria-live="polite">${say('ready')}</span>${reserveHTML(Object.keys(NOW).map(say))}</p>
+  ${facts([['Your computer shows a code', 'One QR code for this Home. It lasts a few minutes and renews while the panel is open.'], ['Your phone scans it', 'Point the camera at the code. Or start on the phone and pair the other way.'], ['Your phone joins your Home', 'No password, no key, nothing to type.']])}</div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.pr'), box = el.querySelector('.pr__box'), card = el.querySelector('.pr__h'), rows = [...card.querySelectorAll('li')], [scan, cancel] = el.querySelectorAll('.pr__a button'), timer = el.querySelector('[data-timer]'), steps = [...el.querySelectorAll('.pr__s li')];
+  const el = host.querySelector('.pr'), box = el.querySelector('.pr__box'), card = el.querySelector('.pr__h'), rows = [...card.querySelectorAll('li')], [scan, cancel] = el.querySelectorAll('.pr__a button'), timer = el.querySelector('[data-timer]'), says = el.querySelector('.pr__s > span');
   let state = 'ready', since = 0, now = 0, mine = false, W = 0, H = 0, dots = [], unit = 8;
   const go = (next) => {
     state = next; since = now; el.dataset.s = next; if (next !== 'ready') set(timer, TIMER[next]);
-    steps.forEach((li, i) => { const [title, text] = STEPS[next]?.[i] || STEPS.ready[i]; set(li.querySelector('h3 > span'), title); set(li.querySelector('p > span'), text); li.toggleAttribute('data-on', i === 0 || (i === 1 && (next === 'adding' || next === 'joined')) || (i === 2 && (next === 'joined' || next === 'cancelled'))); });
+    says.innerHTML = say(next);
     const over = next === 'joined' || next === 'cancelled'; set(scan, over ? 'Make a new code' : next === 'adding' ? 'Adding iPhone 16 Pro…' : 'Scan with iPhone'); scan.disabled = next === 'adding'; cancel.style.visibility = next === 'ready' ? '' : 'hidden'; if (STILL) scene.redraw();
   };
   scan.onclick = () => { mine = true; go(state === 'ready' ? (STILL ? 'joined' : 'adding') : 'ready'); }; cancel.onclick = () => { mine = true; go('cancelled'); };

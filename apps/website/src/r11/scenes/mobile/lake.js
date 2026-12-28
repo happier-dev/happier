@@ -1,64 +1,80 @@
-// One night as a lake. A notification falls in and makes a ring as loud as its tone; in your quiet hours it goes under without one and keeps
-// glowing. Drag the two posts to choose the hours, and see what wakes you.
-import { STILL, TAU, clamp, ease, hash, press, run, set } from '../scene.js';
+// A phone that buzzes, and a baby asleep beside it. At the hour you choose a glass comes down over the phone: it still rings, but
+// nobody hears it, and everything that arrives piles up inside. In the morning the glass lifts. Drag the two hours; before and after
+// them, the baby wakes up.
+import { facts } from '../markup.js';
+import { reserveHTML } from '../../engines/reserve.js';
+import { STILL, TAU, clamp, ease, hash, lerp, run } from '../scene.js';
 
 /** From six in the evening to noon, in hours. */
-const FROM = 18, TO = 36, LAP = 26;
+const FROM = 18, TO = 36, LAP = 30, SPAN = TO - FROM;
 const FALLS = [
-  [18.6, 0, 'Claude finished the search page.'], [19.5, 1, 'A Codex session asks to run a migration.'], [20.9, 0, 'The nightly tests started.'], [21.8, 0, 'Antigravity finished the invoices.'], [23.6, 0, 'A Bot wrote the evening report.'], [24.8, 0, 'Claude finished the retries.'], [26.23, 1, 'A Codex session asks to run a migration at 2 in the morning.'], [27.6, 0, 'The backup is done.'], [29.1, 0, 'Codex reviewed three changes.'], [30.6, 0, 'The preview is ready.'], [32.2, 1, 'Claude asks which name you like better.'], [33.6, 0, 'The docs site is live.'], [34.9, 0, 'OpenCode finished its task.'],
+  [18.6, 0, 'Claude finished the search page.'], [19.5, 1, 'A Codex session asks to run a migration.'], [21.4, 0, 'Antigravity finished the invoices.'], [23.6, 0, 'A Bot wrote the evening report.'], [24.8, 0, 'Claude finished the retries.'], [26.23, 1, 'A Codex session asks to run a migration.'],
+  [27.6, 0, 'The backup is done.'], [29.1, 0, 'Codex reviewed three changes.'], [30.6, 0, 'The preview is ready.'], [32.4, 1, 'Claude asks which name you like better.'], [34.2, 0, 'The docs site is live.'],
 ];
-const CHANNELS = [
-  ['Notifications on your phone', 'Urgent tone', 'Not sent, waits in your Inbox'], ['Lock-screen Live Activity', 'Updates', 'Updates silently'], ['Home Screen widgets', 'Updates', 'Updates silently'],
-  ['App badge', 'Counts', 'Keeps counting'], ['Desktop notch', 'Shows', 'Keeps showing'], ['Webhooks', 'Delivered', 'Delivered'],
-];
-const hour = (h) => `${String(Math.floor(h) % 24).padStart(2, '0')}:${String(Math.round((h % 1) * 60)).padStart(2, '0')}`, place = (h) => (h - FROM) / (TO - FROM);
-const NIGHT = 26.23, DAY = 19.5;
+const HOW = ['Not sent. It waits in your Inbox.', 'Your phone rings with the Urgent tone.', 'Your phone plays the Soft tone.'], EVENING = 'The evening starts. Your phone is listening for you.', NIGHT = 26.23;
+const hour = (h) => `${String(Math.floor(h) % 24).padStart(2, '0')}:${String(Math.round((h % 1) * 60)).padStart(2, '0')}`, place = (h) => (h - FROM) / SPAN, line = ([v, , text], how) => `<b class="tnum">${hour(v)}</b> <b>${text}</b> ${how}`;
 
-export const html = `<div class="qh"><div class="qh__now"><p class="qh__t tnum" data-clock>02:14</p><p class="qh__e" aria-live="off"><b data-what>A Codex session asks to run a migration at 2 in the morning.</b><span data-how>Not sent. It waits in your Inbox.</span></p></div>
-  <div class="qh__w"><canvas aria-hidden="true"></canvas>${[['Quiet from', 23], ['Quiet until', 31.5]].map(([name, h], i) => `<button type="button" class="qh__p" role="slider" aria-label="${name}" aria-valuemin="${FROM}" aria-valuemax="${TO}" aria-valuenow="${h}" aria-valuetext="${hour(h)}" style="left:${(place(h) * 100).toFixed(2)}%" data-i="${i}"><span class="tnum">${hour(h)}</span></button>`).join('')}</div>
-  <div class="qh__b"><p class="qh__i"><b class="tnum" data-count>3</b> waiting in your Inbox, <b class="tnum" data-rang>2</b> that rang</p><div class="ed-seg" role="group" aria-label="Time of day"><button type="button" aria-pressed="false">Daytime</button><button type="button" aria-pressed="true">Quiet hours</button></div></div>
-  <ul class="qh__c">${CHANNELS.map(([name, , night]) => `<li><b>${name}</b><span>${night}</span></li>`).join('')}</ul>
-  <dl class="qh__s"><div><dt>Quiet hours</dt><dd>Alerts stay silent in these windows. Live surfaces keep updating.</dd></div><div><dt>Weeknights</dt><dd>Mon to Fri · 23:00 to 07:30 · Amsterdam</dd></div><div><dt>Weekends</dt><dd>Sat and Sun · 00:30 to 09:30 · Amsterdam</dd></div><div><dt>Sounds</dt><dd><b>Urgent</b> for permission requests and questions. <b>Soft</b> for everything else: finished turns, started sessions, tasks.</dd></div></dl></div>`;
+export const html = `<div class="qh"><canvas aria-hidden="true"></canvas>
+  <p class="qh__e ed-reserve"><span aria-live="off">${line(FALLS[5], HOW[0])}</span>${reserveHTML([line(FALLS[5], HOW[1])])}</p>
+  <div class="qh__w"><i class="qh__q"></i><i class="qh__n"></i>${[['Quiet from', 23], ['Quiet until', 31.5]].map(([name, h], i) => `<button type="button" class="qh__p" role="slider" aria-label="${name}" aria-valuemin="${FROM}" aria-valuemax="${TO}" aria-valuenow="${h}" aria-valuetext="${hour(h)}" style="left:${(place(h) * 100).toFixed(2)}%"><span class="tnum">${hour(h)}</span></button>`).join('')}</div>
+  ${facts([['Silent', 'Notifications on your phone. Not sent, each one waits in your Inbox.'], ['Still up to date', 'Your Live Activity, Home Screen widgets, app badge and desktop notch, without a sound. Webhooks are delivered as always.'], ['Several windows a week', 'Mon to Fri 23:00 to 07:30, Sat and Sun 00:30 to 09:30, in your own time zone, such as Amsterdam.'], ['Two tones by day', 'Urgent for permission requests and questions. Soft for finished turns, started sessions and tasks.']])}</div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.qh'), water = el.querySelector('.qh__w'), posts = [...el.querySelectorAll('.qh__p')], [clock, what, how, count, rang] = ['clock', 'what', 'how', 'count', 'rang'].map((k) => el.querySelector(`[data-${k}]`)), modes = [...el.querySelectorAll('.ed-seg button')], rows = [...el.querySelectorAll('.qh__c li')], says = rows.map((li) => li.querySelector('span'));
-  const quiet = [23, 31.5]; let W = 0, H = 0, now = 0, base = 0, drag = -1, wasNight = null;
-  const isQuiet = (h) => h >= quiet[0] && h < quiet[1], at = () => FROM + (((now + base) % LAP) / LAP) * (TO - FROM);
-  const post = (i, h) => { quiet[i] = i ? clamp(h, quiet[0] + 2, TO - 0.5) : clamp(h, FROM + 0.5, quiet[1] - 2); const p = posts[i]; p.style.left = `${(place(quiet[i]) * 100).toFixed(2)}%`; p.firstElementChild.textContent = hour(quiet[i]); p.setAttribute('aria-valuenow', quiet[i]); p.setAttribute('aria-valuetext', hour(quiet[i])); wasNight = null; scene.redraw(); };
+  const el = host.querySelector('.qh'), track = el.querySelector('.qh__w'), band = el.querySelector('.qh__q'), needle = el.querySelector('.qh__n'), posts = [...el.querySelectorAll('.qh__p')], says = el.querySelector('.qh__e > span');
+  const quiet = [23, 31.5]; let W = 0, H = 0, k = 1, now = 0, base = 0, drag = -1, told = '', glass = 0, wake = 0;
+  const isQuiet = (h) => h >= quiet[0] && h < quiet[1], at = () => FROM + ((((now + base) % LAP) + LAP) % LAP / LAP) * SPAN;
+  const strip = () => { band.style.left = `${place(quiet[0]) * 100}%`; band.style.right = `${100 - place(quiet[1]) * 100}%`; };
+  const post = (i, h) => { quiet[i] = i ? clamp(h, quiet[0] + 2, TO - 0.5) : clamp(h, FROM + 0.5, quiet[1] - 2); const p = posts[i]; p.style.left = `${(place(quiet[i]) * 100).toFixed(2)}%`; p.firstElementChild.textContent = hour(quiet[i]); p.setAttribute('aria-valuenow', quiet[i]); p.setAttribute('aria-valuetext', hour(quiet[i])); strip(); scene.redraw(); };
+  const hourAt = (e) => { const r = track.getBoundingClientRect(); return clamp(FROM + ((e.clientX - r.left) / r.width) * SPAN, FROM, TO - 0.1); };
   posts.forEach((p, i) => {
     p.onpointerdown = (e) => { drag = i; p.setPointerCapture(e.pointerId); }; p.onpointerup = p.onpointercancel = () => { drag = -1; };
-    p.onpointermove = (e) => { if (drag !== i) return; const r = water.getBoundingClientRect(); post(i, Math.round((FROM + ((e.clientX - r.left) / r.width) * (TO - FROM)) * 2) / 2); };
+    p.onpointermove = (e) => { if (drag === i) post(i, Math.round(hourAt(e) * 2) / 2); }; p.onclick = (e) => e.stopPropagation();
     p.onkeydown = (e) => { const step = { ArrowRight: 0.5, ArrowUp: 0.5, ArrowLeft: -0.5, ArrowDown: -0.5 }[e.key]; if (step) { e.preventDefault(); post(i, quiet[i] + step); } };
   });
-  modes.forEach((b, i) => { b.onclick = () => { const h = i ? NIGHT : DAY; base = ((h + 0.35 - FROM) / (TO - FROM)) * LAP - (now % LAP) + LAP; scene.redraw(); }; });
+  track.onclick = (e) => { base += (place(hourAt(e)) - place(at())) * LAP; scene.redraw(); };
+  const box = (c, x, y, w, h, fill, r = 0) => { c.fillStyle = fill; c.beginPath(); c.roundRect(x, y, w, h, r); c.fill(); };
+  /** A baby in a cradle. `up` is how much of it is awake: eyes open, fists up, and you know the rest. */
+  function baby(c, x, y, up, t) {
+    const line = (fill, width) => { c.strokeStyle = fill; c.lineWidth = width; c.lineCap = 'round'; }, breath = Math.sin(t * 1.5) * 2 * (1 - up); c.save(); c.translate(x, y); c.scale(k, k);
+    c.fillStyle = 'rgba(0,0,0,.22)'; c.beginPath(); c.ellipse(0, 0, 118, 7, 0, 0, TAU); c.fill(); c.rotate(STILL ? 0 : Math.sin(t * (up > 0.4 ? 10 : 1.15)) * (up > 0.4 ? 0.022 : 0.045));
+    line('#a5683a', 9); c.beginPath(); c.arc(0, -176, 172, Math.PI * 0.3, Math.PI * 0.7); c.stroke(); for (const s of [-1, 1]) { c.beginPath(); c.moveTo(s * 62, -14); c.lineTo(s * 56, -40); c.stroke(); }
+    c.fillStyle = '#c98d57'; c.beginPath(); c.arc(-58, -74, 62, Math.PI * 0.93, Math.PI * 1.72); c.lineTo(-58, -74); c.closePath(); c.fill(); line('#a5683a', 5); c.beginPath(); c.arc(-58, -74, 62, Math.PI * 0.93, Math.PI * 1.72); c.stroke();
+    if (up > 0.25) { line('#f3c6a5', 11); for (const s of [0, 1]) { c.beginPath(); c.moveTo(-14 + s * 30, -84); c.lineTo(-8 + s * 34, -84 - 34 * up + Math.sin(t * 17 + s * 2) * 5); c.stroke(); } }
+    c.fillStyle = '#fff'; c.beginPath(); c.ellipse(-56, -78, 42, 18, 0, 0, TAU); c.fill(); c.save(); c.translate(-54, -98 - up * 8); c.rotate(-0.12 + 0.12 * up); c.fillStyle = '#f3c6a5'; c.beginPath(); c.arc(0, 0, 29, 0, TAU); c.fill(); c.beginPath(); c.arc(29, 3, 6, 0, TAU); c.fill(); line('#8a5230', 3.5); c.beginPath(); c.moveTo(-3, -28); c.quadraticCurveTo(6, -44, 13, -34); c.stroke();
+    c.fillStyle = 'rgba(232,110,96,.4)'; for (const s of [-1, 1]) { c.beginPath(); c.arc(s * 16, 8, 6, 0, TAU); c.fill(); }
+    if (up > 0.4) { c.fillStyle = '#2a1712'; for (const s of [-1, 1]) { c.beginPath(); c.arc(s * 11, -5, 3.6, 0, TAU); c.fill(); } line('#8a5230', 2.6); for (const s of [-1, 1]) { c.beginPath(); c.moveTo(s * 17, -16); c.lineTo(s * 7, -13); c.stroke(); } c.fillStyle = '#7d2222'; c.beginPath(); c.ellipse(0, 13, 9, 8 * up, 0, 0, TAU); c.fill(); c.fillStyle = '#f08a86'; c.beginPath(); c.ellipse(0, 17, 5, 3, 0, 0, TAU); c.fill(); c.fillStyle = '#9fd4f2'; if (!STILL) for (let i = 0; i < 4; i++) { const p = (t * 1.5 + i / 4) % 1, s = i % 2 ? 1 : -1; c.beginPath(); c.arc(s * (17 + p * 22), -4 - Math.sin(p * Math.PI) * 14 + p * 20, 3.4 * (1 - p * 0.5), 0, TAU); c.fill(); } }
+    else { line('#6b3a22', 2.8); for (const s of [-1, 1]) { c.beginPath(); c.arc(s * 11, -6, 6, 0.25, Math.PI - 0.25); c.stroke(); } c.fillStyle = '#7fc4e8'; c.beginPath(); c.ellipse(0, 12, 9, 7, 0, 0, TAU); c.fill(); line('#fff', 2.4); c.beginPath(); c.arc(0, 13, 4, 0, TAU); c.stroke(); }
+    c.restore();
+    c.fillStyle = '#8fa2ff'; c.beginPath(); c.moveTo(-26, -60); c.bezierCurveTo(-28, -104 - breath, 26, -112 - breath, 96, -84); c.lineTo(96, -60); c.closePath(); c.fill(); c.fillStyle = '#c9d2ff'; for (const [dx, dy] of [[2, -86], [26, -92], [50, -86], [74, -80], [14, -74], [40, -74], [64, -70]]) { c.beginPath(); c.arc(dx, dy - breath * 0.6, 3.4, 0, TAU); c.fill(); }
+    c.fillStyle = '#e3b57c'; c.beginPath(); c.moveTo(-104, -72); c.lineTo(104, -72); c.quadraticCurveTo(98, -30, 72, -30); c.lineTo(-72, -30); c.quadraticCurveTo(-98, -30, -104, -72); c.fill(); line('#c98d57', 3); for (let i = 0; i < 3; i++) { c.beginPath(); c.moveTo(-96 + i * 6, -60 + i * 11); c.lineTo(96 - i * 6, -60 + i * 11); c.stroke(); } line('#c98d57', 8); c.beginPath(); c.moveTo(-104, -72); c.lineTo(104, -72); c.stroke(); c.restore();
+    if (up < 0.2) for (let i = 0; i < 3; i++) { const p = (t / 3.6 + i / 3) % 1; c.globalAlpha = Math.sin(p * Math.PI) * 0.8; c.fillStyle = '#fff'; c.font = `600 ${(12 + p * 12) * k}px Inter, system-ui, sans-serif`; c.fillText('z', x - (16 - p * 26) * k, y - (128 + p * 62) * k); } c.globalAlpha = 1;
+  }
   const scene = {
-    el, canvas: water.querySelector('canvas'), threshold: 0.15, still: (place(NIGHT) + 0.02) * LAP,
-    layout(w, h) { W = w; H = h; },
-    frame(c, t) {
-      now = t; const h = at(), top = H * 0.36, x = (v) => place(v) * W, [a, b] = quiet.map(x), scale = W < 820 ? 0.62 : 1;
-      // Evening on the left, morning on the right, and your night between the two posts.
-      const g = c.createLinearGradient(0, 0, W, 0); g.addColorStop(0, '#6a4466'); g.addColorStop(clamp(a / W), '#1c2150'); g.addColorStop(clamp((a + b) / 2 / W), '#11163a'); g.addColorStop(clamp(b / W), '#2b3368'); g.addColorStop(1, '#d08e6c'); c.fillStyle = g; c.fillRect(0, 0, W, H);
-      const shade = c.createLinearGradient(0, top, 0, H); shade.addColorStop(0, 'rgba(9,12,36,.12)'); shade.addColorStop(1, 'rgba(9,12,36,.62)'); c.fillStyle = shade; c.fillRect(0, top, W, H);
-      const sky = c.createLinearGradient(0, 0, 0, top); sky.addColorStop(0, '#11143a'); sky.addColorStop(1, 'rgba(17,20,58,0)'); c.fillStyle = sky; c.fillRect(0, 0, W, top); const low = c.createLinearGradient(0, H * 0.72, 0, H); low.addColorStop(0, 'rgba(17,20,58,0)'); low.addColorStop(1, '#11143a'); c.fillStyle = low; c.fillRect(0, H * 0.72, W, H);
-      for (let i = 0; i < 90; i++) { const sx = hash(i, 1) * W, dim = clamp((sx - a) / 90) * clamp((b - sx) / 90); if (dim > 0) { c.fillStyle = `rgba(255,255,255,${(dim * (0.25 + 0.5 * hash(i, 4)) * (0.75 + 0.25 * Math.sin(t * 1.3 + i))).toFixed(3)})`; c.fillRect(sx, hash(i, 2) * top * 0.86, 1.7, 1.7); } }
-      const mx = (a + b) / 2, my = top * 0.42; c.fillStyle = '#f3ead2'; c.beginPath(); c.arc(mx, my, 21, 0.6, 5.1, false); c.arc(mx + 10.4, my - 6.6, 17.4, 4.62, 1.09, true); c.fill();
-      for (let i = 0; i < 26; i++) { const wy = top + 6 + i * i * 0.4 * scale + i * 3, half = (14 + i * 3.2) * (0.6 + 0.4 * Math.sin(t * 1.1 + i * 1.7)); if (wy > H * 0.86) break; c.fillStyle = `rgba(243,234,210,${(0.3 - i * 0.011).toFixed(3)})`; c.fillRect(mx - half + Math.sin(t + i) * 5, wy, half * 2, 1.6); }
-      // The water itself: short glints, calm at the far shore and longer close by.
-      for (let i = 0; i < W / 9; i++) { const k = hash(i, 11) ** 1.5, wy = top + 10 + k * (H * 0.92 - top), wx = ((hash(i, 12) * (W + 80) + t * (2 + k * 9)) % (W + 80)) - 40, long = 7 + k * 40; c.fillStyle = `rgba(255,255,255,${(0.05 + 0.07 * (0.5 + 0.5 * Math.sin(t * 0.8 + i * 2.1))).toFixed(3)})`; c.fillRect(wx, wy, long, 1.3); }
-      c.strokeStyle = 'rgba(255,255,255,.12)'; c.beginPath(); c.moveTo(0, top); c.lineTo(W, top); c.stroke();
-      // What fell, and what it did.
-      let last = null, kept = 0, loud = 0; const second = LAP / (TO - FROM);
-      FALLS.forEach(([v, urgent, text], i) => {
-        const since = (h - v) * second, still = isQuiet(v), px = x(v), py = top + (0.16 + hash(i, 6) * 0.42) * (H - top); if (since > 0) { last = [v, urgent, text, still]; still ? kept++ : loud++; } if (since < -0.6) return;
-        const hue = urgent ? '255,196,102' : '214,226,255';
-        if (since < 0) { const k = 1 + since / 0.6; c.fillStyle = `rgba(${hue},${k.toFixed(2)})`; c.beginPath(); c.arc(px, py - (1 - k) * (1 - k) * 190, 4 * scale, 0, TAU); c.fill(); return; }
-        if (still) { const glow = 11 + 3 * Math.sin(t * 1.4 + i); c.fillStyle = `rgba(${hue},.12)`; c.beginPath(); c.ellipse(px, py + 8, glow * 2.4 * scale, glow * scale, 0, 0, TAU); c.fill(); c.fillStyle = `rgba(${hue},.72)`; c.beginPath(); c.ellipse(px, py + 8, 4.6 * scale, 2.8 * scale, 0, 0, TAU); c.fill(); return; }
-        const R = (urgent ? 250 : 116) * scale; for (let ring = 0; ring < (urgent ? 5 : 3); ring++) { const k = (since - ring * 0.34) / 3.4; if (k <= 0 || k >= 1) continue; const r2 = R * ease(k ** 0.7); c.strokeStyle = `rgba(${hue},${((1 - k) * 0.85).toFixed(3)})`; c.lineWidth = urgent ? 2.6 : 1.8; c.beginPath(); c.ellipse(px, py, r2, r2 * 0.3, 0, 0, TAU); c.stroke(); }
-        c.fillStyle = `rgba(${hue},.28)`; c.beginPath(); c.ellipse(px, py, 4 * scale, 2 * scale, 0, 0, TAU); c.fill();
-      });
-      c.fillStyle = 'rgba(255,255,255,.5)'; c.fillRect(x(h) - 0.5, top - 7, 1, 14);
-      const night = isQuiet(h); set(clock, last && (h - last[0]) * second < 1.6 ? hour(last[0]) : hour(Math.floor(h * 6) / 6)); set(what, last ? last[2] : 'The evening starts.'); set(how, !last ? 'Your phone is listening for you.' : last[3] ? 'Not sent. It waits in your Inbox.' : last[1] ? 'Your phone rings with the Urgent tone.' : 'Your phone plays the Soft tone.'); set(count, String(kept)); set(rang, String(loud));
-      if (night !== wasNight) { wasNight = night; press(modes, night ? 1 : 0); rows.forEach((li, i) => { li.toggleAttribute('data-night', night && CHANNELS[i][1] !== CHANNELS[i][2]); set(says[i], CHANNELS[i][night ? 2 : 1]); }); }
+    el, canvas: el.querySelector('canvas'), threshold: 0.15, still: (place(NIGHT) + 0.012) * LAP,
+    layout(w, h, phone) { W = w; H = h; k = phone ? 0.62 : clamp(w / 1500, 0.86, 1); strip(); },
+    frame(c, t, dt) {
+      now = t; const h = at(), night = isQuiet(h), second = LAP / SPAN, floor = H - 74 * k, X = W * (W < 820 ? 0.36 : 0.44), dark = clamp(h < 24 ? (h - 19) / 2.5 : (32 - h) / 2.5); needle.style.left = `${place(h) * 100}%`;
+      glass += ((night ? 1 : 0) - glass) * (STILL ? 1 : 1 - Math.exp(-dt * 5.5));
+      // The window, and the light of the hour in the room
+      const g = c.createLinearGradient(0, 0, 0, floor); g.addColorStop(0, '#11143a'); g.addColorStop(1, `rgba(${lerp(170, 34, dark) | 0},${lerp(104, 38, dark) | 0},${lerp(112, 92, dark) | 0},1)`); c.fillStyle = g; c.fillRect(0, 0, W, floor);
+      for (let i = 0; i < W / 16; i++) { c.globalAlpha = dark * (0.25 + 0.55 * hash(i, 4)) * (0.75 + 0.25 * Math.sin(t * 1.3 + i)); c.fillStyle = '#fff'; c.fillRect(hash(i, 1) * W, hash(i, 2) * floor * 0.7, 1.8, 1.8); } c.globalAlpha = 1;
+      const m = place(h), mx = W * (0.08 + m * 0.84), my = floor * (0.42 - 0.26 * Math.sin(m * Math.PI)); c.globalAlpha = dark; c.fillStyle = '#f3ead2'; c.beginPath(); c.arc(mx, my, 21, 0.6, 5.1, false); c.arc(mx + 10.4, my - 6.6, 17.4, 4.62, 1.09, true); c.fill(); c.globalAlpha = 1;
+      box(c, 0, floor, W, H - floor, '#4a2f3c'); box(c, 0, floor, W, 5, '#7d5363'); box(c, 0, floor + 5, W, 5, '#3a2430');
+      // What arrived: how loud it is now, and what waits under the glass
+      let last = null, loud = 0, urgentNow = 0, kept = []; FALLS.forEach(([v, urgent, text], i) => { const s = (h - v) * second; if (s < 0) return; const still = isQuiet(v); last = [v, urgent, text, still]; if (still) kept.push([i, urgent, s]); if (s < 2.6) { loud = (1 - s / 2.6) * (still ? 0.8 : 1); urgentNow = urgent; } });
+      const ringing = loud > 0, shut = glass > 0.6; wake += ((ringing && !shut ? 1 : 0) - wake) * (STILL ? 1 : 1 - Math.exp(-dt * (ringing && !shut ? 14 : 2)));
+      const hue = urgentNow ? '255,190,96' : '190,206,255', py = floor - 78 * k;
+      if (ringing) for (let i = 0; i < (shut ? 4 : 9); i++) { const p = ((t * (urgentNow ? 1.1 : 0.75) + i / (shut ? 4 : 9)) % 1), R = (shut ? 40 + p * 74 : 60 + p * Math.max(W * 0.62, 420)) * (shut ? k : 1); c.strokeStyle = `rgba(${hue},${((1 - p) * loud * (shut ? 0.75 : 0.6)).toFixed(3)})`; c.lineWidth = urgentNow ? 4 : 2.4; c.beginPath(); c.arc(X, py, R, Math.PI * 1.02, -Math.PI * 0.02); c.stroke(); }
+      const jump = ringing && !STILL ? Math.abs(Math.sin(t * 34)) * loud * (urgentNow ? 7 : 3.5) * k : 0, tilt = ringing && !STILL ? Math.sin(t * 41) * loud * (urgentNow ? 0.07 : 0.03) : 0;
+      // Everything that waits: a pile of small cards round the phone, straightened out when the glass is gone
+      const pile = (front) => kept.forEach(([i, urgent, s], n) => { if ((n % 2 === 0) !== front) return; const side = n % 2 ? 1 : -1, row = Math.floor(n / 2), fall = STILL ? 1 : ease(s / 0.5), x = X + side * (40 + row * 5) * k + (hash(i, 2) - 0.5) * 16 * k, y = lerp(py - 60 * k, floor - (8 + row * 13) * k, fall); c.save(); c.translate(x, y); c.rotate((hash(i, 3) - 0.5) * 0.5 * glass); box(c, -27 * k, -7 * k, 54 * k, 14 * k, urgent ? '#ffd08a' : '#f4f1ff', 4 * k); box(c, -21 * k, -2 * k, (urgent ? 30 : 24) * k, 3 * k, 'rgba(30,24,60,.5)', 2); c.restore(); });
+      pile(false);
+      c.save(); c.translate(X, floor - 3 - jump); c.rotate(tilt); box(c, -29 * k, -124 * k, 58 * k, 124 * k, '#0c0c12', 12 * k); box(c, -25 * k, -120 * k, 50 * k, 116 * k, ringing ? `rgb(${urgentNow ? '120,82,48' : '58,68,128'})` : '#3a4488', 9 * k); box(c, -9 * k, -116 * k, 18 * k, 5 * k, '#0c0c12', 3 * k); if (ringing) { box(c, -21 * k, -92 * k, 42 * k, 24 * k, '#f4f1ff', 5 * k); box(c, -16 * k, -86 * k, 24 * k, 3.4 * k, '#3a3558', 2); box(c, -16 * k, -79 * k, 30 * k, 3.4 * k, '#9a94b8', 2); } else if (kept.length) { c.fillStyle = '#fff'; c.font = `600 ${25 * k}px Inter, system-ui, sans-serif`; c.textAlign = 'center'; c.fillText(String(kept.length), 0, -54 * k); c.textAlign = 'left'; } c.restore();
+      pile(true);
+      // The glass, on its way down or up
+      const up = (1 - glass) * (floor + 40), gw = 112 * k, gh = 236 * k; if (glass > 0.01) { c.save(); c.translate(X, floor - up); const path = () => { c.beginPath(); c.moveTo(-gw, 0); c.lineTo(-gw, -gh + gw); c.arc(0, -gh + gw, gw, Math.PI, 0); c.lineTo(gw, 0); c.closePath(); }; path(); c.fillStyle = 'rgba(200,220,255,.09)'; c.fill(); c.strokeStyle = 'rgba(226,236,255,.75)'; c.lineWidth = 2.5; c.stroke(); c.strokeStyle = 'rgba(255,255,255,.55)'; c.lineWidth = 7 * k; c.lineCap = 'round'; c.beginPath(); c.arc(0, -gh + gw, gw - 16 * k, Math.PI * 1.08, Math.PI * 1.34); c.stroke(); c.beginPath(); c.moveTo(-gw + 16 * k, -gh + gw + 12 * k); c.lineTo(-gw + 16 * k, -gh + gw + 46 * k); c.stroke(); c.fillStyle = 'rgba(226,236,255,.85)'; c.beginPath(); c.arc(0, -gh - 12 * k, 12 * k, 0, TAU); c.fill(); box(c, -gw - 7 * k, -5, (gw + 7 * k) * 2, 8, 'rgba(226,236,255,.6)', 4); c.restore(); }
+      baby(c, X + (W < 820 ? 205 : 330) * k + (W < 820 ? 50 : 30), floor + 2, clamp(wake * 1.4), t);
+      const words = last ? line(last, HOW[last[3] ? 0 : last[1] ? 1 : 2]) : EVENING; if (told !== words) { told = words; says.innerHTML = words; }
     },
   };
   run(scene);

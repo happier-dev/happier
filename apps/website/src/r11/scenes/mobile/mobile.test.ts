@@ -18,7 +18,7 @@ it('has every chapter a jump link or a saved link points to', () => {
 
 it('reads completely before a script runs', () => {
     page();
-    for (const text of ['Allow running pnpm prisma migrate deploy?', 'Claude Code asks permission to use Bash', 'Manage who can use what, wherever you are.', 'Shall I fix it?', 'Not sent, waits in your Inbox', 'No password, no key, nothing to type.']) expect(document.body.textContent).toContain(text);
+    for (const text of ['Allow running pnpm prisma migrate deploy?', 'Claude Code asks permission to use Bash', 'Manage who can use what, wherever you are.', 'Shall I fix it?', 'Not sent. It waits in your Inbox.', 'No password, no key, nothing to type.']) expect(document.body.textContent).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
     expect(document.querySelectorAll('#mobile-everywhere [role=tabpanel] h3')).toHaveLength(8);
 });

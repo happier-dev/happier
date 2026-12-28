@@ -1,7 +1,8 @@
-// A wheel under your thumb, running off the edge of the screen. Turn it, and the phone shows that part of Happier, in the place where you
-// would use it. The screens are the app's own.
+// A whole desk, balanced on a phone. Everything on it is a part of Happier. Press a thing: it hops, the desk tips towards it and holds, and
+// the phone shows that part in the place where you would use it. The screens are the app's own.
 import { deviceHTML } from '../../engines/phone.js';
-import { STILL, clamp, timeline } from '../scene.js';
+import { facts } from '../markup.js';
+import { STILL } from '../scene.js';
 import { themed } from './os.js';
 
 const more = (href, label) => `<a class="ed-quiet" href="${href}">${label} <span aria-hidden="true">→</span></a>`;
@@ -15,27 +16,35 @@ const PLACES = [
   { id: 'deployments', name: 'Deployments', icon: 'rocket', where: 'In the supermarket queue', title: 'See what is live and what is deploying.', text: 'Every environment across your projects on one screen: production, staging and previews, which machine they run on and when they last changed.', points: ['<strong>Production asks first.</strong> Approve a deploy from your phone.', '<strong>Open a change before you merge it.</strong> Each pull request can have its own address.'], link: more('/features/deployments', 'More on deployments'), pic: 'deployments.hero-phone', alt: 'All deployments on a phone: storefront production deploying, staging, payments-api and docs-site' },
   { id: 'teams', name: 'Teams', icon: 'team', where: 'From the airport', title: 'Manage who can use what, wherever you are.', text: 'See your team’s members and what each person can do, and change who can steer a session or use a machine without going back to your desk.', points: ['<strong>People and permissions.</strong> Owners, admins, members and guests.', '<strong>Somebody left?</strong> Suspend them from where you are, and their access stops.'], link: more('/features/teams', 'More on teams'), pic: 'team.hero-phone', alt: 'Team members on a phone: Maya Park, Alex Rivera, Jules Chen and Sam Taylor with their roles' },
 ];
-/** The angle between two places on the wheel. Only the ones near your thumb are lit, and it goes round. */
-const STEP = 15;
-/** How far a place is from your thumb, the short way round. */
-const turned = (i, at) => ((((i - at + PLACES.length / 2) % PLACES.length) + PLACES.length) % PLACES.length) - PLACES.length / 2;
+/** What stands on the desk: one thing for each place, 100 wide and standing on 0. A coffee, a Newton's cradle, a tray of papers, a megaphone, a screen with a
+ *  page on it, a laptop, a model rocket and a photo of the team. */
+const THINGS = [
+  '<path fill="#e8584a" d="M26-46H70V-8Q70 0 60 0H36Q26 0 26-8Z"/><path fill="none" stroke="#e8584a" stroke-width="7" d="M70-38h6q10 0 10 11t-10 11h-6"/><path fill="#5b3524" d="M30-46h36v5H30z"/><path class="tk__steam" fill="none" stroke="var(--fg-3)" stroke-width="4" stroke-linecap="round" d="M40-56q-7-8 0-16t0-16M56-56q-7-8 0-16t0-16"/>',
+  '<path fill="none" stroke="#8b95a5" stroke-width="5" stroke-linejoin="round" d="M12 0V-74H88V0"/><path stroke="#8b95a5" stroke-width="1.6" d="M36-74V-30M50-74V-30M64-74V-30"/><g class="tk__l"><path stroke="#8b95a5" stroke-width="1.6" d="M22-74V-30"/><circle cx="22" cy="-23" r="7" fill="#e9a13b"/></g><g fill="#c7ced8"><circle cx="36" cy="-23" r="7"/><circle cx="50" cy="-23" r="7"/><circle cx="64" cy="-23" r="7"/></g><g class="tk__r"><path stroke="#8b95a5" stroke-width="1.6" d="M78-74V-30"/><circle cx="78" cy="-23" r="7" fill="#e9a13b"/></g><path fill="#6f7681" d="M4-6H96V0H4z"/>',
+  '<path fill="#fbf6ea" stroke="#cbbfa9" d="M16-64 82-70 86-12H20Z"/><path fill="#fff" stroke="#cbbfa9" d="M12-54 80-52V-12H12Z"/><path stroke="#cf3f31" stroke-width="5" stroke-linecap="round" d="M22-42h20"/><path stroke="#b9ab94" stroke-width="4" stroke-linecap="round" d="M22-31h46M22-22h38"/><path fill="#4f9a94" d="M2-24H14L18-10H82L86-24H98V-4Q98 0 94 0H6Q2 0 2-4Z"/>',
+  '<path fill="#6d79d8" d="M22-52 74-78V-10L22-36Z"/><path fill="#a9b2f0" d="M74-82q12 4 12 38T74-6Q66-20 66-44T74-82Z"/><path fill="#4f59ab" d="M10-54H26V-34H10Q4-34 4-44T10-54ZM26-34H40L46-4Q46 0 42 0H34Q30 0 29-4Z"/>',
+  '<path fill="#6f7681" d="M40-18H60L64 0H36Z"/><rect x="-18" y="-108" width="136" height="92" rx="8" fill="#20222a"/><rect x="-12" y="-102" width="124" height="80" rx="3" fill="#fbf6ea"/><path fill="#d8cdb8" d="M-12-102H112V-90H-12z"/><g fill="#cf3f31"><circle cx="-5" cy="-96" r="2.4"/></g><path fill="#fff" d="M6-99.500H100V-92.500H6z"/><path fill="#e9a13b" d="M-4-82H46V-46H-4z"/><path stroke="#b9ab94" stroke-width="4" stroke-linecap="round" d="M56-78h42M56-68h34M56-58h40M-2-36h98"/>',
+  '<path fill="#8b95a5" d="M8-8H104Q104 0 96 0H16Q8 0 8-8Z"/><rect x="18" y="-66" width="76" height="58" rx="5" fill="#20222a"/><rect x="23" y="-61" width="66" height="48" rx="2" fill="#4f6fd8"/><path class="tk__c" fill="#fff" stroke="#20222a" stroke-width="1.6" stroke-linejoin="round" d="M50-48 66-38 58-36 54-28Z"/>',
+  '<path fill="#6f7681" d="M26-5H74V0H26zM46-22H54V-5H46z"/><path fill="#cf3f31" d="M34-38 24-16 38-22ZM66-38 76-16 62-22Z"/><path fill="#f4efe6" stroke="#cbbfa9" d="M50-104Q70-80 66-22H34Q30-80 50-104Z"/><path fill="#cf3f31" d="M50-104Q60-92 64-78H36Q40-92 50-104Z"/><circle cx="50" cy="-58" r="8" fill="#4f9a94" stroke="#397570" stroke-width="3"/>',
+  '<path fill="#8a5230" d="M72-6 88 0H78L64-8Z"/><path fill="#c98d57" d="M10-72H90V0H10z"/><path fill="#cfe6f7" d="M17-65H83V-7H17z"/><g fill="#f3c6a5"><circle cx="32" cy="-38" r="8"/><circle cx="50" cy="-42" r="8"/><circle cx="68" cy="-38" r="8"/></g><path fill="#4f9a94" d="M20-7q0-20 12-20t12 20z"/><path fill="#e8584a" d="M38-7q0-25 12-25t12 25z"/><path fill="#6d79d8" d="M56-7q0-20 12-20t12 20z"/><path fill="#4a2d1c" d="M24-40a8 8 0 0 1 16 0zM42-44a8 8 0 0 1 16 0zM60-40a8 8 0 0 1 16 0z"/>',
+];
+/** Where each thing stands on the desk, in the order of the places, and the middle the desk balances on. */
+const AT = [14, 122, 232, 338, 470, 616, 724, 822], MIDDLE = 470;
 
-export const html = `<div class="rc"><div class="rc__p">${PLACES.map((p, i) => `<div role="img" aria-label="${p.alt}"${i ? '' : ' data-on'}>${deviceHTML({ ar: 1179 / 2556 }, themed(`real/${p.pic}`, 1179, 2556))}</div>`).join('')}</div>
-  <div class="rc__w"><div class="rc__o" aria-hidden="true"></div><div class="rc__r" role="tablist" aria-label="What you can do from a phone">${PLACES.map((p, i) => `<button type="button" role="tab" id="rc-t-${p.id}" aria-controls="rc-p-${p.id}" aria-selected="${!i}" tabindex="${i ? -1 : 0}" style="--a:${turned(i, 0) * STEP}deg;--n:${i ? 0 : 1}"><canvas data-dot-icon="${p.icon}" data-size="34" aria-hidden="true"></canvas><span>${p.name}</span></button>`).join('')}</div></div>
-  <div class="rc__t">${PLACES.map((p, i) => `<div role="tabpanel" id="rc-p-${p.id}" aria-labelledby="rc-t-${p.id}"${i ? '' : ' data-on'}><p class="rc__q">${p.where}</p><h3>${p.title}</h3><p>${p.text}</p><ul class="ed-spot__pts">${p.points.map((x) => `<li>${x}</li>`).join('')}</ul>${p.link ? `<p class="rc__m">${p.link}</p>` : ''}</div>`).join('')}</div></div>`;
+export const html = `<div class="tk"><div class="tk__s"><svg class="tk__d" viewBox="0 -120 940 270" aria-hidden="true"><g fill="none" stroke="#8a5a35" stroke-width="13" stroke-linecap="round"><path d="M36 20 22 138M904 20 918 138"/></g>
+    <path fill="#c98d57" d="M0 0H940V20H0z"/><path fill="#e3ab74" d="M0 0H940V5H0z"/><path fill="#a86f40" d="M60 20H300V52H60zM640 20H880V52H640z"/><path fill="#e3ab74" d="M162 32H198V38H162zM742 32H778V38H742z"/>
+    ${THINGS.map((t, i) => `<g transform="translate(${AT[i]} 0)"><g class="tk__o" data-i="${i}"${i ? '' : ' data-on'}><path fill="transparent" d="M-4-110H104V0H-4z"/>${t}</g></g>`).join('')}</svg>
+  <div class="tk__p">${PLACES.map((p, i) => `<div role="img" aria-label="${p.alt}"${i ? '' : ' data-on'}>${deviceHTML({ ar: 1179 / 2556 }, themed(`real/${p.pic}`, 1179, 2556))}</div>`).join('')}</div></div>
+  <div class="tk__k" role="tablist" aria-label="What you can do from a phone">${PLACES.map((p, i) => `<button type="button" role="tab" id="rc-t-${p.id}" aria-controls="rc-p-${p.id}" aria-selected="${!i}" tabindex="${i ? -1 : 0}">${p.name}</button>`).join('')}</div>
+  <div class="tk__t">${PLACES.map((p, i) => `<div role="tabpanel" id="rc-p-${p.id}" aria-labelledby="rc-t-${p.id}"${i ? '' : ' data-on'}><h3>${p.title}</h3>${facts([[p.where, `${p.text}${p.link ? ` ${p.link}` : ''}`], ...p.points.map((x) => { const [, b, rest] = x.match(/^<strong>(.*?)<\/strong> (.*)$/); return [b.replace(/\.$/, ''), rest]; })])}</div>`).join('')}</div></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.rc'), wheel = el.querySelector('.rc__w'), tabs = [...el.querySelectorAll('[role=tab]')], panels = [...el.querySelectorAll('[role=tabpanel]')], screens = [...el.querySelector('.rc__p').children], n = tabs.length;
-  let at = 0, to = 0, on = 0, next = 5.5, drag = null, mine = false, dragged = false; const phone = () => innerWidth < 820;
-  const say = (i) => { if (i === on) return; on = i; tabs.forEach((b, k) => { b.setAttribute('aria-selected', String(k === i)); b.tabIndex = k === i ? 0 : -1; }); for (const list of [panels, screens]) list.forEach((p, k) => p.toggleAttribute('data-on', k === i)); };
-  const scene = timeline({ el, frame(t, dt) {
-    if (!STILL && !mine && !drag && t > next) { to++; next = t + 5.5; }
-    if (!drag) at = STILL ? to : at + (to - at) * (1 - Math.exp(-dt * 8));
-    tabs.forEach((b, i) => { const d = turned(i, at); b.style.setProperty('--a', `${(d * STEP).toFixed(2)}deg`); b.style.setProperty('--n', clamp(1 - Math.abs(d) * 0.62).toFixed(3)); b.style.visibility = Math.abs(d) > (phone() ? 1.7 : 3.4) ? 'hidden' : ''; }); say(((Math.round(at) % n) + n) % n);
-  } });
-  const go = (i) => { to = i; mine = true; if (STILL) scene.redraw(); };
-  wheel.addEventListener('pointerdown', (e) => { if (e.button) return; drag = { x: e.clientX, y: e.clientY, at, moved: 0, last: 0 }; });
-  addEventListener('pointermove', (e) => { if (!drag) return; const d = phone() || e.pointerType === 'touch' ? drag.x - e.clientX : drag.y - e.clientY; drag.moved = d; if (Math.abs(d) > 6) { mine = true; at = drag.at + d / 100; scene.redraw(); } });
-  for (const type of ['pointerup', 'pointercancel']) addEventListener(type, () => { if (!drag) return; const d = drag; drag = null; dragged = Math.abs(d.moved) > 6; if (dragged) go(Math.round(at + Math.sign(d.moved) * 0.2)); });
-  tabs.forEach((b, i) => { b.onclick = () => { if (!dragged) go(to + Math.round(turned(i, to))); dragged = false; }; b.onkeydown = (e) => { const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (step) { e.preventDefault(); go(to + step); const b2 = tabs[(i + step + n) % n]; b2.style.visibility = ''; b2.focus({ preventScroll: true }); } }; });
+  const el = host.querySelector('.tk'), desk = el.querySelector('.tk__d'), tabs = [...el.querySelectorAll('[role=tab]')], panels = [...el.querySelectorAll('[role=tabpanel]')], screens = [...el.querySelector('.tk__p').children], things = [...el.querySelectorAll('.tk__o')]; let on = 0, timer = 0, held = false;
+  /** Whatever you choose is suddenly the heavier side: the desk tips towards it, and stays up. */
+  const show = (i) => { on = i; desk.style.setProperty('--tip', `${(((AT[i] + 50 - MIDDLE) / MIDDLE) * 4.2).toFixed(2)}deg`); tabs.forEach((b, k) => { b.setAttribute('aria-selected', String(k === i)); b.tabIndex = k === i ? 0 : -1; }); for (const list of [panels, screens, things]) list.forEach((p, k) => p.toggleAttribute('data-on', k === i)); };
+  const go = (i) => { held = true; clearInterval(timer); show(i); };
+  things.forEach((g, i) => { g.onclick = () => go(i); });
+  tabs.forEach((b, i) => { b.onclick = () => go(i); b.onkeydown = (e) => { const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (step) { e.preventDefault(); go((i + step + tabs.length) % tabs.length); tabs[on].focus({ preventScroll: true }); } }; });
+  show(0); if (STILL) return;
+  new IntersectionObserver(([e]) => { clearInterval(timer); el.toggleAttribute('data-seen', e.isIntersecting); if (e.isIntersecting && !held) timer = setInterval(() => show((on + 3) % tabs.length), 5000); }, { threshold: 0.3 }).observe(el.firstElementChild);
 }

@@ -1,6 +1,6 @@
 // The windows of a train, from one edge of the screen to the other, and a diff on the table in front of you. Tap a line, leave a note, send
 // them all to the agent. In the tunnel it gets dark, and your draft stays where it is.
-import { STILL, TAU, clamp, ease, hash, isDark, run, set } from '../scene.js';
+import { STILL, TAU, clamp, hash, isDark, run, set } from '../scene.js';
 
 /** The change: line number, sign, code, the note you would leave, and the line after the agent has read it. */
 const LINES = [
