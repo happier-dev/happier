@@ -43,6 +43,7 @@ import {
   useSessionListRelativeNowMs,
   useSessionListRuntimeNowMs,
 } from '@/hooks/session/sessionListRuntimeClock';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useSessionListSelectionState } from '@/hooks/session/useSessionListSelectionState';
 import { useSessionAttentionStandingInputs, type SessionAttentionStandingInputs } from '@/hooks/session/useSessionAttentionStandingInputs';
 import { useVisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
@@ -280,10 +281,11 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
     const key = resolveSessionListHomeKey(state.sessionRelationsByServerId, item.serverId);
     return key ? state.sessionRelationsByServerId[key] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
   })), relationScope);
+  const isSessionVisible = useSessionRecordingVisibility(expandedBots.length > 0);
   const descendantItems = React.useMemo(() => expandedBots.flatMap((item, index) =>
-    selectSessionReportIds(relationInputs[index]!, item.sessionId).map(sessionId => ({
+    selectSessionReportIds(relationInputs[index]!, item.sessionId, { serverId: item.serverId, isSessionVisible }).map(sessionId => ({
       type: 'session' as const, serverId: item.serverId, sessionId,
-    }))), [expandedBots, relationInputs]);
+    }))), [expandedBots, isSessionVisible, relationInputs]);
   // Exact current rows and hydrated bases remain separate from the topology memo.
   const descendantScope = React.useMemo(() => {
     if (descendantItems.length === 0) return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS };

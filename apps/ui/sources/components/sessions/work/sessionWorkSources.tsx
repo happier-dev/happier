@@ -2,6 +2,7 @@ import * as React from 'react';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { useShallow } from 'zustand/react/shallow';
 
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import type { SessionAgentActivityState } from '@/hooks/session/useSessionAgentActivity';
 import { resolveAgentActivityEntryStatus } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import {
@@ -267,7 +268,9 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         const key = resolveSessionListHomeKey(state.sessionRelationsByServerId, params.serverId);
         return key ? state.sessionRelationsByServerId[key] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
     }, relationsScope);
-    const reportIds = React.useMemo(() => selectSessionReportIds(relations, params.sessionId), [relations, params.sessionId]);
+    const isSessionVisible = useSessionRecordingVisibility(enabled);
+    const reportIds = React.useMemo(() => selectSessionReportIds(relations, params.sessionId, { serverId: params.serverId, isSessionVisible }),
+        [isSessionVisible, params.serverId, params.sessionId, relations]);
     const reportSessionsScope = React.useMemo<StorageSubscriptionScope>(
         () => (enabled && reportIds.length > 0
             ? { sessions: reportIds, sessionListRowsByServerId: homeKeys, artifactListedOpenApprovals: true }

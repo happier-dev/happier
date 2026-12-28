@@ -1,3 +1,4 @@
+import type { SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
@@ -66,7 +67,10 @@ export function selectSessionReportSubtree(
 export function selectSessionReportIds(
     relations: Readonly<Record<string, SessionRelationFact>>,
     managerSessionId: string,
+    visibility?: Readonly<{ serverId: string | null | undefined; isSessionVisible: SessionRecordingVisibility }>,
 ): readonly string[] {
+    const isVisible = (sessionId: string) => !visibility || visibility.isSessionVisible({ sessionId, serverId: visibility.serverId });
+    if (!isVisible(managerSessionId)) return [];
     let childrenByLead: Map<string, string[]> | null = null;
     for (const [id, relation] of Object.entries(relations)) {
         const lead = relation.managerSessionId;
@@ -85,6 +89,8 @@ export function selectSessionReportIds(
         for (const child of childrenByLead.get(lead) ?? []) {
             if (visited.has(child)) continue;
             visited.add(child);
+            // A Session hidden while recording also withholds the branch reached through it.
+            if (!isVisible(child)) continue;
             subtree.push(child);
             queue.push(child);
         }
