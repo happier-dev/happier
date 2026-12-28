@@ -32,7 +32,7 @@ import type { ExecutionRunState } from '../../../../cli/src/agent/runtime/bridge
 import { readSliceFinding } from '../../../../../packages/plugins/review-slices/src/agent/reviews/state';
 import { normalizeRoborevReview } from '../../../../../packages/plugins/review-panels/src/agent/reviews/document';
 import { normalizeDeepSecFindings } from '../../../../../packages/plugins/review-deepsec/src/agent/reviews/findings';
-import { parseDeepSecCommentOutMarkdown } from '../../../../../packages/plugins/review-deepsec/src/agent/reviews/commentOut';
+import { parseDeepSecExport } from '../../../../../packages/plugins/review-deepsec/src/agent/reviews/exportOutput';
 import { createCodeRabbitAgentOutput } from '../../../../../packages/plugins/review-coderabbit/src/agent/reviews/agentOutput';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '../../../../cli/src/testkit/scm/scmBackendContractFixtures';
 import { captureScmComparison, deleteCapturedScmComparison } from '../../../../cli/src/scm/comparisons/captureScmComparison';
@@ -120,8 +120,8 @@ function reviewerFindings(reviewer: Reviewer, startLine = 2, fileOnly = false): 
     if (reviewer === 'roborev') return normalizeRoborevReview({ structured_output: { schema_version: 3,
         summary: 'Reviewed', verdict: 'fail', findings: [{ problem: finding.title, severity: 'high', fix: 'Add each price.',
             file: 'total.ts', start_line: startLine, end_line: startLine }] } }).findings;
-    if (reviewer === 'deepsec') return normalizeDeepSecFindings(parseDeepSecCommentOutMarkdown(
-        `### total.ts:${startLine}\n**Severity:** high\n\n${finding.summary}\n`));
+    if (reviewer === 'deepsec') return normalizeDeepSecFindings(parseDeepSecExport(JSON.stringify([{
+        title: finding.title, description: finding.summary, severity: 'HIGH', metadata: { filePath: 'total.ts', lineNumbers: [startLine] } }])));
     if (reviewer === 'coderabbit') {
         const chunks: string[] = [];
         const output = createCodeRabbitAgentOutput(chunk => chunks.push(chunk));

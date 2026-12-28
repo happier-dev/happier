@@ -14,8 +14,7 @@ import { buildDeepSecCommand, DEEPSEC_REVIEW_PROJECT_ID, type DeepSecReviewMode,
 import { resolveDeepSecExecutable } from './executable.js';
 import { checkDeepSecReadiness, type DeepSecReadiness } from './readiness.js';
 import type { DeepSecProviderRoute } from '../providerBinding.js';
-import type { ParsedDeepSecCommentOutEntry } from './commentOut.js';
-import { parseDeepSecExport } from './exportOutput.js';
+import { parseDeepSecExport, type DeepSecExportFinding } from './exportOutput.js';
 import { DEEPSEC_SCOPE_FAILED } from './scopePreflight.js';
 
 export type DeepSecTempFileRequest = Readonly<{
@@ -56,33 +55,27 @@ export type DeepSecReviewRunResult = Readonly<{ usageUnavailable?: DeepSecUsageU
   | Readonly<{
       status: 'completed';
       result: PluginProcessResult;
-      commentOutMarkdown: string;
-      exportedEntries?: readonly ParsedDeepSecCommentOutEntry[];
+      exportedEntries: readonly DeepSecExportFinding[];
     }>
   | Readonly<{
       status: 'failed';
       diagnostic: PluginDiagnosticData;
       result: PluginProcessResult;
-      commentOutMarkdown: string;
-      exportedEntries?: readonly ParsedDeepSecCommentOutEntry[];
     }>
   | Readonly<{
       status: 'partial';
       stage: 'process';
       diagnostics: readonly PluginDiagnosticData[];
       result: PluginProcessResult;
-      commentOutMarkdown: string;
-      exportedEntries?: readonly ParsedDeepSecCommentOutEntry[];
+      exportedEntries: readonly DeepSecExportFinding[];
     }>
   | Readonly<{
       status: 'readiness_failed';
       readiness: Extract<DeepSecReadiness, { status: 'missing' }>;
-      commentOutMarkdown: '';
     }>
   | Readonly<{
       status: 'selected_scope_failed';
       diagnostics: readonly DeepSecScopedPathListDiagnostic[];
-      commentOutMarkdown: '';
     }>);
 
 /** Keep the plugin-root name while the SDK owns the diagnostic shape. */
@@ -133,11 +126,11 @@ function selectedFilesForNativeList(selectedFiles: readonly string[] | undefined
   return selectedFiles;
 }
 
-function commandFailed(result: PluginProcessResult, directFindingReport = false): boolean {
+function commandFailed(result: PluginProcessResult, directFindingExit = false): boolean {
   const observed = result.termination.observed;
   return result.termination.requestedBy.kind !== 'none'
     || observed.kind !== 'exit'
-    || (observed.exitCode !== 0 && !(observed.exitCode === 1 && directFindingReport));
+    || (observed.exitCode !== 0 && !(observed.exitCode === 1 && directFindingExit));
 }
 
 function readTermination(result: PluginProcessResult): Readonly<{ exitCode: number | null; signal: string | null }> {
@@ -312,11 +305,9 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       return {
         status: 'readiness_failed',
         readiness,
-        commentOutMarkdown: '',
       };
     }
 
-    let commentOutPath: string | undefined;
     let filesFromPath: string | undefined;
     if (selectedFiles) {
       const selectedFileList = await params.tempFiles.createScopedPathListFile?.({
@@ -327,33 +318,18 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         return {
           status: 'selected_scope_failed',
           diagnostics: selectedFileList.diagnostics,
-          commentOutMarkdown: '',
         };
       }
       filesFromPath = selectedFileList.path;
     }
-    commentOutPath = await params.tempFiles.createTextFile({
-      suffix: '.comments.md',
+    const exportPath = await params.tempFiles.createTextFile({
+      suffix: '.findings.json',
       contents: '',
-    });
-    const commandArgs = buildDeepSecCommand({
-      mode: params.mode,
-      commentOutPath,
-      filesFromPath,
-      provider: params.provider,
-      claudeSubscription: params.claudeSubscription,
-      gateway: params.gateway,
-      nativeLogin: params.nativeLogin,
-      model: params.model,
-      thinkingLevel: params.thinkingLevel,
-      concurrency: params.concurrency,
-      agentCli: params.agentCli,
-      rootPath: params.cwd,
     });
     const work = params.mode === 'repository_security_audit' ? await params.openReviewWork?.() : undefined;
     // Direct reviews also write native project data. Keep it with the temporary
     // report, while repository audits can reuse the host's saved work.
-    const dataEnvironment = { ...params.environment, DEEPSEC_DATA_ROOT: work?.directory ?? `${commentOutPath}.data` };
+    const dataEnvironment = { ...params.environment, DEEPSEC_DATA_ROOT: work?.directory ?? `${exportPath}.data` };
     if (params.instructions) await params.tempFiles.writeText(
       join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID, 'INFO.md'), params.instructions);
     // DeepSec's nested Claude applies user, project and local `env` settings above the process environment
@@ -390,57 +366,58 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       params.observeUsage?.(usage);
       return { result };
     };
-    if (params.mode === 'repository_security_audit') {
-      if (work?.phase !== 'continue') {
-        const scanResult = await run(commandArgs);
-        if (commandFailed(scanResult)) {
-          return { status: 'failed', diagnostic: processFailureDiagnostic(scanResult, 'scan'),
-            result: scanResult, commentOutMarkdown: await params.tempFiles.readText(commentOutPath) };
-        }
-        await work?.markPrepared();
+    const audit = params.mode === 'repository_security_audit';
+    if (audit && work?.phase !== 'continue') {
+      const scanResult = await run(buildDeepSecCommand({ mode: params.mode, rootPath: params.cwd }));
+      if (commandFailed(scanResult)) {
+        return { status: 'failed', diagnostic: processFailureDiagnostic(scanResult, 'scan'), result: scanResult };
       }
-      const { result: processResult, usageUnavailable } = await runProcess(buildDeepSecCommand({
-        mode: 'repository_security_audit_process',
-        commentOutPath,
-        provider: params.provider,
-        claudeSubscription: params.claudeSubscription,
-        gateway: params.gateway,
-        nativeLogin: params.nativeLogin,
-        model: params.model,
-        thinkingLevel: params.thinkingLevel,
-        concurrency: params.concurrency,
-        folder: params.folder,
-        agentCli: params.agentCli,
-        rootPath: params.cwd,
-      }));
-      // Successful batches are persisted even when another batch fails. The
-      // existing export reads those records independently of the process exit.
-      const exportPath = `${commentOutPath}.json`;
-      const exportResult = await run(buildDeepSecCommand({ mode: 'repository_security_audit_export', exportPath }));
-      if (commandFailed(exportResult)) return { status: 'failed', diagnostic: processFailureDiagnostic(exportResult, 'export'),
-        result: exportResult, commentOutMarkdown: '', usageUnavailable };
-      const exportedEntries = parseDeepSecExport(await params.tempFiles.readText(exportPath));
-      if (commandFailed(processResult)) {
-        return {
-          status: 'partial',
-          stage: 'process',
-          diagnostics: [processFailureDiagnostic(processResult, 'process', 'warning')],
-          result: processResult,
-          commentOutMarkdown: '',
-          exportedEntries,
-          usageUnavailable,
-        };
-      }
-      return { status: 'completed', result: exportResult, commentOutMarkdown: '', exportedEntries, usageUnavailable };
+      await work?.markPrepared();
     }
-    const { result, usageUnavailable } = await runProcess(commandArgs);
-    const commentOutMarkdown = await params.tempFiles.readText(commentOutPath);
-    // DeepSec direct mode writes this newly-created report only after agent
-    // error/quota checks. Exit 1 alone also represents those failures.
-    return commandFailed(result, Boolean(commentOutMarkdown.trim()))
-      ? { status: 'failed', diagnostic: processFailureDiagnostic(result, 'process'),
-          result, commentOutMarkdown, usageUnavailable }
-      : { status: 'completed', result, commentOutMarkdown, usageUnavailable };
+    const { result: processResult, usageUnavailable } = await runProcess(buildDeepSecCommand({
+      mode: audit ? 'repository_security_audit_process' : params.mode,
+      filesFromPath,
+      provider: params.provider,
+      claudeSubscription: params.claudeSubscription,
+      gateway: params.gateway,
+      nativeLogin: params.nativeLogin,
+      model: params.model,
+      thinkingLevel: params.thinkingLevel,
+      concurrency: params.concurrency,
+      folder: params.folder,
+      agentCli: params.agentCli,
+      rootPath: params.cwd,
+    }));
+    if (processResult.termination.requestedBy.kind !== 'none') {
+      return { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process'), result: processResult, usageUnavailable };
+    }
+    // DeepSec direct mode exits 1 after successful findings as well as on batch
+    // failures. It prints this line only after its quota and batch error checks.
+    const directFindingExit = !audit && /^\d+ new finding\(s\) \u2014 exiting 1\r?$/mu.test(
+      stripVTControlCharacters(new TextDecoder().decode(processResult.stdout)),
+    );
+    const processFailed = commandFailed(processResult, directFindingExit);
+    const exportResult = await run(buildDeepSecCommand({ mode: 'export', exportPath }));
+    if (commandFailed(exportResult)) {
+      return processFailed
+        ? { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process'), result: processResult, usageUnavailable }
+        : { status: 'failed', diagnostic: processFailureDiagnostic(exportResult, 'export'), result: exportResult, usageUnavailable };
+    }
+    const exportedEntries = parseDeepSecExport(await params.tempFiles.readText(exportPath));
+    if (processFailed) {
+      if (!audit && exportedEntries.length === 0) {
+        return { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process'), result: processResult, usageUnavailable };
+      }
+      return {
+        status: 'partial',
+        stage: 'process',
+        diagnostics: [processFailureDiagnostic(processResult, 'process', 'warning')],
+        result: processResult,
+        exportedEntries,
+        usageUnavailable,
+      };
+    }
+    return { status: 'completed', result: exportResult, exportedEntries, usageUnavailable };
   } finally {
     try { await params.tempFiles.cleanup(); }
     catch { params.onCleanupFailure?.(); }

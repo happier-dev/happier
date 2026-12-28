@@ -1,5 +1,5 @@
 import type { DeepSecProviderRoute } from '../providerBinding.js';
-import { normalizeSafeOutputPath } from './commentOut.js';
+import { normalizeSafeOutputPath } from './exportOutput.js';
 
 export const DEEPSEC_REVIEW_MODES = ['repository_security_audit', 'current_diff', 'staged', 'working_tree', 'selected_files'] as const;
 export type DeepSecReviewMode = typeof DEEPSEC_REVIEW_MODES[number];
@@ -8,7 +8,7 @@ export function isDeepSecReviewMode(value: unknown): value is DeepSecReviewMode 
   return DEEPSEC_REVIEW_MODES.some(mode => mode === value);
 }
 
-export type DeepSecCommandMode = DeepSecReviewMode | 'repository_security_audit_process' | 'repository_security_audit_export';
+export type DeepSecCommandMode = DeepSecReviewMode | 'repository_security_audit_process' | 'export';
 
 // Every review has a private data root, so all its commands share this project name. The project's
 // INFO.md is what DeepSec 2.3.16 puts into every review prompt.
@@ -24,7 +24,6 @@ export function isDeepSecThinkingLevel(value: unknown): value is DeepSecThinking
 
 export type DeepSecCommandInput = Readonly<{
   mode: DeepSecCommandMode;
-  commentOutPath?: string;
   filesFromPath?: string;
   provider?: DeepSecProviderRoute;
   claudeSubscription?: boolean;
@@ -46,7 +45,7 @@ function requirePath(value: string | undefined, label: string): string {
 }
 
 export function buildDeepSecCommand(input: DeepSecCommandInput): readonly string[] {
-  if (input.mode === 'repository_security_audit_export') return ['export', ...PROJECT_ARGS, '--format', 'json', '--out', requirePath(input.exportPath, 'exportPath')];
+  if (input.mode === 'export') return ['export', ...PROJECT_ARGS, '--format', 'json', '--out', requirePath(input.exportPath, 'exportPath')];
   if (input.mode === 'repository_security_audit') return ['scan', ...PROJECT_ARGS, ...(input.rootPath ? ['--root', input.rootPath] : [])];
   const model = input.provider?.model ?? input.model;
   const args = [...buildProcessCommand(input), ...(model ? ['--model', model] : []),
@@ -85,9 +84,8 @@ function buildProcessCommand(input: DeepSecCommandInput): readonly string[] {
     if (!folder) throw new Error('DeepSec requires a folder path relative to the repository.');
     return [...command, '--filter', `${folder}/`];
   }
-  const commentOutPath = requirePath(input.commentOutPath, 'commentOutPath');
-  if (input.mode === 'staged') return [...command, '--diff-staged', '--comment-out', commentOutPath];
-  if (input.mode === 'working_tree') return [...command, '--diff-working', '--comment-out', commentOutPath];
+  if (input.mode === 'staged') return [...command, '--diff-staged'];
+  if (input.mode === 'working_tree') return [...command, '--diff-working'];
   // Happier owns these paths, including untracked and normally ignored files.
-  return [...command, '--files-from', requirePath(input.filesFromPath, 'filesFromPath'), '--no-ignore', '--comment-out', commentOutPath];
+  return [...command, '--files-from', requirePath(input.filesFromPath, 'filesFromPath'), '--no-ignore'];
 }

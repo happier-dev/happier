@@ -44,6 +44,16 @@ function processResult(exitCode = 0): PluginProcessResult {
   };
 }
 
+async function runEmptyReview(request: PluginExecSpawnRequest): Promise<PluginProcessResult> {
+  if (request.args?.[0] === 'export') {
+    const outIndex = request.args.indexOf('--out');
+    const outPath = outIndex < 0 ? undefined : request.args[outIndex + 1];
+    if (!outPath) throw new Error('Expected native export output path');
+    await writeFile(outPath, '[]', 'utf8');
+  }
+  return processResult();
+}
+
 function createRuntimeContext(params?: Readonly<{
   resolvedTool?: PluginResolvedSystemTool;
   run?: (request: PluginExecSpawnRequest & { timeoutMs?: number }, options?: { signal?: AbortSignal }) => Promise<PluginProcessResult>;
@@ -73,15 +83,7 @@ function createRuntimeContext(params?: Readonly<{
     executablePath: install.executablePath,
   };
   const resolve = vi.fn(async () => resolvedTool);
-  const run = vi.fn(params?.run ?? (async request => {
-    if (request.args?.[0] === 'export') {
-      const outIndex = request.args.indexOf('--out');
-      const outPath = outIndex < 0 ? undefined : request.args[outIndex + 1];
-      if (!outPath) throw new Error('Expected native export output path');
-      await writeFile(outPath, '[]', 'utf8');
-    }
-    return processResult();
-  }));
+  const run = vi.fn(params?.run ?? runEmptyReview);
   const stat = vi.fn(params?.stat ?? (async () => ({
     kind: 'file' as const,
     size: 0,
@@ -269,6 +271,7 @@ describe('activate', () => {
     const isClaude = agentType === capturedClaudeProcess.processorConfig.agentType;
     const fixture = createRuntimeContext({
       async run(request) {
+        if (request.args?.[0] === 'export') return runEmptyReview(request);
         const dataRoot = request.env?.DEEPSEC_DATA_ROOT;
         if (!dataRoot) throw new Error('Expected the native review data root');
         const runs = join(dataRoot, projectId, 'runs');
@@ -325,6 +328,7 @@ describe('activate', () => {
         return { kind: 'file', size: 0, modifiedAtMs: 0 };
       },
       run: async request => {
+        if (request.args?.[0] === 'export') return runEmptyReview(request);
         const index = request.args?.indexOf('--files-from') ?? -1;
         nativeFiles = await readFile(request.args![index + 1]!, 'utf8');
         return processResult();
@@ -650,27 +654,19 @@ describe('activate', () => {
     const selectedPaths = pendingEntries.map(entry => entry.path);
     expect(selectedPaths).toContain('src/auth café.ts');
     let filesFromContents = '';
-    const commentOutMarkdown = [
-      '## 🔎 deepsec found 1 finding',
-      '',
-      '### 🔴 CRITICAL · `src/auth.ts:L2`',
-      '',
-      '<sub>slug: `CWE-601` · confidence: high</sub>',
-      '',
-      'Validate redirect destinations before use.',
-      '',
-      '**Category:** open_redirect',
-      '',
-      '**Recommendation:** Check roles.',
-    ].join('\n');
+    const findings = JSON.stringify([{
+      title: '[CRITICAL] Validate redirects', severity: 'CRITICAL',
+      description: 'Validate redirect destinations before use.\n\n## Recommendation\n\nCheck roles.',
+      metadata: { filePath: 'src/auth.ts', lineNumbers: [2], vulnSlug: 'CWE-601' },
+    }]);
     const fixture = createRuntimeContext({
       async run(request) {
         const filesFromIndex = request.args?.indexOf('--files-from') ?? -1;
         const filesFromPath = filesFromIndex >= 0 ? request.args?.[filesFromIndex + 1] : undefined;
         if (filesFromPath) filesFromContents = await readFile(filesFromPath, 'utf8');
-        const commentOutIndex = request.args?.indexOf('--comment-out') ?? -1;
-        const commentOutPath = commentOutIndex >= 0 ? request.args?.[commentOutIndex + 1] : undefined;
-        if (commentOutPath) await writeFile(commentOutPath, commentOutMarkdown, 'utf8');
+        if (request.args?.[0] === 'export') {
+          await writeFile(request.args[request.args.indexOf('--out') + 1]!, findings, 'utf8');
+        }
         return processResult();
       },
     });
@@ -693,7 +689,7 @@ describe('activate', () => {
       executable: { kind: 'systemTool', id: 'deepsec-cli' },
       cwd: { root: 'workspace', relativePath: '' },
       env: expect.objectContaining({ AI_GATEWAY_API_KEY: 'gateway-key' }),
-      args: ['process', '--project-id', 'happier-review', '--root', expect.any(String), '--files-from', expect.any(String), '--no-ignore', '--comment-out', expect.any(String),
+      args: ['process', '--project-id', 'happier-review', '--root', expect.any(String), '--files-from', expect.any(String), '--no-ignore',
         '--agent', 'claude', '--ai-provider', 'anthropic', '--ai-base-url', 'https://ai-gateway.vercel.sh'],
     }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(filesFromContents.split('\n').filter(Boolean)).toEqual(selectedPaths);
@@ -709,10 +705,10 @@ describe('activate', () => {
         startLine: 2,
         ruleId: 'CWE-601',
         taxonomy: { family: 'cwe', id: 'CWE-601' },
-        summary: expect.stringContaining('**Recommendation:** Check roles.'),
+        summary: expect.stringContaining('## Recommendation\n\nCheck roles.'),
       })],
       proposedComments: [expect.objectContaining({
-        body: expect.stringContaining('**Recommendation:** Check roles.'),
+        body: expect.stringContaining('## Recommendation\n\nCheck roles.'),
         anchor: { kind: 'line', filePath: 'src/auth.ts', line: 2 },
         severity: 'critical',
         tags: ['deepsec'],
@@ -794,7 +790,7 @@ describe('activate', () => {
   });
 
   it.each([
-    { profileLocalId: 'review', engineId: 'agent:happier.review.deepsec/deepsec', commands: ['process'] },
+    { profileLocalId: 'review', engineId: 'agent:happier.review.deepsec/deepsec', commands: ['process', 'export'] },
     { profileLocalId: 'repository-security-audit', engineId: 'deepsec', commands: ['scan', 'process', 'export'] },
   ])('requires fresh paid-start consent and allows an explicit retry ($profileLocalId)', async ({ profileLocalId, engineId, commands }) => {
     const profile = PLUGIN_MANIFEST.contributes?.executionRunProfiles?.find(profile => profile.id === profileLocalId);
@@ -897,6 +893,7 @@ describe('activate', () => {
     let filesFromContents = '';
     const fixture = createRuntimeContext({
       async run(request) {
+        if (request.args?.[0] === 'export') return runEmptyReview(request);
         const filesFromIndex = request.args?.indexOf('--files-from') ?? -1;
         const filesFromPath = filesFromIndex >= 0 ? request.args?.[filesFromIndex + 1] : undefined;
         if (filesFromPath) filesFromContents = await readFile(filesFromPath, 'utf8');
@@ -931,6 +928,7 @@ describe('activate', () => {
     let filesFromContents = '';
     const fixture = createRuntimeContext({
       async run(request) {
+        if (request.args?.[0] === 'export') return runEmptyReview(request);
         const filesFromIndex = request.args?.indexOf('--files-from') ?? -1;
         const filesFromPath = filesFromIndex >= 0 ? request.args?.[filesFromIndex + 1] : undefined;
         if (filesFromPath) filesFromContents = await readFile(filesFromPath, 'utf8');
@@ -1210,7 +1208,7 @@ describe('activate', () => {
     expect(fixture.run).toHaveBeenCalled();
     for (const [request] of fixture.run.mock.calls) {
       expect(request.env).toMatchObject(Object.fromEntries(DEEPSEC_PROVIDER_ENV_KEYS.map(name => [name, ''])));
-      expect(request.args).toEqual(expect.arrayContaining([
+      if (request.args?.[0] === 'process') expect(request.args).toEqual(expect.arrayContaining([
         '--agent', agent, '--ai-provider', provider, '--ai-api-key-env', key,
       ]));
     }
@@ -1267,6 +1265,7 @@ describe('activate', () => {
       const nativeFiles: string[] = [];
       const fixture = createRuntimeContext({
         async run(request) {
+          if (request.args?.[0] === 'export') return runEmptyReview(request);
           const listIndex = request.args?.indexOf('--files-from') ?? -1;
           if (listIndex < 0 || !request.args?.[listIndex + 1]) throw new Error('Expected host-selected native file list');
           nativeFiles.push(await readFile(request.args[listIndex + 1]!, 'utf8'));

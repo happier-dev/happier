@@ -15,7 +15,6 @@ import {
   type ReviewFindingsV2,
 } from '@happier-dev/plugin-sdk/reviews';
 
-import { parseDeepSecCommentOutMarkdown } from './commentOut.js';
 import { parseDeepSecExport } from './exportOutput.js';
 import { isDeepSecReviewMode, isDeepSecThinkingLevel, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
 import { DEEPSEC_AGENT_CLIS } from './profile.js';
@@ -407,7 +406,6 @@ function createRuntime(
         const runResult: DeepSecReviewRunResult = {
           status: 'selected_scope_failed',
           diagnostics: selectedScope.diagnostics,
-          commentOutMarkdown: '',
         };
         emit({
           kind: 'output-delta',
@@ -458,8 +456,7 @@ function createRuntime(
         return { status: 'cancelled' };
       }
 
-      const findings = normalizeDeepSecFindings('exportedEntries' in runResult && runResult.exportedEntries
-        ? runResult.exportedEntries : parseDeepSecCommentOutMarkdown(runResult.commentOutMarkdown));
+      const findings = normalizeDeepSecFindings('exportedEntries' in runResult ? runResult.exportedEntries : []);
       emit({
         kind: 'output-delta',
         channel: 'assistant',
