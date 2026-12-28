@@ -7,7 +7,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { SystemTaskPromptContinuation, SystemTaskRunner } from '@/components/systemTasks/types';
 import { disconnectThisComputerBeforeForgettingHome } from '@/components/serverProfiles/disconnectThisComputerFromHome';
-import { resolveHomeDisplayNameForRelayUrl } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayNameForServerIdentity } from '@/components/settings/server/homeDisplayName';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { t, tLoose } from '@/text';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -129,7 +129,9 @@ export function withPersonalHomeEraseDisconnect(
         const identity = typeof prompt.data.homeServerIdentityId === 'string' ? prompt.data.homeServerIdentityId.trim() || null : null;
         onConfirmedIdentity?.(identity);
         const mayErase = await disconnectThisComputerBeforeForgettingHome({
-            serverUrl, serverIdentityId: identity, label: resolveHomeDisplayNameForRelayUrl(serverUrl) ?? t('settingsAccount.thisHomeTitle'),
+            serverUrl,
+            serverIdentityId: identity,
+            label: (identity ? resolveHomeDisplayNameForServerIdentity(identity) : null) ?? t('settingsAccount.thisHomeTitle'),
         }, runner);
         return mayErase ? answer : { confirmed: false };
     };
