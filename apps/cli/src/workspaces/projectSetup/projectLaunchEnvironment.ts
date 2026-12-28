@@ -31,7 +31,10 @@ function projectOptionalLaunchWarning(
         const parsed = PluginDiagnosticDataV1Schema.safeParse({
             code: diagnostic.code, message: diagnostic.message, severity: 'warning',
         });
-        if (parsed.success) return parsed.data;
+        if (parsed.success) {
+            const { code, severity, message } = parsed.data;
+            return { code, severity, ...(message !== undefined ? { message } : {}) };
+        }
     }
     return {
         code: contribution.code,

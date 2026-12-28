@@ -4,7 +4,7 @@ import { readProjectServiceMoveFromAdmittedRootV1 } from '@happier-dev/protocol/
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { WorkspaceRefV1Schema, type MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import type { ProjectCommandSourceV1, ProjectToolchainSelectionV1, ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import type { ProjectCommandSourceV1, ProjectPackageManagerVersionV1, ProjectToolchainSelectionV1, ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { ProjectManifestFileSnapshot } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
 import { QualifiedProjectTrustProjectV1Schema, type QualifiedProjectTrustProjectV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import type { ProjectSetupReadinessV1, ProjectDefinitionInspectOutput, ProjectManifestInspectionSnapshot } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
@@ -160,7 +160,7 @@ export type PreparedProjectSetupPlan = Readonly<{
 export type ProjectSetupPreparationRefusal = Readonly<{
     kind: 'refused';
     code: string;
-    packageManagerVersion?: ProjectNativeCommandResult['packageManagerVersion'];
+    packageManagerVersion?: ProjectPackageManagerVersionV1;
 }>;
 export type ProjectSetupPreparationOutcome = ProjectSetupPreparationRefusal
     | Readonly<{ kind: 'notRequired'; plan: PreparedProjectSetupPlan }>
