@@ -53,6 +53,7 @@ type StashDiffState = Readonly<{
 
 export type ScmStashDetailsCoreProps = Readonly<{
     adapter: ScmStashDetailsAdapter;
+    supportsWrites?: boolean;
     scopeResetKey: string;
     onAfterMutation?: (() => Promise<void> | void) | null;
     onOpenFile?: (filePath: string) => void;
@@ -73,7 +74,7 @@ function resolveStashSelectorSubtitle(entry: ScmStashEntry): string {
 
 export const ScmStashDetailsCore = React.memo((props: ScmStashDetailsCoreProps) => {
     const { theme } = useUnistyles();
-    const scmWriteEnabled = useFeatureEnabled('scm.writeOperations') === true;
+    const scmWriteEnabled = useFeatureEnabled('scm.writeOperations') === true && props.supportsWrites !== false;
     const wrapLines = useSetting('wrapLinesInDiffs') === true;
     const showLineNumbers = useSetting('showLineNumbers') === true;
     const retryMaxIntervalMs = MANAGED_STASH_RETRY_MAX_INTERVAL_CEILING_MS;
@@ -520,7 +521,7 @@ export const ScmStashDetailsCore = React.memo((props: ScmStashDetailsCoreProps) 
                     />
                 ) : null}
                 meta={selectedMeta}
-                body={selectedStash && props.folderLabel ? t('detailsSurface.history.stashRestoreExplains', { folder: props.folderLabel }) : undefined}
+                body={scmWriteEnabled && selectedStash && props.folderLabel ? t('detailsSurface.history.stashRestoreExplains', { folder: props.folderLabel }) : undefined}
                 buttons={scmWriteEnabled ? [
                     {
                         label: t('detailsSurface.history.stashDiscardEllipsis'),

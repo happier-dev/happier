@@ -62,7 +62,8 @@ const machineScmStashShowSpy = vi.fn<MachineScmStashCallSpy>(async (_machineId, 
 const machineScmStashPopSpy = vi.fn<MachineScmStashCallSpy>(async () => ({ success: true }));
 const machineScmStashDropSpy = vi.fn<MachineScmStashCallSpy>(async () => ({ success: true }));
 
-vi.mock('@/sync/ops/scm/machineScm', () => ({
+vi.mock('@/sync/ops/scm/machineScm', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/scm/machineScm')>(),
     machineScmStashList: (...args: Parameters<MachineScmStashCallSpy>) => machineScmStashListSpy(...args),
     machineScmStashShow: (...args: Parameters<MachineScmStashCallSpy>) => machineScmStashShowSpy(...args),
     machineScmStashPop: (...args: Parameters<MachineScmStashCallSpy>) => machineScmStashPopSpy(...args),
@@ -173,6 +174,20 @@ describe('WorkspaceScmStashDetailsView', () => {
         expect(machineScmStashListSpy).toHaveBeenCalledWith('m1', expect.objectContaining({ cwd: '/repo' }), { serverId: 's1' });
         expect(machineScmStashShowSpy).toHaveBeenCalledWith('m1', expect.objectContaining({ cwd: '/repo', stashRef: 'stash@{0}' }), { serverId: 's1' });
         expect(diffFilesListSpy).toHaveBeenCalled();
+    });
+
+    it('shows a managed stash diff without offering writes', async () => {
+        const { WorkspaceScmStashDetailsView } = await import('./WorkspaceScmStashDetailsView');
+        const workspace = { v: 2, kind: 'managed', serverId: 's1', workspaceId: 'remote-project', managedId: 'guest',
+            controller: { machineId: 'm1', installationId: 'installation' }, rootPath: '/repo' } as const;
+        const screen = await renderScreen(<WorkspaceScmStashDetailsView scopeId="project:wr_1" workspaceRefId="wr_1"
+            workspaceCacheKey="wk_1" machineId="m1" rootPath="/repo" serverId="s1" workspace={workspace} />);
+        await settle();
+        expect(machineScmStashListSpy).toHaveBeenCalledWith('m1', { cwd: '/repo' }, { serverId: 's1', workspace });
+        expect(machineScmStashShowSpy).toHaveBeenCalledWith('m1', { cwd: '/repo', stashRef: 'stash@{0}' }, { serverId: 's1', workspace });
+        expect(diffFilesListSpy).toHaveBeenCalled();
+        const writeLabels = ['files.stash.restore', 'files.stash.discard', 'detailsSurface.history.stashApplyA11y'];
+        expect(screen.findAll((node) => writeLabels.includes(node.props.accessibilityLabel))).toHaveLength(0);
     });
 
     it('restores and discards the selected stash via machine RPC', async () => {

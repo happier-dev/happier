@@ -143,11 +143,17 @@ const SCM_WRITE_CAPABILITY_METHODS = {
     worktreeCreate: RPC_METHODS.SCM_WORKTREE_CREATE,
 } as const satisfies Partial<Record<keyof ScmCapabilities, string>>;
 
+type ScmWriteCapability = keyof typeof SCM_WRITE_CAPABILITY_METHODS;
+
+export function managedWorkspaceSupportsScmWrite(capability: ScmWriteCapability): boolean {
+    return supportsManagedWorkspaceScmRpcMethod(SCM_WRITE_CAPABILITY_METHODS[capability]);
+}
+
 /** The repository can do more than a folder on a server is served; what `runMachineScmRpc` would refuse isn't offered. */
 function managedWorkspaceScmCapabilities(capabilities: ScmCapabilities): ScmCapabilities {
-    const unsupported = Object.entries(SCM_WRITE_CAPABILITY_METHODS)
-        .filter(([, method]) => !supportsManagedWorkspaceScmRpcMethod(method));
-    return { ...capabilities, ...Object.fromEntries(unsupported.map(([capability]) => [capability, false])) };
+    const unsupported = (Object.keys(SCM_WRITE_CAPABILITY_METHODS) as ScmWriteCapability[])
+        .filter((capability) => !managedWorkspaceSupportsScmWrite(capability));
+    return { ...capabilities, ...Object.fromEntries(unsupported.map((capability) => [capability, false])) };
 }
 
 export type MachineScmCallOptions = Readonly<{
