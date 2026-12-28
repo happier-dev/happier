@@ -85,7 +85,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
 
   let homeUrl: string;
   let home: ReturnType<typeof createServer>;
-  const teamPolicies = new Map<string, 'allow' | 'capture_only' | 'deny'>();
+  const teamPolicies = new Map<string, 'allow' | 'capture_only' | 'deny' | 403 | 503>();
   beforeEach(async () => {
     teamPolicies.clear();
     home = createServer((request, response) => {
@@ -97,6 +97,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       }
       const sessionId = decodeURIComponent(url.pathname.slice('/v2/sessions/'.length));
       const userBrowserExtension = teamPolicies.get(sessionId);
+      if (userBrowserExtension === 403 || userBrowserExtension === 503) { response.writeHead(userBrowserExtension).end(); return; }
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
         sessionId, ...(userBrowserExtension ? { userBrowserExtension } : {}),
       }));
@@ -1515,6 +1516,14 @@ describe('daemon live extension bridge wiring (composed)', () => {
       await expect(extensionBridge.handleDragInAuthorize({
         kind: 'drag_in_authorize', browserSessionId: 'sess-personal',
       })).resolves.toEqual({ allowed: true, policy: 'allow' });
+      const drag = () => extensionBridge.handleDragInAuthorize({ kind: 'drag_in_authorize', browserSessionId: 'sess-devices-policy' });
+      teamPolicies.set('sess-devices-policy', 503);
+      await expect(drag()).resolves.toBeNull();
+      teamPolicies.set('sess-devices-policy', 403);
+      await expect(drag()).resolves.toEqual({ allowed: false, policy: 'deny' });
+      teamPolicies.set('sess-devices-policy', 'deny');
+      await expect(drag()).resolves.toEqual({ allowed: false, policy: 'deny' });
+      teamPolicies.set('sess-devices-policy', 'capture_only');
       const capture = (sessionId: string) => extensionBridge.handleCaptureSubmit({
         kind: 'capture_submit', mode: 'tab', destination: 'active_session', sessionId,
         payload: { kind: 'tab', textExcerpt: 'test' },

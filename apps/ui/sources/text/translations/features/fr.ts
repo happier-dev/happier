@@ -5426,6 +5426,7 @@ const browserPresenceTranslations = { fr: {
             idle: 'Inactif',
             waiting: 't’attend',
             skipped: ({ tab }) => `${tab} ignoré`,
+            skippedUnavailable: 'Pour partager cet onglet, retire-le du groupe puis remets-le quand le navigateur est connecté.',
             lastStep: ({ time }) => `dernière action ${time}`,
             lastSeen: ({ time }) => `vu ${time}`,
             note: 'Happier ne voit que les onglets de ces groupes. Ajoute ou retire des onglets dans Chrome sur ton ordinateur.',

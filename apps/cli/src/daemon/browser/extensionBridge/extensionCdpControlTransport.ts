@@ -373,7 +373,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     try {
       return await dragInAuthorizer(message.browserSessionId.trim());
     } catch {
-      return { allowed: false, policy: 'deny' };
+      return null;
     }
   }
 

@@ -142,6 +142,15 @@ Only a plain Account's start is kept: an encrypted one needs its app open. Earli
 update to read Machines that carry this field.
 
 
+## Browser tabs moved into a group while disconnected (unreleased 0.3)
+
+Browser Tab Groups can now report `daemon_unavailable` for a tab that was
+moved into a group without an admission decision. Current readers accept the
+previous skip reasons. Use matching 0.3 extension, daemon and App builds:
+an earlier strict daemon omits groups containing the new reason, and an
+earlier strict App cannot read a status carrying it. Re-dragging the tab
+while connected requests control through the existing admission path.
+
 ## Browser extension automation capability (unreleased 0.3)
 
 The extension's native hello already publishes `capabilities.cdpAutomation`.

@@ -5399,6 +5399,7 @@ const browserPresenceTranslations = { it: {
             idle: 'Inattivo',
             waiting: 'ti aspetta',
             skipped: ({ tab }) => `${tab} saltata`,
+            skippedUnavailable: 'Per condividere questa scheda, trascinala fuori dal gruppo e poi di nuovo dentro quando il browser è connesso.',
             lastStep: ({ time }) => `ultimo passo ${time}`,
             lastSeen: ({ time }) => `visto ${time}`,
             note: 'Happier vede solo le schede in questi gruppi. Aggiungi o rimuovi schede da Chrome sul tuo computer.',

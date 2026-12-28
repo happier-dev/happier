@@ -70,12 +70,15 @@ function presentNotices(status, groups) {
   const skipped = (status.groups ?? []).flatMap((group) => group.skippedTabs ?? [])[0];
   if (skipped) {
     const ownPage = skipped.reason === 'browser_page';
+    const unavailable = skipped.reason === 'daemon_unavailable';
     notices.push({
       tone: 'error',
       title: ownPage ? `Can’t control the ${skipped.title} tab` : `Happier left the ${skipped.title} tab alone`,
       body: ownPage
         ? 'Chrome keeps its own pages off-limits to extensions. The agent skipped it.'
-        : 'This session isn’t allowed to control your tabs. The agent skipped it.',
+        : unavailable
+          ? 'To share this tab, drag it out of the group and back in while connected.'
+          : 'This session isn’t allowed to control your tabs. The agent skipped it.',
       actionLabel: 'Show tab',
       tabId: skipped.tabId,
     });

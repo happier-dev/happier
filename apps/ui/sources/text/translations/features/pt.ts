@@ -5385,6 +5385,7 @@ const browserPresenceTranslations = { pt: {
             idle: 'Inativo',
             waiting: 'à tua espera',
             skipped: ({ tab }) => `ignorou ${tab}`,
+            skippedUnavailable: 'Para partilhar este separador, arrasta-o para fora do grupo e volta a colocá-lo quando o navegador estiver ligado.',
             lastStep: ({ time }) => `último passo ${time}`,
             lastSeen: ({ time }) => `visto ${time}`,
             note: 'O Happier só vê os separadores destes grupos. Adiciona ou remove separadores no Chrome do teu computador.',

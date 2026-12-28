@@ -58,8 +58,9 @@ export function BrowserTabGroupsView(props: Readonly<{
                 action={action} /> : null}
             {skipped ? <AttentionBanner testID="browser-tab-groups-skipped" placement="inline" tone="danger"
                 title={t('browserPresence.tabGroups.skippedTitle', { tab: skipped.title })}
-                description={t(skipped.reason === 'browser_page'
-                    ? 'browserPresence.tabGroups.skippedPage' : 'browserPresence.tabGroups.skippedPolicy')} /> : null}
+                description={t(skipped.reason === 'browser_page' ? 'browserPresence.tabGroups.skippedPage'
+                    : skipped.reason === 'daemon_unavailable' ? 'browserPresence.tabGroups.skippedUnavailable'
+                    : 'browserPresence.tabGroups.skippedPolicy')} /> : null}
             {groups.map(group => <React.Fragment key={group.browserSessionId}>{props.renderGroup(group)}</React.Fragment>)}
             <View style={styles.note}>
                 <View style={styles.noteIcon}><Icon name="shield-check" size={14} color={theme.colors.text.tertiary} /></View>

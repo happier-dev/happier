@@ -117,6 +117,7 @@ export type BrowserPresenceTranslations = Readonly<{
         idle: string;
         waiting: string;
         skipped: (params: Readonly<{ tab: string }>) => string;
+        skippedUnavailable: string;
         lastStep: (params: Readonly<{ time: string }>) => string;
         lastSeen: (params: Readonly<{ time: string }>) => string;
         note: string;
@@ -266,6 +267,7 @@ export const browserPresenceTranslationsEnglish = { en: {
             idle: 'Idle',
             waiting: 'waiting for you',
             skipped: ({ tab }) => `skipped ${tab}`,
+            skippedUnavailable: 'To share this tab, drag it out of the group and back in while connected.',
             lastStep: ({ time }) => `last step ${time}`,
             lastSeen: ({ time }) => `last seen ${time}`,
             note: 'Happier sees only the tabs in these groups. Add or remove tabs from Chrome on your computer.',

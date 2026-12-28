@@ -5290,6 +5290,7 @@ const browserPresenceTranslations = { 'zh-Hans': {
             idle: '空闲',
             waiting: '正在等你',
             skipped: ({ tab }) => `已跳过 ${tab}`,
+            skippedUnavailable: '要分享此标签页，请在浏览器连接时将它拖出标签页组，再拖回组内。',
             lastStep: ({ time }) => `上一步 ${time}`,
             lastSeen: ({ time }) => `上次看到 ${time}`,
             note: 'Happier 只能看到这些分组中的标签页。请在电脑上的 Chrome 中添加或移除标签页。',

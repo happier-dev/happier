@@ -5311,6 +5311,7 @@ const browserPresenceTranslations = { 'zh-Hant': {
             idle: '閒置',
             waiting: '正在等你',
             skipped: ({ tab }) => `已略過 ${tab}`,
+            skippedUnavailable: '若要分享此分頁，請在瀏覽器連線時將它拖出群組，再拖回群組內。',
             lastStep: ({ time }) => `上一步 ${time}`,
             lastSeen: ({ time }) => `上次看到 ${time}`,
             note: 'Happier 只能看到這些群組中的分頁。請在電腦上的 Chrome 中新增或移除分頁。',

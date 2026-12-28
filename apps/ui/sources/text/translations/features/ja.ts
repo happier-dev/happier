@@ -5350,6 +5350,7 @@ const browserPresenceTranslations = { ja: {
             idle: '待機中',
             waiting: 'あなたを待っています',
             skipped: ({ tab }) => `「${tab}」をスキップ`,
+            skippedUnavailable: 'このタブを共有するには、接続中にタブをグループの外へドラッグし、もう一度グループに戻してください。',
             lastStep: ({ time }) => `最後の操作 ${time}`,
             lastSeen: ({ time }) => `最終確認 ${time}`,
             note: 'Happier に見えるのはこれらのグループ内のタブだけです。タブの追加と削除はパソコンの Chrome で行えます。',

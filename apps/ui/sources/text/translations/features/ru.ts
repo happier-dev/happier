@@ -5425,6 +5425,7 @@ const browserPresenceTranslations = { ru: {
             idle: 'Не активна',
             waiting: 'ждёт вас',
             skipped: ({ tab }) => `пропущено: ${tab}`,
+            skippedUnavailable: 'Чтобы поделиться вкладкой, перетащите её из группы и обратно при подключённом браузере.',
             lastStep: ({ time }) => `последний шаг ${time}`,
             lastSeen: ({ time }) => `последний раз ${time}`,
             note: 'Happier видит только вкладки в этих группах. Добавляйте и убирайте вкладки в Chrome на компьютере.',

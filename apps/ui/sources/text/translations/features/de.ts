@@ -5403,6 +5403,7 @@ const browserPresenceTranslations = { de: {
             idle: 'Inaktiv',
             waiting: 'wartet auf dich',
             skipped: ({ tab }) => `${tab} übersprungen`,
+            skippedUnavailable: 'Um diesen Tab zu teilen, ziehe ihn bei bestehender Verbindung aus der Gruppe und wieder hinein.',
             lastStep: ({ time }) => `letzter Schritt ${time}`,
             lastSeen: ({ time }) => `zuletzt gesehen ${time}`,
             note: 'Happier sieht nur die Tabs in diesen Gruppen. Füge Tabs in Chrome auf deinem Computer hinzu oder entferne sie dort.',

@@ -5286,6 +5286,7 @@ const browserPresenceTranslations = { es: {
             idle: 'Inactivo',
             waiting: 'te espera',
             skipped: ({ tab }) => `omitió ${tab}`,
+            skippedUnavailable: 'Para compartir esta pestaña, sácala del grupo y vuelve a arrastrarla dentro mientras haya conexión.',
             lastStep: ({ time }) => `último paso ${time}`,
             lastSeen: ({ time }) => `visto ${time}`,
             note: 'Happier solo ve las pestañas de estos grupos. Añade o quita pestañas desde Chrome en tu ordenador.',

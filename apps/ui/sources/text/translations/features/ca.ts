@@ -5391,6 +5391,7 @@ const browserPresenceTranslations = { ca: {
             idle: 'Inactiu',
             waiting: 't’espera',
             skipped: ({ tab }) => `ha omès ${tab}`,
+            skippedUnavailable: 'Per compartir aquesta pestanya, treu-la del grup i torna-la a posar mentre hi hagi connexió.',
             lastStep: ({ time }) => `últim pas ${time}`,
             lastSeen: ({ time }) => `vist ${time}`,
             note: 'Happier només veu les pestanyes d’aquests grups. Afegeix o treu pestanyes des de Chrome a l’ordinador.',

@@ -104,6 +104,15 @@ describe('BrowserTabGroupsPage', () => {
         }
     });
 
+    it('shows how to share a tab dragged into its group while disconnected', async () => {
+        const { screen } = await renderPage([connected([{ ...auth,
+            skippedTabs: [{ tabId: 7, title: 'Help', reason: 'daemon_unavailable' }] }])]);
+        try {
+            expect(screen.getTextContent()).toContain('1 tab skipped');
+            expect(screen.getTextContent()).toContain('To share this tab, drag it out of the group and back in while connected.');
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the Session route on its Machine while offline and follows a real handoff', async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');

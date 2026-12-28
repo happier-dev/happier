@@ -5415,6 +5415,7 @@ const browserPresenceTranslations = { pl: {
             idle: 'Bezczynna',
             waiting: 'czeka na Ciebie',
             skipped: ({ tab }) => `pominięto: ${tab}`,
+            skippedUnavailable: 'Aby udostępnić tę kartę, przeciągnij ją poza grupę i z powrotem, gdy przeglądarka jest połączona.',
             lastStep: ({ time }) => `ostatni krok ${time}`,
             lastSeen: ({ time }) => `widziano ${time}`,
             note: 'Happier widzi tylko karty w tych grupach. Dodawaj i usuwaj karty w Chrome na komputerze.',

@@ -132,7 +132,7 @@ export function createExtensionController(chromeApi) {
   /**
    * Everything the popup and the app show about a group is decided here, next to Chrome's own events.
    * @type {Map<string, { groupId?: number, sessionLabel: string, captureSessionId?: string, color?: string,
-   *   skippedTabs: Map<number, { tabId: number, title: string, reason: 'browser_page' | 'policy' }>,
+   *   skippedTabs: Map<number, { tabId: number, title: string, reason: 'browser_page' | 'policy' | 'daemon_unavailable' }>,
    *   lastStepTabId?: number,
    *   lastStep?: { kind: 'click' | 'type' | 'scroll' | 'open', target?: string, at: number } }>}
    */
@@ -1266,15 +1266,14 @@ export function createExtensionController(chromeApi) {
         ownerSessionId,
         url: tab?.url,
       });
-      // Without a daemon answer nothing was decided, so nothing is said.
-      if (!admission || attachedTabs.has(tabId)) return;
+      if (attachedTabs.has(tabId)) return;
       const currentTab = await chromeApi.tabs.get(tabId);
       const activeGroup = sessionGroups.get(ownerSessionId);
       if (!currentTab || currentTab.groupId !== newGroupId || activeGroup?.groupId !== newGroupId) {
         return;
       }
-      if (!admission.allowed) {
-        skipTab(activeGroup, currentTab, 'policy');
+      if (!admission?.allowed) {
+        skipTab(activeGroup, currentTab, admission ? 'policy' : 'daemon_unavailable');
         publishTabGroups();
         await persistDetachedTabs();
         return;
@@ -1391,6 +1390,7 @@ export function createExtensionController(chromeApi) {
         const target = newGroupId >= 0 && !tabsBeingAttached.has(tabId)
           ? listOpenGroups().find(({ group }) => group.groupId === newGroupId)
           : undefined;
+        if (!('groupId' in changeInfo) && target?.group.skippedTabs.get(tabId)?.reason === 'daemon_unavailable') return;
         const wasSkipped = unskipTab(tabId);
         if (wasSkipped) {
           publishTabGroups();

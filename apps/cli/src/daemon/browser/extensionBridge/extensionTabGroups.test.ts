@@ -790,6 +790,48 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it('reports an offline drag after reconnect and lets a fresh drag share the tab', async () => {
+    const ext = await connectExtension();
+    try {
+      const original = await ext.open();
+      const groupId = [...ext.mock.tabs.values()][0]!.groupId;
+      await ext.mock.sendPopupMessage({ kind: 'popup_disconnect' });
+      ext.mock.tabs.set(77, { id: 77, url: 'https://other.test/', title: 'Other', groupId, windowId: 1 });
+      ext.mock.emitTabUpdated(77, { groupId });
+      await vi.waitFor(async () => {
+        const status = await ext.mock.sendPopupMessage({ kind: 'popup_status' });
+        expect(status).toMatchObject({ attachedCount: 1, groups: [{ tabCount: 2,
+          skippedTabs: [{ tabId: 77, title: 'Other', reason: 'daemon_unavailable' }] }] });
+      });
+      ext.mock.stopWorker();
+      const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+      const restarted = createExtensionController(ext.mock.chrome);
+      await restarted.init();
+      try {
+        ext.bridge.setDragInAuthorizer(async () => ({ allowed: true }));
+        await ext.mock.sendPopupMessage({ kind: 'popup_connect' });
+        ext.mock.emitNativeMessage({ kind: 'bridge_ready' });
+        expect((await ext.daemonGroups())![0]).toMatchObject({ tabCount: 2,
+          skippedTabs: [{ tabId: 77, reason: 'daemon_unavailable' }] });
+        expect((await ext.popup()).notices[0]?.body).toContain('drag');
+        ext.mock.tabs.get(77)!.url = 'https://other.test/next';
+        ext.mock.emitTabUpdated(77, { url: 'https://other.test/next' });
+        await vi.waitFor(async () => {
+          expect((await ext.daemonGroups())![0]!.skippedTabs).toMatchObject([{ tabId: 77, reason: 'daemon_unavailable' }]);
+        });
+        expect(restarted.getAttachedTabs().has(77)).toBe(false);
+        await expect(ext.bridge.dispatchPageCommand({
+          ...original, method: 'Runtime.evaluate', params: { expression: 'document.title' }, requester: ext.requester,
+        })).resolves.toBeDefined();
+        ext.mock.tabs.get(77)!.groupId = -1;
+        ext.mock.emitTabUpdated(77, { groupId: -1 });
+        await ext.dragIn(77, groupId);
+        expect(restarted.getAttachedTabs().has(77)).toBe(true);
+        expect((await ext.daemonGroups())![0]).not.toHaveProperty('skippedTabs');
+      } finally { restarted.disconnect(); }
+    } finally { ext.dispose(); }
+  });
+
   it('stays disconnected with its tab groups kept until the person presses Reconnect', async () => {
     const ext = await connectExtension();
     try {

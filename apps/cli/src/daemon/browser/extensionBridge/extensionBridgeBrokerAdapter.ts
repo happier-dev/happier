@@ -1,3 +1,4 @@
+import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type {
   BrowserCommandDispatchResultV1,
   BrowserCommandV1,
@@ -342,7 +343,10 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
   }
 
   const unregisterDragInAuthorizer = input.bridge.setDragInAuthorizer(async (sessionId) => {
-    const admitted = await input.readSessionBrowserPolicy?.(sessionId);
+    const admitted = await input.readSessionBrowserPolicy?.(sessionId).catch(error => {
+      if (isAuthenticationError(error)) return null;
+      throw error;
+    });
     if (!admitted) return { allowed: false, policy: 'deny' };
     const policy = admitted.userBrowserExtension ?? DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension;
     return { allowed: evaluateUserBrowserExtensionPolicyV1(policy, 'attach').allowed, policy };
