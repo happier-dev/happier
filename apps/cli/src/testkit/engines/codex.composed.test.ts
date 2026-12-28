@@ -535,15 +535,48 @@ it('shows a refused /clear and answers the next message after startup recovers',
   });
 });
 
+it('answers Codex question choices through the Session without treating answer labels as decisions', async () => {
+  await withCodexEngine(async engine => {
+    const conversation = await openSession(engine, 'Gather input on the design');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const longChoice = 'Describe '.repeat(19) + 'the approach';
+      const reply = engine.vendor.requestUserInput([
+        { id: 'design', question: 'What should happen to the design?', options: [
+          { label: 'Approve', description: 'Proceed with the design.' },
+          { label: 'Reject', description: 'Decline the design.' },
+          { label: longChoice, description: 'Explain the design.' },
+        ] },
+        { id: 'destination', question: 'Which branch?', options: [{ label: 'Preview branch', description: 'Use the preview branch.' }] },
+      ]);
+      await expect(Promise.race([
+        reply,
+        vi.waitFor(() => expect(conversation.openAsks).toBe(1)).then(() => 'asked'),
+      ])).resolves.toBe('asked');
+      await conversation.answerQuestions([longChoice, 'Preview branch']);
+      expect(await reply).toEqual({ answers: {
+        design: { answers: [longChoice] },
+        destination: { answers: ['Preview branch'] },
+      } });
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    } finally {
+      await conversation.dispose();
+    }
+  });
+});
+
 describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => {
   const parent = { threadId: '$conversation', turnId: '$turn' };
 
   it('shows an activity-only child and sends the person’s approval back to Codex', async () => {
     await withCodexEngine(async engine => {
       const { vendor } = engine;
-      const events: AgentMessage[] = [];
-      const conversation = surface === 'Session' ? await openSession(engine, 'First message')
-        : await startRun(engine, 'First message', { observeMessage: event => { events.push(event); } });
+      const messages: AgentMessage[] = [];
+      const runtimeEvents: AgentSessionRuntimeEvent[] = [];
+      const observed = withRuntimeObserver(engine, event => { runtimeEvents.push(event); });
+      const conversation = surface === 'Session' ? await openSession(observed, 'First message')
+        : await startRun(observed, 'First message', { observeMessage: message => { messages.push(message); } });
       const custody = surface === 'Session' ? installChildCustodyHttpBoundary() : undefined;
       try {
         await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });

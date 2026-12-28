@@ -24,7 +24,7 @@ import {
   buildCodexAsyncUserInputReply,
   buildCodexRequestUserInputAnswers,
   buildCodexApprovalQuestionChoices,
-  looksLikeCodexApprovalRequestUserInput,
+  isCodexApprovalRequestUserInput,
   readCodexAsyncUserInputItem,
   resolveCodexApprovalQuestionChoice,
   type CodexApprovalOutcome,
@@ -168,8 +168,8 @@ function toPluginQuestion(question: CodexQuestion): InteractionTransientAuthorQu
       required: question.required,
     };
   }
-  const choices = question.options.map((option) => ({
-    id: option.value,
+  const choices = question.options.map((option, index) => ({
+    id: codexQuestionChoiceId(index),
     label: option.label,
     ...(option.description ? { description: option.description } : {}),
   })) as [
@@ -186,15 +186,19 @@ function toPluginQuestion(question: CodexQuestion): InteractionTransientAuthorQu
   };
 }
 
-function readAnswerValues(answer: InteractionTransientQuestionAnswerV1 | undefined): string[] {
+function codexQuestionChoiceId(index: number): string {
+  return `option:${index}`;
+}
+
+function readAnswerValues(question: CodexQuestion, answer: InteractionTransientQuestionAnswerV1 | undefined): string[] {
   if (!answer) return [];
   if (answer.kind === 'text') return [answer.value];
-  if (answer.kind === 'singleChoice') {
-    return [answer.answer.kind === 'choice' ? answer.answer.choiceId : answer.answer.value];
-  }
-  return answer.answers.map((entry) => (
-    entry.kind === 'choice' ? entry.choiceId : entry.value
-  ));
+  const selections = answer.kind === 'singleChoice' ? [answer.answer] : answer.answers;
+  return selections.flatMap((entry) => {
+    if (entry.kind !== 'choice') return [entry.value];
+    const option = question.options.find((_, index) => codexQuestionChoiceId(index) === entry.choiceId);
+    return option ? [option.value] : [];
+  });
 }
 
 function normalizeToolQuestions(value: unknown): CodexQuestion[] {
@@ -391,7 +395,8 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
     if (!ui || !sendUserMessage || !matchesCurrentThread(raw)) return false;
     const item = readCodexAsyncUserInputItem(raw);
     if (!item) return false;
-    const request = buildQuestionsRequest(normalizeAsyncQuestions(item));
+    const questions = normalizeAsyncQuestions(item);
+    const request = buildQuestionsRequest(questions);
     if (!request) return false;
     if (handledAsyncQuestionItemIds.has(item.itemId)) return true;
     handledAsyncQuestionItemIds.add(item.itemId);
@@ -399,8 +404,8 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
       const answers = await askQuestionsRequest(ui, request, undefined, 'occurrence');
       if (!answers) return;
       const answersByKey: Record<string, readonly string[]> = Object.create(null);
-      for (const [key, answer] of Object.entries(answers)) {
-        answersByKey[key] = readAnswerValues(answer);
+      for (const question of questions) {
+        answersByKey[question.id] = readAnswerValues(question, answers[question.id]);
       }
       const text = buildCodexAsyncUserInputReply({ item, answersByKey });
       if (!text) return;
@@ -507,12 +512,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
     'item/tool/requestUserInput',
     async (raw, signal) => {
       if (!matchesOwnThread(raw)) return { answers: {} };
-      const questions = normalizeToolQuestions(raw.questions);
-      if (questions.length === 0) return { answers: {} };
-      if (looksLikeCodexApprovalRequestUserInput({
-        toolName: 'codex_app_server_tool',
-        questions: raw.questions,
-      })) {
+      if (isCodexApprovalRequestUserInput(raw.questions)) {
         const itemKey = toolItemKey(raw, readString(raw.itemId));
         const subject = itemKey ? approvalSubjectsByItem.get(itemKey) : undefined;
         const replyForOutcome = (outcome: CodexApprovalOutcome) => {
@@ -533,13 +533,14 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
         }, signal);
         return replyForOutcome(approvalOutcome(result));
       }
+      const questions = normalizeToolQuestions(raw.questions);
       const answers = await askQuestions(params.ui, questions, signal);
       if (!answers) return { answers: {} };
       return {
         answers: buildCodexRequestUserInputAnswers({
           questions: raw.questions,
           answersByKey: Object.fromEntries(questions.flatMap((question) => {
-            const values = readAnswerValues(answers[question.id]);
+            const values = readAnswerValues(question, answers[question.id]);
             return values.length > 0
               ? [[question.id, values.join(', ')]] as const
               : [];

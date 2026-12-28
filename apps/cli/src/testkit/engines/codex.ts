@@ -35,6 +35,7 @@ type CodexEngine = SimulatedEngine & {
     ): ReturnType<SimulatedEngine['vendor']['askForTool']>;
     permissionRequests(method: string): readonly Record<string, unknown>[];
     requestCommandApproval(params: Record<string, unknown>): Promise<unknown>;
+    requestUserInput(questions: unknown[]): Promise<unknown>;
     endConnection(): void;
     finishWithoutTerminal(): void;
     emitStdout(line: string): void;
@@ -91,19 +92,23 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       threadId: readTurnStarts().at(-1)?.threadId, turn: { id: 'unacknowledged-turn', status: 'completed' },
     });
     const readNative = () => { if (!native) throw new Error('Codex has not started a turn'); return native; };
-    const requestApproval = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+    const requestNative = (method: string, params: Record<string, unknown>): Promise<unknown> => {
       const { socket } = readNative();
-      const id = `approval-${++calls}`;
+      const id = `request-${++calls}`;
       return new Promise(resolve => {
         const listen = (payload: unknown) => {
-          const reply = JSON.parse(String(payload)) as { id?: unknown; result?: { decision?: unknown } };
+          const reply = JSON.parse(String(payload)) as { id?: unknown; result?: unknown };
           if (reply.id !== id) return;
           socket.off('message', listen);
-          resolve(reply.result?.decision);
+          resolve(reply.result);
         };
         socket.on('message', listen);
         socket.send(JSON.stringify({ id, method, params }));
       });
+    };
+    const requestApproval = async (method: string, params: Record<string, unknown>) => {
+      const result = await requestNative(method, params) as { decision?: unknown } | undefined;
+      return result?.decision;
     };
     const endTurn = (turn: object) => {
       const [threadStart] = sent('thread/start');
@@ -200,6 +205,10 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
             conversation: threadId, turn: turnId, workspace: directory,
           });
           return requestApproval('item/commandExecution/requestApproval', filled!);
+        },
+        requestUserInput(questions) {
+          const { threadId, turnId } = readNative();
+          return requestNative('item/tool/requestUserInput', { threadId, turnId, itemId: 'native-question', questions });
         },
         refuseStart(reason) { refusal = reason || null; },
         loseNextAnswer(activityBeforeRefusal) {

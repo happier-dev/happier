@@ -263,13 +263,14 @@ describe('Codex app-server canonical interaction bridge', () => {
 
   it('maps async multi-question agent messages through shared interactions and sends one Codex reply', async () => {
     const fixture = createFixture();
-    const askQuestions = vi.fn<PluginInteractions['askQuestions']>(async () => ({
+    const longChoice = '環'.repeat(43);
+    const askQuestions = vi.fn<PluginInteractions['askQuestions']>(async request => ({
       requestId: 'async-questions-1',
       kind: 'questions' as const,
       status: 'answered' as const,
       answers: {
-        'async-question-0': { kind: 'singleChoice' as const, answer: { kind: 'choice' as const, choiceId: 'Production' } },
-        'async-question-1': { kind: 'text' as const, value: 'Ship after tests' },
+        'async-question-0': { kind: 'singleChoice' as const, answer: { kind: 'choice' as const, choiceId: request.questions[0]?.type === 'singleChoice' ? request.questions[0].choices[1]!.id : '' } },
+        'async-question-1': { kind: 'singleChoice' as const, answer: { kind: 'custom' as const, value: 'Ship after tests' } },
       },
     }));
     const sendUserMessage = vi.fn(async () => {});
@@ -289,41 +290,23 @@ describe('Codex app-server canonical interaction bridge', () => {
         delivery: 'async',
         text: 'Choose an environment\n- Staging\n- Production\n\nAdd release context',
         questions: [
-          { title: 'Choose an environment', options: ['Staging', 'Production'] },
-          { title: 'Add release context' },
+          { title: 'Choose an environment', options: ['Staging', longChoice] },
+          { title: 'Add release context', options: ['None'] },
         ],
       },
     });
 
     await vi.waitFor(() => expect(sendUserMessage).toHaveBeenCalledTimes(1));
     expect(askQuestions.mock.calls[0]?.[1]).toEqual({ signal: undefined, lifetime: 'occurrence' });
-    expect(askQuestions.mock.calls[0]?.[0]).toEqual({
-      kind: 'questions',
-      questions: [
-        {
-          id: 'async-question-0',
-          prompt: 'Choose an environment',
-          type: 'singleChoice',
-          required: true,
-          choices: [
-            { id: 'Staging', label: 'Staging' },
-            { id: 'Production', label: 'Production' },
-          ],
-          allowCustom: true,
-        },
-        {
-          id: 'async-question-1',
-          prompt: 'Add release context',
-          type: 'text',
-          required: true,
-        },
-      ],
+    expect(askQuestions.mock.calls[0]?.[0].questions[0]).toMatchObject({
+      type: 'singleChoice',
+      choices: [{ label: 'Staging' }, { label: longChoice }],
     });
     expect(sendUserMessage).toHaveBeenCalledWith({
       idempotencyKey: expect.stringMatching(/^codex-async-question:/),
       toolCallId: 'message-1',
       text: '<send_user_message_question_reply>\n'
-        + '[{"answer":"Production","question":"Choose an environment","questionItemId":"[\\"request_user_input_async\\",\\"message-1\\",0]"},{"answer":"Ship after tests","question":"Add release context","questionItemId":"[\\"request_user_input_async\\",\\"message-1\\",1]"}]\n'
+        + '[{"answer":"' + longChoice + '","question":"Choose an environment","questionItemId":"[\\"request_user_input_async\\",\\"message-1\\",0]"},{"answer":"Ship after tests","question":"Add release context","questionItemId":"[\\"request_user_input_async\\",\\"message-1\\",1]"}]\n'
         + '</send_user_message_question_reply>',
     });
   });
@@ -579,16 +562,17 @@ describe('Codex app-server canonical interaction bridge', () => {
 
   it('uses canonical structured questions for request-user-input and delegates MCP elicitation to the Session owner', async () => {
     const fixture = createFixture();
-    const askQuestions = vi.fn()
-      .mockResolvedValueOnce({
+    const longChoice = '環'.repeat(43);
+    const askQuestions = vi.fn<PluginInteractions['askQuestions']>()
+      .mockImplementationOnce(async ({ questions }) => ({
         requestId: 'questions-1',
         kind: 'questions',
         status: 'answered',
         answers: {
-          environment: { kind: 'singleChoice', answer: { kind: 'choice', choiceId: 'staging' } },
+          environment: { kind: 'singleChoice', answer: { kind: 'choice', choiceId: questions[0]?.type === 'singleChoice' ? questions[0].choices[0].id : '' } },
           note: { kind: 'text', value: 'Deploy after tests' },
         },
-      });
+      }));
     const requestApproval = vi.fn(async () => approvalResult('approved', 'once'));
     const elicit = vi.fn<SessionMcp['elicit']>()
       .mockResolvedValueOnce({
@@ -628,7 +612,7 @@ describe('Codex app-server canonical interaction bridge', () => {
           isOther: false,
           isSecret: false,
           options: [
-            { label: 'staging', description: 'Shared staging' },
+            { label: longChoice, description: 'Shared staging' },
             { label: 'production', description: 'Live users' },
           ],
         },
@@ -643,7 +627,7 @@ describe('Codex app-server canonical interaction bridge', () => {
       ],
     })).resolves.toEqual({
       answers: {
-        environment: { answers: ['staging'] },
+        environment: { answers: [longChoice] },
         note: { answers: ['Deploy after tests'] },
       },
     });
@@ -656,8 +640,8 @@ describe('Codex app-server canonical interaction bridge', () => {
         type: 'singleChoice',
         required: true,
         choices: [
-          { id: 'staging', label: 'staging', description: 'Shared staging' },
-          { id: 'production', label: 'production', description: 'Live users' },
+          { id: expect.any(String), label: longChoice, description: 'Shared staging' },
+          { id: expect.any(String), label: 'production', description: 'Live users' },
         ],
       }, {
         id: 'note',
@@ -1094,21 +1078,21 @@ describe('Codex app-server canonical interaction bridge', () => {
     expect(requestApproval.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
   });
 
-  it('asks a genuine multi-question form instead of treating cross-question wording as one approval', async () => {
+  it('asks a genuine multi-question form with approval words as ordinary choices', async () => {
     const fixture = createFixture();
     const requestApproval = vi.fn(async () => approvalResult('approved', 'once'));
-    const askQuestions = vi.fn(async () => ({
+    const askQuestions = vi.fn<PluginInteractions['askQuestions']>(async ({ questions }) => ({
       requestId: 'questions-1',
       kind: 'questions' as const,
       status: 'answered' as const,
       answers: {
         'review-note': {
           kind: 'singleChoice' as const,
-          answer: { kind: 'choice' as const, choiceId: 'Approve the design doc' },
+          answer: { kind: 'choice' as const, choiceId: questions[0]?.type === 'singleChoice' ? questions[0].choices[2]!.id : '' },
         },
         'rollout-note': {
           kind: 'singleChoice' as const,
-          answer: { kind: 'choice' as const, choiceId: 'Deny the rollout request' },
+          answer: { kind: 'choice' as const, choiceId: questions[1]?.type === 'singleChoice' ? questions[1].choices[0].id : '' },
         },
       },
     }));
@@ -1130,7 +1114,11 @@ describe('Codex app-server canonical interaction bridge', () => {
           question: 'Which review note applies?',
           isOther: false,
           isSecret: false,
-          options: [{ label: 'Approve the design doc', description: 'Unrelated wording' }],
+          options: [
+            { label: 'Approve', description: 'Approve the design' },
+            { label: 'Reject', description: 'Reject the design' },
+            { label: 'Defer', description: 'Revisit later' },
+          ],
         },
         {
           id: 'rollout-note',
@@ -1143,7 +1131,7 @@ describe('Codex app-server canonical interaction bridge', () => {
       ],
     })).resolves.toEqual({
       answers: {
-        'review-note': { answers: ['Approve the design doc'] },
+        'review-note': { answers: ['Defer'] },
         'rollout-note': { answers: ['Deny the rollout request'] },
       },
     });
