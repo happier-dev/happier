@@ -68,7 +68,8 @@ function buildFlushSummary(params: {
     meta: segment.meta,
     kind: segment.kind,
     sidechainId: segment.sidechainId,
-    sawText: segment.accumulatedText.length > 0 || segment.sourceMessageId !== undefined,
+    sawText: !segment.terminalIntent?.withdrawn && (segment.accumulatedText.length > 0 || segment.sourceMessageId !== undefined),
+    ...(segment.terminalIntent?.withdrawn ? { withdrawn: true as const } : {}),
     didDurablyFlush: didSegmentDurablyFlush(segment, params.expectedState(segment)),
     didDeliver: didSegmentDurablyFlush(segment, params.expectedState(segment)) && segment.lastCommittedDelivered,
     ...(didSegmentDurablyFlush(segment, params.expectedState(segment)) && segment.lastCommittedDelivered
@@ -542,6 +543,7 @@ export function createStreamedTranscriptWriter(
     sidechainId: string | null,
     meta?: Readonly<Record<string, unknown>>,
     holderReplay?: HolderReplayCommit,
+    sourceMessageId?: string,
   ) => {
     const reused = holderReplay && findCommittedHolderRange?.(holderReplay.range);
     if (holderReplay && (!deltaText || reused)) {
@@ -551,6 +553,7 @@ export function createStreamedTranscriptWriter(
     if (!deltaText) return;
 
     const segment = getOrCreateSegment(kind, sidechainId, meta, holderReplay)!;
+    segment.sourceMessageId ??= sourceMessageId;
     if (holderReplay) {
       segment.finishFromStream ??= holderReplay.finishFromStream;
       trackHolderReplayCommit(segment, holderReplay);
@@ -570,10 +573,9 @@ export function createStreamedTranscriptWriter(
     maybeCommitDurableStreamingSnapshot(segment);
   };
 
-  const overrideSegmentText = (kind: SegmentKind, text: string, sidechainId: string | null): boolean => {
-    const segment = getExistingSegment(kind, sidechainId);
-    if (!segment) return false;
-    if (segment.accumulatedText === text) return true;
+  const replaceSegmentText = (segment: SegmentRuntime, text: string): void => {
+    if (segment.accumulatedText === text) return;
+    const { kind, sidechainId } = segment;
     if (!text.startsWith(segment.accumulatedText)) segment.textGeneration += 1;
     segment.accumulatedText = text;
     segment.textVersion += 1;
@@ -588,8 +590,17 @@ export function createStreamedTranscriptWriter(
         source: 'streaming',
       });
     }
-    maybeEmitLiveStreamingSnapshot(segment);
-    maybeCommitDurableStreamingSnapshot(segment);
+    if (!segment.terminalIntent) {
+      maybeEmitLiveStreamingSnapshot(segment);
+      maybeCommitDurableStreamingSnapshot(segment);
+    }
+  };
+
+  const overrideSegmentText = (kind: SegmentKind, text: string, sidechainId: string | null, sourceMessageId?: string): boolean => {
+    const segment = getExistingSegment(kind, sidechainId);
+    if (!segment) return false;
+    segment.sourceMessageId ??= sourceMessageId;
+    replaceSegmentText(segment, text);
     return true;
   };
 
@@ -598,6 +609,7 @@ export function createStreamedTranscriptWriter(
     interruptedReason?: string;
     admission?: CommittedTranscriptAdmission;
     retainForTurnEnd?: boolean;
+    retainNamedForTurnEnd?: true;
     keepOpen?: boolean;
   }): Promise<StreamedTranscriptFlushSummary> => {
     const drainPromises: Promise<void>[] = [];
@@ -621,7 +633,8 @@ export function createStreamedTranscriptWriter(
       const didFlush = () => isCommittedTranscriptAdmissionSatisfied(opts.admission, {
         persisted: didSegmentDurablyFlush(segment, state), delivered: segment.lastCommittedDelivered,
       });
-      if (keepOpen && didFlush()) continue;
+      const retain = opts.retainForTurnEnd || opts.retainNamedForTurnEnd && segment.sourceMessageId !== undefined;
+      if ((keepOpen || retain) && didFlush()) continue;
       requestLivePublication(segment, intent);
       drainPromises.push((async () => {
         // A delayed ephemeral completion must settle before the same-localId durable terminal row.
@@ -637,7 +650,7 @@ export function createStreamedTranscriptWriter(
           segments.has(segment)
           && didFlush()
         ) {
-          if (!keepOpen && !opts.retainForTurnEnd) segments.delete(segment);
+          if (!keepOpen && !retain) segments.delete(segment);
         } else if (segments.has(segment)) {
           logger.infoFile('[StreamedTranscriptWriter] Terminal snapshot delivery unresolved; retained for retry', {
             localId: segment.segmentLocalId,
@@ -692,16 +705,32 @@ export function createStreamedTranscriptWriter(
   };
 
   return {
-    appendAssistantDelta: (deltaText, opts) => appendDelta('assistant', deltaText, normalizeSidechainId(opts?.sidechainId), opts?.meta, opts?.holderReplay),
+    appendAssistantDelta: (deltaText, opts) => appendDelta('assistant', deltaText, normalizeSidechainId(opts?.sidechainId), opts?.meta, opts?.holderReplay, opts?.sourceMessageId),
     appendThinkingDelta: (deltaText, opts) => appendDelta('thinking', deltaText, normalizeSidechainId(opts?.sidechainId), undefined, opts?.holderReplay),
-    overrideAssistantText: (text, opts) => overrideSegmentText('assistant', text, normalizeSidechainId(opts?.sidechainId)),
+    overrideAssistantText: (text, opts) => overrideSegmentText('assistant', text, normalizeSidechainId(opts?.sidechainId), opts?.sourceMessageId),
     overrideThinkingText: (text, opts) => overrideSegmentText('thinking', text, normalizeSidechainId(opts?.sidechainId)),
     enableDurableCommits,
     discard,
     hasPendingSegments: () => segments.size > 0,
     finalizeSegment: async (opts) => {
       const key = buildStreamedTranscriptSegmentKey(opts.kind, opts.sidechainId);
-      const segment = Array.from(segments).find((candidate) => candidate.key === key && candidate.sourceMessageId === opts.sourceMessageId)
+      const named = (candidate: SegmentRuntime) => candidate.key === key
+        && (candidate.sourceMessageId ?? params.namedMessageId) === opts.sourceMessageId;
+      if (opts.withdrawn) {
+        const withdrawn = Array.from(segments).filter(named);
+        if (!withdrawn.length) return null;
+        const withdrawnMessageSeqs = withdrawn.flatMap(segment =>
+          segment.lastCommittedSequence === undefined ? [] : [segment.lastCommittedSequence]);
+        for (const segment of withdrawn) {
+          segment.sourceMessageId ??= opts.sourceMessageId;
+          segment.terminalIntent = { state: 'complete', withdrawn: true };
+          replaceSegmentText(segment, '');
+        }
+        const summary = await flushSegments(withdrawn, { reason: 'turn-end', admission: opts.admission });
+        return { ...summary, withdrawnMessageSeqs };
+      }
+      const open = findAppendableSegment(key);
+      const segment = (open && named(open) ? open : Array.from(segments).reverse().find(named))
         ?? (opts.holderReplay?.finishFromStream
           ? getOrCreateSegment(opts.kind, opts.sidechainId, undefined, opts.holderReplay, true)
           : getExistingSegment(opts.kind, opts.sidechainId));
@@ -714,7 +743,9 @@ export function createStreamedTranscriptWriter(
         trackHolderReplayCommit(segment, opts.holderReplay);
         segment.textVersion += 1;
       }
-      if (opts.text !== undefined) overrideSegmentText(opts.kind, opts.text, opts.sidechainId);
+      if (opts.text !== undefined && (!opts.textForOpenSegmentOnly || !segment.terminalIntent)) {
+        replaceSegmentText(segment, opts.text);
+      }
       return await flushSegments([segment], { reason: 'turn-end', admission: opts.admission,
         retainForTurnEnd: opts.retainForTurnEnd });
     },

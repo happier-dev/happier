@@ -1,3 +1,4 @@
+import { isWithdrawnAssistantRow } from '@/sync/domains/messages/isWithdrawnAssistantRow';
 import { readStoredSessionMediaMessageMeta } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 import { sortTranscriptMessagesOldestFirst, type Message } from '@happier-dev/session-core/messages';
 
@@ -29,7 +30,7 @@ export type TranscriptExportOptions = Readonly<{
 }>;
 
 function transcriptChildren(message: Message, includeSubagents: boolean): readonly Message[] {
-    return includeSubagents && message.kind === 'tool-call' ? message.children : [];
+    return includeSubagents && message.kind === 'tool-call' ? message.children.filter(child => !isWithdrawnAssistantRow(child)) : [];
 }
 
 function transcriptRecord(
@@ -89,7 +90,8 @@ export function serializeTranscript(
     options: TranscriptExportOptions = {},
 ): string {
     const includeSubagents = options.includeSubagents !== false;
-    const records = sortTranscriptMessagesOldestFirst([...messages]).map(message => transcriptRecord(message, includeSubagents, options.requestedToolOutput === true));
+    const records = sortTranscriptMessagesOldestFirst(messages.filter(message => !isWithdrawnAssistantRow(message)))
+        .map(message => transcriptRecord(message, includeSubagents, options.requestedToolOutput === true));
     return format === 'json'
         ? `${JSON.stringify(records, null, 2)}\n`
         : records.map(markdownBlock).join('\n\n') + (records.length ? '\n' : '');

@@ -56,6 +56,7 @@ type RuntimeMessageDeltaBridge = Readonly<{
     sourceMessageId: string;
     holderReplay?: HolderReplayCommit;
     unnamedStreamKey?: string;
+    withdrawn?: true;
     admission?: CommittedTranscriptAdmission;
   }>) => Promise<StreamedTranscriptFlushSummary | null>;
   flushAll: (args: Readonly<{
@@ -82,11 +83,14 @@ export type RuntimeTranscriptProjectionParams = Parameters<typeof projectRuntime
 export type AdmittedRuntimeTranscriptProjectionParams = Omit<RuntimeTranscriptProjectionParams, 'event'> & Readonly<{
   event: AgentSessionRuntimeEvent;
 }>;
+type NativeTranscriptCommitReceipt = TranscriptMessageCommitResult & Readonly<{
+  directObservation?: ReturnType<typeof resolveCommittedTranscriptObservation>;
+}>;
 type CommittedNativeTranscript = Readonly<{
   role: 'assistant' | 'reasoning' | 'user';
   sidechainId: string | null;
   hasText: boolean;
-  result: Promise<TranscriptMessageCommitResult>;
+  result: Promise<NativeTranscriptCommitReceipt>;
 }>;
 type SessionTranscriptProjection = {
   commits: Map<string, CommittedNativeTranscript>;
@@ -159,27 +163,28 @@ function resolveCommittedTranscriptObservation(event: Readonly<{
 }
 
 function buildRuntimeMessageStreamArgs(
-  event: Extract<AgentSessionRuntimeEvent, { kind: 'message-delta' | 'transcript-message-committed' }>,
+  event: Extract<AgentSessionRuntimeEvent, { kind: 'message-delta' | 'transcript-message-committed' | 'transcript-message-retracted' }>,
   channel: 'assistant' | 'reasoning',
-  messageId: string | null = event.messageId ?? null,
+  messageId: string | null = 'messageId' in event ? event.messageId ?? null : null,
 ): RuntimeMessageStreamArgs {
-  const foreground = isForegroundTurnRuntimeTranscriptEvent(event);
+  const foreground = event.kind !== 'transcript-message-retracted' && isForegroundTurnRuntimeTranscriptEvent(event);
+  const sidechainId = 'sidechainId' in event ? event.sidechainId ?? null : null;
   return {
     // A native message has one transcript identity even when its authoritative
     // source observation is Session scoped. Only unnamed output needs turn scope.
     streamKey: messageId
-      ? JSON.stringify([event.sessionId, event.sidechainId ?? null, channel, messageId])
+      ? JSON.stringify([event.sessionId, sidechainId, channel, messageId])
       : foreground
         ? JSON.stringify([event.turnId, channel, null])
-        : JSON.stringify([event.sessionId, event.sidechainId ?? null, event.turnId ?? null, channel, null]),
-    sidechainId: event.sidechainId ?? null,
+        : JSON.stringify([event.sessionId, sidechainId, event.turnId ?? null, channel, null]),
+    sidechainId,
     ...('phase' in event && event.phase === 'commentary' ? { phase: event.phase } : {}),
     ...(messageId ? { messageId } : {}),
     ...(foreground ? { foregroundTurnId: event.turnId } : {}),
   };
 }
 
-type TurnRowReceipt = (turnId: string, sequence: number) => void;
+type TurnRowReceipt = (turnId: string, sequence: number, isAssistantAnswer?: boolean) => void;
 
 function readTurnRowSequence(delivered: boolean, sequence: number | undefined): number | undefined {
   return delivered && sequence !== undefined && Number.isSafeInteger(sequence) && sequence >= 0 ? sequence : undefined;
@@ -194,10 +199,10 @@ function projectCommittedAssistantReceipt(
   if (!isForegroundTurnRuntimeTranscriptEvent(event)) return {};
   const sequence = readTurnRowSequence(result.delivered, result.committedSequence);
   if (sequence === undefined) return {};
-  onTurnRowCommitted?.(event.turnId, sequence);
-  return (!('phase' in event) || event.phase !== 'commentary')
-    && (event.kind === 'message-delta' ? event.channel === 'assistant' : event.role === 'assistant') && hasText
-    ? { finalAssistantMessageSeq: sequence } : {};
+  const isAssistantAnswer = (!('phase' in event) || event.phase !== 'commentary')
+    && (event.kind === 'message-delta' ? event.channel === 'assistant' : event.role === 'assistant') && hasText;
+  onTurnRowCommitted?.(event.turnId, sequence, isAssistantAnswer);
+  return isAssistantAnswer ? { finalAssistantMessageSeq: sequence } : {};
 }
 
 function buildRuntimeToolLocalId(event: Readonly<{
@@ -494,11 +499,12 @@ export async function publishRuntimeTurnChangeSet(params: RuntimeTurnChangeSetPu
 
 function assertStreamedTranscriptFlushDurability(
   summaries: readonly StreamedTranscriptFlushSummary[],
-  eventKind: 'tool-call' | 'tool-result' | 'turn-complete' | 'turn-failed' | 'turn-cancelled' | 'transcript-message-committed',
+  eventKind: 'tool-call' | 'tool-result' | 'turn-complete' | 'turn-failed' | 'turn-cancelled'
+    | 'transcript-message-committed' | 'transcript-message-retracted',
 ): void {
   const failedRequiredSegment = summaries
     .flatMap((summary) => summary.segments)
-    .find((segment) => segment.sawText && !segment.didDurablyFlush);
+    .find((segment) => (segment.sawText || segment.withdrawn) && !segment.didDurablyFlush);
   if (!failedRequiredSegment) return;
   throw new RuntimeTranscriptRequiredAdmissionError(
     'streamed_final_not_durable',
@@ -555,11 +561,11 @@ function keepStoppedAnswer(session: RuntimeTranscriptProjectionSession, summarie
     .filter((segment) => segment.kind === 'assistant' && segment.meta?.phase !== 'commentary' && segment.sidechainId === sidechainId).at(-1)?.interrupted;
 }
 
-function readFinishedMessageReceipt(summary: StreamedTranscriptFlushSummary, eventKind: 'transcript-message-committed',
-  sidechainId: string | null): TranscriptMessageCommitResult {
+function readFinishedMessageReceipt(summary: StreamedTranscriptFlushSummary,
+  eventKind: 'transcript-message-committed' | 'transcript-message-retracted', sidechainId: string | null): TranscriptMessageCommitResult {
   assertStreamedTranscriptFlushDurability([summary], eventKind);
   const sequence = summary.segments.find(segment => segment.kind === 'assistant' && segment.sidechainId === sidechainId)?.committedSequence;
-  return { persisted: true, delivered: summary.segments.every(segment => !segment.sawText || segment.didDeliver === true),
+  return { persisted: true, delivered: summary.segments.every(segment => !(segment.sawText || segment.withdrawn) || segment.didDeliver),
     ...(sequence === undefined ? {} : { committedSequence: sequence }) };
 }
 
@@ -612,8 +618,9 @@ function readFlushedAssistantReceipt(
   for (const summary of summaries) for (const segment of summary.segments) {
     const sequence = readTurnRowSequence(segment.didDeliver, segment.committedSequence);
     if (segment.sidechainId !== null || sequence === undefined) continue;
-    onTurnRowCommitted?.(turnId, sequence);
-    if (segment.kind === 'assistant' && segment.meta?.phase !== 'commentary') {
+    const isAssistantAnswer = segment.kind === 'assistant' && !segment.withdrawn && segment.meta?.phase !== 'commentary';
+    onTurnRowCommitted?.(turnId, sequence, isAssistantAnswer);
+    if (isAssistantAnswer) {
       finalAssistantMessageSeq = Math.max(finalAssistantMessageSeq ?? 0, sequence);
     }
   }
@@ -898,12 +905,11 @@ async function projectRuntimeTranscriptEventContent(
       } } : {}),
     });
     if (reusedSequence !== undefined && isForegroundTurnRuntimeTranscriptEvent(event)) {
-      onTurnRowCommitted?.(event.turnId, reusedSequence);
+      const isAssistantAnswer = event.channel === 'assistant' && event.phase !== 'commentary';
+      onTurnRowCommitted?.(event.turnId, reusedSequence, isAssistantAnswer);
+      if (isAssistantAnswer) return { projected: true, kind: event.kind, finalAssistantMessageSeq: reusedSequence };
     }
-    return { projected: true, kind: event.kind, ...closedReply,
-      ...(reusedSequence !== undefined && event.channel === 'assistant' && event.phase !== 'commentary' && isForegroundTurnRuntimeTranscriptEvent(event)
-        ? { finalAssistantMessageSeq: reusedSequence } : {}),
-    };
+    return { projected: true, kind: event.kind, ...closedReply };
   }
   if (event.kind === 'tool-progress') {
     const { provider } = params;
@@ -1250,6 +1256,54 @@ async function projectRuntimeTranscriptEventContent(
     return { projected: true, kind: event.kind, ...assistantReceipt,
       ...(terminalSourceMessage ? { terminalSourceMessage } : {}) };
   }
+  if (event.kind === 'transcript-message-retracted') {
+    const { commits } = getSessionTranscriptProjection(params.session);
+    const withdrawnAssistantMessageSeqs = new Set<number>();
+    for (const messageId of event.messageIds) {
+      const incumbent = commits.get(messageId);
+      if (incumbent && (incumbent.role !== 'assistant' || incumbent.sidechainId !== null || !incumbent.hasText)) continue;
+      assertRequiredTranscriptAdmission(params.admission, event.kind);
+      const summary = await params.runtimeMessageDeltaBridge?.finalizeSegment({
+        ...buildRuntimeMessageStreamArgs(event, 'assistant', messageId),
+        channel: 'assistant',
+        text: '',
+        sourceMessageId: messageId,
+        withdrawn: true,
+        ...(params.admission ? { admission: params.admission } : {}),
+      });
+      const previous = await incumbent?.result;
+      const directObservation = previous?.directObservation;
+      let result: NativeTranscriptCommitReceipt;
+      if (summary) {
+        result = readFinishedMessageReceipt(summary, event.kind, null);
+        for (const sequence of summary.withdrawnMessageSeqs ?? []) withdrawnAssistantMessageSeqs.add(sequence);
+        for (const segment of summary.segments) {
+          if (segment.committedSequence !== undefined) withdrawnAssistantMessageSeqs.add(segment.committedSequence);
+        }
+      } else if (directObservation && params.provider) {
+        // Reconcile the original observation under its existing durable row key.
+        result = await commitRequiredRuntimeTranscriptMessage({
+          ...directObservation,
+          session: params.session,
+          provider: params.provider,
+          body: { type: 'message', message: '' },
+          localId: messageId,
+          meta: { source: 'runtime', runtimeEventKind: event.kind,
+            ...(event.turnId ? { runtimeTurnId: event.turnId } : {}) },
+          updatedAt: Math.max(directObservation.updatedAt, event.emittedAtMs),
+          eventKind: event.kind,
+          ...(params.admission ? { admission: params.admission } : {}),
+        });
+      } else {
+        continue;
+      }
+      getSessionCommittedTranscriptLocalIds(params.session).add(messageId);
+      if (previous?.committedSequence !== undefined) withdrawnAssistantMessageSeqs.add(previous.committedSequence);
+      if (result.committedSequence !== undefined) withdrawnAssistantMessageSeqs.add(result.committedSequence);
+      commits.set(messageId, { role: 'assistant', sidechainId: null, hasText: false, result: Promise.resolve(result) });
+    }
+    return { projected: true, kind: event.kind, withdrawnAssistantMessageSeqs: [...withdrawnAssistantMessageSeqs] };
+  }
   if (event.kind !== 'transcript-message-committed' || event.role !== 'user' && !params.provider) {
     return { projected: false, reason: 'unsupported_event' };
   }
@@ -1274,7 +1328,7 @@ async function projectRuntimeTranscriptEventContent(
       throw new RuntimeTranscriptRequiredAdmissionError('delivery_not_confirmed', event.kind);
     }
     holderReplay?.onCommitted(result.committedSequence);
-    return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result, onTurnRowCommitted) };
+    return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result, onTurnRowCommitted, incumbent.hasText) };
   }
   if (committedLocalIds.has(event.messageId) && !holderReplay?.finishFromStream) {
     const readSequence = params.replayCloudTranscript && params.session.readCommittedCloudReplySequence;
@@ -1302,7 +1356,7 @@ async function projectRuntimeTranscriptEventContent(
   }
   const provider = params.provider;
   const channel = event.role;
-  const commit = async (): Promise<TranscriptMessageCommitResult> => {
+  const commit = async (): Promise<NativeTranscriptCommitReceipt> => {
     if (event.role === 'user') {
       const result = await commitRequiredRuntimeTranscriptUserText({
         session: params.session,
@@ -1378,7 +1432,7 @@ async function projectRuntimeTranscriptEventContent(
       ...(holderReplay ? { holderReplay } : {}),
     });
     committedLocalIds.add(event.messageId);
-    return result;
+    return { ...result, directObservation: observation };
   };
   const publication = commit();
   pending.set(event.messageId, { role: channel, sidechainId: event.sidechainId ?? null,

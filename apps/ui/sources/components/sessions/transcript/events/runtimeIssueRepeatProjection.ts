@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { Message } from '@happier-dev/session-core/messages';
+import { isWithdrawnAssistantRow } from '@/sync/domains/messages/isWithdrawnAssistantRow';
 import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
 import { isWorkflowRunNoticeRepresentedByStart } from '../turnGrouping/workflowTranscriptTurns';
 
@@ -111,7 +112,7 @@ function collectHiddenTranscriptRows(
   const readRecoveredSignInQuestion = createRecoveredSignInQuestionReader();
   for (const messageId of visibleMessageIdsOldestFirst) {
     const message = messagesById[messageId];
-    if (isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
+    if (isWithdrawnAssistantRow(message) || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
     const issue = readTextRuntimeIssue(message);
@@ -185,7 +186,7 @@ function resolveTranscriptVisibilityProjection(
       hasContextCompactionLifecycle = true;
       break;
     }
-    if (isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
+    if (isWithdrawnAssistantRow(message) || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
     const issue = readTextRuntimeIssue(message);

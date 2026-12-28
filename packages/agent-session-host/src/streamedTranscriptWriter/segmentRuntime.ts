@@ -46,6 +46,7 @@ export type StreamedTranscriptSegmentRuntime = {
   terminalIntent: {
     state: 'complete' | 'interrupted';
     interruptedReason?: string;
+    withdrawn?: true;
   } | null;
   isCommittingDurable: boolean;
   pendingDurableCommit: { state: StreamedTranscriptSegmentState; interruptedReason?: string } | null;

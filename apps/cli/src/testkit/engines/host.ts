@@ -226,7 +226,7 @@ export interface EngineConversation {
   readonly asked: number;
   stop(): Promise<void>;
   /** Closes this conversation and opens it again, from nothing but what was stored, with a further message. */
-  reopen(text: string): Promise<EngineConversation>;
+  reopen(text: string | null): Promise<EngineConversation>;
   /** Everything this opening has written for the person to read: the Session's transcript, or the Run's own output. */
   shown(): string;
   /** The persisted transcript and permission state the App reduces into rows. */
@@ -739,7 +739,8 @@ export async function startRun(
     notifyParentOnCompletion?: boolean;
     delegatedByParent?: true;
     attached?: ReturnType<typeof createRunParentSession>;
-    exposeDrafts?: true }>,
+    exposeDrafts?: true;
+    ioMode?: 'request_response' | 'streaming' }>,
 ) {
   const { agent, profileCatalog, engineRegistry } = await resolveRunEngine(engine, runOptions?.observeMessage);
   const asks = createAskStore();
@@ -847,7 +848,7 @@ export async function startRun(
     acpSessionModeId: engine.acpSessionModeId,
     notifyParentOnCompletion: runOptions?.notifyParentOnCompletion,
     ...(runOptions?.delegatedByParent && session ? { intent: 'delegate' as const, launchOrigin: { kind: 'session' as const, sessionId: session.sessionId } } : {}),
-    ioMode: 'request_response',
+    ioMode: runOptions?.ioMode ?? 'request_response',
     ...(homeUrl ? { requesterWorkAttributionV1: attribution } : {}),
     // The guest explicitly starts with no Connected Account defaults.
     ...(authorization ? { requesterExecutionAuthorization: authorization, connectedServices: null } : {}),
@@ -976,7 +977,7 @@ export async function startRun(
         const next = openHost(rows);
         await next.recoverRetainedRuns();
         const reopened = converse(next, rows, [...retainedRows, ...written]);
-        await reopened.send(text);
+        if (text !== null) await reopened.send(text);
         return reopened;
       },
       shown: () => JSON.stringify([written, host.getPublic(runId)]),

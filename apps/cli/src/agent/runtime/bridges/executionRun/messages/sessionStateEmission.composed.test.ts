@@ -306,6 +306,32 @@ describe('createExecutionRunControllerMessageHandler', () => {
     ctrl.streamWriter?.discard();
   });
 
+  it('keeps a row closed by a tool call when the finished message revises its beginning', async () => {
+    const ctrl = createController();
+    const rows = new Map<string, string>();
+    const writer = ctrl.streamWriter = createStreamedTranscriptWriter({
+      provider: 'codex',
+      session: { async enqueueAgentMessageCommitted(_provider, body, options) {
+        if (body.type === 'message') rows.set(options.localId, body.message);
+        return { persisted: true, delivered: true };
+      } },
+    });
+    const handler = createExecutionRunControllerMessageHandler({
+      ctrl, runId: 'run_1', sidechainId: 'sidechain_1', computeSidechainStreamText: text => text, sendAcp: async () => {},
+      parentProvider: 'codex', runs: new Map([['run_1', createRunningRun()]]), backendSupportsResume: true,
+      writeActivityMarker: async () => {}, getNowMs: () => 123,
+    });
+    try {
+      handler({ type: 'model-output', messageId: 'X', textDelta: 'Hello wrld' });
+      handler({ type: 'tool-call', toolName: 'Read', callId: 'read', args: {} });
+      await vi.waitFor(() => expect([...rows.values()]).toEqual(['Hello wrld']));
+      handler({ type: 'model-output', messageId: 'X', fullText: 'Hello world, done.' });
+      await writer.flushAll({ reason: 'turn-end' });
+      expect(ctrl.buffer).toBe('Hello world, done.');
+      expect([...rows.values()]).toEqual(['Hello wrld']);
+    } finally { writer.discard(); }
+  });
+
   it('replaces a draft in its own streamed row and retains earlier message artifacts in the run buffer', async () => {
     const ctrl = createController();
     const rows = new Map<string, string>();

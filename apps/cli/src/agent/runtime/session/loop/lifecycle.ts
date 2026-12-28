@@ -466,9 +466,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const runtimeTranscriptStateByTurnId = new Map<string, {
     failure?: RuntimeTranscriptRequiredAdmissionError;
     userLocalIds: Set<string>;
-    hasAssistantText?: true;
+    assistantTextMessageIds: Set<string | null>;
+    assistantMessageSeqs: Set<number>;
     changedFiles?: boolean | null;
-    finalAssistantMessageSeq?: number;
     failureMessageSeq?: number;
     /** The number of the event that ended this turn; its end waits for no later write. */
     endEventNumber?: number;
@@ -513,7 +513,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const readTurnTranscriptState = (turnId: string) => {
     let state = runtimeTranscriptStateByTurnId.get(turnId);
     if (!state) {
-      state = { userLocalIds: new Set<string>() };
+      state = { userLocalIds: new Set(), assistantTextMessageIds: new Set(), assistantMessageSeqs: new Set() };
       runtimeTranscriptStateByTurnId.set(turnId, state);
     }
     return state;
@@ -628,7 +628,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               .sort((left, right) => left - right)
           : [];
         const startUserMessageSeq = userMessageSeqs[0];
-        const finalAssistantMessageSeq = turnState?.finalAssistantMessageSeq ?? null;
+        let finalAssistantMessageSeq: number | null = null;
+        for (const sequence of turnState?.assistantMessageSeqs ?? []) {
+          finalAssistantMessageSeq = Math.max(finalAssistantMessageSeq ?? sequence, sequence);
+        }
         const failureMessageSeq = mutation.action === 'fail' ? turnState?.failureMessageSeq : undefined;
         const projectedRange = turnState?.projectedTranscriptRange;
         const projectedTerminalSeq = turnState?.terminalSourceMessage?.committedSequence;
@@ -1036,12 +1039,17 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       : typeof parsedProjectionTurnId === 'string'
         ? parsedProjectionTurnId
         : activeRuntimeTranscriptTurnId;
-    if (projectionTurnId
+    if (projectionTurnId && message.kind === 'transcript-message-retracted') {
+      // Update the observed text before any replacement delta arrives, even if its row writes are still queued.
+      const observed = readTurnTranscriptState(projectionTurnId).assistantTextMessageIds;
+      observed.delete(null);
+      for (const messageId of message.messageIds) observed.delete(messageId);
+    } else if (projectionTurnId
       && isForegroundTurnRuntimeTranscriptEvent(message)
       && ((message.kind === 'message-delta' && message.channel === 'assistant')
         || (message.kind === 'transcript-message-committed' && message.role === 'assistant'))
       && message.text.trim().length > 0) {
-      readTurnTranscriptState(projectionTurnId).hasAssistantText = true;
+      readTurnTranscriptState(projectionTurnId).assistantTextMessageIds.add(message.messageId ?? null);
     }
     if (params.config.publishHostRuntimeEvent) {
       try {
@@ -1063,8 +1071,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       toolNormalizationSource,
       publishTurnChangeSet: repositoryCheckpointLifecycle?.publishTurnChangeSet,
       onTurnChangeFacts: ({ turnId, changedFiles }) => { readTurnTranscriptState(turnId).changedFiles = changedFiles; },
-      onTurnRowCommitted: (turnId, sequence) => {
+      onTurnRowCommitted: (turnId, sequence, isAssistantAnswer) => {
         const state = readTurnTranscriptState(turnId);
+        if (isAssistantAnswer) state.assistantMessageSeqs.add(sequence);
         const range = state.projectedTranscriptRange;
         state.projectedTranscriptRange = range
           ? { first: Math.min(range.first, sequence), last: Math.max(range.last, sequence) }
@@ -1086,9 +1095,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       } catch (error) {
         transcriptProjectionError = error;
       }
-      if (projectionTurnId && projectionResult?.projected && projectionResult.finalAssistantMessageSeq !== undefined) {
-        const state = readTurnTranscriptState(projectionTurnId);
-        state.finalAssistantMessageSeq = Math.max(state.finalAssistantMessageSeq ?? 0, projectionResult.finalAssistantMessageSeq);
+      if (projectionTurnId && projectionResult?.projected && projectionResult.withdrawnAssistantMessageSeqs?.length) {
+        const sequences = readTurnTranscriptState(projectionTurnId).assistantMessageSeqs;
+        for (const sequence of projectionResult.withdrawnAssistantMessageSeqs) sequences.delete(sequence);
       }
       if (projectionTurnId && projectionResult?.projected && projectionResult.terminalSourceMessage) {
         readTurnTranscriptState(projectionTurnId).terminalSourceMessage = projectionResult.terminalSourceMessage;
@@ -1116,8 +1125,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           || message.kind === 'turn-cancelled')
       ) {
         const state = readTurnTranscriptState(projectionTurnId);
-        if (message.kind === 'turn-complete' && state.hasAssistantText
-          && state.finalAssistantMessageSeq === undefined && !homeRefused && !params.session.isTranscriptKeptOutsideHome?.()) {
+        if (message.kind === 'turn-complete' && state.assistantTextMessageIds.size > 0
+          && state.assistantMessageSeqs.size === 0 && !homeRefused && !params.session.isTranscriptKeptOutsideHome?.()) {
           transcriptProjectionError ??= new RuntimeTranscriptRequiredAdmissionError('delivery_not_confirmed', message.kind);
         }
       }

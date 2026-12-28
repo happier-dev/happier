@@ -38,6 +38,30 @@ describe('the owner\'s event rows in the owner\'s app', () => {
             .toEqual(['other-account', 'recovered', 'answer', 'latest-refusal']);
     });
 
+    it('hides withdrawn assistant rows after a live revision and on first read', () => {
+        const ids = ['earlier', 'streamed', 'direct', 'answer'];
+        const before = Object.fromEntries(ids.map(id => [id, textRow(id, 'agent-text')]));
+        const final = {
+            ...before,
+            streamed: {
+                ...textRow('streamed', 'agent-text', {
+                    happierStreamSegmentV1: {
+                        v: 1, segmentLocalId: 'streamed', segmentKind: 'assistant',
+                        segmentState: 'complete', textGeneration: 1,
+                    },
+                }),
+                text: '',
+            },
+            direct: {
+                ...textRow('direct', 'agent-text', { runtimeEventKind: 'transcript-message-retracted' }),
+                text: '',
+            },
+        };
+        expect(filter(ids, before)).toEqual(ids);
+        expect(filter(ids, final)).toEqual(['earlier', 'answer']);
+        expect(filter(ids, { ...final })).toEqual(['earlier', 'answer']);
+    });
+
     it.each(Object.entries({ ...OWNER_EVENTS, ...OWNER_WAITS }))('stay as they are (%s)', async (_kind, event) => {
         const alone = (await renderScreen(<Row event={event as never} sessionId="s1" serverId="https://home.example.test" />)).getTextContent();
         const drawn = (await renderScreen(drawnEventRows({ filter, Row }, [textRow('q', 'user-text'), eventRow('e', event), textRow('a', 'agent-text')]))).getTextContent();

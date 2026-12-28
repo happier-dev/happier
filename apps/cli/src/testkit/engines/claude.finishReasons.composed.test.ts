@@ -120,6 +120,11 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
           message: { id: '$id', type: 'message', role: 'assistant', model: 'claude-opus-5-5',
             content: [{ type: 'text', text: 'Withdrawn half answer' }] },
         },
+      ]);
+      if (surface === 'Session') await vi.waitFor(() =>
+        expect(JSON.stringify(conversation.readAppTranscriptSources().rows)).toContain('Withdrawn half answer'),
+      );
+      await engine.vendor.replay!([
         {
           type: 'system', subtype: 'model_refusal_fallback', uuid: '$id', session_id: '$conversation',
           trigger: 'refusal', direction: 'retry', scope: 'session', original_model: 'claude-opus-5-5',
@@ -132,7 +137,13 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
       expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
       await vi.waitFor(() => {
         expect(conversation.shown()).toContain('Answer of Sonnet');
-        if (surface === 'Session') expect(conversation.shown()).toContain(notice);
+        if (surface === 'Session') {
+          expect(conversation.shown()).toContain(notice);
+          const rows = JSON.stringify(conversation.readAppTranscriptSources().rows);
+          expect(rows).toContain('Earlier retained answer.');
+          expect(rows).toContain('Answer of Sonnet');
+          expect(rows).not.toContain('Withdrawn half answer');
+        }
       });
       if ('readRun' in conversation) {
         const result = conversation.readRun()?.inputTurns?.last?.result;

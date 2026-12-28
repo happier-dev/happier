@@ -5,6 +5,7 @@ export type RuntimeTranscriptProjectionResult =
     projected: true;
     /** Exact foreground assistant custody, independent of notification previews. */
     finalAssistantMessageSeq?: number;
+    withdrawnAssistantMessageSeqs?: readonly number[];
     terminalSourceMessage?: Readonly<{ localId: string; committedSequence?: number;
       personalFollow?: TranscriptMessageCommitResult['personalFollow']; whenCommitted?: Promise<SessionPersonalFollowCommit | null> }>;
     kind:
@@ -21,7 +22,8 @@ export type RuntimeTranscriptProjectionResult =
       | 'turn-complete'
       | 'turn-failed'
       | 'turn-cancelled'
-      | 'transcript-message-committed';
+      | 'transcript-message-committed'
+      | 'transcript-message-retracted';
   }>
   | Readonly<{
     projected: false;

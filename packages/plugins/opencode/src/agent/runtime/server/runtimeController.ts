@@ -2408,7 +2408,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (type === 'session.next.retried') {
         if (!eventSessionId || eventSessionId !== state.providerSessionId) return;
         const messageId = readNonBlankOpaqueIdentifier(properties.assistantMessageID);
-        if (messageId && state.activeTurnId && state.turnInFlight && state.currentTurnObservedMessageIds.has(messageId)) {
+        if (dialect === 'v2' && messageId && state.activeTurnId && state.turnInFlight && state.currentTurnObservedMessageIds.has(messageId)) {
           const providerMessageKey = buildOpenCodeProviderSessionMessageKey(eventSessionId, messageId);
           if (liveMessagesWithText.has(messageId) || state.currentTurnPublishedAssistantMessageIds.has(providerMessageKey)) {
             // The failed row stays in provider history even after its live text is retracted.

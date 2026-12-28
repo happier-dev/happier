@@ -12,7 +12,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { ENGINE_MACHINE_ID, openSession, startRun } from './host';
+import { createRunParentSession, ENGINE_MACHINE_ID, openSession, startRun } from './host';
 import { withOpenCodeEngine } from './opencode';
 import twoThoughts from './recordings/opencode-two-thoughts.json';
 import type { SimulatedEngine } from './types';
@@ -582,8 +582,14 @@ it.each([
 }));
 
 
-it('retracts only the two OpenCode V2 messages named by the retry frames', () => withOpenCodeV2Engine(async engine => {
-  const run = await startRun(engine, 'First prompt', { bounded: true });
+it.each(['Session', 'kept Run', 'one-time Run'] as const)('retracts only the OpenCode V2 messages named by the retry frames in a %s', surface => withOpenCodeV2Engine(async engine => {
+  const conversation = surface === 'Session'
+    ? await openSession(engine, 'First prompt')
+    : await startRun(engine, 'First prompt', {
+      ...(surface === 'one-time Run' ? { bounded: true as const } : {}),
+      attached: createRunParentSession(engine),
+      exposeDrafts: true,
+    });
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     // OpenCode 2.6.7, G/out-mine/oc2-half-once.wire.jsonl, lines 57-86.
@@ -599,10 +605,18 @@ it('retracts only the two OpenCode V2 messages named by the retry frames', () =>
     engine.vendor.retryV2Answer(error, 3);
     await engine.vendor.say('All of the answer.');
     await engine.vendor.finishTurn();
-    await run.waitForRunTerminal();
-    expect(await run.readRunResponse()).toMatchObject({
-      run: { status: 'succeeded' },
-      latestToolResult: 'Earlier retained answer.\n\nAll of the answer.',
-    });
-  } finally { await run.dispose(); }
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    if ('readRunResponse' in conversation) {
+      if (surface === 'one-time Run') await conversation.waitForRunTerminal();
+      expect(await conversation.readRunResponse()).toMatchObject({
+        run: { status: surface === 'one-time Run' ? 'succeeded' : 'running' },
+        latestToolResult: 'Earlier retained answer.\n\nAll of the answer.',
+      });
+    }
+    const rows = JSON.stringify(conversation.readAppTranscriptSources().rows);
+    expect(rows).toContain('Earlier retained answer.');
+    expect(rows).toContain('All of the answer.');
+    expect(rows).not.toContain('half 1 of an answer');
+    expect(rows).not.toContain('half 2 of an answer');
+  } finally { await conversation.dispose(); }
 }));

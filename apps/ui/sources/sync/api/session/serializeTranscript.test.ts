@@ -22,3 +22,22 @@ it.each(['happier', 'happierMedia'])('exports stored image references under %s',
         { name: 'gone.png' },
     ]);
 });
+
+it('skips withdrawn replies at the top level and in subagent output', () => {
+    const answer = { kind: 'agent-text', id: 'answer', localId: null, createdAt: 1, text: 'Final answer.' } satisfies Message;
+    const withdrawn = { ...answer, id: 'abandoned', text: '', meta: { runtimeEventKind: 'transcript-message-retracted' } };
+    const subagent = {
+        kind: 'tool-call', id: 'subagent', localId: null, createdAt: 2,
+        tool: { name: 'Task', input: {}, state: 'completed', createdAt: 2, startedAt: 2, completedAt: 3, description: null },
+        children: [withdrawn, { ...answer, id: 'child-answer', text: 'Child answer.' }],
+    } satisfies Message;
+    const messages = [withdrawn, answer, subagent];
+    const records = JSON.parse(serializeTranscript(messages, 'json'));
+    expect(records.map((record: { id: string }) => record.id)).toEqual(['answer', 'subagent']);
+    expect(records[1].children.map((record: { id: string }) => record.id)).toEqual(['child-answer']);
+    const markdown = serializeTranscript(messages, 'markdown');
+    expect(markdown.match(/^## Assistant$/gm)).toHaveLength(1);
+    expect(markdown).toContain('Final answer.');
+    expect(markdown).toContain('Child answer.');
+    expect(markdown).not.toContain('abandoned');
+});

@@ -108,6 +108,7 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
       sourceMessageId: string;
       holderReplay?: HolderReplayCommit;
       unnamedStreamKey?: string;
+      withdrawn?: true;
       admission?: CommittedTranscriptAdmission;
     }>) {
       if (args.holderReplay?.adopted && args.holderReplay.finishFromStream && !writerByStreamKey.has(args.streamKey)) {
@@ -131,8 +132,18 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
         // The final source fact can omit turn scope while naming an already
         // foreground-owned message. Its exact receipt still belongs to that turn.
         retainForTurnEnd: entry.args.foregroundTurnId !== undefined,
+        withdrawn: args.withdrawn,
       });
-      if (!entry.writer.hasPendingSegments()) writerByStreamKey.delete(streamKey);
+      if (!entry.writer.hasPendingSegments()) {
+        writerByStreamKey.delete(streamKey);
+      } else if (summary && streamKey !== args.streamKey) {
+        // The native commit names this row without changing its durable local ID.
+        writerByStreamKey.delete(streamKey);
+        writerByStreamKey.set(args.streamKey, {
+          writer: entry.writer,
+          args: { ...entry.args, streamKey: args.streamKey, messageId: args.sourceMessageId },
+        });
+      }
       return summary;
     },
 

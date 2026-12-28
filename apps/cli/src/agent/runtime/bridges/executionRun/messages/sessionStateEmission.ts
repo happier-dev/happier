@@ -10,7 +10,7 @@ import type { AgentMessageHandler, SessionId } from '@/agent/core/AgentMessage';
 import type { ExecutionRunParentSessionPermissionRequestEnvelope } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
-import { projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
+import { projectSideQuestionTranscriptMeta, readExecutionRunAnswerAdmission, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import type { ExecutionRunState } from '../executionRunTypes';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -464,7 +464,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
         || msg.type === 'terminal-output'
       )
     ) {
-      args.ctrl.streamWriter.flushAll({ reason: 'tool-call-boundary' });
+      args.ctrl.streamWriter.flushAll({ reason: 'tool-call-boundary', retainNamedForTurnEnd: true });
       completedStreamPrefix = args.ctrl.sidechainStreamBuffer;
     }
 
@@ -482,6 +482,15 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     if (msg.type === 'model-output-retracted') {
       assistantOutput.retract(msg.messageIds);
       args.ctrl.buffer = readTurnOutput();
+      const writer = args.ctrl.streamWriter;
+      if (writer) {
+        // Start the corrections now so the next message cannot append to these rows.
+        const admission = readExecutionRunAnswerAdmission(args.ctrl);
+        const corrections = msg.messageIds.map(sourceMessageId => writer.finalizeSegment({
+          kind: 'assistant', sidechainId: args.sidechainId, sourceMessageId, text: '', withdrawn: true, admission,
+        }));
+        args.ctrl.pendingHostBarrier = appendExecutionRunControllerHostBarrier(args.ctrl, Promise.all(corrections));
+      }
       args.onModelOutput?.();
       return;
     }
@@ -506,7 +515,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     const { startsMessage, transcriptText, currentAssistantText, currentIsCommentary } = output;
     forwarder.forward(msg);
     if (startsMessage) {
-      args.ctrl.streamWriter?.flushAll({ reason: 'tool-call-boundary' });
+      args.ctrl.streamWriter?.flushAll({ reason: 'tool-call-boundary', retainNamedForTurnEnd: true });
       completedStreamPrefix = args.ctrl.sidechainStreamBuffer;
       messageGapUnstreamed = true;
     }
@@ -534,9 +543,10 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
           happierExecutionRunInputTurnV1: projectExecutionRunInputTurn(inputTurn) } : {}),
       } : undefined;
       const finishedMessageId = typeof msg.fullText === 'string' ? msg.messageId : undefined;
+      const streamOptions = { sidechainId: args.sidechainId, sourceMessageId: msg.messageId };
       // Progress remains visible when this profile reserves its answer row for structured completion.
       if (nextStreamText === null && currentIsCommentary) {
-        const options = { sidechainId: args.sidechainId };
+        const options = streamOptions;
         if (typeof msg.fullText !== 'string') {
           streamWriter.appendAssistantDelta(msg.textDelta ?? '', { ...options, meta });
         } else {
@@ -563,10 +573,10 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
         if (nextStreamText.startsWith(prevStreamText)) {
           const delta = nextStreamText.slice(prevStreamText.length);
           if (delta.length > 0) {
-            streamWriter.appendAssistantDelta(delta, { sidechainId: args.sidechainId, ...(meta ? { meta } : {}) });
+            streamWriter.appendAssistantDelta(delta, { ...streamOptions, ...(meta ? { meta } : {}) });
           }
         } else {
-          streamWriter.overrideAssistantText(nextStreamText.slice(completedStreamPrefix.length), { sidechainId: args.sidechainId });
+          streamWriter.overrideAssistantText(nextStreamText.slice(completedStreamPrefix.length), streamOptions);
         }
         args.ctrl.sidechainStreamBuffer = nextStreamText;
       }
@@ -575,7 +585,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
         // The finished message completes the row it grew in and gives it the Agent's own id. The turn's end checks that it is stored.
         args.ctrl.sidechainStreamBuffer = nextStreamText;
         void streamWriter.finalizeSegment({ kind: 'assistant', sidechainId: args.sidechainId, sourceMessageId: finishedMessageId,
-          text: nextStreamText.slice(completedStreamPrefix.length), retainForTurnEnd: true }).catch(() => undefined);
+          text: nextStreamText.slice(completedStreamPrefix.length), textForOpenSegmentOnly: true, retainForTurnEnd: true }).catch(() => undefined);
       }
     }
 

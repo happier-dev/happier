@@ -7567,6 +7567,26 @@ describe('createOpenCodeServerRuntime', () => {
     await native.dispose();
   });
 
+  it('keeps accepting same-message text across a retry notification in V1', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, harness, client, dialect: 'v1' });
+    runtime.beginTurnLifecycle('v1-retry-turn');
+    const text = (delta: string) => runtime.handleProviderEvent({ type: 'message.part.delta', properties: {
+      sessionID: 'ses-1', messageID: 'same-answer', partID: 'same-part', partType: 'text', delta,
+    } });
+    try {
+      await text('An abandoned half');
+      await runtime.handleProviderEvent({ type: 'session.next.retried', properties: {
+        sessionID: 'ses-1', assistantMessageID: 'same-answer', status: { type: 'retry', attempt: 1 },
+      } });
+      await text('The answer after retry.');
+      expect(runtimeEvents).toContainEqual(expect.objectContaining({ kind: 'turn-progress', retry: expect.anything() }));
+      expect(runtimeEvents).not.toContainEqual(expect.objectContaining({ kind: 'transcript-message-retracted' }));
+      expect(runtimeEvents).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'The answer after retry.' }));
+    } finally { await runtime.resetOrDisposeRuntime(); }
+  });
+
   it('projects the admitted V2 retry notification through the existing adapter and current turn', async () => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
