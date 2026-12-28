@@ -8,6 +8,11 @@ import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
+import { t } from '@/text';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { SessionCompanionAddBinding } from './picker/SessionCompanionAddControl';
 import type { SessionCompanionInstanceControls } from './SessionCompanionItemFrame';
@@ -21,7 +26,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { SessionCompanionContent } = await import('./SessionCompanionContent');
 const { SessionCompanionScreen } = await import('./SessionCompanionScreen');
 const { SessionHeaderActionMenu } = await import('@/components/sessions/actions/SessionHeaderActionMenu');
-const { SessionCompanionRevealPortProvider } = await import('./presentation/SessionCompanionRevealPort');
+const { SessionCompanionRevealOwner, SessionCompanionRevealPortProvider } = await import('./presentation/SessionCompanionRevealPort');
 const { PaneHeaderSlotProvider, PaneHeaderSlotScope, usePublishedPaneHeaderContent } = await import('@/components/appShell/panes/paneHeaderSlot');
 const { PaneHeaderActions } = await import('@/components/appShell/panes/PaneHeaderActions');
 const { SessionCompanionAddControl } = await import('./picker/SessionCompanionAddControl');
@@ -278,6 +283,43 @@ describe('Companion widget write acknowledgement', () => {
         await flushHookEffects({ cycles: 3 });
         expect(open).toHaveBeenCalledOnce();
         expect(Modal.confirm).not.toHaveBeenCalled();
+    });
+    it('closes the selected desktop Companion pane from the Session header overflow', async () => {
+        restoreGlobals = withPopoverWebGlobals();
+        const boundary = httpBoundary();
+        restoreSyncLoader = (await loadSyncSingletonForTests()).dispose;
+        connection = await restoreServerAccountForTest({ serverUrl: 'https://companion-header-hide.test', accountId: 'account-a', request: boundary.request });
+        const serverId = connection.home.id;
+        storage.setState({ isDataReady: true, profileScope: { serverId, accountId: 'account-a' }, settingsScope: { serverId, accountId: 'account-a' } });
+        await setActionEnabled(boundary, true, 'session.presentation.apply');
+        const session = createSessionFixture({ id: 'session-1', serverId });
+        storage.getState().applySessions([session]);
+        const address = { serverId, sessionId: session.id };
+        const scopeId = createSessionPaneScopeId(session.id, serverId, null);
+        const openFullSurface = vi.fn();
+        const current: { pane?: ReturnType<typeof useAppPaneScope> } = {};
+        function Probe() {
+            const pane = useAppPaneScope(scopeId);
+            current.pane = pane;
+            return <><PresentationOwner {...address} /><SessionCompanionRevealOwner address={address} paneScopeId={scopeId}
+                openFullSurface={openFullSurface} closeRight={pane.closeRight} revealBoardItem={() => {}}>
+                <SessionHeaderActionMenu sessionId={session.id} session={session} companionHeaderActionPlacement="overflow"
+                    companionHeaderIntent={{ operation: 'hide', accessibility: 'hide', itemCount: 5, expanded: true, checked: true }} />
+            </SessionCompanionRevealOwner></>;
+        }
+        const screen = await renderScreen(<AppPaneProvider><Probe /></AppPaneProvider>);
+        const dropdown = screen.findByType(DropdownMenu);
+        await act(async () => {
+            current.pane!.openRight({ tabId: 'companion' });
+            current.pane!.setRightTab('companion');
+            dropdown.props.onOpenChange(true);
+        });
+        expect(current.pane?.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'companion' });
+        const hide = dropdown.props.items.find(item => item.checked && item.accessibilityLabel?.includes(t('sessionBoard.companion.actions.hide')));
+        expect(hide).toBeDefined();
+        await act(async () => { dropdown.props.onSelect(hide!.id); });
+        await vi.waitFor(() => expect(current.pane?.scopeState?.right.isOpen).toBe(false));
+        expect(openFullSurface).not.toHaveBeenCalled();
     });
     it.each(['setup', 'inputs', 'rename'] as const)('keeps %s unsaved when the actual local preference owner loses its realm', async operation => {
         restoreGlobals = withPopoverWebGlobals();

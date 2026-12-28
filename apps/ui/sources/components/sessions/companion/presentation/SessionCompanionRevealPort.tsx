@@ -1,10 +1,11 @@
 import * as React from 'react';
 
+import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
 import type { SessionCompanionMutationOutcome } from '../state/useSessionCompanionController';
-import { useResolveSessionCompanionPlacement } from '../layout/useSessionCompanionPlacement';
+import { isSessionCompanionSidePanelOpen, useResolveSessionCompanionPlacement } from '../layout/useSessionCompanionPlacement';
 import { shouldOpenFullCompanionAfterShow } from '../sessionCompanionHeaderIntent';
 
 /**
@@ -18,6 +19,7 @@ import { shouldOpenFullCompanionAfterShow } from '../sessionCompanionHeaderInten
 export type SessionCompanionRevealPort = Readonly<{
     address: SessionAddress;
     openFullSurface: () => void;
+    closeSidePanel?: () => void;
     revealAfterMutation: (outcome: SessionCompanionMutationOutcome) => void;
     /** Reveals the exact current Board item through the mounted Session shell. */
     revealBoardItem: (itemId: string) => void;
@@ -31,6 +33,7 @@ export function SessionCompanionRevealPortProvider(
     props: React.PropsWithChildren<Readonly<{
         address: SessionAddress | null;
         openFullSurface: () => void;
+        closeSidePanel?: () => void;
         revealAfterMutation: (outcome: SessionCompanionMutationOutcome) => void;
         revealBoardItem: (itemId: string) => void;
         showItemInChat?: SessionCompanionRevealPort['showItemInChat'];
@@ -41,12 +44,13 @@ export function SessionCompanionRevealPortProvider(
             ? Object.freeze({
                 address: props.address,
                 openFullSurface: props.openFullSurface,
+                closeSidePanel: props.closeSidePanel,
                 revealAfterMutation: props.revealAfterMutation,
                 revealBoardItem: props.revealBoardItem,
                 showItemInChat: props.showItemInChat,
             })
             : null
-    ), [props.address, props.openFullSurface, props.revealAfterMutation, props.revealBoardItem, props.showItemInChat]);
+    ), [props.address, props.openFullSurface, props.closeSidePanel, props.revealAfterMutation, props.revealBoardItem, props.showItemInChat]);
     return (
         <SessionCompanionRevealContext.Provider value={value}>
             {props.children}
@@ -63,6 +67,7 @@ export function SessionCompanionRevealOwner(
     props: React.PropsWithChildren<Readonly<{
         address: SessionAddress | null;
         paneScopeId: string;
+        closeRight: () => void;
         openFullSurface: () => void;
         revealBoardItem: (itemId: string) => void;
         showItemInChat?: SessionCompanionRevealPort['showItemInChat'];
@@ -73,6 +78,11 @@ export function SessionCompanionRevealOwner(
         serverId: props.address?.serverId ?? null,
         paneScopeId: props.paneScopeId,
     });
+    const getReadState = useAppPaneContext(value => value.getReadState);
+    const { closeRight, paneScopeId } = props;
+    const closeSidePanel = React.useCallback(() => {
+        if (isSessionCompanionSidePanelOpen(getReadState().scopes[paneScopeId])) closeRight();
+    }, [closeRight, getReadState, paneScopeId]);
     const revealAfterMutation = React.useCallback((outcome: SessionCompanionMutationOutcome) => {
         if (shouldOpenFullCompanionAfterShow({
             applied: outcome.applied,
@@ -86,6 +96,7 @@ export function SessionCompanionRevealOwner(
         <SessionCompanionRevealPortProvider
             address={props.address}
             openFullSurface={props.openFullSurface}
+            closeSidePanel={closeSidePanel}
             revealAfterMutation={revealAfterMutation}
             revealBoardItem={props.revealBoardItem}
             showItemInChat={props.showItemInChat}

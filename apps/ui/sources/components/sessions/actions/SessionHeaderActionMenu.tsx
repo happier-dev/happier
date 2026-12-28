@@ -1467,7 +1467,9 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
     if (!companionHeaderIntent) return;
     switch (companionHeaderIntent.operation) {
       case 'hide':
-        await applySessionCompanionHumanIntent({ address: companionAddress, intent: { kind: 'companion.hide' } });
+        if (await applySessionCompanionHumanIntent({ address: companionAddress, intent: { kind: 'companion.hide' } })) {
+          companionRevealPort?.closeSidePanel?.();
+        }
         return;
       case 'expand':
         await applySessionCompanionHumanIntent({ address: companionAddress, intent: { kind: 'companion.collapse.set', collapsed: false } });

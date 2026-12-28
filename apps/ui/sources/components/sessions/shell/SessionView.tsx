@@ -2975,6 +2975,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
             <SessionCompanionRevealOwner
                 address={companionAddress}
                 paneScopeId={paneScopeId}
+                closeRight={pane.closeRight}
                 openFullSurface={openCompanionFullSurface}
                 revealBoardItem={revealCompanionBoardItemThroughPresentation}
                 showItemInChat={showCompanionItemInChatThroughPresentation}
@@ -2998,6 +2999,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
         companionAddress,
         companionSummaryDestinations,
         openCompanionFullSurface,
+        pane.closeRight,
         paneScopeId,
         revealCompanionBoardItemThroughPresentation,
         showCompanionItemInChatThroughPresentation,

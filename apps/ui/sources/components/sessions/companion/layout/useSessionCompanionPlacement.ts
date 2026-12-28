@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
 import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import {
     useSessionCockpitBottomChromeHeight,
     useSessionCockpitComposerChromeHeight,
@@ -19,6 +20,10 @@ import {
 } from './resolveSessionCompanionPlacement';
 import type { SessionCompanionPreferenceV1 } from '../state/sessionCompanionPreference';
 import { useSessionCompanionCardBounds } from './sessionCompanionCardMeasurement';
+
+export function isSessionCompanionSidePanelOpen(scope: PaneScopeState | null | undefined): boolean {
+    return scope?.right.isOpen === true && scope.right.activeTabId === 'companion';
+}
 
 /**
  * The mounted host's binding to the pure placement resolver.
@@ -52,7 +57,7 @@ export function useResolveSessionCompanionPlacementForDensity(
         const scope = value.state.scopes[input.paneScopeId];
         return {
             bottomIsOpen: scope?.bottom.isOpen === true,
-            presentedInSidePanel: scope?.right.isOpen === true && scope.right.activeTabId === 'companion',
+            presentedInSidePanel: isSessionCompanionSidePanelOpen(scope),
         };
     });
     const fontScale = useWindowFontScale();

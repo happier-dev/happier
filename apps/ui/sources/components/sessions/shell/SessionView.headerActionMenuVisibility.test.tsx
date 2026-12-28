@@ -1889,8 +1889,11 @@ describe('SessionView header action menu visibility', () => {
       windowDimensionsState.width = 1200;
     });
 
-    it('offers Hide for a Companion rail that is visible beside Chat', async () => {
+    it.each(['reserved rail', 'side panel in a maximized desktop workspace pane'])(
+      'offers Hide for Companion visible beside Chat as a %s', async (presentation) => {
       platformState.os = 'web';
+      const inSidePanel = presentation !== 'reserved rail';
+      if (inSidePanel) windowDimensionsState.width = 3440;
       const sessionId = 's1';
       const serverId = account.home.id;
       const paneScopeId = createSessionPaneScopeId(sessionId, serverId);
@@ -1900,6 +1903,14 @@ describe('SessionView header action menu visibility', () => {
         multiPaneEnabled: true, deviceType: 'tablet', bottomPresentation: 'docked',
         layout: { main: 'docked', kind: 'single', right: 'hidden', details: 'hidden' },
       };
+      if (inSidePanel) {
+        paneGeometry.layout = {
+          ...paneGeometry.layout,
+          arrangement: 'editor', containerWidthPx: 3150, containerHeightPx: 1140,
+          mainRegionHeightPx: 1140, mainRegionWidthPx: 440,
+          layout: { main: 'docked', kind: 'threePane', right: 'docked', details: 'docked' },
+        };
+      }
       const { useMutateSessionCompanionPreference } = await import('@/sync/store/sessionCompanion');
       function ShowCompanion() {
         const mutate = useMutateSessionCompanionPreference();
@@ -1915,6 +1926,11 @@ describe('SessionView header action menu visibility', () => {
         const screen = await renderSessionView();
         try {
           await act(async () => {
+            if (inSidePanel) {
+              pane.openRight({ tabId: 'companion' });
+              pane.setRightTab('companion');
+              return;
+            }
             publishSessionCompanionCardBounds({ sessionId, serverId, paneScopeId, density: 'compact', fontScale: 1 },
               { widthPx: 320, heightPx: 210 });
           });

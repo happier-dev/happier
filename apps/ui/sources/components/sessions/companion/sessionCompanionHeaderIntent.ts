@@ -21,7 +21,7 @@ export type SessionCompanionHeaderIntent = Readonly<{
     operation: SessionCompanionHeaderOperation;
     accessibility: SessionCompanionHeaderAccessibility;
     itemCount: number;
-    /** Content is on screen in the reserved rail, not merely selected locally. */
+    /** Companion content is visible beside Chat. */
     expanded: boolean;
     /** Overflow preserves the viewer-local selected state independently of its action. */
     checked: boolean;
@@ -43,6 +43,16 @@ export function resolveSessionCompanionHeaderIntent(
     input: SessionCompanionHeaderIntentInput,
 ): SessionCompanionHeaderIntent {
     const itemCount = resolveSessionCompanionItemCount(input);
+    if (!input.isPhone && (input.placement.kind === 'reserved_rail' || input.placement.kind === 'side_panel')) {
+        return {
+            operation: 'hide',
+            accessibility: 'hide',
+            itemCount,
+            expanded: true,
+            checked: true,
+        };
+    }
+
     if (!input.visible) {
         const operation = input.isPhone ? 'show_and_open_full' : 'show';
         return {
@@ -60,16 +70,6 @@ export function resolveSessionCompanionHeaderIntent(
             accessibility: 'open_full',
             itemCount,
             expanded: false,
-            checked: true,
-        };
-    }
-
-    if (input.placement.kind === 'reserved_rail') {
-        return {
-            operation: 'hide',
-            accessibility: 'hide',
-            itemCount,
-            expanded: true,
             checked: true,
         };
     }
@@ -128,5 +128,5 @@ export function shouldOpenFullCompanionAfterShow(input: Readonly<{
     resolvePlacement: (preference: SessionCompanionPreferenceV1) => SessionCompanionPlacement;
 }>): boolean {
     const placement = input.resolvePlacement(input.applied);
-    return placement.kind !== 'reserved_rail' && placement.kind !== 'measuring_rail';
+    return placement.kind !== 'reserved_rail' && placement.kind !== 'measuring_rail' && placement.kind !== 'side_panel';
 }
