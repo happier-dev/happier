@@ -26,6 +26,7 @@ export type SessionSelectionRow = Readonly<{
     machineName: string | null;
     /** Project and Machine in short, for a row that has one line for everything. */
     place: string;
+    homeLabel?: string;
     working: boolean;
     statusText: string;
     statusTone: 'danger' | 'attention' | 'neutral';
@@ -50,11 +51,11 @@ export function projectSessionSelectionRows(
         const machine = machineId ? storage.getState().machines[machineId] : undefined;
         const machineName = (machine ? getSettledMachineDisplayName(machine) : null) ?? null;
         const where = readSessionPlace(session) ?? '';
+        const homeLabel = includeServerName ? getServerProfileById(session.serverId)?.name ?? session.serverId : undefined;
         return {
             id: sessionAddressKey(address), address, label: getSessionName(session),
-            subtitle: includeServerName
-                ? [getServerProfileById(session.serverId)?.name ?? session.serverId, where].filter(Boolean).join(' · ')
-                : where,
+            subtitle: homeLabel ? [homeLabel, where].filter(Boolean).join(' · ') : where,
+            ...(homeLabel ? { homeLabel } : {}),
             agentId,
             machineId,
             machineName,

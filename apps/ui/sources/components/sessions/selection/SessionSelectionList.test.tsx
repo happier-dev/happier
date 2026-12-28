@@ -44,6 +44,33 @@ describe('shared Session selection list', () => {
         expect(style?.minHeight).toBe(160);
     });
 
+    it('shows and announces the Home on identical inline destinations across Homes', async () => {
+        const candidate = (serverId: string, id: string) => ({
+            ...createSessionFixture({ id, metadata: { name: 'Same title', path: '/project', host: 'machine' } }), serverId,
+        });
+        const choose = vi.fn();
+        const a = candidate('home-a', 'a');
+        const b = candidate('home-b', 'b');
+        const render = (rows: ReturnType<typeof projectSessionSelectionRows>) => (
+            <SessionSelectionList rows={rows} title="Sessions" testID="chooser" rowPresentation="inline"
+                searchPlaceholder="Search" emptyStateLabel="Empty" maxHeight={400}
+                onSelectSession={choose} onRequestClose={vi.fn()} />
+        );
+        const screen = await renderScreen(render(projectSessionSelectionRows([a, b])));
+        expect(screen.getTextContent()).toContain('home-a');
+        expect(screen.getTextContent()).toContain('home-b');
+        for (const home of ['home-a', 'home-b']) {
+            expect(screen.root.findAll(node => typeof node.props.accessibilityLabel === 'string'
+                && node.props.accessibilityLabel.includes('Same title') && node.props.accessibilityLabel.includes(home)).length)
+                .toBeGreaterThan(0);
+        }
+        await screen.pressByTestIdAsync('chooser-option-b');
+        expect(choose).toHaveBeenCalledWith({ serverId: 'home-b', sessionId: 'b' });
+        await screen.unmount();
+        const single = await renderScreen(render(projectSessionSelectionRows([a])));
+        expect(single.getTextContent()).not.toContain('home-a');
+    });
+
     it('leaves the place of a Session whose folder is not known yet empty instead of calling it a status', () => {
         const [row] = projectSessionSelectionRows([{ ...createSessionFixture({ id: 'starting', metadata: null }), serverId: 'home-a' }]);
         expect(row).toMatchObject({ subtitle: '', place: '' });

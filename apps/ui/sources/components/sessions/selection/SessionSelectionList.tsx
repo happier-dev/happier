@@ -60,9 +60,14 @@ function readRowStatusLine(row: SessionSelectionRow): string {
     return row.working || row.statusTone !== 'neutral' ? row.statusText : row.activityLabel;
 }
 
+function readRowContext(row: SessionSelectionRow): string {
+    return [row.homeLabel, row.place].filter(Boolean).join(' · ');
+}
+
 function RowStatusLine({ row }: Readonly<{ row: SessionSelectionRow }>) {
     const { theme } = useUnistyles();
     const status = readRowStatusLine(row);
+    const context = readRowContext(row);
     const quiet = Boolean(row.disabledReason) || row.statusTone === 'neutral';
     const color = row.statusTone === 'danger' ? theme.colors.status.error : theme.colors.status.actionRequired;
     return (
@@ -71,7 +76,7 @@ function RowStatusLine({ row }: Readonly<{ row: SessionSelectionRow }>) {
                 ? <ActivitySpinner size={12} color={theme.colors.text.secondary} />
                 : row.statusTone === 'attention' ? <View style={styles.attentionDot} /> : null}
             <Text variant="meta" numberOfLines={1} style={styles.statusLine}>
-                {quiet ? [status, row.place].filter(Boolean).join(' · ') : <><Text variant="meta" style={{ color }}>{status}</Text>{row.place ? ` · ${row.place}` : null}</>}
+                {quiet ? [status, context].filter(Boolean).join(' · ') : <><Text variant="meta" style={{ color }}>{status}</Text>{context ? ` · ${context}` : null}</>}
             </Text>
         </View>
     );
@@ -81,8 +86,9 @@ const LiveSessionRowDetails = React.memo(function LiveSessionRowDetails({ row }:
     const gate = useLayoutPresentationSignal();
     const item = React.useMemo(() => ({ type: 'session' as const, ...row.address }), [row.address]);
     const { session } = useSessionListRowViewModelInput(item, gate);
-    const live = React.useMemo(() => session ? projectSessionSelectionRows([{ ...session, serverId: row.address.serverId }])[0] ?? row : row,
-        [row, session]);
+    const live = React.useMemo(() => session
+        ? projectSessionSelectionRows([{ ...session, serverId: row.address.serverId }], { includeServerName: row.homeLabel !== undefined })[0] ?? row
+        : row, [row, session]);
     return <View>
         <Text variant="label" numberOfLines={1}>{live.label}</Text>
         <RowStatusLine row={live} />
@@ -164,9 +170,10 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
     const toOption = React.useCallback((row: SessionSelectionDisplayRow): SelectionListOption => {
         const key = searchActive && buildSessionListServerScopedRowKey(row.address.serverId, row.address.sessionId);
         const searchRow = key ? searchRenderables.get(key) : undefined;
+        const label = searchRow ? getSessionName(searchRow) : row.label;
         return {
             id: row.id, testID: `${props.testID}-option-${row.address.sessionId}`,
-            label: searchRow ? getSessionName(searchRow) : row.label,
+            label,
             ...(live ? { labelContent: <LiveSessionRowDetails row={row} />, searchText: row.place } : {}),
             disabled: Boolean(row.disabledReason) || props.disabled === true || props.pendingOptionId != null,
             ...(props.pendingOptionId === row.id ? { loading: true } : {}),
@@ -179,8 +186,11 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
                 : <SessionAgentCatalogIdentityIcon agentId={row.agentId} machineId={row.machineId}
                     serverId={row.address.serverId} size={20} color={theme.colors.text.secondary}
                     testID={`${props.testID}-agent-logo-${row.address.sessionId}`} />,
+            ...(inline && row.homeLabel ? {
+                accessibilityLabel: [label, readRowStatusLine(row), readRowContext(row)].filter(Boolean).join(' · '),
+            } : {}),
             ...(live ? {} : inline ? {
-                subtitle: [readRowStatusLine(row), row.place].filter(Boolean).join(' · '),
+                subtitle: [readRowStatusLine(row), readRowContext(row)].filter(Boolean).join(' · '),
                 subtitleContent: <RowStatusLine row={row} />,
                 subtitleLines: 1,
             } : {
