@@ -61,6 +61,7 @@ import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemon
   removeAgentRuntimeDaemonServiceAuthorityIfOwned } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -3166,9 +3167,9 @@ describe('createCliActionDeps workflow boundary', () => {
         executionTarget: { kind: targetKind }, workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
         origin: { kind: 'direct' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } },
     }));
-    const index = { id: recordId, runId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0', contentRevision: '0',
-      lifecycle: 'failed', createdAt: timestamp, updatedAt: timestamp };
-    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+    let index = { id: recordId, runId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0', contentRevision: '0',
+      lifecycle: recovered === 'declined' ? 'waiting_for_approval' : 'failed', createdAt: timestamp, updatedAt: timestamp };
+    let contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
       mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId,
         sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0' },
       progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: definition.blocks[0]!.id, scope: [] },
@@ -3180,8 +3181,8 @@ describe('createCliActionDeps workflow boundary', () => {
           : { kind: 'session', sessionId, localInputId: 'input-1' },
         recovery: { conversation: 'same_conversation', input: { kind: 'original' } } },
     }));
-    const rootIndex = { ...index, id: rootId, sequence: '0', parentRecordId: null, lifecycle: 'needs_attention' };
-    const rootContentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+    let rootIndex = { ...index, id: rootId, sequence: '0', parentRecordId: null, lifecycle: 'needs_attention' };
+    let rootContentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
       mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId: rootId,
         sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
       progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: { blockId: '$root', scope: [] },
@@ -3206,8 +3207,26 @@ describe('createCliActionDeps workflow boundary', () => {
         ? { index, contentEnvelope, parentRevision: 2 }
         : body.invocationId === rootId
           ? { index: rootIndex, contentEnvelope: rootContentEnvelope, parentRevision: 2 } : null } };
+      if (recovered === 'declined' && body.operation === 'invocations.fact' && typeof body.contentEnvelope === 'string') {
+        const isRoot = body.invocationId === rootId;
+        if (!isRoot && body.invocationId !== recordId) throw new Error('unexpected_invocation');
+        const prior = isRoot ? rootIndex : index;
+        if (body.invocationAttempt !== prior.attempt || body.expectedLifecycle !== prior.lifecycle
+          || body.expectedContentRevision !== prior.contentRevision) throw new Error('currentness_conflict');
+        const updated = WorkflowRunInvocationIndexV1Schema.parse({ ...prior, lifecycle: body.lifecycle,
+          contentRevision: (BigInt(prior.contentRevision) + 1n).toString() });
+        if (isRoot) {
+          rootIndex = { ...updated, parentRecordId: null };
+          rootContentEnvelope = body.contentEnvelope;
+        } else {
+          index = { ...updated, parentRecordId: rootId };
+          contentEnvelope = body.contentEnvelope;
+        }
+        return { data: { ...updated, parentRevision: 2 } };
+      }
       if (body.operation === 'invocations.list') return { data: {
-        invocations: [rootIndex, index], parentRevision: 2, keyCensus,
+        invocations: [rootIndex, index].filter(row => body.parentRecordId === undefined || row.parentRecordId === body.parentRecordId),
+        parentRevision: 2, keyCensus,
         ...(body.progressEnvelopes ? { progressEnvelopesByInvocationId: { [rootId]: rootContentEnvelope, [recordId]: contentEnvelope } } : {}) } };
       throw new Error(`unexpected_effect:${String(body.operation)}`);
     });
@@ -3265,8 +3284,18 @@ describe('createCliActionDeps workflow boundary', () => {
       sessionId: 'cli-global', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot: () => enabledFeatures as never });
     const inspected = await deps.workflowAction!({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: recordId }, context: {} });
     if (recovered === 'declined') {
-      expect(inspected).toMatchObject({ invocation: { recoveryAvailability: {
-        retry: { kind: 'available', causalInvocationIds: expect.arrayContaining([recordId]) } } } });
+      expect(inspected).toMatchObject({ invocation: { index: { lifecycle: 'waiting_for_approval' }, recoveryAvailability: {
+        reattach: { kind: 'available' } } } });
+      expect(await deps.workflowAction!({ actionId: 'workflow.run.resume', input: { mode: 'recover', runId, expectedRevision: 2,
+        invocations: [{ kind: 'reattach', invocation: { recordId } }] }, context: {} }))
+        .toMatchObject({ run: { id: runId, state: 'interrupted', revision: 2 }, intent: 'recovery_required' });
+      expect(await deps.workflowAction!({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: recordId }, context: {} }))
+        .toMatchObject({ invocation: { index: { id: recordId, attempt: '0', lifecycle: 'failed' },
+          progress: { reason: { code: 'approval_rejected' } },
+          recoveryAvailability: { retry: { kind: 'available', causalInvocationIds: expect.arrayContaining([recordId]) } } } });
+      expect(http.post.mock.calls.some(([, body]) => ['invocations.admit', 'invocations.recover', 'initialize'].includes(body.operation))).toBe(false);
+      expect(sessionRpc).not.toHaveBeenCalled();
+      expect(signedRootAction).not.toHaveBeenCalled();
       return;
     }
     expect(inspected, JSON.stringify({ inspected, reads: http.get.mock.calls.map(([url]) => url) }))

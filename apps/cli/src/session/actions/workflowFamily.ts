@@ -959,7 +959,7 @@ export function createCliWorkflowFamily(
                 return { ok: true, result: native };
               } },
             });
-            const observation = await observe({ progress: invocation.progress, terminalParent: false,
+            const observation = await observe({ run, index: invocation.index, progress: invocation.progress, terminalParent: false,
               ...(invocation.progress.execution?.kind === 'action'
                 ? { frozenActionContract: await writer.resolveFrozenActionContract(invocation) } : {}),
               cancellationRequested: invocation.index.lifecycle === 'cancel_requested', observationOnly: true,
