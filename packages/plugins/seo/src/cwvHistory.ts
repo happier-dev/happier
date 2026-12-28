@@ -115,7 +115,6 @@ export async function readPlacedCwv(input: ReturnType<typeof cwvInput.parse>, co
     const { value: site } = await readSite(input.siteId, context);
     const { service, placement } = await readHistoryPlacement(input.siteId, context);
     if (growthPlacementHasCloudHistory(placement)) return readCloudCwv(input, site, service, context.signal);
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.cwvReadLocal }, input, {
         signal: context.signal, machineId: placement?.placement.kind === 'machine' ? placement.placement.machineId : site.homeMachineId,
     });

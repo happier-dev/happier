@@ -861,6 +861,15 @@ on the existing Run detail route, then reads retained crawl history from Home.
 Machine history still routes to the Machine that owns it. Both placements
 project retained crawl records through the SEO repository.
 
+During a Site move, history reads use the source until cutover. An Audit with
+a connected Search Console account can report fresh findings during transfer.
+Its cache writes are admitted only while history is settled on the Machine,
+and export waits for those writes. A competing write can request the source
+as its destination using the current moving revision, which invalidates any
+remaining transfer pages. Home discards its staged rows when the source is
+a Machine. This reuses the placement endpoint and stored format. A Home
+from before this change refuses the restore request with a placement conflict.
+
 Load matching 0.3 Home, daemon, and UI code for the admission response and
 scoped history reads. The existing reservation migration below must already
 be applied. SEO reserves its page ceiling on the Run and retains it across

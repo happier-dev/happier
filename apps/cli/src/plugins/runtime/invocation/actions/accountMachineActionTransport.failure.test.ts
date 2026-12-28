@@ -171,8 +171,13 @@ describe('Account Machine Action failure cause', () => {
     expect(httpGet).not.toHaveBeenCalled();
   });
 
-  it('retains a typed pre-dispatch transport failure as a not-started result', async () => {
-    httpGet.mockRejectedValue(Object.assign(new Error('private connection detail'), { code: 'ECONNRESET' }));
+  it.each(['connection reset', 'rate limited then connection reset', 'rate limited without a delay'])(
+    'retains a typed pre-dispatch failure when Home is %s', async scenario => {
+    httpGet.mockReset().mockRejectedValue(Object.assign(new Error('private connection detail'), { code: 'ECONNRESET' }));
+    if (scenario.startsWith('rate limited')) {
+      httpGet.mockRejectedValueOnce(Object.assign(new Error('rate limited'), { code: 'ERR_BAD_REQUEST',
+        response: { status: 429, headers: scenario.endsWith('delay') ? {} : { 'retry-after': '0' } } }));
+    }
     const manifest = normalizePluginManifestV2(PLUGIN_MANIFEST);
     const sourceCustody = createManagedPluginSourceCustody('transport-fixture', 'archive');
     const result = await invokeAccountMachineSourceAction({
@@ -185,9 +190,10 @@ describe('Account Machine Action failure cause', () => {
         originSurface: 'cli', signal: new AbortController().signal },
     });
     expect(result).toMatchObject({ status: 'unavailable', actionHandlerInvocation: 'notStarted' });
-    expect(readPluginActionFailureAuthorPayload(result.status === 'executed' ? undefined : result.data)).toMatchObject({
-      failureCause: { errorCode: 'ECONNRESET', errorClass: 'Error' },
-    });
+    expect(readPluginActionFailureAuthorPayload(result.status === 'executed' ? undefined : result.data)).toMatchObject(
+      scenario.endsWith('delay') ? { failureCause: { httpStatus: 429 } }
+        : { failureCause: { errorCode: 'ECONNRESET', errorClass: 'Error' } });
+    expect(httpGet).toHaveBeenCalledTimes(scenario === 'rate limited then connection reset' ? 2 : 1);
     expect(JSON.stringify(result)).not.toContain('private');
   });
 });

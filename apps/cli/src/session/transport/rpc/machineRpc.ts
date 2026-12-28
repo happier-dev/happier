@@ -7,6 +7,7 @@ import { readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sess
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachineReplacements';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { retryHomeOperation } from '@/api/client/retryHomeOperation';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { logger } from '@/ui/logger';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
@@ -425,14 +426,18 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
             })
           : { Authorization: `Bearer ${params.credentials.token}` })),
       };
-  const response = await axios.get(
+  const readMachine = () => axios.get(
     `${params.serverUrl ?? resolveServerHttpBaseUrl()}${path}`,
     {
       headers,
       timeout: params.timeoutMs,
       ...(params.signal ? { signal: params.signal } : {}),
     },
-  ).catch((error: unknown) => {
+  );
+  // Follow Home's Retry-After during admission, before the daemon Action can be dispatched.
+  const response = await (params.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE && params.signal
+    ? retryHomeOperation({ signal: params.signal }, readMachine)
+    : readMachine()).catch((error: unknown) => {
     if (isAxiosError<unknown>(error) && error.response?.status === 404) {
       const body = error.response.data;
       // Home deliberately sends the same response for missing and hidden Machines.

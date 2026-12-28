@@ -137,7 +137,7 @@ export async function moveSite(input: ReturnType<typeof moveSiteInput.parse>, co
 }
 
 export async function readSitePlacement(input: Readonly<{ siteId: string }>, context: PluginAccountActionContext) {
-    const { site, placement } = await readSiteAndPlacement(input.siteId, context);
+    const { site, placement } = await readSiteAndPlacement(input.siteId, context, 'transfer');
     const kind = placement?.placement.kind;
     const rebindPending = (kind === 'cloud' || kind === 'machine') && siteTriggersNeedRebinding(site, kind);
     return { placement, rebindPending };

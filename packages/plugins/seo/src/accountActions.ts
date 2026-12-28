@@ -42,11 +42,10 @@ const cwvSyncAction = { ...global, title: { key: 'bundledPlugins.seo.text.syncCo
     },
 };
 async function readSpeedPlacement(siteId: string, context: PluginAccountActionContext) {
-    const { site, service, placement } = await readSiteAndPlacement(siteId, context);
+    const { site, service, placement } = await readSiteAndPlacement(siteId, context, 'write');
     const location = placement?.placement;
-    if (location?.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     if (location?.kind === 'cloud') return { kind: 'cloud' as const, service, site };
-    return { kind: 'machine' as const, machineId: location?.machineId ?? site.homeMachineId };
+    return { kind: 'machine' as const, machineId: location?.kind === 'machine' ? location.machineId : site.homeMachineId };
 }
 
 /** Home keeps a Cloud Site's crawls, so reading them needs no Machine. Other crawls stay on the Site's Machine. */
@@ -55,7 +54,6 @@ async function readPlacedCrawls<T>(input: { siteId: string }, localId: string, c
     const { site, service, placement } = await readSiteAndPlacement(input.siteId, context);
     if (growthPlacementHasCloudHistory(placement)) return readHome(service, site);
     const location = placement?.placement;
-    if (location?.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId }, input, {
         signal: context.signal, machineId: location?.kind === 'machine' ? location.machineId : site.homeMachineId });
 }
@@ -140,12 +138,11 @@ const actions = {
         async run(input: ReturnType<typeof indexNowInput.parse>, context: PluginAccountActionContext) {
             const { value: site } = await readSite(input.siteId, context);
             if (!site.indexNowKey) return { status: 'disabled' as const };
-            const { service, placement } = await readHistoryPlacement(site.id, context);
+            const { service, placement } = await readHistoryPlacement(site.id, context, 'write');
             const location = placement?.placement;
-            if (location?.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             if (location?.kind === 'cloud') return retryCloudIndexNow(input, site, service, context.signal);
             return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.indexNowSubmitLocal }, input, {
-                signal: context.signal, machineId: location?.machineId ?? site.homeMachineId,
+                signal: context.signal, machineId: location?.kind === 'machine' ? location.machineId : site.homeMachineId,
             });
         } },
     [ids.crawlsList]: { ...safe, title: { key: 'bundledPlugins.seo.text.listSeoCrawls', fallback: 'List SEO crawls' }, inputSchema: siteInput, execution,
@@ -175,7 +172,6 @@ const actions = {
                 const audit = auditCrawl(snapshot, site.checkPolicy);
                 return { ...audit, findings: [...audit.findings, ...pageKeywords, ...(searchKeywords ?? [])], ...extensions, sourceErrors };
             }
-            if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             return services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.auditLocal }, value, {
                 signal, machineId: placement?.placement.kind === 'machine' ? placement.placement.machineId : site.homeMachineId,
             }) as Promise<AuditResult>;

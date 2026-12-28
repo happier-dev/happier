@@ -441,6 +441,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
     const { services, ...state } = storageAndHttpFixture(baseUrl, options.request, options.vendorRequest,
         options.cloudPlacement, options.beforeSearchMigration, triggerCaller);
     let host: Awaited<ReturnType<typeof createPluginTestkit>>;
+    let historyExports = 0;
     const fixture = { ...services,
         ...(options.localLabExec ? { exec: options.localLabExec } : {}),
         actions: { ...services.actions, async execute(ref: unknown, input: JsonValue, actionOptions?: { machineId?: string }) {
@@ -472,6 +473,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
                     throw new PluginError({ code: 'machine_target_unavailable' });
                 }
                 const localId = ref.localId;
+                if (localId === SEO_ACTION_IDS.historyExport) historyExports += 1;
                 const invoke = () => host.invokeAction(localId, input, placement);
                 return options.mountedActions ? triggerCaller.run({ context: pluginChild(localId) }, invoke) : invoke();
             }
@@ -509,7 +511,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
         context: { ...pluginChild(id), mountedHostedUiEffect: true },
         reviewedParent: { actionId: 'action.invoke', input: { action: { pluginId: plugin.manifest.id, localId: id }, input } },
     }, () => host.invokeAction(id, input, { ...placement, surface: 'ui' }));
-    return { ...saved, action, mountedAction, host, services, hostServices: fixture, ...state };
+    return { ...saved, action, mountedAction, host, services, hostServices: fixture, historyExports: () => historyExports, ...state };
 }
 
 it('removes a Cloud site when no history Machine is present', async () => {
@@ -738,6 +740,10 @@ function movableHistoryFixture() {
             } else if (current.kind === 'cloud' && destination.kind === 'machine') {
                 current = { kind: 'moving', from: cloud, to: machine, imported: false };
                 revision += 1;
+            } else if (current.kind === 'moving' && !transfer && expected === revision && destination.kind === current.from.kind) {
+                if (current.from.kind === 'machine') rows.length = 0;
+                current = current.from;
+                revision += 1;
             } else if (current.kind === 'moving' && current.to.kind === 'machine' && transfer?.kind === 'machine') {
                 current = machine;
                 revision += 1;
@@ -770,6 +776,164 @@ function movableHistoryFixture() {
     };
     return { machine, cloud, rows, reads, placementService };
 }
+
+it.each([{ crawls: 2, pages: 71, imports: 2 }, { crawls: 6, pages: 500, imports: 4 }])(
+    'moves $crawls crawls of $pages pages without one Home import per database page', async ({ crawls, pages, imports }) => {
+        const { cloud, rows, placementService } = movableHistoryFixture();
+        const { site, action, sqlite, services, historyExports } = await hostFixture('https://move-volume.example/', { growthPlacementService: placementService });
+        const importPage = vi.spyOn(placementService, 'importCloudPage');
+        await services.storage.daemon.database('seo', seoDatabase);
+        for (let crawl = 0; crawl < crawls; crawl++) {
+            const id = `crawl-${crawl}`;
+            await sqlite.db.execute(`INSERT INTO crawls(id, site_id, trigger, serving_url, state, started_at, pages_total)
+                VALUES (?, ?, 'manual', ?, 'succeeded', ?, ?)`, [id, site.id, 'https://move-volume.example/', crawl, pages]);
+            await sqlite.db.execute(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?)
+                INSERT INTO crawl_pages(crawl_id, url, title, in_sitemap, schema_types, json_ld, fetched_at)
+                SELECT ?, 'https://move-volume.example/page-' || n, ?, 1, '[]', '[]', 1 FROM seq`,
+            [pages, id, 'a'.repeat(5100)]);
+        }
+        await expect(action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
+            .resolves.toMatchObject({ placement: cloud });
+        expect(rows.filter(row => row.kind === 'seoHistory' && row.value.table === 'crawl_pages')).toHaveLength(crawls * pages);
+        expect(new Set(rows.map(row => row.id)).size).toBe(crawls * (pages + 1));
+        console.info('Site move export/import boundary', { crawls, pages, bytes: Buffer.byteLength(JSON.stringify(rows)),
+            exports: historyExports(), imports: importPage.mock.calls.length });
+        expect(importPage.mock.calls).toHaveLength(imports);
+    },
+);
+
+it('keeps an open Site and its six Machine reads working between export pages', async () => {
+    const baseUrl = 'https://read-during-move.example/';
+    const { machine, cloud, rows, placementService } = movableHistoryFixture();
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const request: HttpService['request'] = async ({ url }) => url === baseUrl
+        ? webResponse(url, '<title>Source history</title><h1>Source history</h1>')
+        : webResponse(url, '', 404);
+    const { site, action, host, services } = await hostFixture(baseUrl, { growthPlacementService: placementService, request });
+    const input = { siteId: site.id };
+    const { crawlId } = await action(SEO_ACTION_IDS.crawlRun, input) as { crawlId: string };
+    const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+    const resources = {
+        history: async () => {
+            const context = createTestResourceInvocationContext({
+                context: { kind: 'surface', mountInstanceKey: 'site', launchInput: { ...input, speed: { url: baseUrl, formFactor: 'PHONE' } } },
+                readAction: async (ref, value) => ({ ok: true, result: await action(ref.localId, value) as JsonValue }),
+            });
+            const producer = await host.registration('resources', 'history')!.createProducer!(context);
+            try { return JSON.parse(await producer.read(context) as string); }
+            finally { await producer.dispose(); }
+        },
+        sites: async () => {
+            const context = createTestResourceInvocationContext({
+                accountStorage: services.storage.account as unknown as PluginAccountStorageScope,
+            });
+            return JSON.parse(await host.registration('resources', SEO_SITES_RESOURCE_ID)!.read(context) as string);
+        },
+    };
+    const importPage = placementService.importCloudPage.bind(placementService);
+    const receive = vi.spyOn(placementService, 'importCloudPage');
+    let checks: PromiseSettledResult<unknown>[] | undefined;
+    let placementAfterReads: unknown;
+    receive.mockImplementationOnce(async (...args) => {
+        const result = await importPage(...args);
+        expect(result.ok).toBe(true);
+        expect(rows).toEqual([expect.objectContaining({ value: expect.objectContaining({ table: 'crawls' }) })]);
+        const placed = await action(SEO_ACTION_IDS.sitePlacement, input);
+        expect(placed).toMatchObject({ placement: { placement: { kind: 'moving', from: machine, to: cloud } } });
+        checks = await Promise.allSettled([
+            action(SEO_ACTION_IDS.audit, input),
+            action(SEO_ACTION_IDS.gscReport, input),
+            action(SEO_ACTION_IDS.searchReport, { ...input, source: 'bing' }),
+            action(SEO_ACTION_IDS.cwvRead, input),
+            action(SEO_ACTION_IDS.redirectSuggestions, { ...input, urls: [baseUrl] }),
+            action(SEO_ACTION_IDS.indexNowReceipts, input),
+            resources.history(),
+            resources.sites(),
+            action(SEO_ACTION_IDS.audit, { ...input, connectedAccount }),
+        ]);
+        placementAfterReads = await placementService.read(site.id);
+        return result;
+    });
+
+    await expect.soft(action(SEO_ACTION_IDS.siteMove, { ...input, destination: cloud }))
+        .resolves.toMatchObject({ placement: cloud });
+    expect(placementAfterReads).toMatchObject({ placement: { kind: 'moving', from: machine, to: cloud } });
+    expect(receive.mock.calls.length).toBeGreaterThan(1);
+    expect(checks).toEqual(Array.from({ length: 9 }, () => expect.objectContaining({ status: 'fulfilled' })));
+    expect(checks?.[0]).toMatchObject({ value: { crawl: { crawlId } } });
+    expect(checks?.[6]).toMatchObject({ value: { items: [{ crawlId }], speed: expect.any(Object) } });
+    expect(checks?.[7]).toMatchObject({ value: { items: [{ id: site.id }] } });
+    expect(checks?.[8]).toMatchObject({ value: { crawl: { crawlId }, sourceErrors: [], findings: expect.arrayContaining([
+        expect.objectContaining({ code: 'gsc_keyword_cannibalization' }),
+    ]) } });
+    expect(rows.some(row => row.kind === 'seoHistory' && row.value.table === 'search_dimensions')).toBe(false);
+});
+
+it('lets a crawl win between export pages and transfers both crawls on retry', async () => {
+    const baseUrl = 'https://crawl-during-move.example/';
+    const { machine, cloud, rows, placementService } = movableHistoryFixture();
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const request: HttpService['request'] = async ({ url }) => url === baseUrl
+        ? webResponse(url, '<title>Source history</title><h1>Source history</h1>')
+        : webResponse(url, '', 404);
+    const { site, action } = await hostFixture(baseUrl, { growthPlacementService: placementService, request });
+    const input = { siteId: site.id };
+    const first = await action(SEO_ACTION_IDS.crawlRun, input) as { crawlId: string };
+    const importPage = placementService.importCloudPage.bind(placementService);
+    let second: { crawlId: string; state: string } | undefined;
+    vi.spyOn(placementService, 'importCloudPage').mockImplementationOnce(async (...args) => {
+        const result = await importPage(...args);
+        expect(result.ok).toBe(true);
+        expect(await placementService.read(site.id)).toMatchObject({ placement: { kind: 'moving', from: machine, to: cloud } });
+        second = await action(SEO_ACTION_IDS.crawlRun, input) as typeof second;
+        return result;
+    });
+
+    const move = () => action(SEO_ACTION_IDS.siteMove, { ...input, destination: cloud });
+    await expect(move()).rejects.toMatchObject({ code: 'placement_conflict' });
+    expect(second).toMatchObject({ state: 'succeeded', crawlId: expect.any(String) });
+    expect(second?.crawlId).not.toBe(first.crawlId);
+    expect(await placementService.read(site.id)).toMatchObject({ placement: machine });
+    await expect(move()).resolves.toMatchObject({ placement: cloud });
+    const transferred = rows.flatMap(row => row.kind === 'seoHistory' && row.value.table === 'crawls' ? [row.value.row.id] : []);
+    expect(transferred.sort()).toEqual([first.crawlId, second?.crawlId].sort());
+});
+
+it.each(['crawl', 'remove'] as const)('keeps history and can %s after an interrupted move to Cloud', async next => {
+    const baseUrl = 'https://interrupted-move.example/';
+    const { machine, cloud, rows, placementService } = movableHistoryFixture();
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const request: HttpService['request'] = async ({ url }) => url === baseUrl
+        ? webResponse(url, '<title>Source history</title><h1>Source history</h1>')
+        : webResponse(url, '', 404);
+    const { site, action, sqlite } = await hostFixture(baseUrl, { growthPlacementService: placementService, request });
+    const first = await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id }) as { crawlId: string };
+    vi.spyOn(placementService, 'importCloudPage').mockRejectedValueOnce(
+        new PluginError({ code: 'fixture_transfer_interrupted' }));
+    await expect(action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
+        .rejects.toMatchObject({ code: 'fixture_transfer_interrupted' });
+    expect(await placementService.read(site.id)).toMatchObject({ placement: { kind: 'moving', from: machine } });
+    await expect(action(SEO_ACTION_IDS.crawlsList, { siteId: site.id }))
+        .resolves.toEqual(expect.objectContaining({ items: expect.arrayContaining([expect.objectContaining({ crawlId: first.crawlId })]) }));
+    if (next === 'remove') {
+        const erase = vi.spyOn(placementService, 'eraseSite').mockImplementation(async siteId => {
+            expect(await placementService.read(siteId)).toMatchObject({ placement: machine });
+            return { ok: true };
+        });
+        await expect(action(SEO_ACTION_IDS.siteRemove, { siteId: site.id })).resolves.toEqual({ removed: true });
+        expect(erase).toHaveBeenCalledOnce();
+        await expect(action(SEO_ACTION_IDS.sitesList, { siteId: site.id })).resolves.toMatchObject({ items: [] });
+        await expect(sqlite.db.query('SELECT id FROM crawls WHERE site_id = ?', [site.id])).resolves.toEqual([]);
+        return;
+    }
+    const second = await action(SEO_ACTION_IDS.crawlRun, { siteId: site.id }) as { crawlId: string };
+    expect(second.crawlId).not.toBe(first.crawlId);
+    expect(await placementService.read(site.id)).toMatchObject({ placement: machine });
+    await expect(action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud }))
+        .resolves.toMatchObject({ placement: cloud });
+    const transferredCrawls = rows.flatMap(row => row.kind === 'seoHistory' && row.value.table === 'crawls' ? [row.value.row.id] : []);
+    expect(transferredCrawls.sort()).toEqual([first.crawlId, second.crawlId].sort());
+});
 
 it('preserves completed Machine history when a concurrent return stops before its first page', async () => {
     const baseUrl = 'https://return.example/';
@@ -3689,7 +3853,7 @@ describe('SEO daemon Actions', () => {
             .resolves.toMatchObject({ items: [{ id: site.id, homeMachineId: 'history' }] });
     });
 
-    it('leaves Cloud trigger bindings in place when settings are saved during a move', async () => {
+    it('can turn off the original Cloud schedule after an interrupted move', async () => {
         const baseUrl = 'https://moving-site.example';
         const { site, host, action, triggers, services } = await hostFixture(baseUrl, { cloudPlacement: true });
         const input = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
@@ -3697,15 +3861,17 @@ describe('SEO daemon Actions', () => {
             cloudGscSecret: { resourceId: 'gsc-secret', revision: 1 },
             workspaceTarget: { machineId: 'history', directory: '/workspace' }, syncGscDaily: true };
         await action(SEO_ACTION_IDS.siteSave, input);
-        const before = [...triggers];
-        expect(before).toHaveLength(1);
+        expect(triggers.size).toBe(1);
         await expect(host.invokeAction(SEO_ACTION_IDS.siteSave, { ...input, syncGscDaily: false }, {
             ...placement, services: { growthPlacement: { ...services.growthPlacement, async read() {
                 return { revision: 2, placement: { kind: 'moving' as const, from: { kind: 'cloud' as const },
                     to: { kind: 'machine' as const, machineId: 'history' }, imported: false } };
+            }, async move(_siteId, revision, destination) {
+                expect({ revision, destination }).toEqual({ revision: 2, destination: { kind: 'cloud' } });
+                return { ok: true, revision: 3, placement: { kind: 'cloud' } };
             } } } as PluginTestServicesFixture,
-        })).rejects.toMatchObject({ code: 'placement_conflict' });
-        expect([...triggers]).toEqual(before);
+        })).resolves.toMatchObject({ site: { workflowTriggers: {} } });
+        expect(triggers.size).toBe(0);
     });
 
     it('refuses daily enrolment when the Home placement service is unavailable', async () => {

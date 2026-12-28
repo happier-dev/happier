@@ -1,42 +1,14 @@
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { EXTERNAL_ACTION_RESULT_MAX_SERIALIZED_BYTES, EXTERNAL_ACTION_SOCKET_MIN_BUFFER_BYTES_V2, SOCKET_HEARTBEAT_PACKET_MAX_BYTES } from '../actions/externalActionLimits.js';
-import { ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES, ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES } from '../crypto/accountScopedCipherEnvelope.js';
-import { stringifySerializedJsonValue } from '../crypto/serializedJsonValue.js';
-import { SESSION_DATA_KEY_NONCE_BYTES, SESSION_DATA_KEY_TAG_BYTES } from '../crypto/sessionDataKeyBundleV0.js';
+import { MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES } from '../actions/externalActionLimits.js';
 import { FilesystemEffectFailureDetailsV1Schema } from './filesystemFailure.js';
 import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 
 /** Never trims: a folder name may end in a space, and the trimmed name can be another folder. */
 const notBlank = z.refine<string>(value => value.trim().length > 0);
 
-// Native root-namespace ACK: Engine.IO message (4), Socket.IO ACK (3), its
-// incrementing numeric id, and the JSON argument array. Socket.IO's Number
-// counter stops increasing at 2^53; the optional v1 RPC response carrier adds
-// {v:1,result:...}. Base64 contains no JSON-escaped characters.
-const workspaceReplySocketFramingBytes = `43${Number.MAX_SAFE_INTEGER + 1}${JSON.stringify([{ v: 1, result: '' }])}`.length;
-// The cipher serializes this authenticated v2 response through the canonical
-// serialized-value envelope; subtract only the placeholder response itself.
-const workspaceReplyEncryptedFramingBytes = new TextEncoder().encode(stringifySerializedJsonValue({
-  v: 2, k: 'res', c: '0'.repeat(32), r: null,
-})).byteLength - 'null'.length;
-const workspaceReplyCipherOverheadBytes = Math.max(
-  ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES,
-  1 + SESSION_DATA_KEY_NONCE_BYTES + SESSION_DATA_KEY_TAG_BYTES,
-);
-/**
- * JSON UTF-8 budget for one reply packet after RPC, E2EE and base64 framing. The packet must fit
- * the relay's buffer floor and finish uploading before its heartbeat drops the daemon's socket.
- */
-const workspaceReplySocketBudgetBytes = Math.floor(
-  (Math.min(EXTERNAL_ACTION_SOCKET_MIN_BUFFER_BYTES_V2, SOCKET_HEARTBEAT_PACKET_MAX_BYTES) - workspaceReplySocketFramingBytes) / 4,
-) * 3 - workspaceReplyCipherOverheadBytes - workspaceReplyEncryptedFramingBytes;
-/** The successful Action result envelope is the tighter carrier for this response. */
-export const WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES = Math.min(
-  workspaceReplySocketBudgetBytes,
-  EXTERNAL_ACTION_RESULT_MAX_SERIALIZED_BYTES,
-);
+export const WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES = MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES;
 export const WORKSPACE_FILE_LIST_MAX_RESPONSE_UTF8_BYTES = WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES;
 export const WORKSPACE_FILE_LIST_MAX_QUERY_CODE_UNITS = 1_024;
 

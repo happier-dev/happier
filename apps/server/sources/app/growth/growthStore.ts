@@ -291,9 +291,38 @@ async function lockGrowthPlacementInTx(tx: Tx, accountId: string, siteId: string
     return readGrowthPlacementInTx(tx, accountId, siteId);
 }
 
+const placementBytes = (placement: GrowthPlacement) =>
+    UTF8_ENCODER.encode(JSON.stringify({ v: 1, placement }));
+
+async function transitionPlacement(tx: Tx, accountId: string, siteId: string,
+    current: { revision: number; placement: GrowthPlacement }, placement: GrowthPlacement,
+    afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
+): Promise<PlacementResult> {
+    const updated = await tx.userKVStore.updateMany({
+        where: { accountId, key: placementKey(siteId), version: current.revision },
+        data: { value: placementBytes(placement), version: { increment: 1 } },
+    });
+    if (!updated.count) return conflict;
+    await afterTransition?.(tx, current.placement);
+    await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
+    return { ok: true, placement, revision: current.revision + 1 };
+}
+
+function restoreMovingSourceInTx(tx: Tx, accountId: string, siteId: string,
+    current: { revision: number; placement: Extract<GrowthPlacement, { kind: 'moving' }> },
+) {
+    const source = current.placement.from;
+    return transitionPlacement(tx, accountId, siteId, current, source, source.kind === 'machine' ? async () => {
+        await tx.userKVStore.deleteMany({ where: { accountId, key: { startsWith: historyPrefix(siteId) } } });
+    } : undefined);
+}
+
 /** Freeze the placement decision in the same transaction that admits a due occurrence. */
-export function readGrowthPlacementForAdmissionInTx(tx: Tx, accountId: string, siteId: string) {
-    return lockGrowthPlacementInTx(tx, accountId, siteId);
+export async function readGrowthPlacementForAdmissionInTx(tx: Tx, accountId: string, siteId: string) {
+    const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+    if (!current || current.placement.kind !== 'moving' || current.placement.from.kind !== 'cloud') return current;
+    const restored = await restoreMovingSourceInTx(tx, accountId, siteId, { revision: current.revision, placement: current.placement });
+    return restored.ok ? { revision: restored.revision, placement: restored.placement } : null;
 }
 
 /**
@@ -303,8 +332,6 @@ export function readGrowthPlacementForAdmissionInTx(tx: Tx, accountId: string, s
  * Site rows carry Keyword List attachments. Account Collections own the lists themselves.
  */
 export function createHostedGrowthStore(accountId: string): GrowthStore {
-    const placementBytes = (placement: GrowthPlacement) =>
-        UTF8_ENCODER.encode(JSON.stringify({ v: 1, placement }));
     const provider = () => getDbProviderFromEnv(process.env, 'postgres');
 
     const decodeScheduledSocial = (key: string, value: Uint8Array<ArrayBuffer>): CloudScheduledSocialPost =>
@@ -462,22 +489,8 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             if (!current || current.revision !== revision) return conflict;
             const placement = await next(current.placement, tx);
             if ('error' in placement) return placement;
-            return transitionPlacement(tx, siteId, current, placement, afterTransition);
+            return transitionPlacement(tx, accountId, siteId, current, placement, afterTransition);
         });
-    }
-
-    async function transitionPlacement(tx: Tx, siteId: string,
-        current: { revision: number; placement: GrowthPlacement }, placement: GrowthPlacement,
-        afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
-    ): Promise<PlacementResult> {
-        const updated = await tx.userKVStore.updateMany({
-            where: { accountId, key: placementKey(siteId), version: current.revision },
-            data: { value: placementBytes(placement), version: { increment: 1 } },
-        });
-        if (!updated.count) return conflict;
-        await afterTransition?.(tx, current.placement);
-        await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
-        return { ok: true, placement, revision: current.revision + 1 };
     }
 
     const decodeHistoryRow = ({ key, value }: { key: string; value: Uint8Array | null }) => {
@@ -781,12 +794,21 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                     if (current.revision !== transfer.revision || current.placement.kind !== 'moving'
                         || !sameDestination(current.placement.to, destination)) return conflict;
                     if (!current.placement.imported && transfer.kind !== 'machine') return conflict;
-                    return transitionPlacement(tx, siteId, current, current.placement.to,
+                    return transitionPlacement(tx, accountId, siteId, current, current.placement.to,
                         (transaction, previous) => withdrawCloudHistory(transaction, siteId, previous));
                 });
             }
             const current = await readPlacement(siteId);
             if (!current) return conflict;
+            if (current.revision === revision && current.placement.kind === 'moving'
+                && sameDestination(current.placement.from, destination)) {
+                return inTx(async tx => {
+                    const pending = await lockGrowthPlacementInTx(tx, accountId, siteId);
+                    if (!pending || pending.revision !== revision || pending.placement.kind !== 'moving'
+                        || !sameDestination(pending.placement.from, destination)) return conflict;
+                    return restoreMovingSourceInTx(tx, accountId, siteId, { revision, placement: pending.placement });
+                });
+            }
             if (current.revision === revision + 2 && sameDestination(current.placement, destination)) {
                 return { ok: true, ...current };
             }

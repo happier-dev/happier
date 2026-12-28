@@ -202,10 +202,8 @@ export function SeoSiteSurface(
   const homeRevision = useSeoHomeRevision(site?.id);
   const placement = useSeoSitePlacement(site?.id, homeRevision);
   const historyPlacement = placement.read.kind === 'ready' ? placement.read.value.placement : null;
-  const cloud = historyPlacement !== null && growthPlacementHasCloudHistory(historyPlacement);
-  const placementKind = historyPlacement?.placement.kind;
-  // A site that never moved has no placement record: its Machine keeps the history and syncs Search Console.
-  const syncsGscByHand = placementKind !== 'cloud' && placementKind !== 'moving';
+  const cloud = growthPlacementHasCloudHistory(historyPlacement);
+  const syncsGscByHand = !cloud;
   const [speedDemand, setSpeedDemand] = React.useState<SeoSpeedDemand>();
   const connectedAccount = site?.gscConnectedAccountId
     ? { service: gscServiceRef, accountId: site.gscConnectedAccountId } : null;
@@ -471,8 +469,7 @@ export function SeoSiteSurface(
   const header = siteHeader(site, {
     machineName,
     machineOnline: !offline,
-    historyPlacement: placement.read.kind === 'ready' && growthPlacementHasCloudHistory(placement.read.value.placement)
-      ? 'cloud' : placement.read.kind === 'loading' ? null : 'machine',
+    historyPlacement: cloud ? 'cloud' : placement.read.kind === 'loading' ? null : 'machine',
     latestFinalDate: report?.latestFinalDate ?? null,
   }, words);
   const hasSelection = device !== 'all' || !!country;
@@ -606,7 +603,7 @@ export function SeoSiteSurface(
               }
             : null}
           onConnect={source => void connectSource(source)}
-          onEditGscDaily={placementKind === 'cloud' ? () => setSiteForm('edit') : undefined}
+          onEditGscDaily={cloud ? () => setSiteForm('edit') : undefined}
           onEditIndexNow={() => setSiteForm('edit')}
           onRetry={(deploymentId, host, receiptRevision) =>
             void sendIndexNow({ deploymentId, host, retry: true,

@@ -128,8 +128,7 @@ export function projectHostedBingObservation(siteId: string, observation: BingOb
 
 export async function syncBing(input: ReturnType<typeof searchSyncInput.parse>,
     context: PluginInvocationContext, publish: (id: string) => void) {
-    const { site, service, placement } = await readSiteAndPlacement(input.siteId, context);
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+    const { site, service, placement } = await readSiteAndPlacement(input.siteId, context, 'write');
     const cloud = placement?.placement.kind === 'cloud';
     if (!cloud && context.chosenMachine?.machineId !== site.homeMachineId) {
         throw new PluginError({ code: 'seo_history_machine_unavailable', details: { homeMachineId: site.homeMachineId } });
@@ -409,7 +408,6 @@ const localReport = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.searchRep
 
 async function readMachineReport(site: Site, input: SearchReportInput,
     placement: Awaited<ReturnType<typeof readHistoryPlacement>>['placement'], context: PluginAccountActionContext) {
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     return context.services.actions.execute(localReport, input, {
         signal: context.signal, machineId: placement?.placement.kind === 'machine' ? placement.placement.machineId : site.homeMachineId,
     });

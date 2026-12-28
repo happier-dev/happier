@@ -31,8 +31,7 @@ export async function runCrawl(
     input: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void,
 ): Promise<CrawlResult> {
     const { value: site } = await readSite(input.siteId, context);
-    const { service, placement } = await readHistoryPlacement(site.id, context);
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+    const { service, placement } = await readHistoryPlacement(site.id, context, input.deploymentId ? 'machineWrite' : 'write');
     if (placement?.placement.kind === 'cloud') {
         if (input.deploymentId || !service.runSeoCrawl) throw new PluginError({ code: 'seo_cloud_crawl_unavailable' });
         const result = await service.runSeoCrawl(site.id, {

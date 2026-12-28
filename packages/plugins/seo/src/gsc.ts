@@ -322,9 +322,8 @@ export function fetchHostedGscSync(input: {
 
 export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void): Promise<JsonValue> {
     const { value: site } = await readSite(input.siteId, context, true);
-    const { placement } = await readHistoryPlacement(site.id, context);
+    const { placement } = await readHistoryPlacement(site.id, context, 'machineWrite');
     if (placement?.placement.kind === 'cloud') return { skipped: 'cloud_placement' as const };
-    if (placement?.placement.kind === 'moving') return { skipped: 'placement_moving' as const };
     const db = await openSeoDatabase(context);
     const { signal } = context;
     const property = site.gscProperty ?? '';
@@ -535,11 +534,16 @@ export async function auditSearch(input: ReturnType<typeof gscAuditInput.parse>,
     const { windowStart } = growthGscWindowEndingAt(endDate);
     const rows = await search(['query', 'page'], { startDate: windowStart, endDate });
     const tracked = site.keywordAttachments?.length ? await trackedKeywords(site.id, context) : new Set<string>();
-    await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
-        const scope = { siteId: site.id, source: 'gsc' as const, property };
-        await replaceSearchWindow(tx, scope, ['query_page'], windowStart, endDate, signal);
-        await storeSearchRows(tx, scope, [], queryPageDimensions(rows, windowStart, endDate), signal);
-    }, { signal }));
+    // Export drains admitted history work before reading a page. An audit whose
+    // fetch finds a move already in progress returns fresh findings without caching them.
+    const { placement } = await readHistoryPlacement(site.id, context, 'transfer');
+    if (!placement || placement.placement.kind === 'machine') {
+        await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
+            const scope = { siteId: site.id, source: 'gsc' as const, property };
+            await replaceSearchWindow(tx, scope, ['query_page'], windowStart, endDate, signal);
+            await storeSearchRows(tx, scope, [], queryPageDimensions(rows, windowStart, endDate), signal);
+        }, { signal }));
+    }
     return keywordCannibalization(rows.map(({ keys: [keyword, url], impressions }) => ({ keyword, url, impressions })), tracked);
 }
 
@@ -589,7 +593,6 @@ export async function reportPlacedSearch(input: ReturnType<typeof gscReportInput
     if (!row) throw new PluginError({ code: 'seo_site_not_found' });
     const { placement } = await readHistoryPlacement(input.siteId, context);
     if (growthPlacementHasCloudHistory(placement)) return reportCloudSearch(input, context, row.value);
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.gscReportLocal }, input,
         { signal: context.signal, machineId: placement?.placement.kind === 'machine'
             ? placement.placement.machineId : row.value.homeMachineId }) as Promise<JsonValue>;

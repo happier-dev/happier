@@ -2,7 +2,7 @@ import { definePlugin, PluginError, type PluginInvocationContext } from '@happie
 import { defineProtocolObject, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { seoDatabase, openSeoDatabase } from './database.js';
 import { BING_SERVICE, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { readSite, readSiteAndPlacement, removeMachineSite, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
+import { readSite, readSiteAndPlacement, removeMachineSite, requireMachineHistory, saveSiteInput, siteInput, text, trackAdmittedHistoryWork, trackMachineHistoryWork } from './sites.js';
 import { saveSite } from './saveSite.js';
 import { prepareSiteRebind } from './siteTriggerEnrollment.js';
 import { accountDefinition, accountStorageAccess, global, gscBindings, gscConnectedAccountAccess, gscNetwork, gscNetworkAccess, readAuditExtensions, safe, type AuditResult } from './accountActions.js';
@@ -59,6 +59,11 @@ const trackHistoryAction = <I extends { siteId: string }, O>(run: (input: I, con
     (input: I, context: PluginInvocationContext) => trackAdmittedHistoryWork(input.siteId, context, () => run(input, context));
 const trackMachineHistoryAction = <I extends { siteId: string }, O>(run: (input: I, context: PluginInvocationContext) => Promise<O>) =>
     (input: I, context: PluginInvocationContext) => trackMachineHistoryWork(input.siteId, context, () => run(input, context));
+const readMachineHistoryAction = <I extends { siteId: string }, O>(run: (input: I, context: PluginInvocationContext) => Promise<O>) =>
+    async (input: I, context: PluginInvocationContext) => {
+        await requireMachineHistory(input.siteId, context);
+        return run(input, context);
+    };
 const actions = {
     [ids.collectorAnalyticsRead]: accountDefinition.actions[ids.collectorAnalyticsRead],
     [ids.searchSync]: { ...writesLocal, title: { key: 'bundledPlugins.seo.text.syncSearchPerformance', fallback: 'Sync search performance' }, inputSchema: searchSyncInput,
@@ -68,12 +73,12 @@ const actions = {
         run: trackHistoryAction((input: ReturnType<typeof searchSyncInput.parse>, context: PluginInvocationContext) => syncBing(input, context, publish)) },
     [ids.searchReport]: accountDefinition.actions[ids.searchReport],
     [ids.searchReportLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local search performance', inputSchema: searchReportInput,
-        resultSchema: searchReportResult, run: trackMachineHistoryAction(reportSearchPerformance) },
+        resultSchema: searchReportResult, run: readMachineHistoryAction(reportSearchPerformance) },
     [ids.gscInspect]: { ...safe, title: { key: 'bundledPlugins.seo.text.inspectAUrlInSearchConsole', fallback: 'Inspect a URL in Search Console' }, inputSchema: gscInspectInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings, run: inspectUrl },
     [ids.cwvRead]: accountDefinition.actions[ids.cwvRead],
     [ids.cwvReadLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local Core Web Vitals',
-        inputSchema: cwvInput, run: trackMachineHistoryAction(readCwv) },
+        inputSchema: cwvInput, run: readMachineHistoryAction(readCwv) },
     [ids.cwvSync]: accountDefinition.actions[ids.cwvSync],
     [ids.cwvCruxSync]: accountDefinition.actions[ids.cwvCruxSync],
     [ids.cwvLabRun]: accountDefinition.actions[ids.cwvLabRun],
@@ -85,14 +90,14 @@ const actions = {
         run: trackMachineHistoryAction((input: ReturnType<typeof labInput.parse>, context) => runLab(input, context, publish)) },
     [ids.redirectSuggestions]: accountDefinition.actions[ids.redirectSuggestions],
     [ids.redirectSuggestionsLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Find redirect destinations on the history Machine',
-        inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, run: trackMachineHistoryAction(suggestRedirects) },
+        inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, run: readMachineHistoryAction(suggestRedirects) },
     [ids.indexNowSubmit]: accountDefinition.actions[ids.indexNowSubmit],
     [ids.indexNowSubmitLocal]: { ...global, surfaces: ['plugin'] as const, dangerLevel: 'externalSideEffect' as const,
         confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null }, title: 'Submit public URLs to IndexNow on the history Machine',
         inputSchema: indexNowInput, hostAccess: ['indexnow-api'], run: trackMachineHistoryAction(submitIndexNow) },
     [ids.indexNowReceipts]: accountDefinition.actions[ids.indexNowReceipts],
     [ids.indexNowReceiptsLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read IndexNow receipts on the history Machine',
-        inputSchema: indexNowReceiptsInput, run: trackMachineHistoryAction(readIndexNowReceipts) },
+        inputSchema: indexNowReceiptsInput, run: readMachineHistoryAction(readIndexNowReceipts) },
     [ids.deployLearning]: { ...global, dangerLevel: 'writesRemote' as const, confirmationWhen: { presentUserUi: false as const }, title: { key: 'bundledPlugins.seo.text.writeDeployImpactTakeaways', fallback: 'Write deploy impact takeaways' }, inputSchema: deployLearningInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         confirmation: { title: { key: 'bundledPlugins.seo.text.saveDeployTakeaways', fallback: 'Save deploy takeaways' }, body: { key: 'bundledPlugins.seo.text.createAnEditableMarkdownArtifactInYour', fallback: 'Create an editable Markdown Artifact in your Account.' } },
@@ -145,7 +150,6 @@ const actions = {
         async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {
             const { site, service, placement } = await readSiteAndPlacement(siteId, context);
             if (growthPlacementHasCloudHistory(placement)) return listCloudCrawls(service, siteId, context.signal);
-            if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             const { db } = await history(siteId, context);
             return listCrawls(site, db, context.signal);
         } },
@@ -159,26 +163,28 @@ const actions = {
     [ids.auditLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Audit local crawl history', inputSchema: gscAuditInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         async run(value: ReturnType<typeof gscAuditInput.parse>, context: PluginInvocationContext): Promise<AuditResult> {
-            return trackMachineHistoryWork(value.siteId, context, async () => {
-            const { siteId } = value;
-            const { db, site } = await history(siteId, context);
-            const snapshot = await readAuditSnapshot(siteId, db, context.signal, value.crawlId);
-            if (!snapshot) return { crawl: null, findings: [], extensions: [], sourceErrors: [] };
-            const audit = auditCrawl(snapshot, site.checkPolicy);
-            const { signal, services } = context;
-            const searchErrors: AuditSourceError[] = [];
-            const search = value.connectedAccount
-                ? collectAuditSource('gsc', searchErrors, signal, () => auditSearch(value, context, db, site))
-                : collectAuditSource('gsc', searchErrors, signal, () => retainedCannibalization(site, db, context));
-            const sourceErrors: AuditSourceError[] = [];
-            const extensionsRead = services.availability('targetedContributions').status === 'available'
-                ? readAuditExtensions(site, snapshot.crawl.crawlId, context, sourceErrors, value.includeExtensions === true)
-                : { extensions: [] };
-            const [searchFindings, extensions, pageKeywords] = await Promise.all([search, extensionsRead,
-                auditKeywordTargets(site, snapshot.pages, context)]);
-            return { ...audit, findings: [...audit.findings, ...pageKeywords, ...(searchFindings ?? [])], ...extensions,
-                sourceErrors: [...searchErrors, ...sourceErrors] };
-            });
+            const run = async (): Promise<AuditResult> => {
+                await requireMachineHistory(value.siteId, context);
+                const { siteId } = value;
+                const { db, site } = await history(siteId, context);
+                const snapshot = await readAuditSnapshot(siteId, db, context.signal, value.crawlId);
+                if (!snapshot) return { crawl: null, findings: [], extensions: [], sourceErrors: [] };
+                const audit = auditCrawl(snapshot, site.checkPolicy);
+                const { signal, services } = context;
+                const searchErrors: AuditSourceError[] = [];
+                const search = value.connectedAccount
+                    ? collectAuditSource('gsc', searchErrors, signal, () => auditSearch(value, context, db, site))
+                    : collectAuditSource('gsc', searchErrors, signal, () => retainedCannibalization(site, db, context));
+                const sourceErrors: AuditSourceError[] = [];
+                const extensionsRead = services.availability('targetedContributions').status === 'available'
+                    ? readAuditExtensions(site, snapshot.crawl.crawlId, context, sourceErrors, value.includeExtensions === true)
+                    : { extensions: [] };
+                const [searchFindings, extensions, pageKeywords] = await Promise.all([search, extensionsRead,
+                    auditKeywordTargets(site, snapshot.pages, context)]);
+                return { ...audit, findings: [...audit.findings, ...pageKeywords, ...(searchFindings ?? [])], ...extensions,
+                    sourceErrors: [...searchErrors, ...sourceErrors] };
+            };
+            return value.connectedAccount ? trackAdmittedHistoryWork(value.siteId, context, run) : run();
         } },
     [ids.pagesList]: accountDefinition.actions[ids.pagesList],
     [ids.pagesListLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'List locally crawled pages', inputSchema: pagesInput,
@@ -194,10 +200,9 @@ const actions = {
     [ids.gscReportLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local Search Console report', inputSchema: gscReportInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         async run(value: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext) {
-            return trackMachineHistoryWork(value.siteId, context, async () => {
-                const { db, site } = await history(value.siteId, context);
-                return reportSearch(value, context, db, site);
-            });
+            await requireMachineHistory(value.siteId, context);
+            const { db, site } = await history(value.siteId, context);
+            return reportSearch(value, context, db, site);
         } },
     [ids.checksAvailability]: { ...safe, surfaces: ['plugin'] as const, title: 'Read keyword metric availability',
         inputSchema: defineProtocolObject({}, { policy: 'closed' }),

@@ -71,8 +71,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     if (site.crawlAfterDeploy && !site.environmentId) throw new PluginError({ code: 'seo_trigger_environment_required' });
     if (site.syncGscDaily && (!site.gscConnectedAccountId || !site.gscProperty)) throw new PluginError({ code: 'seo_trigger_gsc_required' });
     const placement = hasSiteTriggerWork(site, old?.workflowTriggers)
-        ? (await readHistoryPlacement(site.id, context)).placement : null;
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+        ? (await readHistoryPlacement(site.id, context, 'write')).placement : null;
     const placementKind = placement?.placement.kind === 'cloud' ? 'cloud' : 'machine';
     return reconcileSiteSettings(site, previous, context, placementKind, now);
 }

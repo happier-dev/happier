@@ -126,21 +126,37 @@ export async function readSite(siteId: string, context: SiteActionContext, onHom
     return row;
 }
 
-/** Home owns the site's history placement, including when its history remains on a Machine. */
-export async function readHistoryPlacement(siteId: string, context: SiteActionContext): Promise<{
+type HistoryAccess = 'read' | 'write' | 'machineWrite' | 'transfer';
+
+/** Until cutover, reads use the source and a competing write restores it through Home. */
+export async function readHistoryPlacement(siteId: string, context: SiteActionContext,
+    access: HistoryAccess = 'read'): Promise<{
     service: GrowthPlacementService;
     placement: Awaited<ReturnType<GrowthPlacementService['read']>>;
 }> {
     const service = context.services.growthPlacement;
     if (!service) throw new PluginError({ code: 'growth_placement_unavailable' });
-    return { service, placement: await service.read(siteId, { signal: context.signal }) };
+    const options = { signal: context.signal };
+    const placement = await service.read(siteId, options);
+    if (placement?.placement.kind !== 'moving' || access === 'transfer') return { service, placement };
+    const source = placement.placement.from;
+    if (access === 'read' || (access === 'machineWrite' && source.kind === 'cloud')) {
+        return { service, placement: { revision: placement.revision, placement: source } };
+    }
+    const restored = await service.move(siteId, placement.revision, source, undefined, options);
+    if (!restored.ok) throw new PluginError({ code: restored.error });
+    return { service, placement: restored };
 }
 
 /** Read the site record and its history placement concurrently while preserving site-first error precedence. */
-export async function readSiteAndPlacement(siteId: string, context: SiteActionContext) {
+export async function readSiteAndPlacement(siteId: string, context: SiteActionContext, access: HistoryAccess = 'read') {
+    if (access === 'write') {
+        const { value: site } = await readSite(siteId, context);
+        return { site, ...await readHistoryPlacement(siteId, context, access) };
+    }
     const [siteResult, placementResult] = await Promise.allSettled([
         readSite(siteId, context),
-        readHistoryPlacement(siteId, context),
+        readHistoryPlacement(siteId, context, access),
     ]);
     if (siteResult.status === 'rejected') throw siteResult.reason;
     if (placementResult.status === 'rejected') throw placementResult.reason;
@@ -165,12 +181,16 @@ export function trackAdmittedHistoryWork<T>(siteId: string, context: PluginInvoc
     return result;
 }
 
+export async function requireMachineHistory(siteId: string, context: PluginInvocationContext, access: 'read' | 'machineWrite' = 'read') {
+    const { placement } = await readHistoryPlacement(siteId, context, access);
+    if (placement && placement.placement.kind !== 'machine') {
+        throw new PluginError({ code: 'seo_history_machine_unavailable' });
+    }
+}
+
 export function trackMachineHistoryWork<T>(siteId: string, context: PluginInvocationContext, work: () => Promise<T>): Promise<T> {
     return trackAdmittedHistoryWork(siteId, context, async () => {
-        const { placement } = await readHistoryPlacement(siteId, context);
-        if (placement && placement.placement.kind !== 'machine') {
-            throw new PluginError({ code: 'seo_history_machine_unavailable' });
-        }
+        await requireMachineHistory(siteId, context, 'machineWrite');
         return work();
     });
 }
@@ -368,7 +388,7 @@ export function saveSiteKeywordAttachment(siteId: string, listId: string,
 export function removeMachineSite(siteId: string, context: PluginInvocationContext) {
     return mutateHistory(siteId, context, async () => {
         await readSite(siteId, context, true);
-        const { service, placement } = await readHistoryPlacement(siteId, context);
+        const { service, placement } = await readHistoryPlacement(siteId, context, 'machineWrite');
         if (placement && placement.placement.kind !== 'machine') {
             throw new PluginError({ code: 'seo_history_machine_unavailable' });
         }
@@ -388,8 +408,7 @@ export function removeMachineSite(siteId: string, context: PluginInvocationConte
 /** The Account action chooses the site history owner before doing destructive work. */
 export async function removeSite(siteId: string, context: PluginAccountActionContext) {
     const row = await readSite(siteId, context);
-    const { service, placement: record } = await readHistoryPlacement(siteId, context);
-    if (record?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
+    const { service, placement: record } = await readHistoryPlacement(siteId, context, 'write');
     const retired = await retireSavedSiteTriggers(row, context);
     if (record?.placement.kind === 'cloud') {
         const erased = await service.eraseSite(siteId, { signal: context.signal });

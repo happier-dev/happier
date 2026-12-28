@@ -13,6 +13,8 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as seo from '@happier-dev/plugins-seo';
 import { cloudCrawlRows, createCrawlRecord } from '@happier-dev/plugins-seo/hosted';
 import { growthGscRowV1Schema } from '@happier-dev/protocol/growth/gscRowsV1';
+import { MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import * as social from '@happier-dev/plugins-social';
 import { sites } from '../../../../../../packages/plugins/seo/src/sites';
 import { activate as activateBing, bingAccount } from '../../../../../../packages/plugins/seo/src/bing';
@@ -28,6 +30,7 @@ import { SocialScheduledPostActionInputSchemasV1 } from '@happier-dev/protocol/g
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerRemoveRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { registerApiRoutes } from '@/app/api/api';
+import { createApiServer } from '@/app/api/apiServer';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
 import { growthPlacementRoutes } from '@/app/api/routes/growthPlacementRoutes';
@@ -55,9 +58,10 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { readDatabaseTransactionTimeoutsFromEnv } from '@/config/databaseTransactions';
 
 let harness: LightSqliteHarness;
-const app = fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+const app = createApiServer().withTypeProvider<ZodTypeProvider>();
 
 beforeAll(async () => {
     harness = await createLightSqliteHarness({
@@ -397,8 +401,14 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
     const read = (bearer: string) => app.inject({ method: 'GET', url: `/v1/growth/sites/${siteId}/rows?kind=gscDay&take=10`,
         headers: { authorization: `Bearer ${bearer}` } });
     try {
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: 'test' } });
+        expect(await store.beginMove(siteId, 1, { kind: 'machine', machineId })).toMatchObject({
+            ok: true, revision: 2, placement: { kind: 'moving', from: { kind: 'cloud' } },
+        });
         expect(await sync(siteId, stranger.id)).toBeNull();
         expect(await sync(siteId, owner.id)).toEqual({ state: 'succeeded', errorCode: null });
+        expect(await store.readPlacement(siteId)).toEqual({ revision: 3, placement: { kind: 'cloud' } });
         expect((await read(token)).json()).toMatchObject({ rows: [{ kind: 'gscDay', value: { clicks: 4 } }] });
         const dimensions = () => app.inject({ method: 'GET',
             url: `/v1/growth/sites/${siteId}/rows?kind=gscDimension&take=10`,
@@ -454,7 +464,7 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
         await store.createPlacement(machineSiteId, { kind: 'machine', machineId: machine.id });
         expect(await sync(machineSiteId, owner.id)).toBeNull();
-        const moving = await store.beginMove(siteId, 1, { kind: 'machine', machineId: machine.id });
+        const moving = await store.beginMove(siteId, 3, { kind: 'machine', machineId: machine.id });
         expect(moving).toMatchObject({ ok: true, placement: { kind: 'moving', from: { kind: 'cloud' } } });
         expect((await read(token)).json().rows).toEqual(expect.arrayContaining([
             expect.objectContaining({ kind: 'gscDay', value: expect.objectContaining({ clicks: 4 }) }),
@@ -1043,6 +1053,101 @@ it('authenticates and completes revision-bound moves in both directions for the 
     expect((await post(toMachine, ownerToken)).json()).toEqual(complete.json());
     expect((await post({ ...machineImport, transfer: { kind: 'machine', revision: 2 } }, ownerToken)).statusCode).toBe(409);
     expect(await store.readPlacement(siteId)).toEqual({ revision: 5, placement: machine });
+});
+
+it('returns interrupted moves to the source without accepting obsolete transfer traffic', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const headers = { authorization: `Bearer ${token}` };
+    const store = createHostedGrowthStore(owner.id);
+    const site = randomUUID();
+    const machine = { kind: 'machine', machineId: randomUUID() } as const;
+    const cloud = { kind: 'cloud' } as const;
+    await db.machine.create({ data: { id: machine.machineId, accountId: owner.id, metadata: 'test' } });
+    await store.createPlacement(site, machine);
+    const url = `/v1/growth/sites/${site}/placement`;
+    const post = (payload: object, suffix = '') => app.inject({ method: 'POST', url: url + suffix, headers, payload });
+    const rows = Array.from({ length: 142 }, (_, index) => ({ kind: 'finding', id: `preserved-${String(index).padStart(3, '0')}`,
+        value: { code: 'missing_title', detail: 'x'.repeat(5600) } }));
+    const page = (revision: number) => post({ revision, rows }, '/cloud-import-page');
+    const finish = (revision: number) => post({ revision }, '/cloud-import-finish');
+    expect((await post({ revision: 1, destination: cloud })).statusCode).toBe(200);
+    expect((await page(2)).statusCode).toBe(200);
+    expect((await finish(2)).statusCode).toBe(200);
+    expect((await post({ revision: 2, destination: machine })).json()).toEqual({ ok: true, revision: 3, placement: machine });
+    expect(await store.listSiteRows(site, 'finding', { take: 10 })).toEqual([]);
+    expect((await page(2)).statusCode).toBe(409);
+    expect((await post({ revision: 1, destination: cloud })).statusCode).toBe(409);
+
+    expect((await post({ revision: 3, destination: cloud })).statusCode).toBe(200);
+    expect((await page(4)).statusCode).toBe(200);
+    expect((await finish(4)).statusCode).toBe(200);
+    expect((await post({ revision: 3, destination: cloud })).json()).toEqual({ ok: true, revision: 5, placement: cloud });
+    expect((await post({ revision: 5, destination: machine })).statusCode).toBe(200);
+    expect((await post({ revision: 6, destination: cloud })).json()).toEqual({ ok: true, revision: 7, placement: cloud });
+    expect((await post({ revision: 5, destination: machine, transfer: { kind: 'machine', revision: 6 } })).statusCode).toBe(409);
+    expect(await store.listSiteRows(site, 'finding', { take: rows.length })).toEqual(rows);
+    expect((await app.inject({ method: 'DELETE', url: `/v1/growth/sites/${site}`, headers })).statusCode).toBe(200);
+    expect(await store.readPlacement(site)).toBeNull();
+});
+
+it.each(['plain', 'e2ee'] as const)('imports a maximum Machine export page through the SQLite Home for a %s Account', async encryptionMode => {
+    const owner = await db.account.create({ data: encryptionMode === 'e2ee'
+        ? { encryptionMode, ...createSignedAccountContentBinding() }
+        : { encryptionMode, publicKey: randomUUID() } });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+    const store = createHostedGrowthStore(owner.id);
+    const site = randomUUID();
+    const machine = { kind: 'machine', machineId: randomUUID() } as const;
+    const cloud = { kind: 'cloud' } as const;
+    await db.machine.create({ data: { id: machine.machineId, accountId: owner.id, metadata: 'test' } });
+    await store.createPlacement(site, machine);
+    const url = `/v1/growth/sites/${site}/placement`;
+    const post = (payload: object | string, suffix = '') => app.inject({ method: 'POST', url: url + suffix, headers, payload });
+    expect((await post({ revision: 1, destination: cloud })).statusCode).toBe(200);
+
+    const rows = Array.from({ length: Math.floor(MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES / 5_600) }, (_, index) => ({
+        kind: 'seoHistory' as const, id: `crawl_pages:maximum-page:page-${String(index).padStart(4, '0')}`,
+        value: { table: 'crawl_pages', row: {
+            crawl_id: 'maximum-page', url: `https://maximum.example/page-${index}`, title: '',
+            in_sitemap: 1, schema_types: '[]', json_ld: '[]', fetched_at: 1,
+        } },
+    }));
+    const exportBytes = () => Buffer.byteLength(JSON.stringify({ ok: true, result: { rows, nextCursor: null } }));
+    const remaining = MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES - exportBytes();
+    const bytesPerTitle = Math.floor(remaining / rows.length);
+    for (const [index, row] of rows.entries()) {
+        const titleBytes = bytesPerTitle + Number(index < remaining % rows.length);
+        row.value.row.title = '😀'.repeat(Math.floor(titleBytes / 4)) + 'x'.repeat(titleBytes % 4);
+    }
+    expect(exportBytes()).toBe(MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES);
+    const payload = JSON.stringify({ revision: 2, rows });
+    const requestBytes = Buffer.byteLength(payload);
+    expect(app.initialConfig.bodyLimit).toBe(SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1);
+    expect(requestBytes).toBeLessThan(app.initialConfig.bodyLimit!);
+
+    const transaction = db.$transaction;
+    const measurements: { elapsedMs: number; timeoutMs?: number }[] = [];
+    const timedTransaction = async (...args: [unknown, { timeout?: number }?]) => {
+        const startedAt = performance.now();
+        try { return await Reflect.apply(transaction, db, args); }
+        finally { measurements.push({ elapsedMs: performance.now() - startedAt, timeoutMs: args[1]?.timeout }); }
+    };
+    Reflect.set(db, '$transaction', timedTransaction);
+    let response: Awaited<ReturnType<typeof post>>;
+    try { response = await post(payload, '/cloud-import-page'); }
+    finally { Reflect.set(db, '$transaction', transaction); }
+    expect(response.json()).toEqual({ ok: true });
+    const { timeoutMs } = readDatabaseTransactionTimeoutsFromEnv(process.env, 'sqlite');
+    expect(measurements).toEqual([{ elapsedMs: expect.any(Number), timeoutMs }]);
+    console.info('Maximum Machine export on SQLite Home', {
+        encryptionMode, rows: rows.length, exportBytes: exportBytes(), requestBytes,
+        bodyLimitBytes: app.initialConfig.bodyLimit, transactionMs: Math.round(measurements[0].elapsedMs), timeoutMs,
+    });
+    expect((await post({ revision: 2 }, '/cloud-import-finish')).statusCode).toBe(200);
+    expect((await post({ revision: 1, destination: cloud })).json()).toEqual({ ok: true, revision: 3, placement: cloud });
+    expect(await store.listSiteRows(site, 'seoHistory', { take: rows.length })).toEqual(rows);
 });
 
 it('requires a funded plan and a deliberate hosted opt-in before admitting Cloud placement', async () => {

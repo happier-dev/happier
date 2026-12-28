@@ -31,7 +31,7 @@ import {
   growthGscDimensionRowPrefix,
   growthGscSyncStateRowId,
 } from '@happier-dev/protocol/growth/gscRowsV1';
-import type { GrowthRow } from '@happier-dev/plugin-sdk/protocol';
+import type { GrowthPlacementRecord, GrowthRow } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 
 let mounted: MountedSeo | undefined;
@@ -964,10 +964,10 @@ describe('the site surface', () => {
     expect(diffRequests()).toHaveLength(2);
   });
 
-  it('offers daily Search Console setup at Home and manual sync after moving to a Machine', async () => {
+  it.each(['settled', 'moving'] as const)('offers daily Search Console setup at Home and manual sync on a %s Machine source', async (state) => {
     const boundary = handlers(false, []);
     let site = { ...SITES[0]!, gscConnectedAccountId: null as string | null };
-    let placement = { revision: 1, placement: { kind: 'cloud' } as { kind: 'cloud' } | { kind: 'machine'; machineId: string } };
+    let placement = { revision: 1, placement: { kind: 'cloud' } as GrowthPlacementRecord['placement'] };
     const account = { service: gscServiceRef, accountId: 'new-google-account' };
     const syncs: unknown[] = [];
     const inventory = liveSites(() => [site]);
@@ -1010,7 +1010,9 @@ describe('the site surface', () => {
     await mounted.pressByName('Back to the site');
     await mounted.pressByName('More site actions');
     expect.soft(await mounted.queryByRole('menuitem', { name: 'Sync Search Console now' })).toBeUndefined();
-    placement = { revision: 2, placement: { kind: 'machine', machineId: site.homeMachineId } };
+    const machine = { kind: 'machine', machineId: site.homeMachineId } as const;
+    placement = { revision: 2, placement: state === 'settled' ? machine
+      : { kind: 'moving', from: machine, to: { kind: 'cloud' }, imported: false } };
     expect(notifyPlacement).toBeDefined();
     await act(async () => notifyPlacement?.());
     await vi.waitFor(() => expect(mounted!.text()).toContain('History on dev-box-2'));
