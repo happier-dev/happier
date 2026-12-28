@@ -93,8 +93,6 @@ export async function decodeBoundedJsonResponseBody(
       }
       chunks.push(chunk);
     }
-  } catch {
-    return null;
   } finally {
     reader.release();
   }

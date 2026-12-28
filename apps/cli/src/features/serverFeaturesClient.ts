@@ -204,7 +204,9 @@ async function requestServerFeaturesSnapshot(
       if (!response.ok) {
         const refusal = (params.readHomeRefusal && response.status < 500)
           || (params.readPresentUserApprovalRefusal && provenance === 'authenticated' && response.status === 403)
-          ? await decodeBoundedJsonResponseBody(response.body, response.headers.get('content-length'), FEATURES_RESPONSE_MAX_UTF8_BYTES_V1)
+          ? await decodeBoundedJsonResponseBody(
+            response.body, response.headers.get('content-length'), FEATURES_RESPONSE_MAX_UTF8_BYTES_V1,
+          ).catch(() => null)
           : null;
         signal.throwIfAborted();
         const homeRefused = params.readHomeRefusal && isHomeRefusalBody(refusal) ? { homeRefused: true as const } : {};
