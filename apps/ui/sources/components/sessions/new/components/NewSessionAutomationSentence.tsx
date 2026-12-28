@@ -46,7 +46,7 @@ type NewSessionAutomationWhen = (TimeChoice & Readonly<{ hour: number; minute: n
 
 type SentenceWord = 'runThisPrompt' | 'followUp' | 'at' | 'in' | 'everyHour' | 'everyDay' | 'everyWeekday' | 'everyWeek'
     | 'once' | 'onEvent' | 'newSession' | 'thisSession' | 'notForCloud' | 'thenSend' | 'thenSendPlaceholder'
-    | 'writePromptFirst' | 'add' | 'openEditor' | 'needsAgent' | 'needsMachine' | 'needsCloudRuns' | 'editorCannotOpen';
+    | 'writePromptFirst' | 'add' | 'addSchedule' | 'openEditor' | 'needsAgent' | 'needsMachine' | 'needsCloudRuns' | 'editorCannotOpen';
 const word = (key: SentenceWord): string => t(`workflows.triggers.composerSentence.${key}`);
 
 const REPEATS: readonly NewSessionAutomationRepeat[] = ['hourly', 'daily', 'weekdays', 'weekly', 'once'];
@@ -141,7 +141,7 @@ function SentenceChoice(props: Readonly<{
 
 /**
  * Automations from the composer (PLAN §The composer, lab `fAuto`): one sentence, "Run this prompt [when] at [time] in
- * [a new session | this session]", a summary line saying what will happen, then Add automation. "This session" is a
+ * [a new session | this session]", a summary line saying what will happen, then the press that puts it in the draft. "This session" is a
  * session trigger created with the session (Then send); "a new session" is a row the composer's Create automation
  * makes on Send. An event When drops "at [time]".
  */
@@ -291,7 +291,7 @@ export function NewSessionAutomationSentence(props: Readonly<{
             <View style={styles.footEnd}>
                 <RoundButton size="small" display="inverted" testID={`${testID}-cancel`} title={t('common.cancel')} onPress={props.onCancel} />
                 {here || controls?.replaceTriggers ? <RoundButton size="small" testID={`${testID}-add`}
-                    title={word('add')} disabled={!complete} onPress={add} /> : null}
+                    title={word(here ? 'add' : 'addSchedule')} disabled={!complete} onPress={add} /> : null}
             </View>
             {props.titled ? null : elsewhere}
         </View></RoundButtonSizeScope>}>

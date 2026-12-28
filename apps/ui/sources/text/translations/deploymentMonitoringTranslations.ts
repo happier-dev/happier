@@ -26,6 +26,8 @@ const en = {
   collectorHistory24h: 'Collector history · 24 h',
   waiting: 'Waiting for the first check',
   staleState: ({ time }: Time) => `Not checked since ${time}`,
+  lastResponse: ({ value }: { value: string }) => `Last response ${value}`,
+  lastResult: ({ value }: { value: string }) => `Last result: ${value}`,
   staleByline: ({ machine }: { machine: string }) =>
     `${machine} runs this check and is offline`,
   roleOffByline: ({ machine }: { machine: string }) => `${machine} doesn’t run checks`,
@@ -145,6 +147,8 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Historial del col·lector · 24 h',
     waiting: 'Esperant la primera comprovació',
     staleState: ({ time }: Time) => `Sense comprovar des de les ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Darrera resposta ${value}`,
+    lastResult: ({ value }: { value: string }) => `Darrer resultat: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} fa aquesta comprovació i està fora de línia`,
     roleOffByline: ({ machine }: { machine: string }) => `${machine} no fa comprovacions`,
@@ -261,6 +265,8 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Collector-Verlauf · 24 h',
     waiting: 'Wartet auf die erste Prüfung',
     staleState: ({ time }: Time) => `Nicht geprüft seit ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Letzte Antwort ${value}`,
+    lastResult: ({ value }: { value: string }) => `Letztes Ergebnis: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} führt diese Prüfung aus und ist offline`,
     roleOffByline: ({ machine }: { machine: string }) => `${machine} führt keine Prüfungen aus`,
@@ -377,6 +383,8 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Historial del colector · 24 h',
     waiting: 'Esperando la primera comprobación',
     staleState: ({ time }: Time) => `Sin comprobar desde las ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Última respuesta ${value}`,
+    lastResult: ({ value }: { value: string }) => `Último resultado: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} hace esta comprobación y está sin conexión`,
     roleOffByline: ({ machine }: { machine: string }) => `${machine} no hace comprobaciones`,
@@ -493,6 +501,8 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Historique du collecteur · 24 h',
     waiting: 'En attente de la première vérification',
     staleState: ({ time }: Time) => `Non vérifié depuis ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Dernière réponse ${value}`,
+    lastResult: ({ value }: { value: string }) => `Dernier résultat : ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} effectue cette vérification et est hors ligne`,
     roleOffByline: ({ machine }: { machine: string }) => `${machine} n’effectue pas de vérifications`,
@@ -611,6 +621,8 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Cronologia del collector · 24 h',
     waiting: 'In attesa del primo controllo',
     staleState: ({ time }: Time) => `Non controllato dalle ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Ultima risposta ${value}`,
+    lastResult: ({ value }: { value: string }) => `Ultimo risultato: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} esegue questo controllo ed è offline`,
     roleOffByline: ({ machine }: { machine: string }) => `${machine} non esegue controlli`,
@@ -727,6 +739,8 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'コレクターの履歴 · 24 時間',
     waiting: '最初のチェックを待っています',
     staleState: ({ time }: Time) => `${time} 以降チェックされていません`,
+    lastResponse: ({ value }: { value: string }) => `前回の応答 ${value}`,
+    lastResult: ({ value }: { value: string }) => `前回の結果：${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} がこのチェックを実行していますがオフラインです`,
     roleOffByline: ({ machine }: { machine: string }) => `${machine}はチェックを実行しません`,
@@ -841,6 +855,8 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Historia kolektora · 24 h',
     waiting: 'Czeka na pierwsze sprawdzenie',
     staleState: ({ time }: Time) => `Nie sprawdzano od ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Ostatnia odpowiedź ${value}`,
+    lastResult: ({ value }: { value: string }) => `Ostatni wynik: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} wykonuje to sprawdzenie i jest offline`,
     roleOffByline: ({ machine }: { machine: string }) => `${machine} nie wykonuje sprawdzeń`,
@@ -955,6 +971,8 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'Histórico do coletor · 24 h',
     waiting: 'À espera da primeira verificação',
     staleState: ({ time }: Time) => `Sem verificação desde as ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Última resposta ${value}`,
+    lastResult: ({ value }: { value: string }) => `Último resultado: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} faz esta verificação e está offline`,
     roleOffByline: ({ machine }: { machine: string }) => `${machine} não faz verificações`,
@@ -1071,6 +1089,8 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: 'История коллектора · 24 ч',
     waiting: 'Ожидает первой проверки',
     staleState: ({ time }: Time) => `Не проверялось с ${time}`,
+    lastResponse: ({ value }: { value: string }) => `Последний ответ ${value}`,
+    lastResult: ({ value }: { value: string }) => `Последний результат: ${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} выполняет эту проверку и сейчас не в сети`,
     roleOffByline: ({ machine }: { machine: string }) => `${machine} не выполняет проверки`,
@@ -1186,6 +1206,8 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: '收集器历史 · 24 小时',
     waiting: '等待第一次检查',
     staleState: ({ time }: Time) => `自 ${time} 起未检查`,
+    lastResponse: ({ value }: { value: string }) => `上次响应 ${value}`,
+    lastResult: ({ value }: { value: string }) => `上次结果：${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} 负责此检查，目前离线`,
     roleOffByline: ({ machine }: { machine: string }) => `${machine} 不运行检查`,
@@ -1300,6 +1322,8 @@ export const deploymentMonitoringTranslations = {
     collectorHistory24h: '收集器歷史 · 24 小時',
     waiting: '等待第一次檢查',
     staleState: ({ time }: Time) => `自 ${time} 起未檢查`,
+    lastResponse: ({ value }: { value: string }) => `上次回應 ${value}`,
+    lastResult: ({ value }: { value: string }) => `上次結果：${value}`,
     staleByline: ({ machine }: { machine: string }) =>
       `${machine} 負責此檢查，目前離線`,
     roleOffByline: ({ machine }: { machine: string }) => `${machine} 不執行檢查`,

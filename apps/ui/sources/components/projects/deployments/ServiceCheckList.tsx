@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { DetailsPaneOpenAsPageButton } from '@happier-dev/plugin-ui/components';
-import { HAPPIER_DATA_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_DATA_METRICS, HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation';
 import {
   Status,
   useHappierCollection,
@@ -30,7 +30,7 @@ import {
 } from './DeploymentEnvironmentRows';
 import { ServiceCheckBars, type ServiceCheckBarCell } from './ServiceCheckBars';
 import { ServiceCheckDetail, useServiceCheckMeta } from './ServiceCheckDetail';
-import { ServiceCheckResponseTrend } from './ServiceCheckResponseTrend';
+import { ServiceCheckResponseTrend, serviceCheckHasResponseTrend } from './ServiceCheckResponseTrend';
 import { SharedServiceCheckDetail, sharedServiceCheckMeta } from './SharedServiceCheckDetail';
 import { serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
@@ -330,7 +330,7 @@ function ServiceCheckListBody(
         />
       ),
       bylineLead: (row, layout) =>
-        layout?.fieldColumns !== true && checkStateSpeaks(row, factsOf(row), staleOf(row))
+        layout?.fieldColumns !== true && checkStateSpeaks(row, factsOf(row), staleOf(row)) && (inCard || !staleOf(row))
           ? state(row)
           : null,
       fields: cardFields(inCard, [
@@ -377,8 +377,10 @@ function ServiceCheckListBody(
         headerRight: state,
         // D36 2B: the response area and its latest value with 30-day uptime, then the last checks.
         body: {
-          render: (row) => <CheckCardBody facts={factsOf(row)} scope={row.scope} bars={bars(row)} />,
-          heightAtNormalText: HAPPIER_DATA_METRICS.plotHeightPx + HAPPIER_DATA_METRICS.blockGapPx + 24,
+          render: (row) => <CheckCardBody facts={factsOf(row)} stale={staleOf(row)} scope={row.scope} bars={bars(row)} />,
+          // The cards share one height: they keep a plot's room while any of them can draw one.
+          heightAtNormalText: (rows.some((row) => cardPlots(factsOf(row), staleOf(row))) ? HAPPIER_DATA_METRICS.plotHeightPx
+            : HAPPIER_TYPE_SCALE.meta.lineHeight) + HAPPIER_DATA_METRICS.blockGapPx + 24,
         },
         // The value and uptime sit beside the trend in the body, so the card has no facts line. Without this the
         // card falls back to its byline as the foot and says line 2 twice.
@@ -403,7 +405,7 @@ function ServiceCheckListBody(
       },
       columnTitles: { title: t(`${k}.columnCheck`) },
     };
-  }, [causeStatedFor, facts, inCard, input, scope, offlineObservers, settling, theme]);
+  }, [causeStatedFor, facts, inCard, input, rows, scope, offlineObservers, settling, theme]);
   const sharedSources = React.useMemo(() => {
     const seen = new Set<string>();
     const several = new Set<string>();
@@ -550,30 +552,41 @@ function CheckUptime(props: Readonly<{ facts: ServiceCheckListFacts }>) {
 }
 
 /** A card's response area beside its latest value and 30-day uptime (D36 2B); a kind without response times keeps the facts. */
-function CheckCardBody(props: Readonly<{ facts: ServiceCheckListFacts; scope: ServiceCheckRow['scope']; bars: React.ReactNode }>) {
+function CheckCardBody(props: Readonly<{ facts: ServiceCheckListFacts; stale: boolean; scope: ServiceCheckRow['scope']; bars: React.ReactNode }>) {
   return (
     <View style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
-      <CheckCardFacts facts={props.facts} scope={props.scope} />
+      <CheckCardFacts facts={props.facts} stale={props.stale} scope={props.scope} />
       {props.bars}
     </View>
   );
 }
 
-function CheckCardFacts(props: Readonly<{ facts: ServiceCheckListFacts; scope: ServiceCheckRow['scope'] }>) {
+/** A check nobody runs any more draws a trend only when it has one. */
+function cardPlots(facts: ServiceCheckListFacts, stale: boolean): boolean {
+  return !stale || serviceCheckHasResponseTrend(facts);
+}
+
+/** A check that stopped being checked says its last figure as the last one, quietly, and keeps no room for a trend it hasn't. */
+function CheckCardFacts(props: Readonly<{ facts: ServiceCheckListFacts; stale: boolean; scope: ServiceCheckRow['scope'] }>) {
   const { theme } = useUnistyles();
   const uptime = serviceCheckUptimeText(props.facts.uptimePercent);
   const result = useCheckResult(props.facts);
   if (!uptime && !result.value) return null;
+  // Only a response time answers "how fast"; a certificate's days or a flow's error rate is a result.
+  const value = result.value && props.stale
+    ? t(props.facts.valueLabel === null ? `${m}.lastResponse` : `${m}.lastResult`, { value: result.value }) : result.value;
+  const plot = cardPlots(props.facts, props.stale);
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: theme.space.s12, minHeight: HAPPIER_DATA_METRICS.plotHeightPx }}>
-      <View style={{ flex: 1, minWidth: 0 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: theme.space.s12, ...(plot ? { minHeight: HAPPIER_DATA_METRICS.plotHeightPx } : null) }}>
+      {plot ? <View style={{ flex: 1, minWidth: 0 }}>
         <ServiceCheckResponseTrend facts={props.facts} scope={props.scope} form="area" label={result.history} />
-      </View>
+      </View> : null}
       {/* The saved result leads the card's figures; the description above says the window and limit it was judged on. */}
-      <View style={{ alignItems: 'flex-end' }} accessible accessibilityLabel={[result.readout, uptime ? t(`${m}.uptimeOverDays`, { percent: uptime }) : null].filter(Boolean).join(' · ')}>
-        {result.value ? (
-          <Text style={{ ...Typography.variant('label', 'semiBold'), color: result.tone ?? theme.colors.text.primary, fontVariant: ['tabular-nums'] }} numberOfLines={1}>
-            {result.value}
+      <View style={{ alignItems: plot ? 'flex-end' : 'flex-start' }} accessible accessibilityLabel={[props.stale ? value : result.readout, uptime ? t(`${m}.uptimeOverDays`, { percent: uptime }) : null].filter(Boolean).join(' · ')}>
+        {value ? (
+          <Text style={{ ...(props.stale ? { ...Typography.variant('meta'), color: theme.colors.text.secondary }
+            : { ...Typography.variant('label', 'semiBold'), color: result.tone ?? theme.colors.text.primary }), fontVariant: ['tabular-nums'] }} numberOfLines={1}>
+            {value}
           </Text>
         ) : null}
         {uptime ? (
@@ -775,9 +788,16 @@ const CheckByline = React.memo(function CheckByline(
   const causeTone = failing && !shared && !(props.resultInColumn && valueIsTheFailure(facts))
     ? facts.lastTone === 'danger' ? theme.colors.state.danger.textForeground
       : facts.lastTone === 'warning' ? theme.colors.state.warning.textForeground : null : null;
-  return said ? (
+  const words = said ? (
     <Text style={causeTone ? { ...meta, color: causeTone } : meta} numberOfLines={inCard ? 1 : failing ? undefined : (stale && observer) || (shared && !props.columns) ? 2 : 1}>
       {said}
     </Text>
   ) : null;
+  // A check that stopped being checked says two whole sentences; on a phone the second starts its own line.
+  return stale && !props.columns && !inCard ? (
+    <View style={{ minWidth: 0, flexShrink: 1 }}>
+      <CheckState row={row} facts={facts} stale />
+      {words}
+    </View>
+  ) : words;
 });

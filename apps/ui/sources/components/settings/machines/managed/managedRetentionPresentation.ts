@@ -150,13 +150,20 @@ export function describeRetention(
     suspendAt: time => t('managedRetention.suspendAt', { time }),
   } });
 }
-/** What a schedule's computers follow: the saved preset alone, since a schedule keeps no rule of its own. */
+/**
+ * What a schedule's computers follow: the saved preset alone, since a schedule keeps no rule of its own. A preset is
+ * reusable, so its rule never names a date.
+ */
 export function describeScheduledPresetRule(
-  preset: Readonly<{ retention?: RetentionV1 | null; stopWhenQuiet?: boolean | null }>,
+  preset: Readonly<{ retention?: Exclude<RetentionV1, { kind: 'deadline' }> | null; stopWhenQuiet?: boolean | null }>,
   supportedIntents: Parameters<typeof retentionParking>[0] | undefined,
 ): string {
   const retention = resolveHomeMadeMachineRetentionV1(preset.retention ?? undefined, preset.stopWhenQuiet);
-  return t('managedOneOff.scheduledUsesPreset', { rule: describeRetention(retention, undefined, supportedIntents && retentionParking(supportedIntents)) });
+  if (retention.kind !== 'unused') return t('managedOneOff.presetRuleKeeps');
+  const duration = { duration: formatRetentionDuration(retention.afterMs) };
+  if (retention.effect === 'delete') return t('managedOneOff.presetRuleDeletes', duration);
+  return supportedIntents && retentionParking(supportedIntents) === 'suspend'
+    ? t('managedOneOff.presetRuleSuspends', duration) : t('managedOneOff.presetRuleStops', duration);
 }
 
 /** stoppedBilling describes compute. Retained storage can still bill independently of that fact. */

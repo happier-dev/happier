@@ -179,6 +179,34 @@ it.each([
   } finally { await screen.unmount(); }
 });
 
+it('says a card’s last figure as the last one only while nothing checks it', async () => {
+  const observer = createMachineFixture({ id: 'observer-cards', active: true, activeAt: Date.now(),
+    presenceProtocolVersion: 1, storageMode: 'plain' });
+  const scope = await account.restore({ machines: [observer] });
+  const watched = (key: string, lastResults: unknown) => ({ ...(row(key, `${key}.acme.dev`, lastResults) as object), scope,
+    definitionFacts: { kind: 'available', observerMachineId: observer.id,
+      checks: [{ checkId: 'c', name: key, targetLabel: `${key}.acme.dev`, titleTarget: { kind: 'host', label: `${key}.acme.dev` }, periodMs: 60_000, domainId: null }] } }) as never;
+  const measured = { ...result('up', 1), measurements: { measure: 'errorRate', unit: '1', value: 0.02 } };
+  const screen = await renderScreen(<ServiceCheckList testID="monitoring.checks" presentation="grid" scope={scope} selection={SELECTION}
+    accessibilityLabel="Checks" rows={[watched('web', results('up', 142)),
+      watched('errors', { kind: 'available', checks: [{ checkId: 'c', result: measured, recentResults: [measured], recentResultsCoverage: 'complete' }] })]} />);
+  // Cards wait for their width: the window is the platform boundary.
+  await act(async () => {
+    for (const node of screen.root.findAll((candidate) => typeof candidate.props.onLayout === 'function')) {
+      node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 800 } } });
+    }
+  });
+  try {
+    expect(screen.getTextContent()).toContain('142 ms');
+    expect(screen.getTextContent()).toContain('Error rate 2%');
+    expect(screen.getTextContent()).not.toMatch(/Last re(sponse|sult)/);
+    await act(async () => storage.getState().applyMachineActivityUpdates([{ id: observer.id, active: false, activeAt: Date.now() + 1 }],
+      { sourceServerId: scope.serverId, sourceAccountId: scope.accountId }));
+    expect(screen.getTextContent()).toContain('Last response 142 ms');
+    expect(screen.getTextContent()).toContain('Last result: Error rate 2%');
+  } finally { await screen.unmount(); }
+});
+
 it('announces Paused before a retained passing result and announces stale when resumed offline', async () => {
   const observer = createMachineFixture({ id: 'observer-paused', active: true, activeAt: Date.now(),
     presenceProtocolVersion: 1, storageMode: 'plain' });

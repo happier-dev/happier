@@ -501,8 +501,8 @@ describe('mounted managed configurator', () => {
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const { t } = await import('@/text');
-    const { describeRetention } = await import('./managedRetentionPresentation');
-    const rule = t('managedOneOff.scheduledUsesPreset', { rule: describeRetention(preset.retention) });
+    const { formatRetentionDuration } = await import('./managedRetentionPresentation');
+    const rule = t('managedOneOff.presetRuleStops', { duration: formatRetentionDuration(3_600_000) });
     for (const creationScope of ['schedule', 'session'] as const) {
       const subtitles: Array<string | undefined> = [];
       const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId} creationScope={creationScope}
@@ -10172,7 +10172,7 @@ describe('mounted managed configurator', () => {
     );
     await act(async () => screen.pressByTestId('managed-config.create'));
     await waitForHomeGovernance(() =>
-      expect(screen.getTextContent()).toContain('The machine that manages this one needs to be online.'),
+      expect(screen.getTextContent()).toContain('The computer that manages this machine needs to be online.'),
     );
     expect(route.replace).not.toHaveBeenCalled();
     harness.answer(serverId, 'POST /v1/actions/machines.managed.acquire', {

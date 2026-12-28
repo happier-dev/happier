@@ -100,6 +100,8 @@ describe('NewSessionAutomationSentence', () => {
         const { screen, state } = await renderChip({ availability: 'available', prompt: 'Check the inbox' });
         expect(screen.getTextContent()).toContain('composerSentence.runThisPrompt');
         expect(screen.findHostByTestId('new-session-automation-time')).not.toBeNull();
+        // The composer's own button creates it; this one only puts the schedule in the draft.
+        expect(screen.getTextContent()).toContain('composerSentence.addSchedule');
         await screen.pressByTestIdAsync('new-session-automation-add');
         expect(state.scheduled).toHaveLength(1);
         expect(state.scheduled[0]?.definition).toMatchObject({ kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1-5' } });
@@ -213,6 +215,7 @@ describe('NewSessionAutomationSentence', () => {
     it('saves the separate follow-up message for an event in this session and omits the time choice', async () => {
         const { screen, state, disabled } = await renderChip({ availability: 'cloud_unavailable', prompt: 'Compose the first reply' });
         expect(screen.getTextContent()).toContain('composerSentence.followUp');
+        expect(screen.getTextContent()).not.toContain('composerSentence.addSchedule');
         expect(screen.findHostByTestId('new-session-automation-time')).toBeNull();
         expect(disabled('new-session-automation-add')).toBe(true);
         await act(async () => screen.changeTextByTestId('new-session-automation-then', 'Summarize what changed'));

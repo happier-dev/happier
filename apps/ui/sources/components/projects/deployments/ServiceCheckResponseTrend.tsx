@@ -10,7 +10,14 @@ import { t } from '@/text';
 
 import type { ServiceCheckListFacts } from './serviceCheckPresentation';
 import { serviceCheckCollectorLatency, useServiceCheckCollectorTrend } from './useServiceCheckCollectorTrend';
-import { ServiceTrendChart } from './ServiceTrendChart';
+import { hasServiceTrend, ServiceTrendChart } from './ServiceTrendChart';
+
+const responsePoints = (facts: ServiceCheckListFacts): HappierSeries['points'] =>
+  facts.response24h.map((point) => ({ id: String(point.observedAt), x: point.observedAt, y: point.latencyMs }));
+
+/** Whether a check's response has a trend to draw. A Key flow's history is read apart, so its place is kept. */
+export const serviceCheckHasResponseTrend = (facts: ServiceCheckListFacts): boolean =>
+  facts.collectorTrend !== null || hasServiceTrend(responsePoints(facts));
 
 /**
  * A check's response over the last 24 h (D36 2A list line, 2B card area), on the shared series chart: its retained
@@ -32,7 +39,7 @@ export const ServiceCheckResponseTrend = React.memo(
     const history = collector.kind === 'ready' ? collector.read : null;
     const points = React.useMemo((): HappierSeries['points'] => {
       const trend = props.facts.collectorTrend;
-      if (!trend) return props.facts.response24h.map((point) => ({ id: String(point.observedAt), x: point.observedAt, y: point.latencyMs }));
+      if (!trend) return responsePoints(props.facts);
       return history?.trend.map((interval) => ({ id: JSON.stringify([interval.since, interval.until]),
         x: interval.until, y: serviceCheckCollectorLatency(trend.config, interval) })) ?? [];
     }, [history, props.facts.collectorTrend, props.facts.response24h]);

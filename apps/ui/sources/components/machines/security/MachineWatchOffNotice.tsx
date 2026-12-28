@@ -28,7 +28,7 @@ export function MachineWatchOffNotice(props: Readonly<{
         <HappierBodyEdgeContext.Provider value><SurfaceStateCard testID={props.testID} kind="warning" size="line"
             title={t(props.watches === 'checks' ? 'projects.deployments.monitoring.roleOffChecks' : 'projects.deployments.monitoring.roleOffEvents', said)}
             {...(off.reason ? { reason: off.reason } : {})}
-            {...(turnOn ? { action: { label: t('workflows.triggers.popover.turnOn'), busy: off.busy, testID: `${props.testID}.turnOn`,
+            {...(turnOn ? { action: { label: t('workflows.triggers.row.turnOn', { name: said.role }), busy: off.busy, testID: `${props.testID}.turnOn`,
                 onPress: () => { void turnOn(); } } } : {})} /></HappierBodyEdgeContext.Provider>
     );
 }
