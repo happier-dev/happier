@@ -9,7 +9,7 @@ import {
 } from '@happier-dev/sync-client';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError, MACHINE_RPC_UNREACHABLE_ERROR_CODE, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { apiSocket } from '@/sync/api/session/apiSocket';
@@ -57,6 +57,7 @@ import {
     recordMachineRequestSucceeded,
     type MachineReachabilityScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
+import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
@@ -928,7 +929,8 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
         const witnessedError = requestMayHaveEffects || readRpcRequestDisposition(error) === null
             ? markRpcRequestDisposition(error, requestMayHaveEffects ? 'outcomeUnknown' : 'notSent')
             : error;
-        if (requestEvidence.scope && isMachineRequestReachabilityFailure(error)) {
+        if (requestEvidence.scope && isMachineRequestReachabilityFailure(error)
+            && !(isRpcError(error) && readMachineAvailabilityReason(error.details) === 'machine_operation_capability_unconfirmed')) {
             recordMachineRequestFailed({
                 ...requestEvidence.scope,
                 machineId: effectiveParams.machineId,

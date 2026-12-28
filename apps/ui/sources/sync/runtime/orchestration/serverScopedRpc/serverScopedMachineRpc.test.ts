@@ -1,4 +1,5 @@
 import { installationRecipientFixture, machineRowKeysFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { Socket } from 'socket.io-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RPC_METHODS, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc';
@@ -52,7 +53,13 @@ type MachineCall = Readonly<{
     params: unknown;
     wire: SocketRpcRequestPayload;
 }>;
-type Refusal = Readonly<{ ok: false; error: string; errorCode?: string }>;
+type Refusal = Readonly<{
+    ok: false;
+    error: string;
+    errorCode?: string;
+    failureCause?: Readonly<{ phase: string; errorClass: string; errorCode: string; httpStatus: number }>;
+    machineAvailabilityDiagnostic?: MachineAvailabilityDiagnosticV1;
+}>;
 
 const URLS = { a: 'https://server-a.example.test', b: 'https://server-b.example.test' } as const;
 const MACHINE = 'machine-1';
@@ -235,6 +242,34 @@ describe('machineRpcWithServerScope', () => {
         const answered = readMachineRequestReachabilityObservation(scope, MACHINE);
         expect(answered).toMatchObject({ outcome: 'succeeded' });
         expect(answered).toHaveProperty('lastAnsweredAtMs', answered?.observedAtMs);
+    });
+
+    it.each([
+        { reason: 'machine_operation_capability_unconfirmed', requiredFact: 'machine_operation_capability', remedy: 'reconnect_machine' },
+        { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+    ] as const)('preserves the capabilities refusal $reason and only records an offline Machine as unreachable', async (diagnostic) => {
+        const { a } = await openHomes();
+        await applyMachines(MACHINE);
+        const scope = { serverId: a.id, accountId: 'account-a' };
+        const reply: Refusal = {
+            ok: false, error: 'Machine unavailable', errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 },
+            machineAvailabilityDiagnostic: diagnostic,
+        };
+        refuse = call => call.method === RPC_METHODS.CAPABILITIES_DETECT ? reply : null;
+
+        await expect(machineRpcWithServerScope({
+            ...scope, machineId: MACHINE, method: RPC_METHODS.CAPABILITIES_DETECT, payload: {},
+        })).rejects.toMatchObject({
+            rpcErrorCode: reply.errorCode, failureCause: reply.failureCause, details: diagnostic,
+        });
+        expect(calls).toMatchObject([{ home: 'a', machineId: MACHINE, method: RPC_METHODS.CAPABILITIES_DETECT }]);
+        const observation = readMachineRequestReachabilityObservation(scope, MACHINE);
+        if (diagnostic.reason === 'machine_offline') {
+            expect(observation).toMatchObject({ outcome: 'failed' });
+        } else {
+            expect(observation).toBeNull();
+        }
     });
 
     it('binds an omitted target to the applied Home while another Home is staged', async () => {
