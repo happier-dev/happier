@@ -325,6 +325,41 @@ describe('managed GitHub App present-user mutations', () => {
         } else expect(replaceMock).toHaveBeenCalledWith(surface.routes.detail('registration-1'));
     });
 
+    it.each([false, true])('preserves the mounted manifest draft after handoff (manual edit during approval: %s)', async (manualEdit) => {
+        await harness.requireUiApproval(surface.scope.serverId, 'identity.githubApps.manifestSetup.start');
+        const approval = createDeferred<boolean>();
+        vi.mocked(Modal.confirm).mockImplementationOnce(() => approval.promise);
+        harness.answer(surface.scope.serverId, manifestPath, { body: { authorizeUrl: manifestUrl } });
+        const dispatchBeforeUnload = () => {
+            const event = new Event('beforeunload', { cancelable: true });
+            window.dispatchEvent(event);
+            return event.defaultPrevented;
+        };
+        let handoffWasPrevented: boolean | undefined;
+        // A browser can leave this screen mounted even when assign returns normally.
+        assignLocation.mockImplementationOnce(() => { handoffWasPrevented = dispatchBeforeUnload(); });
+        const screen = await renderReady(<ManagedGitHubAppEditorContent surface={surface} manifestReturn={{ kind: 'home', serverId: surface.scope.serverId }} />);
+        await screen.pressByTestIdAsync('github-manifest-organization-toggle');
+        await changeText(screen, { 'github-manifest-app-name': 'Happier', 'github-manifest-organization': 'test-org' });
+        await screen.pressByTestIdAsync('github-manifest-start');
+        await waitForHomeGovernance(() => expect(Modal.confirm).toHaveBeenCalledOnce());
+        expect(harness.requestsFor(manifestPath)).toHaveLength(0);
+        expect(dispatchBeforeUnload()).toBe(true);
+        if (manualEdit) await changeText(screen, { 'github-app-id': '42' });
+
+        await act(async () => approval.resolve(true));
+        await waitForHomeGovernance(() => expect(assignLocation).toHaveBeenCalledWith(manifestUrl));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('github-manifest-start')?.props.disabled).toBe(false));
+
+        expect.soft(handoffWasPrevented).toBe(manualEdit);
+        expect.soft(screen.findByTestId('github-manifest-app-name')?.props.value).toBe('Happier');
+        expect.soft(screen.findByTestId('github-manifest-organization')?.props.value).toBe('test-org');
+        expect(consumePendingGitHubAppManifestSetup()).toEqual({ kind: 'home', serverId: surface.scope.serverId });
+        expect(dispatchBeforeUnload()).toBe(manualEdit);
+        await changeText(screen, { 'github-app-id': '43' });
+        expect(dispatchBeforeUnload()).toBe(true);
+    });
+
     it('keeps the organization draft and clears the return record when browser navigation fails', async () => {
         harness.answer(surface.scope.serverId, manifestPath, { body: { authorizeUrl: manifestUrl } });
         assignLocation.mockImplementationOnce(() => { throw new Error('Navigation refused'); });
@@ -337,6 +372,9 @@ describe('managed GitHub App present-user mutations', () => {
         expect(screen.findByTestId('github-manifest-app-name')?.props.value).toBe('Happier');
         expect(screen.findByTestId('github-manifest-organization')?.props.value).toBe('test-org');
         expect(consumePendingGitHubAppManifestSetup()).toBeNull();
+        const unload = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(unload);
+        expect(unload.defaultPrevented).toBe(true);
     });
 
     it('keeps a declined manifest draft retryable without opening GitHub', async () => {

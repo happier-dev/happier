@@ -66,6 +66,10 @@ const EMPTY_DRAFT: Draft = Object.freeze({
     githubOwnerLogin: '', clientSecret: '', privateKey: '', webhookSecret: '',
 });
 
+function hasUnsubmittedManifestChanges(current: string | null, submitted: string | null): boolean {
+    return current !== null && current !== submitted;
+}
+
 function draftFromRegistration(registration: ManagedGitHubAppRegistrationV1): Draft {
     return {
         githubHost: registration.githubHost,
@@ -120,7 +124,13 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
     const [manifestOrganization, setManifestOrganization] = React.useState('');
     const [manifestForOrganization, setManifestForOrganization] = React.useState(false);
     const draftDirty = JSON.stringify(draft) !== JSON.stringify(baseline);
-    const manifestDirty = manifestAppName.length > 0 || manifestOrganization.length > 0 || manifestForOrganization;
+    const manifestKey = manifestAppName.length > 0 || manifestOrganization.length > 0 || manifestForOrganization
+        ? JSON.stringify([manifestAppName, manifestOrganization, manifestForOrganization])
+        : null;
+    const [submittedManifestKey, setSubmittedManifestKey] = React.useState<string | null>(null);
+    const latestDraft = React.useRef({ draftDirty, manifestKey, submittedManifestKey });
+    latestDraft.current = { draftDirty, manifestKey, submittedManifestKey };
+    const manifestDirty = hasUnsubmittedManifestChanges(manifestKey, submittedManifestKey);
     const dirty = draftDirty || manifestDirty;
     // The two setup paths mutate the same registration owner. State supplies
     // presentation, while this ref prevents a second dispatch in the same
@@ -258,31 +268,37 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
         }
     }, [client, draft, draftOrigin, finishSave, owner, props.registrationId, props.surface.mutationsAvailable, refreshApps, registration, reportApprovalFailure, reportApprovalPending, revisionConflict]);
 
-    const finishManifestSetup = React.useCallback(async (result: ManagedGitHubAppManifestSetupStartOutputV1): Promise<boolean> => {
+    const finishManifestSetup = React.useCallback(async (
+        result: ManagedGitHubAppManifestSetupStartOutputV1,
+        submittedKey: string | null,
+    ): Promise<boolean> => {
         recordPendingGitHubAppManifestSetup(props.manifestReturn);
-        let opened = false;
         if (Platform.OS === 'web' && !isDesktopHost()) {
             const url = normalizeExternalHttpUrl(result.authorizeUrl);
             if (url) {
+                const updateGuard = (accepted: string | null) => {
+                    const current = latestDraft.current;
+                    dirtyRef.current = current.draftDirty || hasUnsubmittedManifestChanges(current.manifestKey, accepted);
+                };
+                // The browser may ask about leaving during assign. Only the submitted fields are handled.
+                updateGuard(submittedKey);
                 try {
                     await openExternalAuthenticationUrl(url);
-                    opened = true;
+                    setSubmittedManifestKey(submittedKey);
+                    return true;
                 } catch {
-                    // Show the existing handoff failure and keep the draft available.
+                    updateGuard(latestDraft.current.submittedManifestKey);
                 }
             }
-        } else {
-            opened = await openExternalUrl(result.authorizeUrl);
+        } else if (await openExternalUrl(result.authorizeUrl)) {
+            setManifestAppName('');
+            setManifestOrganization('');
+            setManifestForOrganization(false);
+            return true;
         }
-        if (!opened) {
-            consumePendingGitHubAppManifestSetup();
-            setError('github_manifest_setup_open_failed');
-            return false;
-        }
-        setManifestAppName('');
-        setManifestOrganization('');
-        setManifestForOrganization(false);
-        return true;
+        consumePendingGitHubAppManifestSetup();
+        setError('github_manifest_setup_open_failed');
+        return false;
     }, [props.manifestReturn]);
 
     const startManifestSetup = React.useCallback(async (): Promise<boolean> => {
@@ -301,12 +317,12 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
                     ? { kind: 'organization', login: manifestOrganization.trim() }
                     : { kind: 'account' },
             }, {
-                onApprovalSucceeded: async (value) => { await finishManifestSetup(value); },
+                onApprovalSucceeded: async (value) => { await finishManifestSetup(value, manifestKey); },
                 onApprovalFailed: reportApprovalFailure,
             });
             if (result.kind === 'failed') { setError(result.failure.code); return false; }
             if (result.kind === 'approval_pending') { reportApprovalPending(result.approval); return false; }
-            return await finishManifestSetup(result.value);
+            return await finishManifestSetup(result.value, manifestKey);
         } catch {
             setError(t('identityAdministration.error'));
             return false;
@@ -314,7 +330,7 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
             if (operationInFlightRef.current === operationIdentity) operationInFlightRef.current = null;
             setSaving(false);
         }
-    }, [client, finishManifestSetup, manifestAppName, manifestForOrganization, manifestOrganization, owner, props.surface.mutationsAvailable, reportApprovalFailure, reportApprovalPending]);
+    }, [client, finishManifestSetup, manifestAppName, manifestForOrganization, manifestKey, manifestOrganization, owner, props.surface.mutationsAvailable, reportApprovalFailure, reportApprovalPending]);
 
     const copyFeedback = useHappierCopyFeedback();
     const writeClipboard = useClipboardWrite(props.surface.scope);
