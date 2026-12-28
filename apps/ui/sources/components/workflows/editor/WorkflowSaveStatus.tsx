@@ -83,6 +83,15 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         minWidth: 0,
     },
+    // A sentence that wraps keeps the line's own end edge.
+    readout: {
+        ...Typography.default('regular'),
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+        flexShrink: 1,
+        minWidth: 0,
+        textAlign: 'right',
+    },
     separator: {
         ...Typography.default('regular'),
         ...Typography.variant('meta'),
@@ -482,7 +491,7 @@ function StatusAction(props: Readonly<{
             preserveFocusOnPress={props.preserveFocusOnPress}
             style={(state) => [styles.action, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
         >
-            <Text style={props.tone === 'quiet' ? styles.status : styles.actionLabel}>{props.label}</Text>
+            <Text style={props.tone === 'quiet' ? styles.readout : styles.actionLabel}>{props.label}</Text>
             {props.keyHint === undefined ? null : <Text style={styles.keyHint}>{props.keyHint}</Text>}
         </HappierPressable>
     );
