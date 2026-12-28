@@ -243,12 +243,12 @@ export function projectTriageDetailHeaderV1(
   const display = projectTriageEntryDisplay(row, input.text);
 
   return Object.freeze({
-    title: present?.snapshot.title ?? identity.title,
+    title: present?.snapshot.title ?? row.content?.outcome.snapshot.title ?? identity.title,
     sourceLabel: identity.sourceLabel,
     kindLabel: kind?.displayName ?? null,
     workflowSubject: kind?.workflowSubject ?? null,
     kindGlyph: kind?.glyph ?? null,
-    lastReadAtMs: observation?.observedAtMs ?? null,
+    lastReadAtMs: observation?.observedAtMs ?? row.content?.observedAtMs ?? null,
     scopeLabel: present?.snapshot.scopeLabel ?? identity.sourceLabel,
     // A source that names no state gets no pill; a named one reads as on its row.
     stateLabel: present?.snapshot.state.nativeLabel === undefined ? null : display.lifecycleLabel,

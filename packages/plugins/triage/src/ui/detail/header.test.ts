@@ -14,7 +14,7 @@ import {
 } from '../../corpus/testkit/observations.test-support.js';
 import { REVIEW_TRIAGE_SOURCE_V1, reviewTriageLocalRefV1, type TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 
-import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
+import { foldTriagePostMutationObservation, type TriageListLaneV1, type TriageListRowV1 } from '../../projection/listWindow.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { projectTriageDetailHeaderV1, readTriageDetailAttentionReasonV1, readTriageDetailContextLineV1, readTriageDetailLeadV1 } from './header.js';
 
@@ -80,6 +80,30 @@ const HEALTHY_LANE: TriageListLaneV1 = {
 };
 
 describe('projectTriageDetailHeaderV1', () => {
+    it('keeps the last successful title and read time after an exact read fails', () => {
+        const previous = row();
+        const refreshed = foldTriagePostMutationObservation({
+            row: previous,
+            observation: {
+                entryRef: previous.entryRef,
+                sourceInstanceId: INSTANCE,
+                observedAtMs: 2_000,
+                outcome: { kind: 'unresolved', failure: { class: 'transient', code: 'offline' } },
+            },
+            lanes: [HEALTHY_LANE],
+            assembledAtMs: 2_000,
+        });
+        expect(refreshed).not.toBeNull();
+        expect(projectTriageDetailHeaderV1({
+            row: refreshed!,
+            lanes: [HEALTHY_LANE],
+            connectionLabel: 'Example',
+            sourceDescriptor: DESCRIPTOR,
+            linkedSessions: [],
+            linkedSessionsHasMore: false,
+        })).toMatchObject({ title: 'Fix the parser', lastReadAtMs: 1_000, presence: 'unresolved' });
+    });
+
     it('never repeats the title as the address: a task addressed by its own title falls back to its scope', () => {
         const outcome = testkitPresentOutcome({
             locator: testkitLocator({ displayPath: 'Write the release notes' }),
