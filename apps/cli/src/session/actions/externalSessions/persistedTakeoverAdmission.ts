@@ -8,6 +8,7 @@ import type {
   PersistedTakeoverAdmissionContext,
 } from '@/daemon/spawn/persistedTakeoverAdmission';
 import type { ExternalSessionAgentStatusReader } from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
+import { waitForPendingAcceptedSessionWorkspace } from '@/daemon/sessions/registerAcceptedSessionWorkspace';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import {
   resolveExternalTakeoverSpawnOptions,
@@ -1016,8 +1017,10 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         provisionalTargetTrackingKey,
         dependencies.readAgentStatus,
       );
-      // Native inspection can outlast the Home metadata revision. Capture the
-      // revision after inspection, then use it for the record and Home admission.
+      // The startup report can still be publishing the accepted workspace to
+      // this Session. Read the Home revision after that writer has settled.
+      const pendingWorkspace = waitForPendingAcceptedSessionWorkspace(input.sessionId, input.signal);
+      if (pendingWorkspace) await pendingWorkspace;
       const currentContext = await refreshAdmissionContext(
         record,
         context && { ...context, linked: finalCurrent.linked },
