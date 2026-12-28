@@ -127,13 +127,16 @@ export async function mountUiWorkflowEnginePicker(params: Readonly<{
     const [React, { renderHook }, { renderScreen }, { waitForTestEvent },
         { useSessionAuthoringEnginePicker }, { getResolvedBackendCatalogEntries },
         { resolveBundledAgentIdFromContributionIdentity }, { buildBackendTargetKeyV2 },
-        { sessionModelSelectionKey }] = await Promise.all([
+        { sessionModelSelectionKey }, { InjectedAuthProvider }] = await Promise.all([
         import('react'), import('./hooks/renderHook'), import('./render/renderScreen'), import('./hooks/waitForTestEvent'),
         import('@/components/sessions/authoring/controls/useSessionAuthoringEnginePicker'),
         import('@/agents/backendCatalog/getResolvedBackendCatalogEntries'), import('@/agents/catalog/catalog'),
         import('@happier-dev/protocol/backends/targets/backendTargetRefV2'),
         import('@/components/sessions/modelPicker/sessionModelSelectionKey'),
+        import('@/auth/context/AuthContext'),
     ]);
+    // The picker reads the signed-in Account's remaining usage, as it does inside the App.
+    const credentials = await TokenStorage.getCredentials();
     const target = params.values.agentTarget;
     const agentId = target?.kind === 'agent' ? resolveBundledAgentIdFromContributionIdentity(target.identity) : null;
     if (!target || !agentId) throw new Error('Workflow picker journey requires a bundled Agent target');
@@ -158,7 +161,7 @@ export async function mountUiWorkflowEnginePicker(params: Readonly<{
         const detail = picker.options.find(option => option.id === entry.backendTargetKey)
             ?.renderDetailContent?.({ onRequestClose: () => {} });
         if (!React.isValidElement(detail)) throw new Error('Workflow picker did not render its Agent detail');
-        return detail;
+        return React.createElement(InjectedAuthProvider, { credentials, children: detail });
     };
     let screen: Awaited<ReturnType<typeof renderScreen>>;
     try {
