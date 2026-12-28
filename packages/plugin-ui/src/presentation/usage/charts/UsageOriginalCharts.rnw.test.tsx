@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../../rnwMount.testSupport.js';
@@ -9,6 +9,7 @@ import type { HappierLayoutChangeEvent } from '../../portableTypes.js';
 import { UsageDailyChart } from './UsageDailyChart.js';
 import { UsageRhythmChart, type UsageRhythmChartProps } from './UsageRhythmChart.js';
 import { UsageChartStaticMarkup } from './chartKit.js';
+import { UsageWeekTide } from './UsageRhythmEncodings.js';
 
 const levels = ['No activity', 'Quiet', 'Steady', 'Busy', 'Busiest'];
 const cells = [
@@ -145,6 +146,86 @@ describe('Original shared Usage forms', () => {
         expect(mount.container.querySelector('[data-testid="rhythm.punchcard"]') !== null).toBe(width >= 360);
         expect(mount.container.querySelector('[data-testid="rhythm.hours"]') !== null).toBe(width < 360);
       }
+    } finally { mount.unmount(); }
+  });
+});
+
+
+describe('Usage grids after a period change', () => {
+  const calendar = (from: number, days: number) => {
+    const dates = Array.from({ length: days }, (_, index) => {
+      const day = from + index;
+      const id = `2026-11-${String(day).padStart(2, '0')}`;
+      return { id, day };
+    });
+    return <UsageRhythmChart {...rhythm} width={430} punch={undefined} hours={undefined} calendar={{
+      ...rhythm.calendar!,
+      columns: dates.map(({ id }) => ({ id, label: '' })),
+      cells: dates.map(({ id, day }) => ({ id, row: 'day', column: id, label: `Nov ${day}`, value: day })),
+    }} />;
+  };
+  const withDatumReader = (chart: ReactNode) => <ChartInteractionProvider renderDatum={(datum, _visual, _id, renderTrigger) =>
+    <div data-reading={`${datum.label}: ${datum.value}`}>
+      {renderTrigger?.({ onHoverChange() {}, onFocusChange() {}, onPress() {} })}
+    </div>}>
+    {chart}
+  </ChartInteractionProvider>;
+
+  it('keeps the mounted calendar readable and navigable when shrinking from 30 days to 7 removes its focus day', async () => {
+    const mount = mountThroughReactNativeWeb(withDatumReader(calendar(1, 30)));
+    const plot = () => mount.container.querySelector<HTMLElement>('[data-testid="rhythm.calendar.plot"]');
+    const button = () => plot()?.querySelector<HTMLElement>('[role="button"], button');
+    const press = (key: string) => act(() => button()?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+    try {
+      const originalPlot = plot();
+      act(() => button()?.focus());
+      press('ArrowRight');
+      expect(button()?.getAttribute('aria-label')).toBe('Work rhythm · Nov 2: 2');
+      await mount.render(withDatumReader(calendar(24, 7)));
+      expect(plot()).toBe(originalPlot);
+      expect(button()?.getAttribute('aria-label')).toBe('Work rhythm · Nov 24: 24');
+      press('ArrowRight');
+      expect(button()?.getAttribute('aria-label')).toBe('Work rhythm · Nov 25: 25');
+      act(() => plot()?.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 1, clientY: 1 })));
+      expect(plot()?.querySelector('[data-reading]')?.getAttribute('data-reading')).toBe('Work rhythm · Nov 24: 24');
+    } finally { mount.unmount(); }
+  });
+
+  it('keeps the selected calendar day when both periods include it', async () => {
+    const mount = mountThroughReactNativeWeb(withDatumReader(calendar(1, 30)));
+    const button = () => mount.container.querySelector<HTMLElement>('[data-testid="rhythm.calendar.plot"] [role="button"], [data-testid="rhythm.calendar.plot"] button');
+    try {
+      act(() => button()?.focus());
+      act(() => button()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })));
+      expect(button()?.getAttribute('aria-label')).toBe('Work rhythm · Nov 30: 30');
+      await mount.render(withDatumReader(calendar(24, 7)));
+      expect(button()?.getAttribute('aria-label')).toBe('Work rhythm · Nov 30: 30');
+    } finally { mount.unmount(); }
+  });
+});
+
+describe('Week tide Exact values', () => {
+  it.each([320, 1440])('keeps each weekday and all 24 measured hours after a %s px layout', width => {
+    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+    const clock = (hour: number) => `${String(hour).padStart(2, '0')}:00`;
+    const grid = weekdays.map((_, weekday) => Array.from({ length: 24 }, (_, hour) => weekday * 24 + hour));
+    const mount = mountThroughReactNativeWeb(<UsageWeekTide theme={theme} paint={{ accent: '#007aff', paper: '#fff', dark: false }}
+      width={width} label="Week tide" testID="tide" model={{ encoding: 'amount', grid }} labels={{ weekdays, clock, peak: () => 'Peak hour',
+        values: { ...rhythm.values, weekdayColumn: 'Day', levelNames: levels, formatValue: String } }} />);
+    try {
+      act(() => mount.container.querySelector<HTMLButtonElement>('[data-testid="tide-values-toggle"]')!.click());
+      const table = mount.container.querySelector<HTMLElement>('[role="table"]')!;
+      const onLayout = (table as unknown as { __reactLayoutHandler: (event: HappierLayoutChangeEvent) => void }).__reactLayoutHandler;
+      act(() => onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 200 } } }));
+      const headers = [...table.querySelectorAll('[role="columnheader"]')];
+      expect(headers.map(header => header.textContent)).toEqual(['Day', ...grid[0]!.map((_, hour) => clock(hour))]);
+      const rows = [...table.querySelectorAll('[role="row"]')].slice(1);
+      expect(rows.map(row => [...row.querySelectorAll('[role="cell"]')].map(cell => cell.textContent)))
+        .toEqual(grid.map((hours, weekday) => [weekdays[weekday], ...hours.map(String)]));
+      for (let ancestor = headers[24]?.parentElement; ancestor && ancestor !== table; ancestor = ancestor.parentElement) {
+        if (getComputedStyle(ancestor).overflowX === 'auto' || getComputedStyle(ancestor).overflowX === 'scroll') return;
+      }
+      expect.fail('Exact values are inside a horizontal scroll area');
     } finally { mount.unmount(); }
   });
 });

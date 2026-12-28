@@ -121,7 +121,7 @@ export function projectPublicUsageChartModels(snapshot: PublicProfileSnapshotV1,
     machines: { kinds: facts.machineKinds ?? null,
       coverage: snapshot.fieldCoverage.machineKinds ?? { status: 'unavailable', method: 'unknown' } },
     projects: { links: metadata?.projects ?? null },
-    atmosphere: facts.weeklyPeakParallel === undefined ? null : { weeks: facts.weeklyPeakParallel,
+    atmosphere: facts.weeklyPeakParallel === undefined ? null : { period, weeks: facts.weeklyPeakParallel,
       ...(facts.peakParallel === undefined ? {} : {
         peakParallel: facts.peakParallel,
         ...(snapshot.fieldCoverage.peakParallel?.status === 'partial' ? { peakParallelPartial: true } : {}),

@@ -38,6 +38,7 @@ export type UsagePlanetFamilyModels = Readonly<{
 /** Private producer over the canonical admitted Usage facts, using the same finite art models. */
 export function projectUsagePlanetFamilyModels(calendar: UsageAgentCalendar, slice: UsageQueryResultSlice | null,
   referenceMs: number, projects?: UsageProjectsModel['links']): UsagePlanetFamilyModels {
+  const period = { ...calendar.period, timeZoneOffsetMinutes: calendar.timeZoneOffsetMinutes };
   const byDate = new Map(calendar.days.map(day => [day.date, day.totals.eventCount]));
   const dates = periodDates(calendar);
   const observations = dates.map(date => ({ date, eventCount: byDate.has(date) ? byDate.get(date)!
@@ -46,7 +47,7 @@ export function projectUsagePlanetFamilyModels(calendar: UsageAgentCalendar, sli
   const streaks = resolveUsageDayStreaks({ days: observations, referenceMs, timeZoneOffsetMinutes: calendar.timeZoneOffsetMinutes,
     range: calendar.period, coverage: calendar.coverage.accounting === 'complete_for_supplied_facts' ? 'complete' : 'partial' });
   const known = observations.some(day => day.eventCount !== null);
-  const calendarArt = projectUsageCalendarArtModel({ period: { ...calendar.period, timeZoneOffsetMinutes: calendar.timeZoneOffsetMinutes },
+  const calendarArt = projectUsageCalendarArtModel({ period,
     days: observations.map((day, index) => ({ date: day.date, level: levels[index]! })),
     ...(known && streaks.currentStreakDays !== null ? { currentStreakDays: streaks.currentStreakDays } : {}),
     ...(known && streaks.longestStreakDays !== null ? { bestStreakDays: streaks.longestStreakDays } : {}),
@@ -55,7 +56,7 @@ export function projectUsagePlanetFamilyModels(calendar: UsageAgentCalendar, sli
     moons: { agents: projectUsageAgentShares(calendar, 'tokens'), periodDays: calendarArt.days.length },
     // A private Project label or allocation is not an SCM-admitted public link.
     projects: { links: projects ?? null },
-    atmosphere: calendar.coverage.busy === 'unavailable' ? null : { weeks: calendar.weeklyPeakParallel.map(week => ({
+    atmosphere: calendar.coverage.busy === 'unavailable' ? null : { period, weeks: calendar.weeklyPeakParallel.map(week => ({
       startMs: week.startMs, endMs: week.endMs, peak: week.peak, coverage: { status: week.coverage, method: 'runtime' },
     })), ...(slice?.howYouWork?.intervals ? {
       peakParallel: slice.howYouWork.intervals.maxParallel,

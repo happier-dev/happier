@@ -249,7 +249,7 @@ export function UsageChartValues(props: UsageChartValuesProps) {
   const values = table === null ? null : <>
     {props.reading ? <HappierText testID={props.testID ? `${props.testID}-reading` : undefined} style={text.caption}>{props.reading}</HappierText> : null}
     <HappierDataTable testID={props.testID ? `${props.testID}-values` : undefined} theme={props.theme}
-      label={props.label} columns={table.columns} rows={table.rows} rowLeads={table.rowLeads} />
+      label={props.label} columns={table.columns} rows={table.rows} rowLeads={table.rowLeads} columnsOverflow="scroll" />
   </>;
   if (staticMarkup) return <View style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
     {props.lead}

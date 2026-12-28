@@ -81,6 +81,53 @@ describe('public Usage chart producer', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it.each([true, false])('renders only the admitted Atmosphere weeks (weekly peaks shared: %s)', async (shared) => {
+    const timeZoneOffsetMinutes = 330;
+    const period = { startMs: Date.UTC(2026, 8, 2, 21), endMs: Date.UTC(2026, 8, 22, 21, 30), timeZoneOffsetMinutes };
+    const snapshot = projectPublicProfileSnapshot({ ...base, period, facts: { peakParallel: 2, weeklyPeakParallel: [
+      { startMs: Date.UTC(2026, 8, 6, 18, 30), endMs: Date.UTC(2026, 8, 13, 18, 30), peak: 2, coverage: base.coverage },
+      { startMs: Date.UTC(2026, 8, 20, 18, 30), endMs: period.endMs, peak: 0,
+        coverage: { status: 'complete_for_supplied_facts', method: 'runtime' } },
+    ] } }, { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+      fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, peakParallel: true, weeklyPeakParallel: shared } });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'atmosphere', mountNonce: 'atmosphere' },
+      surface: defineUiSurface(() => <PublicProfileUsageBody
+        presentation={{ kind: 'usage', widgetId: 'usage_atmosphere', inputs: {} }}
+        models={components.projectPublicUsageChartModels(snapshot)} records={null} width={390} testID="public-atmosphere"
+        host={{ cold: true, paint: { accent: '#007aff', paper: '#fff', dark: false },
+          agent: id => ({ id, name: id, color: '#007aff' }),
+          labels: { chartLabel: () => 'Atmosphere', unavailable: 'Unavailable',
+            atmosphere: {
+              week: startMs => new Date(startMs + timeZoneOffsetMinutes * 60_000).toISOString().slice(0, 10),
+              peak: (count, partial) => `${count} at once${partial ? ' · Partial' : ''}`, firstWeek: 'Week 1',
+              caption: () => 'Atmosphere', values: { show: 'Values', hide: 'Hide', weekColumn: 'Week',
+                peakColumn: 'Peak', notRecorded: 'Not recorded' },
+            } } }} />),
+      surfaceContext: createSurfaceContextFixture({ locale: 'en-GB' }), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { executeAction: async () => null },
+    });
+    try {
+      if (!shared) {
+        expect(document.querySelector('[data-testid="public-atmosphere-unavailable"]')?.textContent).toBe('Unavailable');
+        expect(document.querySelector('[data-testid="public-atmosphere-values-toggle"]')).toBeNull();
+        return;
+      }
+      const chart = document.querySelector('[data-testid="public-atmosphere"]')!;
+      chart.querySelector('summary')?.click();
+      const rows = [...chart.querySelectorAll('[role="row"]')]
+        .map(row => [...row.querySelectorAll('[role="cell"]')].map(cell => cell.textContent))
+        .filter(row => row.length > 0);
+      expect(rows).toEqual([
+        ['2026-09-03', 'Not recorded'],
+        ['2026-09-07', '2 at once · Partial'],
+        ['2026-09-14', 'Not recorded'],
+        ['2026-09-21', '0 at once'],
+      ]);
+      expect(chart.querySelectorAll('svg path[stroke-dasharray]')).toHaveLength(2);
+    } finally { await fixture.dispose(); }
+  });
+
   it('keeps shared unavailable summary figures distinct from witnessed zero and hidden figures', () => {
     const projected = projectPublicProfileSnapshot({ ...base, facts: { tokens: 0, activeDays: 3, peakParallel: 99 },
       fieldCoverage: { tokens: base.coverage, activeDays: base.coverage, agentTime: base.coverage,
@@ -116,7 +163,7 @@ describe('public Usage chart producer', () => {
       machineKinds: [{ kind: 'unknown', count: 2, agentTimeShare: 1, coverage: base.coverage }],
       sessionDurations: [{ agentId: 'codex', durationMs: 12 }],
     } }, { projects: [{ label: 'Public project', url: 'https://example.com/project' }] });
-    expect(models.atmosphere).toEqual({ weeks: weeklyPeakParallel, peakParallel: 3 });
+    expect(models.atmosphere).toEqual({ period: base.period, weeks: weeklyPeakParallel, peakParallel: 3 });
     expect(models.moons).toEqual({ agents: [{ agentId: 'claude', share: null, activeDays: 2 }], periodDays: 7 });
     expect(models.projects).toEqual({ links: [{ label: 'Public project', url: 'https://example.com/project' }] });
     expect(models.machines.kinds).toEqual([{ kind: 'unknown', count: 2, agentTimeShare: 1, coverage: base.coverage }]);

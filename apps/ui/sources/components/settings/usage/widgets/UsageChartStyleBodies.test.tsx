@@ -17,6 +17,7 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createNativePressEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
 import { UsageChartPending, UsageConstellationBody, UsageCrewBody, UsageDaylightStyleBody, UsageDayStyleBody, UsagePlanetBody, UsageRecordsStyleBody, UsageRiverStyleBody, UsageScoreBody, UsageSkyStyleBody, UsageWeekTideStyleBody } from './UsageChartStyleBodies';
+import { UsageAtmosphereBody } from './UsagePlanetFamilyBodies';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
 import { UsagePageDependencyNoticeContext } from './usageBodyKit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
@@ -119,6 +120,54 @@ it.each([['EUR', 'EUR', 390], ['USD', 'USD', 720], ['EUR', 'USD', 720]] as const
     else expect.soft(screen.getTextContent(), Body.name).not.toContain(formatUsageCost(5, first));
     await screen.unmount();
   }
+});
+
+it('keeps gaps in the private Atmosphere ring and exact values', async () => {
+  const width = 390;
+  const startMs = Date.UTC(2026, 8, 2, 21); // Thursday locally, partway through the first week.
+  const endMs = Date.UTC(2026, 8, 22, 21, 30);
+  const query = normalizeUsageQuery({ period: { startMs, endMs }, timeZoneOffsetMinutes: 330,
+    includeActivity: true, includeSessionEvidence: true });
+  const hour = 3_600_000;
+  const secondWeek = Date.UTC(2026, 8, 6, 18, 30);
+  const fourthWeek = Date.UTC(2026, 8, 20, 18, 30);
+  const slice = resolveUsagePageAggregation({ queries: [query], howYouWork: [{ query, asOfMs: endMs,
+    detail: { status: 'partial', facts: [
+      { kind: 'busy', workId: 'one', evidenceId: 'one', agentId: 'codex',
+        machineId: null, startMs: secondWeek + hour, endMs: secondWeek + 3 * hour },
+      { kind: 'busy', workId: 'two', evidenceId: 'two', agentId: 'claude',
+        machineId: null, startMs: secondWeek + 2 * hour, endMs: secondWeek + 3 * hour },
+      { kind: 'busy', workId: 'three', evidenceId: 'three', agentId: 'codex',
+        machineId: null, startMs: fourthWeek + hour, endMs: fourthWeek + 2 * hour },
+    ] },
+  }] }, bundledUsageModelPriceCatalog).results[0]!;
+  const chartId = 'atmosphere.atmosphereChart';
+  const screen = await renderScreen(<UsageAtmosphereBody id="usage_atmosphere" query={query} slice={slice}
+    serverId="home" testID="atmosphere" model={{ refresh: async () => {} }} />);
+  try {
+    await React.act(async () => screen.findHostByTestId(chartId)!.props.onLayout({ nativeEvent: { layout: { width } } }));
+    await screen.pressByTestIdAsync(`${chartId}-values-toggle`);
+    const unknown = t('usage.board.charts.notRecorded');
+    const chart = screen.findByTestId(chartId)!;
+    const rows = chart.findAll(node => node.props.role === 'row' && typeof node.props.accessibilityLabel === 'string');
+    expect(rows.map(row => row.props.accessibilityLabel)).toEqual([
+      expect.stringMatching(/\b(?:Sep 3|3 Sep)\b/),
+      expect.stringMatching(/\b(?:Sep 7|7 Sep)\b/),
+      expect.stringMatching(/\b(?:Sep 14|14 Sep)\b/),
+      expect.stringMatching(/\b(?:Sep 21|21 Sep)\b/),
+    ]);
+    expect(rows.map(row => row.props.accessibilityLabel.split(`, ${t('usage.board.charts.peakColumn')}: `).at(-1))).toEqual([
+      unknown,
+      `${t('usage.board.charts.atOnceCount', { count: 2 })} · ${t('usage.board.charts.coveragePartialShort')}`,
+      unknown,
+      `${t('usage.board.charts.atOnceCount', { count: 1 })} · ${t('usage.board.charts.coveragePartialShort')}`,
+    ]);
+    const plot = screen.findAllByTestId(`${chartId}.plot`).find(node => typeof node.props.hitAt === 'function')!;
+    const { height, hitAt } = plot.props;
+    const diagonal = (Math.round(height * 0.24) + 4) * Math.SQRT1_2;
+    expect(hitAt(width / 2 + diagonal, height / 2 - diagonal)?.datum.value).toBe(unknown);
+    expect(hitAt(width / 2 - diagonal, height / 2 + diagonal)?.datum.value).toBe(unknown);
+  } finally { await screen.unmount(); }
 });
 
 it('lets Constellation retry an activity failure with accounting nodes before showing a successful empty summary', async () => {

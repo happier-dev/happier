@@ -28,20 +28,18 @@ import {
 } from './chartKit.js';
 import type { UsageCalendarArtModel } from './publicUsageChartModels.js';
 import {
-  usageActiveRuns,
   usageCalendarWeeks,
   usageStreakRuns,
   usageWeekdayOf,
   type UsageCalendarLevel,
-  type UsageCalendarRun,
 } from './usageCalendarLevels.js';
 import type { UsagePlanetSlot } from './usagePlanetSlot.js';
 
 /**
  * The calendar told in the Brand's grammar: one model (`UsageCalendarArtModel`: ordinal day levels and the shared
- * streak counts), several readings. Every body draws levels, never amounts; a streak count is placed only on a drawn
- * run of exactly that length, otherwise it is said in words; an unrecorded day keeps its own mark (unknown is not
- * zero). Planets come from the host's Brand planet slot.
+ * streak counts), several readings. Every body draws ordinal levels. A supplied streak count gets its own words
+ * unless the drawing annotates the matching run. An unrecorded day keeps its own mark. Planets come from the host's
+ * Brand planet slot.
  */
 
 /** Wording shared by the calendar bodies; the host localizes it once. */
@@ -170,9 +168,6 @@ function monthTicks(
   return ticks;
 }
 
-const sameRun = (a: UsageCalendarRun | null, b: UsageCalendarRun | null) =>
-  a !== null && b !== null && a.start === b.start && a.end === b.end;
-
 function ellipseStrokeContains(
   x: number,
   y: number,
@@ -201,23 +196,24 @@ function ellipseStrokeContains(
   return Math.hypot(radiusX * Math.cos(angle) - horizontal, radiusY * Math.sin(angle) - vertical) <= strokeWidth / 2;
 }
 
-/** Streak counts the calendar cannot place, in words; a placed count is drawn on its run instead. */
+/** Supplied streak counts that have no annotation in the drawing. */
 function StreakWords(
   props: Readonly<{
     theme: UsageChartBaseProps['theme'];
     model: UsageCalendarArtModel;
     labels: UsageCalendarLabels;
+    annotatedCurrent?: boolean;
+    annotatedBest?: boolean;
     testID?: string;
   }>,
 ) {
-  const streaks = usageStreakRuns(props.model);
   const text = useUsageChartSvgText(props.theme).styles;
   const words = [
-    streaks.unplacedCurrent !== null
-      ? props.labels.now(streaks.unplacedCurrent)
+    !props.annotatedCurrent && props.model.currentStreakDays !== undefined
+      ? props.labels.now(props.model.currentStreakDays)
       : null,
-    streaks.unplacedBest !== null
-      ? props.labels.best(streaks.unplacedBest)
+    !props.annotatedBest && props.model.bestStreakDays !== undefined
+      ? props.labels.best(props.model.bestStreakDays)
       : null,
   ]
     .filter((part): part is string => part !== null)
@@ -273,7 +269,7 @@ export function UsageNinetyPlanets(props: CalendarProps) {
   const cell =
     width === null
       ? NINETY_CELL_MAX
-      : Math.max(8, Math.min(NINETY_CELL_MAX, (width - axis) / columns));
+      : Math.min(NINETY_CELL_MAX, Math.max(0, width - axis) / columns);
   const size = Math.floor(cell * 0.84);
   const gridHeight = 7 * cell + 18;
   const planet = (level: number, box: number): ReactNode =>
@@ -435,7 +431,9 @@ export function UsageStreakThread(props: CalendarProps) {
   const y = 44;
   const x = (index: number) =>
     width === null ? 0 : 8 + (index / Math.max(1, count - 1)) * (width - 16);
-  const same = sameRun(streaks.current, streaks.best);
+  const current = width !== null ? streaks.current : null;
+  const best = width !== null ? streaks.best : null;
+  const ongoingBest = current !== null && current === best;
   const hits = days.map((day, index) => {
     const left = index === 0 ? x(index) - 3 : (x(index - 1) + x(index)) / 2;
     const right = index === count - 1 ? x(index) + 3 : (x(index) + x(index + 1)) / 2;
@@ -456,15 +454,15 @@ export function UsageStreakThread(props: CalendarProps) {
         {width !== null && count ? (
           <><Svg width={width} height={height}>
             {streaks.runs.map((run) => {
-              const current = sameRun(run, streaks.current),
-                best = sameRun(run, streaks.best);
+              const isCurrent = run === current;
+              const isBest = run === best;
               return (
                 <Path
                   key={`r${run.start}`}
                   d={`M${r1(x(run.start))},${y}H${r1(x(run.end))}`}
-                  stroke={current || best ? props.paint.accent : ink.text}
-                  strokeOpacity={current || best ? 1 : 0.34}
-                  strokeWidth={current ? 3 : best ? 2.4 : 1.5}
+                  stroke={isCurrent || isBest ? props.paint.accent : ink.text}
+                  strokeOpacity={isCurrent || isBest ? 1 : 0.34}
+                  strokeWidth={isCurrent ? 3 : isBest ? 2.4 : 1.5}
                   strokeLinecap="round"
                 />
               );
@@ -491,29 +489,29 @@ export function UsageStreakThread(props: CalendarProps) {
                 />
               ) : null,
             )}
-            {streaks.best && !same
+            {best && !ongoingBest
               ? svgText.draw(
                   {
-                    x: r1((x(streaks.best.start) + x(streaks.best.end)) / 2),
+                    x: r1((x(best.start) + x(best.end)) / 2),
                     y: y + 22,
                     anchor: 'middle',
                     tone: 'secondary',
-                    text: props.labels.best(streaks.best.days),
+                    text: props.labels.best(best.days),
                   },
                   'best',
                 )
               : null}
-            {streaks.current
+            {current
               ? svgText.draw(
                   {
-                    x: r1(x(streaks.current.end)),
+                    x: r1(x(current.end)),
                     y: y - 12,
                     anchor: 'end',
                     tone: 'strong',
                     size: 'body',
-                    text: same
-                      ? props.labels.ongoingBest(streaks.current.days)
-                      : props.labels.now(streaks.current.days),
+                    text: ongoingBest
+                      ? props.labels.ongoingBest(current.days)
+                      : props.labels.now(current.days),
                   },
                   'now',
                 )
@@ -538,6 +536,8 @@ export function UsageStreakThread(props: CalendarProps) {
         theme={props.theme}
         model={props.model}
         labels={props.labels}
+        annotatedCurrent={current !== null}
+        annotatedBest={best !== null}
         testID={props.testID}
       />
       <UsageChartValues
@@ -593,11 +593,9 @@ export function UsageWeeksSkyline(props: CalendarProps) {
                     const marks: ReactNode[] = [];
                     let top = base;
                     // Active days stack busiest first; unrecorded days sit above as outlines, never as activity.
-                    const active = week.days
-                      .filter((index) => (days[index]!.level ?? 0) > 0)
-                      .sort(
-                        (a, b) => (days[b]!.level ?? 0) - (days[a]!.level ?? 0),
-                      );
+                    const active = [...week.activeDays].sort(
+                      (a, b) => (days[b]!.level ?? 0) - (days[a]!.level ?? 0),
+                    );
                     for (const index of active) {
                       top -= brick + 2;
                       hits.push(calendarDayHit({ label: props.label, day: days[index]!, labels: props.labels, color: props.paint.accent, bounds: { x: left, y: top, width: bar, height: brick } }));
@@ -613,9 +611,7 @@ export function UsageWeeksSkyline(props: CalendarProps) {
                         />,
                       );
                     }
-                    for (const index of week.days.filter(
-                      (at) => days[at]!.level === null,
-                    )) {
+                    for (const index of week.unrecordedDays) {
                       top -= brick + 2;
                       hits.push(calendarDayHit({ label: props.label, day: days[index]!, labels: props.labels, color: props.paint.accent, bounds: { x: left, y: top, width: bar, height: brick } }));
                       marks.push(
@@ -644,9 +640,7 @@ export function UsageWeeksSkyline(props: CalendarProps) {
                           ? svgText.draw({
                               x: left,
                               y: height - 3,
-                              text: props.labels.month(
-                                days[week.days[0]!]!.date,
-                              ),
+                              text: props.labels.month(week.firstDate),
                             })
                           : null}
                       </G>
@@ -675,15 +669,14 @@ export function UsageWeeksSkyline(props: CalendarProps) {
             { label: props.labels.values.weekColumn },
             { label: props.labels.values.activeDaysColumn },
           ],
-          rows: weeks.map(
-            (week) =>
-              [
-                props.labels.short(week.start),
-                String(
-                  week.days.filter((index) => (days[index]!.level ?? 0) > 0).length,
-                ),
-              ] as const,
-          ),
+          rows: weeks.map((week) => {
+            const active = String(week.activeDays.length);
+            const unrecorded = week.unrecordedDays.length;
+            const value = unrecorded === week.dayCount
+              ? props.labels.notRecorded
+              : unrecorded > 0 ? `${active} · ${props.labels.notRecorded} (${unrecorded})` : active;
+            return [props.labels.short(week.start), value];
+          }),
         })}
       />
     </UsageChartColumn>
@@ -976,9 +969,9 @@ export function UsageRingedByStreaks(props: CalendarProps<UsageRingsLabels>) {
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const svgText = useUsageChartSvgText(props.theme);
   const streaks = usageStreakRuns(props.model);
-  const runs = usageActiveRuns(props.model.days).filter(
-    (run) => run.days >= RING_MIN_DAYS,
-  );
+  const runs = streaks.runs.filter((run) => run.days >= RING_MIN_DAYS);
+  const best = width !== null && streaks.best && runs.includes(streaks.best) ? streaks.best : null;
+  const ongoingBest = best !== null && best === streaks.current;
   const height = width !== null && width < 420 ? 200 : 250;
   const longest = Math.max(1, ...runs.map((run) => run.days));
   return (
@@ -998,14 +991,14 @@ export function UsageRingedByStreaks(props: CalendarProps<UsageRingsLabels>) {
                 const rx =
                   radius * 1.35 +
                   ((index + 1) / runs.length) * (outer - radius * 1.35);
-                const best = sameRun(run, streaks.best);
+                const isBest = run === best;
                 return {
                   run,
                   rx,
                   ry: rx * tilt,
-                  best,
-                  stroke: best ? props.paint.accent : ink.text,
-                  opacity: best ? 1 : 0.2 + 0.4 * (run.days / longest),
+                  isBest,
+                  stroke: isBest ? props.paint.accent : ink.text,
+                  opacity: isBest ? 1 : 0.2 + 0.4 * (run.days / longest),
                   weight: 0.6 + (run.days / longest) * 3,
                 };
               });
@@ -1024,7 +1017,7 @@ export function UsageRingedByStreaks(props: CalendarProps<UsageRingsLabels>) {
                     strokeWidth={r1(ring.weight)}
                   />
                 ));
-              const best = rings.find((ring) => ring.best);
+              const bestRing = rings.find((ring) => ring.isBest);
               const size = Math.ceil(radius * 2.6);
               const hits = rings.map((ring) => ({
                 key: `run-${ring.run.start}`,
@@ -1082,15 +1075,17 @@ export function UsageRingedByStreaks(props: CalendarProps<UsageRingsLabels>) {
                     style={{ position: 'absolute', left: 0, top: 0 }}
                   >
                     {half(true)}
-                    {best
+                    {bestRing
                       ? svgText.draw(
                           {
                             x: r1(cx),
-                            y: r1(cy + best.ry + 18),
+                            y: r1(cy + bestRing.ry + 18),
                             anchor: 'middle',
                             tone: 'secondary',
                             halo: props.paint.paper,
-                            text: props.labels.best(best.run.days),
+                            text: ongoingBest
+                              ? props.labels.ongoingBest(bestRing.run.days)
+                              : props.labels.best(bestRing.run.days),
                           },
                           'best',
                         )
@@ -1118,6 +1113,8 @@ export function UsageRingedByStreaks(props: CalendarProps<UsageRingsLabels>) {
         theme={props.theme}
         model={props.model}
         labels={props.labels}
+        annotatedCurrent={ongoingBest}
+        annotatedBest={best !== null}
         testID={props.testID}
       />
       <UsageChartValues

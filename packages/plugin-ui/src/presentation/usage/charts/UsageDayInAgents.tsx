@@ -252,12 +252,16 @@ function DayDial(props: DayDrawProps) {
   const angle = (hour: number) => (hour / 24) * Math.PI * 2 - Math.PI / 2;
   const at = (radius: number, hour: number) => [center + radius * Math.cos(angle(hour)), center + radius * Math.sin(angle(hour))] as const;
   const bins = model.atOnce.length || 1;
-  const shape = model.atOnce.map((count, index) => at(inner + ((outer - inner) * Math.min(6, count)) / 6, ((index + 0.5) / bins) * 24));
+  const maxCount = model.atOnce.reduce((max, count) => Math.max(max, count), model.peak.count);
+  const ringStep = Math.max(2, Math.ceil(maxCount / 3));
+  const scale = ringStep * 3;
+  const radiusFor = (count: number) => inner + ((outer - inner) * count) / scale;
+  const shape = model.atOnce.map((count, index) => at(radiusFor(count), ((index + 0.5) / bins) * 24));
   const shapePath = shape.length > 2 ? `M${shape.map(([x, y]) => `${r1(x)},${r1(y)}`).join('L')}Z` : '';
   const colorByAgentId = new Map<string, string>();
   for (const agent of props.agents) colorByAgentId.set(agent.id, agent.color);
   const colour = (id: string | null) => (id !== null ? colorByAgentId.get(id) : undefined) ?? ink.neutral;
-  const peakAt = at(inner + ((outer - inner) * Math.min(6, model.peak.count)) / 6, model.peak.atHour);
+  const peakAt = at(radiusFor(model.peak.count), model.peak.atHour);
   const peakLine = props.labels.peakLine(model.peak.atHour, model.peak.byAgent.map((entry) => ({ name: props.name(entry.agentId), count: entry.count })));
   const arc = (radius: number, from: number, to: number) => {
     const [x1, y1] = at(radius, from), [x2, y2] = at(radius, to);
@@ -327,8 +331,8 @@ function DayDial(props: DayDrawProps) {
           {svgText.draw({ x: 13, y: 28, text: peakLine })}
         </G> : null}
         <G transform={`translate(${r1(offset)},0)`}>
-          {[2, 4, 6].map((count) => {
-            const radius = inner + ((outer - inner) * count) / 6;
+          {[ringStep, ringStep * 2, scale].map((count) => {
+            const radius = radiusFor(count);
             const [lx, ly] = at(radius, 1.3);
             return <G key={count}>
               <Circle cx={center} cy={center} r={r1(radius)} stroke={ink.grid} strokeWidth={1} fill="none" />
