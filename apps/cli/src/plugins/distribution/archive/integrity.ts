@@ -29,12 +29,16 @@ export function archiveSha256IntegrityFromDigest(value: string): string {
   return `sha256-${Buffer.from(hex, 'hex').toString('base64')}`;
 }
 
+export function resolveArchiveClientLocator(locator: string): Readonly<{ locator: string; remote: boolean }> {
+  const remote = isRemotePluginArchiveLocator(locator);
+  return { locator: remote ? locator : resolveAbsolutePathFromWorkingDirectory(locator) ?? locator, remote };
+}
+
 export async function resolveArchiveInstallSource(params: Readonly<{
   locator: string;
   explicitIntegrity?: string | null;
 }>): Promise<Readonly<{ locator: string; expectedIntegrity?: string }>> {
-  const remote = isRemotePluginArchiveLocator(params.locator);
-  const locator = remote ? params.locator : resolveAbsolutePathFromWorkingDirectory(params.locator) ?? params.locator;
+  const { locator, remote } = resolveArchiveClientLocator(params.locator);
   if (params.explicitIntegrity) {
     return { locator, expectedIntegrity: normalizeArchiveSha256Integrity(params.explicitIntegrity) };
   }

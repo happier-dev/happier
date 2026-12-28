@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { computePluginUiArtifactFileSetSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -11,7 +11,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createTestNpmTarball } from '@/plugins/distribution/testkit/npmTarball';
 import { resolveAuthoritativePackagedRuntimeCustody } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
-import { decideUserPluginChange, describeUserPluginChangeFailure } from '@/plugins/daemon/changeClient';
+import { decideUserPluginChange, describeUserPluginChangeFailure, requestUserPluginChange, resolvePluginChangeRequestClientPaths } from '@/plugins/daemon/changeClient';
+import { resolveArchiveInstallSource } from '@/plugins/distribution/archive/integrity';
 import { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { createPluginRegistryUpdateTracker } from '@/registries/updates/trackers/pluginUpdateTracker';
@@ -327,6 +328,42 @@ async function startArchiveServer(bytes: Buffer | (() => Buffer), expectedPath?:
 }
 
 describe('createDaemonArchivePluginChangePreparer', () => {
+  it('reviews a caller-relative archive against the same sidecar and bytes as an absolute archive', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-client-home-'));
+    roots.push(happyHomeDir);
+    const fixture = await createArchiveFixture();
+    const relativeLocator = basename(fixture.archivePath);
+    await writeFile(`${fixture.archivePath}.sha256`, `${fixture.archiveDigestSha256}  ${relativeLocator}\n`);
+    const service = createDaemonPluginChangeService({
+      prepare: prepareInstallationOnly(createDaemonArchivePluginChangePreparer({
+        happyHomeDir, runtimeLifecycle: { prepare: async () => { throw new Error('Review must precede publication'); } },
+      })),
+    });
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(fixture.root);
+    try {
+      const source = { locator: fixture.archivePath, expectedIntegrity: fixture.integrity };
+      await expect(resolveArchiveInstallSource({ locator: fixture.archivePath })).resolves.toEqual(source);
+      await expect(resolveArchiveInstallSource({ locator: relativeLocator })).resolves.toEqual(source);
+      const remote = { kind: 'installArchive', locator: 'https://example.test/fixture.tgz?download=1' } as const;
+      const npm = { kind: 'installNpm', packageName: '@acme/candidate' } as const;
+      expect(resolvePluginChangeRequestClientPaths(remote)).toEqual(remote);
+      expect(resolvePluginChangeRequestClientPaths(npm)).toEqual(npm);
+      await expect(requestUserPluginChange({
+        request: { kind: 'installArchive', locator: relativeLocator, expectedIntegrity: fixture.integrity }, approval: 'none',
+      }, {
+        ensureDaemon: async () => {},
+        requestChange: async request => {
+          cwd.mockRestore();
+          return await service.requestPluginChange(request);
+        },
+      })).resolves.toMatchObject({ kind: 'reviewRequired', reviewKind: 'installation',
+        review: { pluginId: 'acme.archive-candidate', updateChannel: { kind: 'archive', locator: fixture.archivePath } } });
+    } finally {
+      cwd.mockRestore();
+      await service.shutdown();
+    }
+  });
+
   it.each(['intact install', 'missing runtime file'] as const)('preserves rollback on identical archive reinstall (%s)', async (installedState) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-identical-home-'));
     roots.push(happyHomeDir);
