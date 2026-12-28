@@ -31,7 +31,7 @@ export type WorkflowCodeStepPlacement = 'machine' | 'sandbox' | 'shared_server';
 export type WorkflowCodeStepOutput = Readonly<{
   outcome?: string;
   decision?: string;
-  fingerprint?: string | null;
+  fingerprint?: string | number | null;
   summary?: string | null;
   data?: unknown;
   [key: string]: unknown;
@@ -127,8 +127,9 @@ function validateStructuredOutput(serialized: string):
   if (record.decision !== undefined && typeof record.decision !== 'string') {
     return { ok: false, error: 'Code step output field "decision" must be a string when present.' };
   }
-  if (record.fingerprint !== undefined && record.fingerprint !== null && typeof record.fingerprint !== 'string') {
-    return { ok: false, error: 'Code step output field "fingerprint" must be a string or null when present.' };
+  const fingerprint = record.fingerprint;
+  if (fingerprint !== undefined && fingerprint !== null && typeof fingerprint !== 'string' && typeof fingerprint !== 'number') {
+    return { ok: false, error: 'Code step output field "fingerprint" must be a string, number, or null when present.' };
   }
   if (record.summary !== undefined && record.summary !== null && typeof record.summary !== 'string') {
     return { ok: false, error: 'Code step output field "summary" must be a string or null when present.' };

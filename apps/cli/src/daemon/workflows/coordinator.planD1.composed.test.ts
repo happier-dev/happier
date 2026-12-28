@@ -1330,6 +1330,66 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(resumedAgentCalls).toEqual(['repair']);
   });
 
+  it('skips downstream work when a Code observation returns the same number', async () => {
+    const observationFingerprint = {
+      kind: 'result' as const,
+      producer: { blockId: 'check', scope: { kind: 'current' as const } },
+      path: ['fingerprint'],
+    };
+    const definition = {
+      version: 1,
+      inputs: [{ name: 'reading', valueType: 'number', required: true }],
+      defaults: { agentTarget },
+      observationFingerprint,
+      blocks: [
+        {
+          kind: 'code',
+          id: 'check',
+          code: 'return { fingerprint: input };',
+          input: [{ kind: 'input', name: 'reading' }],
+          output: {
+            kind: 'json',
+            schema: { type: 'object', required: ['fingerprint'], properties: { fingerprint: { type: 'number' } } },
+          },
+        },
+        {
+          kind: 'step',
+          id: 'downstream',
+          document: { text: 'Investigate the changed reading.', references: [], attachments: [] },
+          input: [observationFingerprint],
+          result: { kind: 'text' },
+          execution: { conversation: { kind: 'fresh' } },
+        },
+      ],
+    } satisfies WorkflowDefinitionV1;
+    const executedInputs: unknown[] = [];
+    const workflowRevision = { headerVersion: 1, bodyVersion: 1 };
+    const run = (runId: string, reading: number, previous?: JsonValue) => createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      executeStep: async ({ input, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        executedInputs.push(input.values);
+        return { kind: 'completed', result: 'investigated' };
+      },
+    }).run({
+      runId, definition, inputs: { reading }, workflowRevision,
+      executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } },
+      ...(previous !== undefined ? { previousObservationFingerprint: { fingerprint: previous, workflowRevision } } : {}),
+    });
+
+    const first = await run('numeric-first', 0);
+    expect(first).toMatchObject({ state: 'succeeded', observationFingerprint: 0 });
+    expect(await run('numeric-unchanged', 0, first.observationFingerprint))
+      .toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    expect(await run('numeric-changed', 1, first.observationFingerprint))
+      .toMatchObject({ state: 'succeeded', observationFingerprint: 1 });
+    expect(executedInputs).toEqual([[0], [1]]);
+  });
+
   it('D1-C02: binds openCodeModeMcpBroker for MCP discovery/calls, forwards frozen profile/role, and enforces command-class admission before JS launch', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const buildContextCalls: Array<Record<string, unknown>> = [];
