@@ -1006,7 +1006,7 @@ export const managedMachinesEn = {
         asleepWakesOnSend: "Asleep · your next message or run starts it",
         asleepStartWaiting: "Asleep · a start is waiting for you",
         asleepWaitsForController: ({ controller }: { controller: string }) => `Asleep · starts once ${controller} is online`,
-        asleepWaitsForControllerUnnamed: "Asleep · starts once the machine that manages it is online",
+        asleepWaitsForControllerUnnamed: "Asleep · starts once a machine that can start it is online",
         asleepNoWake: "Asleep · messages and runs don’t start it",
         startFromMachine: "start it from the Machine",
         ownerStartsIt: "its owner can start it",

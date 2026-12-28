@@ -989,7 +989,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         asleepWakesOnSend: "En veille · votre prochain message ou exécution la démarre",
         asleepStartWaiting: "En veille · un démarrage vous attend",
         asleepWaitsForController: ({ controller }: { controller: string }) => `En veille · démarre dès que ${controller} est en ligne`,
-        asleepWaitsForControllerUnnamed: "En veille · démarre dès que la machine qui la gère est en ligne",
+        asleepWaitsForControllerUnnamed: "En veille · démarre dès qu’une machine capable de la démarrer est en ligne",
         asleepNoWake: "En veille · les messages et exécutions ne la démarrent pas",
         startFromMachine: "démarrez-la depuis la Machine",
         ownerStartsIt: "son propriétaire peut la démarrer",

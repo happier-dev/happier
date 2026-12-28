@@ -989,7 +989,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         asleepWakesOnSend: "休眠 · 下一則訊息或執行會啟動它",
         asleepStartWaiting: "休眠 · 有一個啟動在等你核准",
         asleepWaitsForController: ({ controller }: { controller: string }) => `休眠 · ${controller} 上線後啟動`,
-        asleepWaitsForControllerUnnamed: "休眠 · 管理它的機器上線後啟動",
+        asleepWaitsForControllerUnnamed: "休眠 · 能啟動它的機器上線後啟動",
         asleepNoWake: "休眠 · 訊息和執行不會啟動它",
         startFromMachine: "請從機器頁面啟動",
         ownerStartsIt: "其擁有者可以啟動它",

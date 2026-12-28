@@ -990,7 +990,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         asleepWakesOnSend: "Спит · следующее сообщение или запуск разбудит её",
         asleepStartWaiting: "Спит · запуск ждёт вашего решения",
         asleepWaitsForController: ({ controller }: { controller: string }) => `Спит · запустится, когда ${controller} будет в сети`,
-        asleepWaitsForControllerUnnamed: "Спит · запустится, когда управляющая ею машина будет в сети",
+        asleepWaitsForControllerUnnamed: "Спит · запустится, когда машина, которая может её запустить, будет в сети",
         asleepNoWake: "Спит · сообщения и запуски её не будят",
         startFromMachine: "запустите её со страницы машины",
         ownerStartsIt: "её владелец может её запустить",

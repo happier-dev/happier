@@ -174,7 +174,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             const asleep = await read();
             expect(asleep.statusCode, asleep.body).toBe(200);
             expect(asleep.json().machine.managedInputRuntime).toEqual(expect.objectContaining({
-                nativeReady: false, wakeState: 'asleep', state: 'asleep', asleepWake: 'onSend',
+                nativeReady: false, wakeState: 'asleep', state: 'asleep', asleepWake: 'waitsForController',
             }));
             expect(asleep.json().machine.managedInputRuntime).not.toHaveProperty('creationScopeRetention');
             expect(asleep.json().machine.managedInputRuntime).not.toHaveProperty('source');
@@ -267,7 +267,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             const { managedInputRuntime } = response.json().machine;
             expect(managedInputRuntime.newSessionWake).toEqual(state === 'online' || state === 'home-run'
                 ? { kind: 'available' } : { kind: 'unavailable', reason: state === 'absent' ? 'no_controller' : 'controller_unavailable' });
-            expect(managedInputRuntime.asleepWake).toBe(state === 'online' || state === 'absent' || state === 'home-run' ? 'onSend' : 'waitsForController');
+            expect(managedInputRuntime.asleepWake).toBe(state === 'online' || state === 'home-run' ? 'onSend' : 'waitsForController');
             expect(managedInputRuntime).not.toHaveProperty('controller');
         });
     });

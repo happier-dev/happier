@@ -991,7 +991,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         asleepWakesOnSend: "Uśpiona · następna wiadomość lub uruchomienie ją włączy",
         asleepStartWaiting: "Uśpiona · start czeka na ciebie",
         asleepWaitsForController: ({ controller }: { controller: string }) => `Uśpiona · włączy się, gdy ${controller} będzie online`,
-        asleepWaitsForControllerUnnamed: "Uśpiona · włączy się, gdy maszyna, która nią zarządza, będzie online",
+        asleepWaitsForControllerUnnamed: "Uśpiona · włączy się, gdy maszyna, która może ją uruchomić, będzie online",
         asleepNoWake: "Uśpiona · wiadomości i uruchomienia jej nie włączają",
         startFromMachine: "uruchom ją z poziomu Maszyny",
         ownerStartsIt: "jej właściciel może ją uruchomić",

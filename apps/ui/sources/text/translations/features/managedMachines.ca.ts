@@ -989,7 +989,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         asleepWakesOnSend: "En repòs · el teu proper missatge o execució la inicia",
         asleepStartWaiting: "En repòs · una posada en marxa t’espera",
         asleepWaitsForController: ({ controller }: { controller: string }) => `En repòs · s’inicia quan ${controller} estigui en línia`,
-        asleepWaitsForControllerUnnamed: "En repòs · s’inicia quan la màquina que la gestiona estigui en línia",
+        asleepWaitsForControllerUnnamed: "En repòs · s’inicia quan una màquina que la pot iniciar estigui en línia",
         asleepNoWake: "En repòs · els missatges i les execucions no la inicien",
         startFromMachine: "engega-la des de la Màquina",
         ownerStartsIt: "la pot engegar el seu propietari",

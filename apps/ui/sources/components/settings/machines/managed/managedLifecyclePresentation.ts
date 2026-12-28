@@ -508,7 +508,7 @@ function describeAsleepLine(wake: ManagedAsleepWake | undefined): string {
 
 /**
  * Asleep is a state, not a failure (UI refinements 2026-11-24). What a destination row says after its power word
- * ("Asleep · …"): that Send starts it, or else what does, from the same wake rule the asleep line above reads.
+ * ("Asleep · …"): that Send starts it, or else what can start a new Session here.
  */
 export function describeAsleepDestinationClause(input: Readonly<{
   startsOnSend: boolean;
@@ -517,9 +517,8 @@ export function describeAsleepDestinationClause(input: Readonly<{
   shared: boolean;
 }>): string {
   if (input.startsOnSend) return t('managedWake.startsOnSend');
-  const wake = input.runtime;
-  if (wake?.asleepWake === 'waitsForController'
-    || (wake?.newSessionWake?.kind === 'unavailable' && wake.newSessionWake.reason === 'controller_unavailable')) {
+  const wake = input.runtime?.newSessionWake;
+  if (wake?.kind === 'unavailable' && wake.reason === 'controller_unavailable') {
     return t('managedPower.startsWhenManagerOnline');
   }
   return input.shared ? t('managedPower.ownerStartsIt') : t('managedPower.startFromMachine');

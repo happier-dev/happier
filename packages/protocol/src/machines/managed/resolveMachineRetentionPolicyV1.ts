@@ -66,14 +66,13 @@ export function resolveManagedWakeAvailabilityV1(
     ? { kind: 'available' } : { kind: 'unavailable', reason: 'controller_unavailable' };
 }
 
-/** Controllerless accepted input uses Home custody even when finite new-Session wake is unavailable. */
+/** Accepted input can wait for an eligible executor even when a new Session cannot start here. */
 export function resolveManagedAsleepWakeV1(
   wakeOnAcceptedInput: boolean,
   availability: ManagedMachineNewSessionWakeV1,
 ): ManagedAsleepWakeV1 {
   if (!wakeOnAcceptedInput) return 'off';
-  return availability.kind === 'unavailable' && availability.reason === 'controller_unavailable'
-    ? 'waitsForController' : 'onSend';
+  return availability.kind === 'available' ? 'onSend' : 'waitsForController';
 }
 
 /** Both provider power states leave the computer asleep and available for a wake. */

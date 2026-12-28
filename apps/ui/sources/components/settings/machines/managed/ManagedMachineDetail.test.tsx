@@ -339,7 +339,8 @@ describe('managed Machine detail', () => {
         { enrolled: true, availability: 'present', checkAvailable: false, guestActivityRole: 'manage', homeMade: true },
         // Its owner lets messages start it, so whoever may use it can press Start, and nothing else.
         { enrolled: true, availability: 'present', checkAvailable: false, guestActivityRole: 'use', starts: true },
-    ])('shows shared Diagnostics and managed policy for guest $guestActivityRole (enrolled: $enrolled; observation: $availability; made by the Home: $homeMade)', async ({ enrolled, availability, checkAvailable, guestActivityRole, homeMade, starts }) => {
+        { enrolled: true, availability: 'present', checkAvailable: false, guestActivityRole: 'use', starts: true, projectionPending: true },
+    ])('shows shared Diagnostics and managed policy for guest $guestActivityRole (enrolled: $enrolled; observation: $availability; made by the Home: $homeMade)', async ({ enrolled, availability, checkAvailable, guestActivityRole, homeMade, starts, projectionPending }) => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-shared-use.test', scope: 'tab' });
         const homeId = 'srv_managed_shared_use';
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -362,7 +363,7 @@ describe('managed Machine detail', () => {
             ...(starts ? [] : [createMachineFixture({ id: controller.machineId, installationId: controller.installationId, isShared: true, access })]),
             createMachineFixture({ id: 'shared-guest', isShared: true, access, managedMachineRef: { homeId, managedId: machine.id },
                 // The Home knows that managing computer is on, and says so on the created computer's own row.
-                ...(starts ? { managedInputRuntime: { nativeReady: false, wakeState: 'asleep' as const, state: 'asleep' as const,
+                ...(starts && !projectionPending ? { managedInputRuntime: { nativeReady: false, wakeState: 'asleep' as const, state: 'asleep' as const,
                     asleepWake: 'onSend' as const, newSessionWake: { kind: 'available' as const } } } : {}) }),
         ] } });
         setRuntimeFetch(async input => {
@@ -382,9 +383,13 @@ describe('managed Machine detail', () => {
                 expect(screen.tree.findByType(ManagedMachineSections).props.machine).toEqual(machine);
             });
             const start = screen.tree.findAllByType(RoundButton).find(button => button.props.title === t('managedMachines.actions.start'));
-            expect(start !== undefined).toBe(starts === true);
+            if (!projectionPending) expect(start !== undefined).toBe(starts === true);
             expect(start?.props.disabled).not.toBe(true);
-            if (starts) {
+            if (projectionPending) {
+                for (const key of ['asleepWakesOnSend', 'asleepWaitsForControllerUnnamed', 'asleepNoWake'] as const) {
+                    expect(screen.getTextContent()).not.toContain(t(`managedPower.${key}`));
+                }
+            } else if (starts) {
                 expect(screen.getTextContent()).toContain(t('managedPower.asleepWakesOnSend'));
                 expect(screen.getTextContent()).not.toContain(t('managedPower.asleepWaitsForControllerUnnamed'));
             }
@@ -2269,6 +2274,15 @@ describe('managed Machine detail', () => {
             presetContent: { content: { t: 'plain', v: { v: 1, name: 'Team sandbox', launch, funding: { kind: 'home', size: 'small', ...payer },
                 nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'native-id' } } } } },
                 recipientEnvelope: null } });
+        const serverScope = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
+        const guest = createMachineFixture({
+            id: 'included-guest', managedMachineRef: { homeId, managedId: 'included-hours' },
+            // Without hours the page says so even before the Home's wake projection has arrived.
+            ...(['gone', 'ownGone', 'nothingLeft', 'usedUp', 'refused'].includes(expected) ? {} : { managedInputRuntime: {
+                nativeReady: false, wakeState: 'asleep' as const, state: 'asleep' as const,
+                asleepWake: 'onSend' as const, newSessionWake: { kind: 'available' as const } } }),
+        });
+        await publishMachineInventoryForTest({ serverId: serverScope, accountId: 'owner' }, [guest]);
         let hoursRestored = false;
         let failHoursRead = false;
         let failedHoursReads = 0;
@@ -2291,10 +2305,11 @@ describe('managed Machine detail', () => {
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (url.pathname === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset: createPlainManagedMachinePresetFixture({ id: 'included-preset',
                 homeId, revision: 1, name: 'Team sandbox', owner: { kind: 'account', accountId: 'owner' }, funding: { kind: 'home', size: 'small', ...payer } }) });
+            if (url.pathname === '/v1/machines/managed/actions/list') return Response.json({ machines: [read] });
             if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(read);
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
-        const screen = await renderScreen(<ManagedMachineDetail managedId="included-hours" serverId={target.id}
+        const screen = await renderScreen(<ManagedEnrolledMachineSections enrolledMachineId={guest.id} serverId={target.id}
             executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
         try {
             await waitForHomeGovernance(async () => {
@@ -2338,7 +2353,7 @@ describe('managed Machine detail', () => {
         hoursRestored = failHoursRead = checkRetry;
         // A phone starts with who pays, what is left and Stop or Start, whatever the computer is doing.
         device.phone = true;
-        const phone = await renderScreen(<ManagedMachineDetail managedId="included-hours" serverId={target.id}
+        const phone = await renderScreen(<ManagedEnrolledMachineSections enrolledMachineId={guest.id} serverId={target.id}
             executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
         try {
             await waitForHomeGovernance(async () => {

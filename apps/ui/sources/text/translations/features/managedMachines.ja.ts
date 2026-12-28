@@ -989,7 +989,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         asleepWakesOnSend: "スリープ中 · 次のメッセージか実行で起動します",
         asleepStartWaiting: "スリープ中 · 起動があなたの承認を待っています",
         asleepWaitsForController: ({ controller }: { controller: string }) => `スリープ中 · ${controller} がオンラインになると起動します`,
-        asleepWaitsForControllerUnnamed: "スリープ中 · 管理しているマシンがオンラインになると起動します",
+        asleepWaitsForControllerUnnamed: "スリープ中 · 起動できるマシンがオンラインになると起動します",
         asleepNoWake: "スリープ中 · メッセージや実行では起動しません",
         startFromMachine: "マシンから起動してください",
         ownerStartsIt: "所有者が起動できます",

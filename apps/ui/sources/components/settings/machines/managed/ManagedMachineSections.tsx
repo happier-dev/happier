@@ -841,6 +841,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             ? `${description} ${stopDeletion}` : description;
     };
     const enrollmentMissing = controllerMachines !== null && reachabilityScope?.accountId === machine.custodianAccountId && (!enrolledMachine || !isMachineVisibleForSelection(enrolledMachine));
+    const wakeProjectionPending = machine.enrolledMachineId !== undefined && enrolledMachine?.managedInputRuntime == null;
+    // The hours say at once that nothing starts it; any other wake waits for the enrolled Machine's projection.
+    const resolvedAsleepWake = cloudComputerOffer.loading ? undefined : resolveManagedAsleepWake({ wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage, availability: wakeAvailability,
+        controllerName: controllerName ?? null, hours: readCloudComputerAsleepHours(includedHours, cloudComputerOffer.offer) });
     const creationContext: ManagedCreationContext = { provider: providerName, operation, guestPayloadStale,
         ...(enrollmentMissing ? { enrolledMachine: null } : reachabilityScope && enrolledMachine?.installationId ? { enrolledMachine: {
             machineId: enrolledMachine.id, installationId: enrolledMachine.installationId,
@@ -850,9 +854,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         } } : {}),
         providerAvailable: (!machine.controller || requiredController) && provisionerPresentation.projectionReady ? provisionerPresentation.title !== null : undefined,
         ...(controller && controllerPresence && typeof controllerName === 'string' ? { controller: { name: controllerName, online: controllerPresence.online } } : {}),
-        // Until its hours are read, the page doesn't promise what would start it.
-        asleepWake: cloudComputerOffer.loading ? undefined : resolveManagedAsleepWake({ wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage, availability: wakeAvailability,
-            controllerName: controllerName ?? null, hours: readCloudComputerAsleepHours(includedHours, cloudComputerOffer.offer) }),
+        asleepWake: wakeProjectionPending && canStartAsleepManagedMachine(resolvedAsleepWake) ? undefined : resolvedAsleepWake,
         ...(startApprovalId ? { startWaiting: true } : {}) };
     // One recovery for a Machine that needs attention (retry, update or restart), decided by the recovery owner from the
     // facts this page already holds; the press runs through this page's dispatch for its pending, approval and failure.
