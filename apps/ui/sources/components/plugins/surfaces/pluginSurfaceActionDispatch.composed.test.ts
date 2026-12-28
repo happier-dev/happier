@@ -17018,8 +17018,7 @@ it.each([
             if (created) expect(artifacts.read(created.artifactId)?.bodyVersion).toBe(created.revision.bodyVersion);
             if (linkingProject && created) {
                 expect(storedBefore.approval?.flow).toBe('deferred');
-                expect(await pending).toMatchObject({ settled: 'fulfilled',
-                    result: { kind: 'approval_request_created', artifactId: approvalId, actionId: childId } });
+                expect(await pending).toMatchObject({ settled: 'rejected', code: 'design_artifact_approval_required' });
                 // A fresh Inbox executor has no mounted Studio waiter or binary reader.
                 const inbox = scopedHomeActionExecutor({ ...lifetime.scope });
                 const beforeWork = artifacts.read(created.artifactId)!;
