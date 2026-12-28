@@ -195,8 +195,6 @@ function generateProviderSchemaFromPostgres(
 
         body = annotateMySqlPluginCollectionFields(body);
 
-        body = annotateMySqlAccountEncryptionTransitionFields(body);
-
         body = annotateMySqlPluginAvailabilityFields(body);
 
         body = annotateMySqlEventAutomationFields(body);
@@ -522,45 +520,6 @@ function annotateMySqlPluginCollectionFields(schemaBody: string): string {
                 .replace(/^(\s*(?:sourcePluginId|sourceCollectionId|sourceRowId|relationId)\s+String)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(256)")
                 .replace(/^(\s*targetKind\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(64)")
                 .replace(/^(\s*(?:targetPluginId|targetCollectionId|targetRowId)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(256)"),
-        );
-}
-
-function annotateMySqlAccountEncryptionTransitionFields(schemaBody: string): string {
-    return schemaBody
-        .replace(
-            /^model\s+AccountEncryptionTransition\s+\{[\s\S]*?^\}\s*$/gm,
-            (model) => model
-                .replace(/^(\s*id\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(36)")
-                // Both fields are Account ids: retain the same MySQL width as Account.id.
-                .replace(/^(\s*(?:accountId|activeAccountId)\s+String\??)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(191)")
-                .replace(/^(\s*(?:fromEncryptionMode|toEncryptionMode|status)\s+String)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(16)")
-                .replace(/^(\s*(?:sourceSigningKeyFingerprint|sourceContentKeyFingerprint|targetSigningKeyFingerprint|targetContentKeyFingerprint)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(49)")
-                .replace(/^(\s*targetAccountPublicKey\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(64)"),
-        )
-        .replace(
-            /^model\s+AccountEncryptionTransitionCollectionStage\s+\{[\s\S]*?^\}\s*$/gm,
-            (model) => model
-                .replace(/^(\s*id\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(25)")
-                .replace(/^(\s*transitionId\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(36)")
-                .replace(/^(\s*(?:pluginId|collectionId|rowId)\s+String)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(256)")
-                .replace(/^(\s*contractDigest\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(43)"),
-        )
-        .replace(
-            /^model\s+AccountEncryptionTransitionAutomationStageState\s+\{[\s\S]*?^\}\s*$/gm,
-            (model) => model
-                .replace(/^(\s*transitionId\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(36)"),
-        )
-        .replace(
-            /^model\s+AccountEncryptionTransitionAutomationStage\s+\{[\s\S]*?^\}\s*$/gm,
-            (model) => model
-                .replace(/^(\s*id\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(36)")
-                .replace(/^(\s*transitionId\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(36)")
-                .replace(/^(\s*participantKind\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(32)")
-                .replace(/^(\s*(?:participantId|automationId)\s+String\??)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(256)")
-                // Staged Automation facts hold whole retained private-content
-                // envelopes, far past MySQL's VARCHAR(191) default for String.
-                .replace(/^(\s*sourceContent\s+String)(?![^\n]*@db\.)/m, "$1 @db.LongText")
-                .replace(/^(\s*targetContent\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.LongText"),
         );
 }
 

@@ -473,25 +473,6 @@ model AutomationEventSourceStatus {
         expect(mysql.match(/reporterSourceCustody\s+Json/g)).toHaveLength(2);
     });
 
-    it("keeps final Account-transition Automation staging types on MySQL", () => {
-        const generated = readFileSync(join(serverRoot, "prisma/mysql/schema.prisma"), "utf8");
-        const stageStateModel = /^model\s+AccountEncryptionTransitionAutomationStageState\s+\{[\s\S]*?^\}\s*$/m
-            .exec(generated)?.[0];
-        const stageModel = /^model\s+AccountEncryptionTransitionAutomationStage\s+\{[\s\S]*?^\}\s*$/m
-            .exec(generated)?.[0];
-        expect(stageStateModel).toBeDefined();
-        expect(stageModel).toBeDefined();
-        expect(stageStateModel).toContain("transitionId              String @db.VarChar(36)");
-        expect(stageModel).toContain("id                 String @db.VarChar(36)");
-        expect(stageModel).toContain("transitionId       String @db.VarChar(36)");
-        expect(stageModel).toContain("participantKind    String @db.VarChar(32)");
-        expect(stageModel).toContain("participantId      String @db.VarChar(256)");
-        expect(stageModel).toContain("automationId       String? @db.VarChar(256)");
-        expect(stageModel).toContain("sourceContent      String @db.LongText");
-        expect(stageModel).toContain("targetContent      String? @db.LongText");
-        expect(stageModel).not.toMatch(/^\s*(?:sourceContent|targetContent)\s+String\??\s*$/m);
-    });
-
     it("keeps the signed-claim receipt columns at their final widths in MySQL", () => {
         const master = `
 generator client { provider = "prisma-client-js" }
