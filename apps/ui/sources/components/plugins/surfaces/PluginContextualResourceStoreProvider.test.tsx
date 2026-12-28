@@ -2994,6 +2994,61 @@ describe('PluginContextualResourceStoreProvider', () => {
             expect(machineResourceRpc.open).toHaveBeenCalledTimes(mode === 'live' ? 1 : 0);
         } finally { await act(async () => { tree?.unmount(); }); adapter.dispose(); controller.dispose(); release?.(); lease?.dispose(); }
     });
+    it('shows a native Account Resource in its widget frame while the Machine is offline', async () => {
+        installLiveResourceRpc();
+        const harness = await createPortableAccountResourceHarness({
+            read: () => JSON.stringify({ status: 'Linked pull request ready' }), observe: () => ({ dispose() {} }),
+        });
+        const store = createPluginDeclaredResourceStore({ ...harness.input, resourcesById: {
+            ...harness.input.resourcesById, machine: { id: 'machine-status', pluginId: harness.pluginId,
+                resourceKind: 'config', contentType: 'application/json', scope: 'session' },
+        } })!;
+        const surface = createPluginSurfaceContextFixture({ machineConnectionPending: false, machineExecutionReady: false });
+        const requestSurface = { pluginId: harness.pluginId, contributionId: 'widget', surfaceId: 'widget-native',
+            placement: 'appSurface' as const, platform: 'web' as const, channel: 'internal' as const,
+            resourceScope: [], diagnostics: [] };
+        const controller = createBoundPluginSurfaceController({ facts: { ...requestSurface,
+            accountLifetime: harness.account.lifetime, machineId: null, serverId: harness.input.serverId,
+            sessionId: harness.input.sessionId, occurrenceId: harness.input.expectedCallerOccurrenceId,
+            resourceCapability: { readable: true, dynamic: true }, interactionEnabled: true, daemonInteractionEnabled: false } });
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface,
+            handleRequest: controller.hostApi.handleRequest, installedMethods: controller.hostApi.installedMethods });
+        function NativeBody() {
+            const account = useLivePluginResource('status').resource;
+            const machine = useLivePluginResource('machine-status').resource;
+            return <><Text>{account.value ? 'Linked pull request ready' : 'Linked pull request unavailable'}</Text>
+                <Text>{machine.value ? 'Machine result ready' : 'Machine result unavailable'}</Text></>;
+        }
+        const renderSurface = defineUiSurface(() => <NativeBody />);
+        const { PluginReactNativeSurface } = await import('@/components/plugins/reactNative/PluginReactNativeSurface');
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            await act(async () => { tree = renderer.create(<WidgetFrame testID="native-frame" frameStyle="card" placement="board"
+                title="Native checks" source="Composer" body={{ kind: 'content', children: <PluginReactNativeSurface surfaceId="widget-native"
+                decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+                module={{ renderSurface: context => {
+                    const result = renderSurface(context);
+                    if (result === null || React.isValidElement(result)) return result;
+                    throw new Error('Expected a React element from the native surface boundary');
+                } }} interactionEnabled
+                privateHostBindings={{ resourceStore: store, resourceStoreGeneration: harness.input.expectedCallerOccurrenceId,
+                    accountLifetime: harness.account.lifetime }}
+                renderContext={{ plugin: { id: harness.pluginId, version: '1.0.0' },
+                    surface, hostApi: adapter.api, signal: new AbortController().signal }} /> }} />); });
+            await vi.waitFor(() => {
+                const rendered = JSON.stringify(tree?.toJSON());
+                expect(rendered).toContain('Linked pull request ready');
+                expect(rendered).toContain('Machine result unavailable');
+            });
+            expect(machineResourceRpc.read).not.toHaveBeenCalled();
+        } finally {
+            await act(async () => { tree?.unmount(); });
+            adapter.dispose();
+            controller.dispose();
+            store.dispose();
+            await harness.dispose();
+        }
+    });
     it('does not bind shared transport to its first Action invocation signal', async () => {
         const rpc = installLiveResourceRpc({ read: call => resourceResponse(call === 1 ? 'a' : 'b') });
         const account = await createAccountLifetime({ accountId: 'account-a' });
