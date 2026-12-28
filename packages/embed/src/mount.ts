@@ -93,7 +93,8 @@ export function mountHappierSession(container: HTMLElement, options: EmbedOption
   root.append(frame, placeholder);
   container.append(root);
   function showLoading() {
-    if (placeholder.parentNode !== root) return;
+    if (placeholder.parentNode !== root) root.append(placeholder);
+    frame.style.opacity = '0';
     placeholder.setAttribute('role', 'status');
     placeholder.setAttribute('aria-label', `Loading ${frame.title}`);
     failure.removeAttribute('role');

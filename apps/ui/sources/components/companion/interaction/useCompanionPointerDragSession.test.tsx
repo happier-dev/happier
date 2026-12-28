@@ -124,6 +124,18 @@ describe('useCompanionPointerDragSession', () => {
 
         await act(async () => {
             fakeWindow.dispatchEvent(new TestPointerEvent('pointerup', {
+                pointerId: 8, clientX: 11, clientY: 22, screenX: 112, screenY: 206,
+            }));
+            fakeWindow.dispatchEvent(new Event('touchend'));
+            fakeWindow.dispatchEvent(new TestPointerEvent('pointermove', {
+                pointerId: 7, clientX: 20, clientY: 30, screenX: 130, screenY: 225, timeStamp: 22,
+            }));
+        });
+        expect(releasePointerCapture).not.toHaveBeenCalled();
+        expect(onDragMove).toHaveBeenLastCalledWith(expect.objectContaining({ pointerId: 7, totalDeltaX: 30, totalDeltaY: 25 }));
+
+        await act(async () => {
+            fakeWindow.dispatchEvent(new TestPointerEvent('pointerup', {
                 pointerId: 7,
                 clientX: 11,
                 clientY: 22,

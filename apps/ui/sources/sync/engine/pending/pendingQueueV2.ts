@@ -2796,6 +2796,10 @@ async function enqueuePendingMessageV2Owned(params: {
         if (readParticipantRecipientRoutingIdentityV1(metaOverrides)?.kind === 'execution_run') {
             throw createPendingTargetConflictError();
         }
+    } else if (!existingOutboxRow && !params.hostAdmissionOrigin && displayText === undefined
+        && readSessionInputContextDisplayTextV1(text) !== undefined) {
+        // Composer input can quote a context frame. Keep the authored text through Pending refresh.
+        displayText = text;
     }
     const composerAdmissionOptions = {
         serverId: outboxScope.serverId,

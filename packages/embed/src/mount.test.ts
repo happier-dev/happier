@@ -248,6 +248,32 @@ describe('embed host', () => {
     expect(reloaded.onError).toHaveBeenCalledExactlyOnceWith('session_key_not_transferable');
     reloaded.handle.destroy();
   });
+  it('restores the loading and error presentation when an already-ready guest restarts', async () => {
+    const m = mount('A');
+    const placeholder = m.container.querySelector('[role="status"]');
+    m.ready(); await flush();
+    m.receive({ kind: 'state', sessionId: 'A', phase: 'ready' }, 1);
+    expect(m.container.querySelector('[role="status"]')).toBeNull();
+
+    m.getCredential.mockRejectedValueOnce(new Error('session_key_not_transferable'));
+    m.ready();
+    expect(m.container.querySelector('[role="status"]')).toBe(placeholder);
+    await flush();
+    expect(m.container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(m.frame.style.opacity).toBe('0');
+    expect(m.onStateChange).toHaveBeenLastCalledWith({
+      sessionId: 'A', phase: 'error', error: 'session_key_not_transferable',
+    });
+
+    m.ready(); await flush();
+    expect(m.container.querySelector('[role="status"]')).toBe(placeholder);
+    expect(m.container.querySelector('[role="alert"]')).toBeNull();
+    m.receive({ kind: 'state', sessionId: 'A', phase: 'ready' }, 0);
+    expect(m.container.querySelector('[role="status"]')).toBeNull();
+    expect(m.frame.style.opacity).toBe('1');
+    m.handle.destroy();
+  });
+
   it('tells the host when new chats are off', async () => {
     const m = mount();
     m.getCredential.mockRejectedValueOnce({ code: 'new_chat_disabled' });

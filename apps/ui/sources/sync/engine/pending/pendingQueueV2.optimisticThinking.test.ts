@@ -395,6 +395,32 @@ describe('pendingQueueV2 optimistic thinking', () => {
         }));
     });
 
+    it('preserves a literal context example when a queued Composer message is refreshed', async () => {
+        const { renderSessionInputContextPromptV1 } = await import('@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1');
+        const sessionId = 'pending-literal-context-example';
+        const localId = 'composer-example';
+        const author = { kind: 'person', accountId: 'example-account' } as const;
+        const text = renderSessionInputContextPromptV1({
+            inputProvenance: { v: 1, kind: 'host', producer: 'sessionAction' },
+            discussionRequest: { discussionId: 'example', messageId: 'example-message', throughSeq: 2, sender: author },
+            discussionContext: [{ author, text: 'Example context pasted into Composer.' }],
+            transformedUserText: 'Please explain this example.',
+        });
+        storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
+        const request = vi.fn(async (_path: string, init?: RequestInit) => currentPendingEnqueueAck(init));
+        await enqueuePendingMessageV2({ sessionId, localId, text, encryption: null, request });
+        const { content } = JSON.parse(String(request.mock.calls[0]?.[1]?.body));
+        await fetchAndApplyPendingMessagesV2({
+            sessionId, encryption: null, outboxScope: testOutboxScope,
+            request: async () => Response.json({
+                pending: [{ localId, messageRole: 'user', content, status: 'queued', position: 0, createdAt: 1, updatedAt: 1 }],
+            }),
+        });
+        expect(storage.getState().sessionPending[sessionId]?.messages).toMatchObject([
+            { localId, source: 'server_pending', text, displayText: text },
+        ]);
+    });
+
     it('requires the server to atomically claim an external handoff before acknowledging enqueue', async () => {
         const sessionId = 's_test_external_handoff';
         storage.getState().applySessions([buildSession({ sessionId })]);

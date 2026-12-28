@@ -24,7 +24,9 @@ export function normalizeToolCallForRendering(tool: ToolCall): ToolCall {
             ? tool.description
             : inferDescriptionFromInput(parsedInput);
     // A declined command never ran, so it stays the command the person declined.
-    const script = nextName === 'Bash' && !isNativeCommandDeclined(parsedResult) ? projectHappierToolsRunForRendering(parsedInput, tool.result) : null;
+    const script = nextName === 'Bash' && !isNativeCommandDeclined(parsedResult)
+        ? projectHappierToolsRunForRendering(parsedInput, tool.result, tool.state === 'error')
+        : null;
     if (script) return { ...tool, name: 'Script', description: nextDescription, ...script };
     const nextInput = normalizeToolInputForRendering({
         toolName: tool.name,

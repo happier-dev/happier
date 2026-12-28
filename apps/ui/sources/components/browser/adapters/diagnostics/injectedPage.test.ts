@@ -1731,6 +1731,84 @@ describe('injected browser diagnostics collector', () => {
         expect(script).not.toContain('</script>');
     });
 
+    it.each([
+        ['direct', 'new Proxy({}, { ownKeys() { throw new Error("uninspectable"); } })'],
+        ['promise', 'Promise.resolve(new Proxy({}, { ownKeys() { throw new Error("uninspectable"); } }))'],
+    ])('settles evaluation once for a %s value with inaccessible keys', async (_label, expression) => {
+        const {
+            buildInjectedBrowserDiagnosticsScript,
+            buildInjectedBrowserDiagnosticsEvalCommandScript,
+            parseInjectedBrowserDiagnosticsMessage,
+        } = await import('./injectedPage');
+        const collector = { ...expectedCollector, version: '1.0.0' };
+        const messages = executeInjectedDiagnosticsScript(buildInjectedBrowserDiagnosticsScript(collector), {
+            afterRun: ({ window }) => {
+                new Function('window', buildInjectedBrowserDiagnosticsEvalCommandScript({
+                    ...collector,
+                    request: {
+                        v: 1, evalRequestId: 'uninspectable', viewId: collector.viewId,
+                        navigationGeneration: collector.navigationGeneration, tier: 'injectedPage',
+                        expression, objectGroupId: 'group_1', diagnosticsInteractionEnabled: true,
+                    },
+                }))(window);
+            },
+        });
+        await Promise.resolve();
+        const results = messages.flatMap((message) => {
+            const parsed = parseInjectedBrowserDiagnosticsMessage(message, expectedCollector);
+            return parsed.ok && parsed.evalResult ? [parsed.evalResult] : [];
+        });
+        expect(results).toEqual([expect.objectContaining({
+            evalRequestId: 'uninspectable', status: 'completed',
+            result: expect.objectContaining({ type: 'object', preview: [] }),
+        })]);
+    });
+
+    it('round-trips special numbers as direct results and expanded properties', async () => {
+        const {
+            buildInjectedBrowserDiagnosticsScript,
+            buildInjectedBrowserDiagnosticsEvalCommandScript,
+            buildInjectedBrowserDiagnosticsGetPropertiesCommandScript,
+            parseInjectedBrowserDiagnosticsMessage,
+        } = await import('./injectedPage');
+        const numbers = [
+            { name: 'nan', expression: 'NaN', expected: { type: 'number', description: 'NaN' } },
+            { name: 'positive', expression: 'Infinity', expected: { type: 'number', description: 'Infinity' } },
+            { name: 'negative', expression: '-Infinity', expected: { type: 'number', description: '-Infinity' } },
+            { name: 'zero', expression: '-0', expected: { type: 'number', description: '-0' } },
+            { name: 'finite', expression: '42', expected: { type: 'number', value: 42 } },
+        ];
+        const collector = { ...expectedCollector, version: '1.0.0' };
+        const command = {
+            v: 1, viewId: collector.viewId, navigationGeneration: collector.navigationGeneration,
+            tier: 'injectedPage', objectGroupId: 'numbers', diagnosticsInteractionEnabled: true,
+        } as const;
+        const messages = executeInjectedDiagnosticsScript(buildInjectedBrowserDiagnosticsScript(collector), {
+            afterRun: ({ window, postedMessages }) => {
+                const evaluate = (evalRequestId: string, expression: string) => {
+                    new Function('window', buildInjectedBrowserDiagnosticsEvalCommandScript({
+                        ...collector, request: { ...command, evalRequestId, expression },
+                    }))(window);
+                };
+                for (const number of numbers) evaluate(number.name, number.expression);
+                evaluate('object', '({' + numbers.map(({ name, expression }) => `${name}: ${expression}`).join(', ') + '})');
+                const objectId = postedMessages.map((message) => parseInjectedBrowserDiagnosticsMessage(message, expectedCollector))
+                    .find((reply) => reply.ok && reply.evalResult?.evalRequestId === 'object');
+                if (!objectId?.ok || !objectId.evalResult?.result?.objectId) throw new Error('Missing evaluation object');
+                new Function('window', buildInjectedBrowserDiagnosticsGetPropertiesCommandScript({
+                    ...collector,
+                    request: { ...command, propertyRequestId: 'number-properties', objectId: objectId.evalResult.result.objectId },
+                }))(window);
+            },
+        });
+        const replies = messages.map((message) => parseInjectedBrowserDiagnosticsMessage(message, expectedCollector));
+        const values = replies.flatMap((reply) => reply.ok && reply.evalResult && reply.evalResult.evalRequestId !== 'object'
+            ? [{ name: reply.evalResult.evalRequestId, value: reply.evalResult.result }] : []);
+        expect(values).toEqual(numbers.map(({ name, expected }) => ({ name, value: { ...expected, preview: [] } })));
+        const properties = replies.flatMap((reply) => reply.ok && 'propertiesResult' in reply && reply.propertiesResult ? [...reply.propertiesResult.properties] : []);
+        expect(properties).toEqual(numbers.map(({ name, expected }) => ({ name, value: { ...expected, preview: [] }, enumerable: true })));
+    });
+
     it('parses nonce-bound eval results from the injected collector', async () => {
         const mod = await loadInjectedPageModule();
 

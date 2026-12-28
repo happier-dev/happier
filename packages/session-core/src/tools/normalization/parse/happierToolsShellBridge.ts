@@ -52,7 +52,7 @@ function readShellResult(result: unknown): unknown {
     return item?.type === 'commandExecution' ? { ...item, ...extractStdStreams(item) } : result;
 }
 
-export function projectHappierToolsRunForRendering(input: unknown, rawResult: unknown): {
+export function projectHappierToolsRunForRendering(input: unknown, rawResult: unknown, toolFailed = false): {
     input: ScriptToolInputV2;
     result: ScriptToolResultV2 | null | undefined;
 } | null {
@@ -71,7 +71,8 @@ export function projectHappierToolsRunForRendering(input: unknown, rawResult: un
     if (outputText !== undefined) {
         try { output = JSON.parse(outputText); } catch { /* Keep raw shell output. */ }
     }
-    const receipt = script.raw && output !== undefined ? { output } : projectScriptRunnerReceipt(output);
+    const failed = toolFailed || (record !== null && (extractStdStreams(record)?.exitCode ?? 0) !== 0);
+    const receipt = script.raw && !failed && output !== undefined ? { output } : projectScriptRunnerReceipt(output);
 
     return {
         input: { code: script.code, origin: 'cli' },
