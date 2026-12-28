@@ -244,7 +244,11 @@ type ClaudeSdkExecFixtureProcess = Readonly<{
 }>;
 
 // This vendor OS boundary models a direct Claude process; {} models an unqualified wrapper.
-export function createSdkExecFixture(options: Readonly<{ providerExitOwnership?: 'direct'; acknowledgePrompts?: boolean }> = { providerExitOwnership: 'direct' }): Readonly<{
+export function createSdkExecFixture(options: Readonly<{
+  providerExitOwnership?: 'direct';
+  acknowledgePrompts?: boolean;
+  initializeAccount?: Readonly<{ apiKeySource?: string; tokenSource?: string }>;
+}> = { providerExitOwnership: 'direct' }): Readonly<{
   spawnClient: ReturnType<typeof vi.fn>;
   written: unknown[];
   processes: readonly ClaudeSdkExecFixtureProcess[];
@@ -317,7 +321,8 @@ export function createSdkExecFixture(options: Readonly<{ providerExitOwnership?:
           const request: unknown = Reflect.get(record, 'request');
           if (request && typeof request === 'object' && Reflect.get(request, 'subtype') === 'initialize') {
             await Promise.all([...listeners].map(listener => listener({ type: 'control_response', response: {
-              subtype: 'success', request_id: Reflect.get(record, 'request_id'), response: {},
+              subtype: 'success', request_id: Reflect.get(record, 'request_id'),
+              response: options.initializeAccount ? { account: options.initializeAccount } : {},
             } })));
           }
         }

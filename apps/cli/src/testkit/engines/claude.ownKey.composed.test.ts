@@ -8,20 +8,22 @@ const retry = {
 };
 
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('Claude in a %s', (_surface, start) => {
-  const settingsKeyInit = { tools: [], apiKeySource: 'ANTHROPIC_API_KEY' };
-
-  it('when Claude reports the first refusal of a key from Claude settings', () => withClaudeEngine(async engine => {
-    const conversation = await start(engine, 'First message');
-    try {
-      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
-      await engine.vendor.replay!([retry]);
-      // The vendor stays in backoff and emits no assistant or result frame.
-      expect(await conversation.outcome()).toMatchObject({
-        status: 'failed',
-        reason: expect.stringMatching(/refused your API key.*in Claude settings/),
-      });
-    } finally { await conversation.dispose(); }
-  }, false, settingsKeyInit));
+  it.each([
+    { source: 'ANTHROPIC_API_KEY', apiKeySource: 'ANTHROPIC_API_KEY', tokenSource: 'none', attempt: 1 },
+    { source: 'apiKeyHelper', apiKeySource: 'apiKeyHelper', tokenSource: 'apiKeyHelper', attempt: 3 },
+    { source: 'ANTHROPIC_AUTH_TOKEN', apiKeySource: 'none', tokenSource: 'ANTHROPIC_AUTH_TOKEN', attempt: 1 },
+  ])('settles the first reported refusal from $source in Claude settings', ({ source, apiKeySource, tokenSource, attempt }) =>
+    withClaudeEngine(async engine => {
+      const conversation = await start(engine, 'First message');
+      try {
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+        await engine.vendor.replay!([{ ...retry, attempt }]);
+        // The vendor stays in backoff and emits no assistant or result frame.
+        expect(await conversation.outcome()).toMatchObject({
+          status: 'failed', reason: expect.stringMatching(new RegExp(`refused.*${source}.*in Claude settings`)),
+        });
+      } finally { await conversation.dispose(); }
+    }, false, { apiKeySource, initializeAccount: { apiKeySource: apiKeySource === 'none' ? undefined : apiKeySource, tokenSource } }));
 
   const bearerInit = { tools: [], apiKeySource: 'none' };
   const launchSecret = { name: 'ANTHROPIC_AUTH_TOKEN', value: 'gateway-fixture-token' };
@@ -38,14 +40,18 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     } finally { await conversation.dispose(); }
   }, false, bearerInit));
 
-  it.each([false, true])('accepts a normal answer (signed-in retry: %s)', signedInRetry => withClaudeEngine(async engine => {
-    const conversation = await start(signedInRetry ? engine : { ...engine, launchSecret }, 'First message');
+  it.each([
+    { source: 'environment', launchSecret, retryBeforeAnswer: false },
+    { source: 'settings bearer', tokenSource: 'ANTHROPIC_AUTH_TOKEN', retryBeforeAnswer: false },
+    { source: 'no reported source', tokenSource: 'none', retryBeforeAnswer: true },
+  ])('accepts a normal answer with $source', ({ launchSecret, tokenSource, retryBeforeAnswer }) => withClaudeEngine(async engine => {
+    const conversation = await start(launchSecret ? { ...engine, launchSecret } : engine, 'First message');
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
-      if (signedInRetry) await engine.vendor.replay!([retry]);
+      if (retryBeforeAnswer) await engine.vendor.replay!([retry]);
       await engine.vendor.say('Here is the answer');
       await engine.vendor.finishTurn();
       expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
     } finally { await conversation.dispose(); }
-  }, false, signedInRetry ? { ...bearerInit, apiKeySource: 'oauth' } : bearerInit));
+  }, false, { ...bearerInit, ...(tokenSource ? { initializeAccount: { tokenSource } } : {}) }));
 });

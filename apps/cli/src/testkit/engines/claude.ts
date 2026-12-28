@@ -61,10 +61,16 @@ export async function writeClaudeOversizedResumeHistory(configDir: string, cwd: 
 export const withClaudeEngine = (
   run: (engine: SimulatedEngine & { vendor: ClaudeVendor }) => Promise<void>,
   terminal = false,
-  init: Readonly<{ tools?: readonly string[]; mcp_servers?: readonly object[] }> = {},
+  init: Readonly<{
+    tools?: readonly string[];
+    mcp_servers?: readonly object[];
+    apiKeySource?: string;
+    initializeAccount?: Readonly<{ apiKeySource?: string; tokenSource?: string }>;
+  }> = {},
   acknowledgePrompts = true,
 ) => withTempDir('happier-engine-claude-', async cwd => {
-  const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts });
+  const { initializeAccount, ...sessionInit } = init;
+  const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts, initializeAccount });
   let args: readonly string[] = [];
   let sessionId = '';
   let turnRunning = false;
@@ -125,7 +131,7 @@ export const withClaudeEngine = (
       // The hooks answer over the same stdio, so the vendor does not hold its input for them.
       void (async () => {
         await acceptPrompt(text);
-        await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model'), ...init });
+        await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model'), ...sessionInit });
         prompts.push({ text, model: flag(args, '--model'), effort: flag(args, '--effort'), conversation: sessionId, resumed: flag(args, '--resume') });
         if (answerLost) { answerLost = false; await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' }); }
       })();

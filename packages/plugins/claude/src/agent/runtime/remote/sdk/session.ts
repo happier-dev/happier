@@ -2579,15 +2579,15 @@ export function createClaudeAgentSdkTurnOperations(
                 }
                 let providerRetryAuthFailure;
                 if (systemSubtype === 'api_retry' && readForegroundTurnId()) {
-                    const apiKeySource = turnQuery.readSessionApiKeySource();
-                    const hasPersonalApiKey = canUsePersonalApiKey && (apiKeySource === 'ANTHROPIC_API_KEY'
-                        || (apiKeySource === null && launchAuth.hasAnthropicApiKey));
-                    // Claude reports no API key source when it sends a bearer token from the launch environment.
-                    const hasPersonalAuthToken = canUsePersonalApiKey && launchAuth.hasAnthropicAuthToken
-                        && (apiKeySource === 'none' || apiKeySource === null);
+                    const credentialSource = turnQuery.readSessionCredentialSource();
+                    const hasPersonalApiKey = canUsePersonalApiKey && (credentialSource === 'ANTHROPIC_API_KEY'
+                        || (credentialSource === null && launchAuth.hasAnthropicApiKey));
+                    const hasPersonalAuthToken = canUsePersonalApiKey && (credentialSource === 'ANTHROPIC_AUTH_TOKEN'
+                        || (launchAuth.hasAnthropicAuthToken && (credentialSource === 'none' || credentialSource === null)));
                     const retryCredential = currentProviderModel ? 'bound_provider'
                         : hasPersonalApiKey ? (launchAuth.hasAnthropicApiKey ? 'personal_environment' : 'personal_settings')
-                        : hasPersonalAuthToken ? 'personal_environment_token' : null;
+                        : hasPersonalAuthToken ? (launchAuth.hasAnthropicAuthToken ? 'personal_environment_token' : 'personal_settings_token')
+                        : canUsePersonalApiKey && credentialSource === 'apiKeyHelper' ? 'personal_settings_helper' : null;
                     providerRetryAuthFailure = readClaudeAgentSdkRetryAuthFailure(message, retryCredential);
                 }
                 const retryProgress = providerRetryAuthFailure ? null

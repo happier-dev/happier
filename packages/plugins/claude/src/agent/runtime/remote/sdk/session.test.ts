@@ -7149,12 +7149,14 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { subscription.dispose(); await session.dispose(); }
   });
 
-  it.each(['environment', 'Claude settings', 'apiKeyHelper', 'subscription'] as const)('handles the first Claude HTTP 401 retry with %s credentials', async credential => {
-    const exec = createSdkExecFixture();
+  it.each(['environment', 'Claude settings', 'apiKeyHelper', 'settings bearer', 'subscription'] as const)('handles the first Claude HTTP 401 retry with %s credentials', async credential => {
+    const initializeAccount = credential === 'settings bearer' ? { tokenSource: 'ANTHROPIC_AUTH_TOKEN' }
+      : credential === 'apiKeyHelper' ? { tokenSource: 'apiKeyHelper', apiKeySource: 'apiKeyHelper' } : undefined;
+    const exec = createSdkExecFixture({ providerExitOwnership: 'direct', initializeAccount });
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
     const launchEnv: Record<string, string> = credential === 'subscription'
       ? { CLAUDE_CODE_OAUTH_TOKEN: 'test-token' }
-      : credential === 'Claude settings' ? {} : { ANTHROPIC_API_KEY: 'test-key' };
+      : credential === 'environment' ? { ANTHROPIC_API_KEY: 'test-key' } : {};
     const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv,
       happierSessionId: 'sdk-auth-retry', permissionMode: 'default' });
     const context = { session: { services: {
@@ -7168,12 +7170,12 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await session.send({ inputIds: ['auth-input'], input: { text: 'Continue the task' },
         delivery: { kind: 'newTurn', turnId: 'auth-turn' } });
       await exec.emit({ type: 'system', subtype: 'init', session_id: 'native-auth-retry',
-        apiKeySource: credential === 'subscription' ? 'none'
+        apiKeySource: credential === 'subscription' || credential === 'settings bearer' ? 'none'
           : credential === 'apiKeyHelper' ? 'apiKeyHelper' : 'ANTHROPIC_API_KEY' });
       await exec.emit({ type: 'system', subtype: 'api_retry', error: 'authentication_failed', error_status: 401,
-        attempt: 1, max_retries: 10, retry_delay_ms: 502 });
+        attempt: credential === 'apiKeyHelper' ? 3 : 1, max_retries: 10, retry_delay_ms: 502 });
 
-      if (credential === 'environment' || credential === 'Claude settings') {
+      if (credential !== 'subscription') {
         // Claude remains in backoff. The turn settles before any assistant or result frame.
         const diagnostic = await vi.waitFor(() => {
           const failed = events.find(event => event.kind === 'turn-failed' && event.turnId === 'auth-turn');
@@ -7183,7 +7185,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         expect(classifyPrimarySessionRuntimeIssue({ error: diagnostic, cause: 'session_error', provider: 'claude', occurredAt: 1 }))
           .toMatchObject({ sanitizedPreview: expect.stringMatching(credential === 'environment'
               ? /refused your API key.*in your environment/
-              : /refused your API key.*in Claude settings/),
+              : credential === 'apiKeyHelper' ? /refused.*apiKeyHelper.*in Claude settings/
+                : credential === 'settings bearer' ? /refused.*ANTHROPIC_AUTH_TOKEN.*in Claude settings/
+                : /refused your API key.*in Claude settings/),
             failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 } });
         expect(events.filter(event => event.kind === 'turn-progress' && event.retry)).toEqual([]);
       } else {
