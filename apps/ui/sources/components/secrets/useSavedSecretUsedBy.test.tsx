@@ -26,6 +26,7 @@ import { applySavedSecretCatalogPage } from '@/sync/store/settings/savedSecretCa
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { readSavedSecretUsedBy } from '@/sync/store/settings/savedSecretUsedBy';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 afterEach(async () => { await standardCleanup(); vi.restoreAllMocks(); resetRuntimeFetch(); });
@@ -236,16 +237,19 @@ it('uses only the secondary signed-in Home’s Settings and profile and waits fo
         getStorage().setState({ settingsScope: focused, profileScope: focused,
             settings: settingsParse({ focusedCarrier: { secretRef: ref } }),
             profile: profileFor(focused.accountId, 'focused-credential', 'Focused credential') });
-        holdReferenceCatalogs(secondary);
-        applyConnectedMetadataCatalogSnapshot(secondary, {
-            presentation: { status: 'ready', revision: 1, entries: [], diagnostics: [] },
-            acknowledgements: { status: 'ready', revision: 1, entries: [], diagnostics: [] },
-        }, true);
-        applySavedSecretCatalogPage({ scope: secondary, observedAt: 1, materializedSecrets: [], entries: [
-            SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', name: 'Regional key',
-                kind: 'apiKey', revision: 1, materialStatus: 'ready', deploymentReferenceState: 'unreferenced',
-                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
-        ] });
+        const holdSecondaryCatalogs = () => {
+            holdReferenceCatalogs(secondary);
+            applyConnectedMetadataCatalogSnapshot(secondary, {
+                presentation: { status: 'ready', revision: 1, entries: [], diagnostics: [] },
+                acknowledgements: { status: 'ready', revision: 1, entries: [], diagnostics: [] },
+            }, true);
+            applySavedSecretCatalogPage({ scope: secondary, observedAt: 1, materializedSecrets: [], entries: [
+                SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner', name: 'Regional key',
+                    kind: 'apiKey', revision: 1, materialStatus: 'ready', deploymentReferenceState: 'unreferenced',
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
+            ] });
+        };
+        holdSecondaryCatalogs();
         home.answer(secondary.serverId, 'GET /v1/account/encryption/currentness', {
             body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }),
         });
@@ -281,6 +285,22 @@ it('uses only the secondary signed-in Home’s Settings and profile and waits fo
         expect(secondaryPaths).toContain('/v2/account/settings');
         expect(getStorage().getState().profileScope).toEqual(focused);
         expect(getStorage().getState().settingsScope).toEqual(focused);
+        // The same person edits that Home's Settings on another device.
+        home.answer(secondary.serverId, 'GET /v1/account/encryption/currentness', {
+            body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 2 }),
+        });
+        home.answer(secondary.serverId, 'GET /v2/account/settings', {
+            body: { version: 2, content: { t: 'plain', v: { movedCarrier: { secretRef: ref } } } },
+        });
+        await act(async () => { publishHomeAccountChangeWake(secondary.serverId,
+            { t: 'account-change', changeKinds: ['account'] }, 'socket'); });
+        // The other catalogs answer their own re-read with what they had.
+        await act(async () => holdSecondaryCatalogs());
+        await waitForHomeGovernance(async () => {
+            await act(async () => {});
+            expect(hook.getCurrent()).toContainEqual({ owner: 'unknown', path: 'movedCarrier.secretRef' });
+        });
+        expect(hook.getCurrent()).toHaveLength(expected.length);
         await hook.unmount();
     } finally {
         releaseProfile();
