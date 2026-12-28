@@ -7528,6 +7528,21 @@ export type WorkflowSeriesCondition<Input extends boolean = false> = Input exten
         optional?: true | undefined;
     };
     cooldownMs: number;
+}> | Readonly<{
+    kind: "threshold";
+    direction: "above" | "below";
+    threshold: number;
+    seasonality: "none";
+    series: {
+        kind: "result";
+        producer: {
+            blockId: string;
+            scope: WorkflowReferenceScope<true>;
+        };
+        path: (number | string)[];
+        optional?: true | undefined;
+    };
+    cooldownMs: number;
 }> : Readonly<{
     kind: "anomaly";
     robustScoreThreshold: number;
@@ -7551,6 +7566,21 @@ export type WorkflowSeriesCondition<Input extends boolean = false> = Input exten
     minAbsoluteChange: number;
     minPercentChange: number;
     seasonality: "hour" | "none" | "weekday" | "weekday_hour";
+    series: {
+        kind: "result";
+        producer: {
+            blockId: string;
+            scope: WorkflowReferenceScope;
+        };
+        path: (number | string)[];
+        optional?: true | undefined;
+    };
+    cooldownMs: number;
+}> | Readonly<{
+    kind: "threshold";
+    direction: "above" | "below";
+    threshold: number;
+    seasonality: "none";
     series: {
         kind: "result";
         producer: {
