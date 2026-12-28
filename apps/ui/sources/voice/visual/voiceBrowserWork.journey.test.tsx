@@ -2346,6 +2346,34 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await vi.waitFor(() => expect(work.read()).toMatchObject({ phase: 'review', hold: null }));
     });
 
+    it('repeats the current Browser review in Local Voice after the form was edited by hand', async () => {
+        allowSpokenApproval(true);
+        await draft.fill('#to', 'tuesday@example.test');
+        const first = await draft.askToSend();
+        await draft.work.takeOver();
+        document.querySelector<HTMLInputElement>('#to')!.value = 'friday@example.test';
+        await draft.work.handBack();
+        expect(draft.work.read()?.review).toMatchObject({ id: first.artifactId, changed: true });
+        await draft.askToSend(); // The current question has already been offered for readout.
+
+        const local = beginLocalVoiceSpokenDecisionLedger();
+        const sendTurn = vi.fn<Parameters<typeof runVoiceAgentTurnWithTools>[0]['voiceAgentSessions']['sendTurn']>();
+        sendTurn.mockResolvedValueOnce({ assistantText: '', actions: [attachVoiceAgentActionEffectId({
+            t: 'action_execute', args: { actionId: 'browser.automation.click', input: { payload: {
+                reviewedClick: { locator: '#send', field: { locator: '#to', value: 'tuesday@example.test' } },
+            } } },
+        }, 'repeat-form-review-click')] }).mockResolvedValue({ assistantText: 'Send to tuesday@example.test? The form now shows friday@example.test.' });
+        const result = await runVoiceAgentTurnWithTools({
+            sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, userText: 'Read the complete question aloud again',
+            durableLocalId: 'repeat-form-review', voiceAgentSessions: { sendTurn },
+        }).finally(local.dispose);
+        expect.soft(draft.work.read()?.review).toMatchObject({ id: first.artifactId, changed: true });
+        expect(result.assistantTurns).toHaveLength(1);
+        expect.soft(result.assistantTurns[0]).toContain('friday@example.test');
+        expect.soft(result.assistantTurns[0]).not.toContain('tuesday@example.test');
+        expect(draft.sent).toEqual([]);
+    });
+
     it('forgets the work when the share ends', async () => {
         const { work } = draft;
         await draft.fill('#to', 'nora@example.test');

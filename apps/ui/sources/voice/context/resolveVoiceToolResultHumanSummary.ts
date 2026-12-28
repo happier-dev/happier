@@ -211,8 +211,8 @@ export function resolveVoiceToolResultHumanSummary(params: VoiceToolResultSummar
     });
     if (outcome) return typeof outcome === 'string' ? maybeRedact(outcome, shareFilePaths)
         : params.outcomeOnly ? outcome : null;
-    // Local speech leaves an open request to the model, which reads it out.
-    const openRequest = params.outcomeOnly ? null : resolveOpenRequestOutcome(params.toolResult);
+    // The Local carrier reads Browser reviews from the same presenter as the handback readout.
+    const openRequest = resolveOpenRequestOutcome(params.toolResult, params.outcomeOnly === true);
     if (openRequest) return openRequest;
 
     if (params.outcomeOnly && actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 && actionId !== SESSION_OPEN_ACTION_ID_V1

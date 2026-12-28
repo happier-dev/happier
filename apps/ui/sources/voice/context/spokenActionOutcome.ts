@@ -86,12 +86,12 @@ export function readDeliveredAnswerSessionId(result: unknown): string | undefine
 }
 
 /** While its request is open, no Action has done anything: say so, and what the person has to do. */
-export function resolveOpenRequestOutcome(result: unknown): string | null {
+export function resolveOpenRequestOutcome(result: unknown, browserOnly = false): string | null {
   const envelope = record(result);
   if (envelope?.ok !== true) return null;
   const { body, ask } = readOwnerOutput(envelope);
   const request = ActionApprovalRequestCreatedResultSchema.safeParse(body);
-  if (!request.success) return null;
+  if (!request.success || browserOnly && !request.data.browserForm) return null;
   if (ask.voiceApprovalGuidance === 'tap_required') return t('voiceSurface.approvalTapRequired');
   const { browserForm } = request.data;
   return [ask.voiceApprovalQuestion, browserForm && summarizeReviewedForm(browserForm), t('voiceSurface.approvalAnswerRequired')].filter(Boolean).join(' ');

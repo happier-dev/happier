@@ -547,7 +547,7 @@ export function createVoiceBrowserWork(host: Readonly<{
                 if (input.signal?.aborted || input.selection.signal.aborted) return cancelled;
                 if (interrupted && humanHasControl()) return interrupted;
                 const review = state?.phase === 'review' ? state.review : null;
-                if (review && !review.spoken && submit?.proposal.locator === input.proposal.locator && !humanHasControl()) {
+                if (review && submit?.proposal.locator === input.proposal.locator && !humanHasControl()) {
                     return handReviewToVoice(review);
                 }
             }

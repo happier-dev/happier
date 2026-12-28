@@ -1737,19 +1737,28 @@ export function prepareLocalVoiceTypedTurn(sessionId: string, text: string): (op
   const dispatch = prepareVoiceTextTurn({ sessionId: resolvedSessionId, playbackController, voiceAgentSessions });
   return async ({ durableDispatch, onAccepted, onDirectSubmitted, directInput }: LocalVoiceTypedTurnOptions = {}) => {
     if (!trimmed) return;
-    if (!readCaptureAdmission(resolvedSessionId)) {
+    const admission = readCaptureAdmission(resolvedSessionId);
+    if (!admission) {
       admitLocalVoiceCall(settings, resolvedSessionId, sessionId,
         voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: resolvedSessionId })?.targetSessionAddress);
     }
-    await runVoiceTurnWithSendFailureHandling(resolvedSessionId, signal => dispatch({
-      settings, userText: trimmed,
-      onTtsStarted: noteTtsStarted,
-      onAssistantFinalAvailable: noteAssistantFinalAvailable,
-      onTtsStopped: noteTtsStopped,
-      waitForPendingReadout: activeNativePermissionInput?.waitForPendingReadout,
-      signal, durableDispatch, onUserTranscriptAccepted: onAccepted, onDirectSubmitted, directInput,
-      ...(currentUiContext ? { currentUiContext } : {}),
-    }));
+    await runVoiceTurnWithSendFailureHandling(resolvedSessionId, async signal => {
+      const capture = admission?.captureAttempt;
+      if (admission && capture && liveUtterance && !capture.handsFree && !capture.toComposer
+        && isEndpointDrivenCaptureProvider(capture.provider) && isCaptureInputEnabled(admission, capture)) {
+        // Sending typed words takes over from the unsent microphone utterance; they never wait for the microphone.
+        fireAndForget(discardAndRestartEndpointCapture(admission, capture, capture.provider), { tag: 'localVoiceEngine.typedTurnRestart' });
+      }
+      await dispatch({
+        settings, userText: trimmed,
+        onTtsStarted: noteTtsStarted,
+        onAssistantFinalAvailable: noteAssistantFinalAvailable,
+        onTtsStopped: noteTtsStopped,
+        waitForPendingReadout: activeNativePermissionInput?.waitForPendingReadout,
+        signal, durableDispatch, onUserTranscriptAccepted: onAccepted, onDirectSubmitted, directInput,
+        ...(currentUiContext ? { currentUiContext } : {}),
+      });
+    });
   };
 }
 

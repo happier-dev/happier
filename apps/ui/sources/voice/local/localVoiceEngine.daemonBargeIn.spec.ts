@@ -1,5 +1,6 @@
 import { createConnection, createServer } from 'node:net';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
     DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
     DaemonVoiceInferenceSttStreamChunkRequestSchema,
@@ -8,7 +9,6 @@ import {
     type DaemonVoiceInferenceSttStreamEvent,
 } from '@happier-dev/protocol/daemon/voiceInference';
 import { ExecutionRunTurnStreamStartRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
-import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS } from '@/voice/adapters/local/settings';
@@ -85,7 +85,7 @@ describe('browser playback interrupted by daemon recognition', () => {
         vad.stream = undefined;
     });
 
-    async function startReply() {
+    async function startReply(handsFree = true) {
         setPlatformOs('web');
         const context = Object.assign(new TestVoiceAudioContext(), {
             decodeAudioData: async () => ({ duration: 20 }),
@@ -107,7 +107,7 @@ describe('browser playback interrupted by daemon recognition', () => {
                     local_conversation: { schemaVersion: 1, config: {
                         ...config,
                         conversationMode: 'direct_session',
-                        handsFree: { enabled: true, endpointing: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS },
+                        handsFree: { enabled: handsFree, endpointing: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS },
                         stt: { ...config.stt, provider: 'local_neural', localNeural: {
                             assetId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17', language: 'en', execution: 'daemon',
                         } },
@@ -121,6 +121,7 @@ describe('browser playback interrupted by daemon recognition', () => {
 
         let stream = 0;
         let heard = '';
+        let committed: string[] = [];
         let recognition: ((seq: number) => DaemonVoiceInferenceSttStreamEvent) | undefined;
         const finishedAt: number[] = [];
         const receivedChunks = vi.fn();
@@ -133,6 +134,7 @@ describe('browser playback interrupted by daemon recognition', () => {
                 case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START: {
                     const { requestId } = DaemonVoiceInferenceSttStreamStartRequestSchema.parse(payload);
                     heard = '';
+                    committed = [];
                     return { ok: true, requestId, streamId: `test-stt-${++stream}`, generation: 1,
                         ackSeq: -1, format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT };
                 }
@@ -140,14 +142,18 @@ describe('browser playback interrupted by daemon recognition', () => {
                     const { streamId, generation, seq } = DaemonVoiceInferenceSttStreamChunkRequestSchema.parse(payload);
                     const event = recognition?.(seq);
                     recognition = undefined;
-                    if (event) heard = event.type === 'endpoint' ? event.transcript : event.text;
+                    if (event?.type === 'endpoint') {
+                        // The daemon resets the recognizer at an endpoint but returns all committed segments at finish.
+                        committed.push(event.transcript);
+                        heard = '';
+                    } else if (event) heard = event.text;
                     receivedChunks(seq);
                     return { ok: true, streamId, generation, ackSeq: seq, events: event ? [event] : [] };
                 }
                 case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_FINISH: {
                     const { streamId, generation, finalSeq: ackSeq } = DaemonVoiceInferenceSttStreamFinishRequestSchema.parse(payload);
                     finishedAt.push(Date.now());
-                    return { ok: true, streamId, generation, ackSeq, finalText: heard,
+                    return { ok: true, streamId, generation, ackSeq, finalText: [...committed, heard].filter(Boolean).join(' '),
                         language: 'en', modelPackId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17', events: [] };
                 }
                 case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_CANCEL:
@@ -177,11 +183,13 @@ describe('browser playback interrupted by daemon recognition', () => {
         }, { timeout: 5000 });
         const source = context.sources.find(source => source.start.mock.calls[0]?.length === 2)!;
         expect(source).toBeDefined();
-        await vi.waitFor(() => expect(vad.options?.onSpeechStart).toBeTypeOf('function'));
-        expect(vad.options).toMatchObject({
-            minSpeechMs: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.minSpeechMs,
-            redemptionMs: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs,
-        });
+        if (handsFree) {
+            await vi.waitFor(() => expect(vad.options?.onSpeechStart).toBeTypeOf('function'));
+            expect(vad.options).toMatchObject({
+                minSpeechMs: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.minSpeechMs,
+                redemptionMs: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs,
+            });
+        }
         const now = Date.now();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -203,6 +211,36 @@ describe('browser playback interrupted by daemon recognition', () => {
         return { engine, turn, source, context, now, setTime, frame, finishedAt,
             sharedStream: browser.micStream, micTrack: browser.micTrack };
     }
+
+    it('sends only Yes after speech interrupts the readout and a typed turn takes over', async () => {
+        const reply = await startReply(false);
+        await reply.setTime(1_000);
+        await reply.frame(seq => ({ type: 'partial', seq, text: 'Wait a moment', isEndpoint: false, confidence: null }));
+        await reply.setTime(3_100);
+        await reply.frame(seq => ({ type: 'endpoint', seq, transcript: 'Wait a moment', reason: 'vad' }));
+        await reply.turn;
+        expect(reply.source.stop).toHaveBeenCalled();
+        expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+
+        // The typed repeat has no audio reply. The admission still has its original duplex settings.
+        const storage = await getStorage();
+        const { settings } = storage.getState();
+        storage.__setState({ settings: { ...settings, voice: { ...settings.voice, spokenReplies: 'off' } } });
+        await reply.engine.sendLocalVoiceAgentTextTurn('s1', 'Read that again');
+        await vi.waitFor(() => expect(reply.engine.getLocalVoiceState().status).toBe('recording'), { interval: 1 });
+
+        await reply.setTime(5_000);
+        await reply.frame(seq => ({ type: 'endpoint', seq, transcript: 'Yes', reason: 'vad' }));
+        const sent = reply.engine.commitLocalVoiceInput('s1');
+        await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(3), { interval: 1 });
+        expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+            body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                role: 'user', content: { type: 'text', text: 'Yes' },
+            }) } }),
+        }));
+        await reply.engine.stopLocalVoiceSession();
+        await sent;
+    }, 60_000);
 
     it.each([
         { speechMs: 2100, endpointMs: 3750, partials: [
