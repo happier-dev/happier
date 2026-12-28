@@ -19,6 +19,7 @@ import type {
 
 import { BITBUCKET_PLUGIN_ID, BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../bitbucketContracts.js';
 import type { BitbucketTriageApiClient } from '../apiClient.js';
+import { readExactBitbucketCommit } from '../commitRevision.js';
 import type { BitbucketPullRequestEntry } from '../entries.js';
 import { createBitbucketFailure } from '../failures.js';
 import { BITBUCKET_TRIAGE_DEPLOYMENT_BASE_URL_V1, isSameBitbucketCommit, readBitbucketCommitOid, readBitbucketCommitPrefix,
@@ -193,9 +194,20 @@ export async function readAuthorizedBitbucketReview(
   if (observed.pinnedOccurrence !== true) {
     const prepared = readBitbucketPreparedReview(entry);
     if (prepared === null) return { kind: 'refused', reason: 'pullRequestMoved' };
-    return isSameBitbucketCommit(destinationRevision, observed.baseSha) && isSameBitbucketCommit(sourceRevision, observed.headSha)
-      && isSameBitbucketCommit(sourceRevision, observed.nativeRevision)
-      ? { kind: 'authorized', entry, prepared } : { kind: 'refused', reason: 'observedHeadMoved' };
+    if (!isSameBitbucketCommit(destinationRevision, observed.baseSha)
+      || !isSameBitbucketCommit(sourceRevision, observed.headSha)
+      || !isSameBitbucketCommit(sourceRevision, observed.nativeRevision)) {
+      return { kind: 'refused', reason: 'observedHeadMoved' };
+    }
+    const sourceHeadSha = readBitbucketCommitOid(sourceRevision)
+      ?? readBitbucketCommitOid(observed.headSha)
+      ?? readBitbucketCommitOid(observed.nativeRevision)
+      ?? await readExactBitbucketCommit(client, prepared.sourceTip.repository.repository, sourceRevision, signal);
+    if (!sourceHeadSha || !isSameBitbucketCommit(sourceHeadSha, observed.headSha)
+      || !isSameBitbucketCommit(sourceHeadSha, observed.nativeRevision)) {
+      return { kind: 'refused', reason: 'observedHeadMoved' };
+    }
+    return { kind: 'authorized', entry, prepared: { ...prepared, sourceTip: { ...prepared.sourceTip, sourceHeadSha } } };
   }
   const baseOid = readBitbucketCommitOid(observed.baseSha);
   const headOid = readBitbucketCommitOid(observed.headSha);
