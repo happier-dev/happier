@@ -355,14 +355,17 @@ describe('attachWebScrollReadingAnchor', () => {
 
     page.flushFrames(); // The resize frame completes before a subsequent intentional reveal.
     // A reveal (or the person) scrolls; no wheel or touch is involved for a programmatic scroll.
-    page.layout.scrollTop = 20;
-    page.emit('scroll');
-    page.emit('scrollend'); // A completed reveal establishes the new reading position.
-    page.flushFrames();
+    for (const destination of [20, 45]) {
+      page.layout.scrollTop = destination;
+      page.emit('scroll');
+      page.flushFrames(); // A normal scroll can span frames before scrollend.
+      expect(page.layout.scrollTop).toBe(destination);
+      page.emit('scrollend');
+    }
     const offsetAfterScroll = page.focusedOffset();
     // A content-only resize keeps that new position rather than pulling back to the old one.
     page.relayout();
-    expect(page.layout.scrollTop).toBe(20);
+    expect(page.layout.scrollTop).toBe(45);
     page.layout.width = 1440;
     page.relayout();
     expect(page.focusedOffset()).toBe(offsetAfterScroll);
