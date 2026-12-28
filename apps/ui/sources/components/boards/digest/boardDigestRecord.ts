@@ -107,7 +107,7 @@ function readSheetValue(set: WorkflowTriggerSetV1, boardId: string): Readonly<{ 
     if (!trigger || !set.target || !set.project || set.observationOnly) return null;
     const when = readTriggerWhen(trigger);
     const then = readTriggerThen(set.target, set.context?.executionTarget, set.context?.inputs);
-    if (when?.kind !== 'schedule' || when.schedule === null || then.kind !== 'doAction') return null;
+    if (when?.kind !== 'schedule' || then.kind !== 'doAction') return null;
     const input = then.input;
     const value: BoardDigestValue = {
         when,

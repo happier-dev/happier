@@ -16,7 +16,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { FieldCardRowsContext, ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { Text } from '@/components/ui/text/Text';
-import { formatCronSentence } from '@/components/workflows/triggers/formatTriggerSummary';
+import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { createDefaultWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { ScheduleRows, SendToSelect } from '@/components/workflows/triggers/TriggerPopover';
 import { estimateScheduledBoardDigest, ScheduledQueryEstimateRow } from '@/components/workflows/triggers/ScheduledQueryEstimateRows';
@@ -104,7 +104,7 @@ function BoardDigestSheet(props: BoardDigestSheetProps & CustomModalInjectedProp
 
 function describeSchedule(record: BoardDigestRecord): string {
     if (record.kind === 'edited') return t('boards.digest.editedTitle');
-    return formatCronSentence(record.value.when.expression) ?? record.value.when.expression;
+    return formatTriggerSummary(record.set.triggers[0]!);
 }
 
 function BoardDigestPicker(props: BoardDigestSheetProps & CustomModalInjectedProps & Readonly<{

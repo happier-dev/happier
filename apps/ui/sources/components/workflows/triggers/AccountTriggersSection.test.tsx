@@ -78,9 +78,9 @@ const { ThenRows } = await import('./TriggerPopover');
 
 const { AccountTriggerEditorPopover, AccountTriggersSection, NewAccountTriggerPopover, useAccountWorkflowEditor } = await import('./AccountTriggersSection');
 const { useWorkflowLibraryView, workflowLibraryRowTitle } = await import('../library/useWorkflowLibraryView');
-const { formatTriggerSetSentence, formatTriggerSetSummary } = await import('./formatTriggerSummary');
+const { formatTriggerSetSentence, formatTriggerSetSummary, formatTriggerSummary } = await import('./formatTriggerSummary');
 const { TriggerPopover } = await import('./TriggerPopover');
-const { buildTriggerDefinition } = await import('./sessionTriggerForm');
+const { buildTriggerDefinition, readScheduleWhen } = await import('./sessionTriggerForm');
 const project = { machineId: 'm1', directory: '/repo' };
 function AccountModalHost({ children }: React.PropsWithChildren) {
     return <ModalProvider>{children}</ModalProvider>;
@@ -4106,6 +4106,47 @@ describe('Board digest sheet over the Account trigger owner', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.to-retry')).toBeNull());
             await screen.pressByTestIdAsync('board-digest.to');
             await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.to:example.mail/email')).not.toBeNull());
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { kind: 'once', scheduledAt: Date.UTC(2099, 0, 15, 13, 30) },
+        { kind: 'interval', scheduleExpr: null, everyMs: 45 * 60_000, timezone: 'UTC' },
+        { kind: 'cron', scheduleExpr: '0 9,17 * * 1-5', everyMs: null, timezone: 'Europe/Amsterdam' },
+    ] as const)('reopens and edits a digest with a $kind schedule without changing its trigger', async savedSchedule => {
+        for (const when of [readScheduleWhen(savedSchedule), schedule]) {
+            const built = buildBoardDigestWrite('board-1', { when, channels: [], message: '', project, widgets: ['mrr'], attachPdf: false, discloseToHome: false }, false);
+            if (!built.ready) throw new Error('Expected a digest write');
+            await addTrigger(built.write);
+        }
+        const saved = rows[0]!;
+        const original = saved.triggers[0]!;
+        if (original.kind !== 'schedule') throw new Error('Expected the saved digest schedule');
+        expect(original.schedule).toEqual(savedSchedule);
+        resetTriggerSets();
+        const screen = await openSheet(widgets);
+        try {
+            const pickerRow = `board-digest.pick.${saved.id}`;
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(pickerRow)).not.toBeNull());
+            await screen.pressByTestIdAsync(pickerRow);
+            expect(screen.findByTestId('board-digest.message.field')).not.toBeNull();
+            await act(async () => screen.changeTextByTestId('board-digest.message.field', 'Edited digest message'));
+            await screen.pressByTestIdAsync('board-digest.submit');
+            await waitForHomeGovernance(() => expect(savedDigestInput(saved.id)).toMatchObject({ message: 'Edited digest message' }));
+            expect(rows).toHaveLength(2);
+            const updated = rows.find(row => row.id === saved.id)?.triggers;
+            expect(updated).toHaveLength(1);
+            const trigger = updated?.[0];
+            if (trigger?.kind !== 'schedule') throw new Error('Expected the edited digest schedule');
+            expect(trigger.id).toBe(original.id);
+            expect(trigger.schedule).toEqual(savedSchedule);
+            const reopened = await openSheet(widgets);
+            try {
+                await waitForHomeGovernance(() => expect(reopened.findHostByTestId(pickerRow)).not.toBeNull());
+                expect(reopened.findHostByTestId(pickerRow)?.props.accessibilityLabel).toContain(formatTriggerSummary(original));
+                await reopened.pressByTestIdAsync(pickerRow);
+                expect(reopened.findByTestId('board-digest.message.field')?.props.value).toBe('Edited digest message');
+            } finally { await reopened.unmount(); }
         } finally { await screen.unmount(); }
     });
 
