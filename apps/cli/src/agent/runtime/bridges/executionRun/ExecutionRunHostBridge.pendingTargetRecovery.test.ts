@@ -1365,11 +1365,13 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     await vi.waitFor(() => expect(harness.consume({ role: 'user', content: { type: 'text', text: initialInput.text },
       localId: initialInput.localId, authorAccountId: accountId, inputAdmissionReceipt: null, pendingProviderAction: 'send' })).toBe(true));
     await vi.waitFor(() => expect(harness.manager.getStructuredMeta(runId)?.kind).toBe('review_findings.v2'));
-    // Retire through normal host shutdown. The same Run Action must now use the
-    // retained Run, which carries its original custody decision without live ports.
+    // The replacement host takes over from the persisted Run, whose requester
+    // attribution survives without the departing host's live ports.
     await harness.manager.dispose();
-    expect(harness.manager.getPublic(runId)).toMatchObject({ status: 'succeeded' });
-    expect.soft(harness.manager.get(runId)?.requesterReviewPorts).toBeUndefined();
+    expect(harness.manager.getPublic(runId)).toMatchObject({ status: 'running' });
+    const retained = (await readRetainedExecutionRunRecords()).find(record => record.state.runId === runId);
+    expect(retained).toMatchObject({ ownerPid: null, state: { status: 'running' } });
+    expect(retained?.state).not.toHaveProperty('requesterReviewPorts');
     const replacement = createHarness(false, true, undefined, sessionId, undefined, undefined, undefined, undefined, comments, installedAccountId);
     const followUp = await makeRpc(replacement.manager).invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
       runId, actionId: 'review.follow_up', input: { findingIds: [], messageMarkdown: 'Why does this matter?' },
@@ -1469,7 +1471,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         const executionRunId = resumedRunId;
         if (!executionRunId || !brokerManager) throw new Error('Missing replacement Review owner');
         const markers = await listExecutionRunMarkersForRehydration();
-        expect(markers.find(marker => marker.runId === executionRunId)?.status).toBe('succeeded');
+        expect(markers.find(marker => marker.runId === executionRunId)).toMatchObject({ status: 'running' });
         // Native open is the external boundary. Keep marker discovery, resumed
         // controller publication and live authority real across this call.
         expect(await resolveDaemonExecutionRunBrokerAuthority({ v: 1,
@@ -1574,6 +1576,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         inputTurns: { last: { state: 'completed' } } });
     });
     const findings = original.manager.getStructuredMeta(started.runId);
+    if (!narration) expect(findings).toMatchObject({ payload: { reviewOutcome: outcome } });
     if (operation === 'stop') expect(await original.manager.stop(started.runId)).toMatchObject({ ok: true });
     if (operation === 'restart') {
       retiringCallId = started.callId;
@@ -1639,7 +1642,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         vi.useRealTimers();
         await reconcileRetainedExecutionRunRecords({ nowMs: Date.now(), isPidAlive: () => false });
         const record = (await readRetainedExecutionRunRecords()).find(record => record.state.runId === started.runId);
-        expect(record, 'Completed narrated Review must survive runner exit and host-loss reconciliation').toMatchObject({ state: { status: 'succeeded' } });
+        expect(record, 'Completed narrated Review must survive runner exit and host-loss reconciliation').toMatchObject({
+          ownerPid: null, state: { status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed' } } },
+        });
         expect(disposedThreads).toHaveLength(1);
       } finally {
         vi.useRealTimers();
@@ -1656,7 +1661,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const followUp = await replacement.manager.applyAction(started.runId, {
       actionId: 'review.follow_up', input: { findingIds: [], messageMarkdown: 'Why does this matter?' },
     });
-    if (operation === 'stop' || outcome === 'failed') {
+    if (operation === 'stop') {
       expect(followUp, JSON.stringify(followUp)).toMatchObject({ ok: false, errorCode: 'review_follow_up_ended' });
       expect(requests.map(request => request.kind)).toEqual(['create']);
       return;
@@ -2257,6 +2262,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       send: sent, async dispose() {},
     }));
     const { harness, narrator, modelId } = await createNarrationHarness(true);
+    execFileSync('git', ['init', directory], { stdio: 'ignore' });
     const captured = await runWithScmAccountScope(requesterAccountId,
       () => captureScmComparison({ cwd: directory, source: { kind: 'workingTree' } }));
     const review = runState({ sessionId: null, intent: 'review', status: 'succeeded', runClass: 'bounded', finishedAtMs: 2,
