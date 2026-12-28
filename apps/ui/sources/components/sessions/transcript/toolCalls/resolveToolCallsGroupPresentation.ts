@@ -43,7 +43,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
     let sawRunning = false;
     let sawStopped = false;
     let sawMachineOffline = false;
-    for (const message of params.toolMessages) {
+    const countToolOutcome = (message: ToolCallMessage, onlyRefusals = false) => {
         const tool = resolveInactiveSessionToolCallFailure({
             tool: projectReviewToolMessage(message).tool,
             permissionDisabledReason: params.permissionDisabledReason,
@@ -56,6 +56,7 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
             tool,
         });
         const kind = resolveToolStatusIndicatorKind(tool, declinedApproval);
+        if (onlyRefusals && kind !== 'permission_blocked') return;
         if (kind === 'stopped') sawStopped = true;
         if (isToolCallOnOfflineMachine({ ...params, tool })) sawMachineOffline = true;
         else if (kind === 'running' || kind === 'permission_pending') sawRunning = true;
@@ -88,6 +89,14 @@ export function resolveToolCallsGroupSummary(params: Readonly<{
                     refusalLabels.add(formatApprovalStatusLabel(declinedApproval));
                 } else refusalLabels.add(toolActionOutcomeLabel('refused'));
             }
+        }
+    };
+    for (const message of params.toolMessages) {
+        countToolOutcome(message);
+        // Script commands carry their own refusal when their permission belongs to the child row.
+        if (message.tool.name !== 'Script') continue;
+        for (const child of message.children) {
+            if (child.kind === 'tool-call' && child.tool.name === 'Bash') countToolOutcome(child, true);
         }
     }
     const status: ToolCallsGroupStatus =

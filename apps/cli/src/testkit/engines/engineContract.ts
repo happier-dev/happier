@@ -138,8 +138,9 @@ function observeAppRows(conversation: EngineConversation) {
       // A streamed answer keeps its row and grows, so the App also gets rows that changed.
       const changed = rows.filter(row => received.get(row.id) !== JSON.stringify(row));
       for (const row of changed) received.set(row.id, JSON.stringify(row));
-      const { messages } = reducer(live, changed, agentState as ReducerAgentState);
-      for (const message of messages) liveMessages.set(message.id, message);
+      const update = reducer(live, changed, agentState as ReducerAgentState);
+      for (const id of update.removedRootMessageIds ?? []) liveMessages.delete(id);
+      for (const message of update.messages) liveMessages.set(message.id, message);
       return readAppRows(sidechainId ? projectSidechainMessages(live, sidechainId) : liveMessages.values());
     },
     reopened() {

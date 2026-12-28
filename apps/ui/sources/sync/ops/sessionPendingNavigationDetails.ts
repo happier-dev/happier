@@ -72,7 +72,9 @@ export async function readPendingNavigationDetailsForAuthority(
             log: { log: () => {} },
         });
         if (!isCurrent()) return { kind: 'unavailable', reason: unavailableReason() };
-        for (const message of reducer(reduction, [...page.normalizedMessages], session.agentState, [], { requestCoverage }).messages) {
+        const update = reducer(reduction, [...page.normalizedMessages], session.agentState, [], { requestCoverage });
+        for (const id of update.removedRootMessageIds ?? []) messagesById.delete(id);
+        for (const message of update.messages) {
             messagesById.set(message.id, message);
         }
         requests = listPendingSessionRequests(session, Array.from(messagesById.values()));

@@ -11,16 +11,19 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 const groupStatus = (params: Parameters<typeof resolveToolCallsGroupSummary>[0]) => resolveToolCallsGroupSummary(params).status;
 
 describe('hidden tool group presentation', () => {
-    it('counts a stored shell decline once alongside its script and still shows a real script failure', () => {
+    it.each(['separate', 'nested'])('counts a %s shell decline once and still shows a real script failure', placement => {
         const base = createToolCallMessageFixture();
         const shell = createToolCallMessageFixture({ id: 'shell', tool: { ...base.tool, name: 'Bash', state: 'completed',
             result: { type: 'commandExecution', status: 'declined' } } });
         const script = createToolCallMessageFixture({ id: 'script', tool: { ...base.tool, name: 'Script', state: 'completed',
             result: { output: [{ type: 'input_text', text: 'Script failed\nOutput:\n' }] } } });
-        expect(resolveToolCallsGroupSummary({ toolMessages: [script, shell] })).toMatchObject({
+        const projectGroup = (wrapper: typeof script) => placement === 'nested'
+            ? [{ ...wrapper, children: [shell] }]
+            : [wrapper, shell];
+        expect(resolveToolCallsGroupSummary({ toolMessages: projectGroup(script) })).toMatchObject({
             status: 'refused', refused: 1, failed: 0, refusalLabel: formatApprovalStatusLabel('rejected'),
         });
-        expect(resolveToolCallsGroupSummary({ toolMessages: [{ ...script, tool: { ...script.tool, state: 'error' } }, shell] }))
+        expect(resolveToolCallsGroupSummary({ toolMessages: projectGroup({ ...script, tool: { ...script.tool, state: 'error' } }) }))
             .toMatchObject({ status: 'error', refused: 1, failed: 1 });
     });
 

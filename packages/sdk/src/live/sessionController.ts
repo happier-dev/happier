@@ -148,8 +148,11 @@ export async function createSessionController(params: LiveParams): Promise<Happi
   const EMPTY_TRANSCRIPT_MESSAGES: readonly TranscriptMessage[] = [];
   let toolCallMessageIds = new Set<string>();
   let transcriptStatesCache: TranscriptRequestStatesCache = {};
-  const noteReducedMessages = (changedMessages: readonly TranscriptMessage[]) => {
+  const noteReducedMessages = (changedMessages: readonly TranscriptMessage[], removedRootMessageIds?: readonly string[]) => {
     let toolCallsChanged = false;
+    for (const id of removedRootMessageIds ?? []) {
+      if (toolCallMessageIds.delete(id)) toolCallsChanged = true;
+    }
     for (let i = 0; i < changedMessages.length; i += 1) {
       const message = changedMessages[i]!;
       if (message.kind === 'tool-call') {
@@ -243,10 +246,10 @@ export async function createSessionController(params: LiveParams): Promise<Happi
   };
   const reduce = (messages: NormalizedMessage[], extraPatch?: SnapshotPatch) => {
     const changed = reducer(reducerState, messages, facts.agentState, [], { requestCoverage: facts.requestCoverage });
-    noteReducedMessages(changed.messages);
+    noteReducedMessages(changed.messages, changed.removedRootMessageIds);
     // The canonical read model preserves prior snapshots and unchanged
     // Message/order references.
-    const transcript = applyReducedMessages(snapshot.transcript, changed.messages);
+    const transcript = applyReducedMessages(snapshot.transcript, changed.messages, changed.removedRootMessageIds);
     refreshPending(transcript, extraPatch);
   };
   const applyRows = (rows: readonly OpenedSessionMessage[], authoritative: boolean) => {

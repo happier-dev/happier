@@ -12,6 +12,27 @@ import type { TracedMessage } from '../reducerTracer.js';
 import { markSidechainParentsChanged, resolveSidechainToolMessage } from './toolResults.js';
 
 type ToolPermission = NonNullable<ToolCall['permission']>;
+
+function matchesPermissionTurn(row: Readonly<{ meta?: ReducerMessage['meta'] }> | undefined,
+    toolCallId: string, turnId: string | undefined): boolean {
+    if (!row) return false;
+    if (row.meta?.runtimeTurnId === turnId) return true;
+    // A replayed native tool is addressed by its occurrence in place of a host turn.
+    return row.meta?.source === 'runtime'
+        && (row.meta.runtimeEventKind === 'tool-call' || row.meta.runtimeEventKind === 'tool-result')
+        && row.meta.runtimeTurnId === toolCallId;
+}
+
+/** A nested command uses its permission offer until the real call gives it a home. */
+export function findRootCommandApproval(state: ReducerState, call: TracedMessage, tool: Readonly<{id: string; name: string}>): ReducerMessage | undefined {
+    if (tool.name !== 'Bash') return;
+    const messageId = state.toolIdToMessageId.get(tool.id);
+    const message = messageId ? state.messages.get(messageId) : undefined;
+    const permission = message?.tool?.permission;
+    if (message?.realID !== null || !permission || message.tool?.name !== 'Bash') return;
+    if (!permission.toolCallId) return permission.id === tool.id ? message : undefined;
+    if (permission.toolCallId === tool.id && matchesPermissionTurn(call, tool.id, permission.turnId)) return message;
+}
 type TranscriptPermission = Omit<ToolPermission, 'id'>;
 
 export type DeferredTranscriptPermission = Readonly<{ permission: ToolPermission; createdAt: number }>;
@@ -48,17 +69,16 @@ function applyLinkedPermission(
     };
     const call = findRow(callKey) ?? (sidechainId ? findRow(toolCallId) : undefined);
     const requestRow = callKey === permission.id ? undefined : findRow(permission.id);
-    const matchesScope = (row: ReducerMessage | undefined) => {
-        if (sidechainId || row?.meta?.runtimeTurnId === turnId) return true;
-        // A replayed native tool is addressed by its occurrence in place of a host turn.
-        return row?.tool?.id === toolCallId && row.meta?.source === 'runtime'
-            && (row.meta.runtimeEventKind === 'tool-call' || row.meta.runtimeEventKind === 'tool-result')
-            && row.meta.runtimeTurnId === toolCallId;
-    };
+    const matchesScope = (row: ReducerMessage | undefined) => Boolean(sidechainId) || matchesPermissionTurn(row, toolCallId, turnId);
     // Keep an already displayed request addressable even when a reused vendor id points elsewhere.
-    const message = requestRow?.tool?.permission?.id === permission.id && matchesScope(requestRow)
+    let message = requestRow?.tool?.permission?.id === permission.id && matchesScope(requestRow)
         ? requestRow
         : (matchesScope(call) ? call : undefined);
+    const child = !message && !sidechainId ? resolveSidechainToolMessage(state, toolCallId) : null;
+    if (child) {
+        const candidate = state.messages.get(child.messageId);
+        if (candidate?.tool?.name === 'Bash' && matchesScope(candidate)) message = candidate;
+    }
     if (message?.tool) {
         const { id, ...details } = permission;
         const current = message.tool.permission;
@@ -74,7 +94,8 @@ function applyLinkedPermission(
             changed.add(message.id);
         }
         if (message.tool.permission?.id === id) {
-            if (!sidechainId && !state.toolIdToMessageId.has(id)) state.toolIdToMessageId.set(id, message.id);
+            if (!sidechainId && !child && !state.toolIdToMessageId.has(id)) state.toolIdToMessageId.set(id, message.id);
+            if (child && changed.has(message.id)) markSidechainParentsChanged(state, child.sidechainId, changed);
             return true;
         }
         if (!fromAgentState) return false;
@@ -207,7 +228,9 @@ function applyPermissionAnnotation(
     const rootId = state.toolIdToMessageId.get(requestId);
     const child = resolveSidechainToolMessage(state, requestId);
     let matched = false;
-    for (const messageId of [rootId, child?.messageId]) {
+    const childCall = child ? state.messages.get(child.messageId) : undefined;
+    const targetIds = childCall?.tool?.name === 'Bash' ? [rootId ?? child?.messageId] : [rootId, child?.messageId];
+    for (const messageId of targetIds) {
         const message = messageId ? state.messages.get(messageId) : undefined;
         if (!messageId || !message?.tool) continue;
         const applied = applyTranscriptPermission(message.tool, permission, {

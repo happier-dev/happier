@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
-import type { Message } from '../../messages/index.js';
 import { normalizeRawMessage, type NormalizedMessage } from '../../raw/index.js';
 import { AgentStateSchema } from '../../state/agentState.js';
+import { applyReducedMessages, type OrderedTranscript } from '../../transcript/orderedMessages.js';
 import { createReducer, projectSidechainMessages, reducer } from '../reducer.js';
 
 const nativeChoices = { requirementId: 'write', source: 'agent', choices: [
@@ -26,9 +26,15 @@ const settled = (seq: number, status = 'approved') => row(seq, { type: 'tool-cal
 
 function apply(batches: readonly NormalizedMessage[][]) {
     const state = createReducer();
-    const messages = new Map<string, Message>();
-    for (const batch of batches) for (const message of reducer(state, batch).messages) messages.set(message.id, message);
-    return [...messages.values()].flatMap(message => message.kind === 'tool-call' ? [message] : []);
+    let transcript: OrderedTranscript = { messageIdsOldestFirst: [], messagesById: {} };
+    for (const batch of batches) {
+        const update = reducer(state, batch);
+        transcript = applyReducedMessages(transcript, update.messages, update.removedRootMessageIds);
+    }
+    return transcript.messageIdsOldestFirst.flatMap(id => {
+        const message = transcript.messagesById[id];
+        return message?.kind === 'tool-call' ? [message] : [];
+    });
 }
 
 describe('permission rows in the transcript', () => {
@@ -64,6 +70,32 @@ describe('permission rows in the transcript', () => {
     it('settle a subagent call that arrived after its request', () => {
         const [root] = apply([[task(1)], [pending(2)], [call(3)], [settled(4)]]).filter(message => message.tool.id === 'task');
         expect(root!.children).toMatchObject([{ tool: { id: 'write', permission: { status: 'approved' } } }]);
+    });
+
+    it.each(['approved', 'denied'])('reuses the command card for a %s request in every arrival order', status => {
+        const parent = row(1, { type: 'tool-call', callId: 'script', id: 'script', name: 'Script', input: { code: 'run()' } });
+        const input = { command: 'echo made', cwd: '/work' };
+        const bash = row(2, { type: 'tool-call', callId: 'exec-1', id: 'exec-1', name: 'Bash', input, sidechainId: 'script' });
+        const offer = row(3, { type: 'tool-call', callId: 'exec-1', id: 'permission-request:exec-1:300:pending',
+            name: 'Bash', input, permission: { id: 'exec-1', status: 'pending', turnId: 'native-turn-1', nativeChoices } });
+        const answer = row(4, { type: 'tool-call', callId: 'exec-1', id: 'permission-request:exec-1:300:settled',
+            name: 'Bash', input, permission: { id: 'exec-1', status, turnId: 'native-turn-1' } });
+        const output = status === 'approved'
+            ? { status: 'failed', aggregatedOutput: 'namespace failure', exitCode: 1 }
+            : { status: 'declined', aggregatedOutput: null, exitCode: null };
+        const result = row(5, { type: 'tool-result', callId: 'exec-1', id: 'result', output,
+            isError: status === 'approved', sidechainId: 'script' }, { source: 'runtime', runtimeEventKind: 'tool-result' });
+        for (const batches of [
+            [[parent, bash, offer, answer, result]],
+            [[parent], [offer], [answer], [bash], [result]],
+            [[parent], [answer], [offer], [result], [bash]],
+            [[offer], [answer], [result], [bash], [parent]],
+            [[parent, bash], [offer], [result], [answer]],
+        ]) {
+            const roots = apply(batches);
+            expect(roots.map(message => message.tool.name), batches.map(batch => batch.map(message => message.seq).join(',')).join(' / ')).toEqual(['Script']);
+            expect(roots[0]!.children).toMatchObject([{ tool: { id: 'exec-1', permission: { status }, result: output } }]);
+        }
     });
 
     it('finish an approved request that belongs to no call', () => {

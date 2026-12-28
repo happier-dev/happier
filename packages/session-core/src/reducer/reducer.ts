@@ -346,6 +346,7 @@ const ENABLE_LOGGING = false;
 
 export type ReducerResult = {
     messages: Message[];
+    removedRootMessageIds?: readonly string[];
     usage?: {
         inputTokens: number;
         outputTokens: number;
@@ -752,7 +753,9 @@ export function reducer(
     // Phase 4: Process sidechains and store them in state
     //
 
+    const removedRootMessageIds = new Set<string>();
     let sidechainStateChanged = runSidechainsPhase({
+        removedRootMessageIds,
         state,
         sidechainMessages,
         changed,
@@ -838,6 +841,7 @@ export function reducer(
 
     return {
         messages: newMessages,
+        ...(removedRootMessageIds.size > 0 ? { removedRootMessageIds: [...removedRootMessageIds] } : {}),
         usage: state.latestUsage ? {
             inputTokens: state.latestUsage.inputTokens,
             outputTokens: state.latestUsage.outputTokens,

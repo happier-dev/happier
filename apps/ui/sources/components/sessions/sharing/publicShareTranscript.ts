@@ -34,7 +34,9 @@ export function reducePublicShareTranscript(
     sortNormalizedMessagesOldestFirst(ordered);
     const reducerState = previous?.reducerState ?? createReducer();
     const messagesById = new Map(previous?.messages.map((message) => [message.id, message]));
-    for (const message of reducer(reducerState, ordered, agentState, [], { mainHistoryStartLoaded }).messages) {
+    const update = reducer(reducerState, ordered, agentState, [], { mainHistoryStartLoaded });
+    for (const id of update.removedRootMessageIds ?? []) messagesById.delete(id);
+    for (const message of update.messages) {
         messagesById.set(message.id, message);
     }
     return { messages: sortTranscriptMessagesOldestFirst([...messagesById.values()]), reducerState };

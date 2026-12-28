@@ -202,8 +202,9 @@ function applyRunningToolCallChanges(
     previous: ReadonlySet<string> | undefined,
     messages: Readonly<Record<string, Message>>,
     changed: readonly Message[],
+    removedRootMessageIds?: readonly string[],
 ): ReadonlySet<string> {
-    return applyMessageMembershipChanges(previous, messages, changed, hasRunningToolCall);
+    return applyMessageMembershipChanges(previous, messages, changed, hasRunningToolCall, removedRootMessageIds);
 }
 
 function applyWorkflowPromptChanges(
@@ -219,6 +220,7 @@ function applyMessageMembershipChanges(
     messages: Readonly<Record<string, Message>>,
     changed: readonly Message[],
     contributesMessage: (message: Message) => boolean,
+    removedRootMessageIds?: readonly string[],
 ): ReadonlySet<string> {
     if (previous === undefined) {
         return new Set(Object.values(messages).filter(contributesMessage).map(message => message.id));
@@ -227,6 +229,11 @@ function applyMessageMembershipChanges(
     // The reducer may mutate a retained ToolCall, so its previous object is not
     // the authority for whether this message used to contribute.
     let updated: Set<string> | undefined;
+    for (const id of removedRootMessageIds ?? []) {
+        if (!previous.has(id)) continue;
+        updated ??= new Set(previous);
+        updated.delete(id);
+    }
     for (const message of changed) {
         const present = (updated ?? previous).has(message.id);
         const contributes = contributesMessage(message);
@@ -766,7 +773,8 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                         },
                     ),
                 );
-                const processedMessages = reducerResult.messages;
+                const { messages: processedMessages, removedRootMessageIds } = reducerResult;
+                const didRemoveRoot = (removedRootMessageIds?.length ?? 0) > 0;
                 telemetryFields.processed = processedMessages.length;
                 telemetryFields.reducerStateChanged = reducerResult.reducerStateChanged === true ? 1 : 0;
                 if (processedMessages.length > 0) {
@@ -817,12 +825,12 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 if (state.sessionMessages[sessionId] && options?.replaceExisting !== true) {
                     messageChanges = reducedMessageChanges;
                 }
-                const didStructureChange = processedMessages.some(message => transcriptStructureChanged(previousMessages.get(message.id), message))
+                const didStructureChange = didRemoveRoot || processedMessages.some(message => transcriptStructureChanged(previousMessages.get(message.id), message))
                     || reducerResult.reducerStateChanged === true;
                 const orderedTranscript = syncPerformanceTelemetry.measure(
                     'sync.store.messages.index',
                     { processed: processedMessages.length },
-                    () => applyReducedMessages(existingSession, processedMessages),
+                    () => applyReducedMessages(existingSession, processedMessages, removedRootMessageIds),
                 );
                 const messagesById = orderedTranscript.messagesById;
                 const nextIds = orderedTranscript.messageIdsOldestFirst;
@@ -836,7 +844,8 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 // Incremental transcript aggregates (O(changed) instead of a
                 // full transcript walk per apply). Invalidated when a change
                 // is non-monotone; rebuilt lazily at the renderable refresh.
-                let renderableAggregate = existingSession.renderableAggregate;
+                let renderableAggregate = didRemoveRoot ? undefined : existingSession.renderableAggregate;
+                for (const id of removedRootMessageIds ?? []) delete messageRevisionsById[id];
 
                 for (const message of processedMessages) {
                     const prev = previousMessages.get(message.id);
@@ -1126,6 +1135,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
 
                 const didSessionMessagesChange =
                     options?.replaceExisting === true
+                    || didRemoveRoot
                     || processedMessages.length > 0
                     || reducerResult.reducerStateChanged === true
                     || didThinkingMetadataChange
@@ -1162,7 +1172,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 const nextStateBase = {
                     ...state,
                     sessionMessageToolVersion: state.sessionMessageToolVersion + (options?.replaceExisting === true
-                        || hasSessionMessageToolChanges(reducedMessageChanges) ? 1 : 0),
+                        || didRemoveRoot || hasSessionMessageToolChanges(reducedMessageChanges) ? 1 : 0),
                     sessionUserMessageHistory: applySessionUserMessageHistory(state.sessionUserMessageHistory, sessionId,
                         orderedTranscript, options?.replaceExisting === true ? null : reducedMessageChanges),
                     sessionMessagesHistoryStartLoaded: nextHistoryStartLoaded,
@@ -1180,7 +1190,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                                 messages: messagesById, changes: reducedMessageChanges }),
                             reviewFollowUpsByParent: projectReviewFollowUps(existingSession.reviewFollowUpsByParent, messagesById, reducedMessageChanges),
                             executionRunSignalMessageIds: applyExecutionRunSignalChanges(existingSession.executionRunSignalMessageIds, messagesById, processedMessages),
-                            runningToolCallMessageIds: applyRunningToolCallChanges(existingSession.runningToolCallMessageIds, messagesById, processedMessages),
+                            runningToolCallMessageIds: applyRunningToolCallChanges(existingSession.runningToolCallMessageIds, messagesById, processedMessages, removedRootMessageIds),
                             workflowPromptMessageIds: applyWorkflowPromptChanges(existingSession.workflowPromptMessageIds, messagesById, processedMessages),
                             eventEmphasis: applyTranscriptEventEmphasisChanges(existingSession.eventEmphasis, messagesById, processedMessages),
                             messageRevisionsById,
@@ -1197,7 +1207,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                             // version: equal-width authority swaps must invalidate cached views.
                             messagesVersion: options?.replaceExisting === true
                                 ? (state.sessionMessages[sessionId]?.messagesVersion ?? 0) + 1
-                                : existingSession.messagesVersion + (processedMessages.length > 0 || needsLatestWorkerUpdates ? 1 : 0),
+                                : existingSession.messagesVersion + (didRemoveRoot || processedMessages.length > 0 || needsLatestWorkerUpdates ? 1 : 0),
                             transcriptStructureVersion: options?.replaceExisting === true
                                 ? (state.sessionMessages[sessionId]?.transcriptStructureVersion ?? state.sessionMessages[sessionId]?.messagesVersion ?? 0) + 1
                                 : (existingSession.transcriptStructureVersion ?? existingSession.messagesVersion) + (didStructureChange ? 1 : 0),

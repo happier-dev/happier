@@ -3,8 +3,10 @@ import { copyFile, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ExecutionRunCancelTurnResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol';
+import { applyReducedMessages } from '@happier-dev/session-core';
+import type { Message } from '@happier-dev/session-core/messages';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
-import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
+import { normalizeToolCallForRendering, resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
 import { extractCanonicalDiffFiles, readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -14,7 +16,6 @@ import type { AgentMessage } from '@/agent/core/AgentMessage';
 import { resolveConnectedServiceNativeHomeTargetRoot } from '@/daemon/connectedServices/materialize/resolveConnectedServiceNativeHomeTarget';
 
 import { readTranscriptSessionMediaMeta } from '../../../../ui/sources/components/sessions/transcript/structured/happierMetaEnvelope';
-import { resolveToolStatusIndicatorKind } from '../../../../ui/sources/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { installVitestRnShim } from '../../../../ui/sources/dev/vitestRnShim';
 
 import { AGENT_STATE_SHARING_DESCRIPTOR as codexStateSharing } from '../../../../../packages/plugins/codex/src/agent/definition';
@@ -149,6 +150,56 @@ it.each((['Session', 'kept Run', 'one-task Run'] as const).flatMap(surface =>
         .toMatchObject({ status: 'refused', failed: 0, refused: 1, refusalLabel: 'Declined' });
     });
     expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await conversation.dispose(); }
+}));
+
+it.each(['approved', 'denied'] as const)('shows a single Script command after it was %s, live and on reopen', decision => withCodexEngine(async engine => {
+  const { input, beforeApproval: [script, command], approval, afterDenial } = scriptRefusalRecording;
+  const conversation = await openSession(engine, input);
+  const state = createReducer();
+  let projected = { messageIdsOldestFirst: [] as string[], messagesById: {} as Record<string, Message> };
+  const seen = new Set<string>();
+  const readLive = () => {
+    const { rows, agentState } = conversation.readAppTranscriptSources();
+    const next = rows.filter(row => !seen.has(row.id));
+    for (const row of next) seen.add(row.id);
+    const update = reducer(state, next, agentState, [], { mainHistoryStartLoaded: true });
+    projected = applyReducedMessages(projected, update.messages, update.removedRootMessageIds);
+    return projected.messageIdsOldestFirst.map(id => projected.messagesById[id]!);
+  };
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!([script!, command!]);
+    const reply = engine.vendor.requestCommandApproval(approval);
+    await vi.waitFor(() => {
+      expect(conversation.openAsks).toBe(1);
+      expect(JSON.stringify(readLive())).toContain('"status":"pending"');
+    });
+    await conversation.answer(decision);
+    expect(await reply).toBe(decision === 'approved' ? 'accept' : 'decline');
+    const [result, scriptResult, ...rest] = afterDenial;
+    const failure = 'bwrap: No permissions to create a new namespace';
+    await engine.vendor.replay!(decision === 'denied' ? afterDenial : [
+      { ...result!, params: { ...result!.params, item: { ...result!.params.item, status: 'failed',
+        source: 'unifiedExecStartup', aggregatedOutput: failure, exitCode: 1 } } },
+      { ...scriptResult!, params: { ...scriptResult!.params, item: { ...scriptResult!.params.item,
+        output: [{ type: 'input_text', text: `Script completed\nOutput:\n${failure}` }] } } },
+      ...rest,
+    ]);
+    await conversation.outcome();
+    await vi.waitFor(() => {
+      const { rows, agentState } = conversation.readAppTranscriptSources();
+      for (const messages of [readLive(), ...[undefined, agentState].map(snapshot =>
+        reducer(createReducer(), rows, snapshot, [], { mainHistoryStartLoaded: true }).messages)]) {
+        const tools = messages.filter(message => message.kind === 'tool-call');
+        expect(tools.map(message => message.tool.name)).toEqual(['Script']);
+        expect(tools[0]?.children).toMatchObject([{ tool: { name: 'Bash', permission: { status: decision } } }]);
+        const child = tools[0]?.children[0];
+        if (child?.kind !== 'tool-call') throw new Error('Expected the Script command');
+        expect(resolveToolStatusIndicatorKind(child.tool)).toBe(decision === 'approved' ? 'error' : 'permission_blocked');
+        if (decision === 'approved') expect(JSON.stringify(tools[0]?.children)).toContain(failure);
+      }
+    });
   } finally { await conversation.dispose(); }
 }));
 

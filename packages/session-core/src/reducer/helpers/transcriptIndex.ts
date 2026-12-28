@@ -103,6 +103,10 @@ export function indexTranscriptRow(index: TranscriptMetadataIndex, message: Redu
     if ((seq !== null || message.realID !== null) && Number.isFinite(message.createdAt)) {
         index.completedRequestHistoryStartAt = Math.min(index.completedRequestHistoryStartAt ?? message.createdAt, message.createdAt);
     }
+    indexMainPosition(index, message, seq);
+}
+
+function indexMainPosition(index: TranscriptMetadataIndex, message: ReducerMessage, seq: number | null): void {
     const last = index.lastMainMessageId ? index.rows.get(index.lastMainMessageId) : undefined;
     const lastSeq = normalizeTranscriptSeq(last?.message.seq);
     const later = !last || (seq !== null && lastSeq === null)
@@ -110,6 +114,15 @@ export function indexTranscriptRow(index: TranscriptMetadataIndex, message: Redu
         || (seq === lastSeq && (message.createdAt > last.message.createdAt
             || (message.createdAt === last.message.createdAt && index.rows.get(message.id)!.ordinal >= last.ordinal)));
     if (later) index.lastMainMessageId = message.id;
+}
+
+/** A permission row promoted into a sidechain no longer anchors the main stream. */
+export function forgetMainTranscriptPosition(index: TranscriptMetadataIndex, messageId: string): void {
+    if (index.lastMainMessageId !== messageId) return;
+    index.lastMainMessageId = null;
+    for (const [id, row] of index.rows) {
+        if (!index.sidechainByMessageId.has(id)) indexMainPosition(index, row.message, normalizeTranscriptSeq(row.message.seq));
+    }
 }
 
 /** Hydrated/legacy reducers pay one census. Ordinary applies update only changed rows. */

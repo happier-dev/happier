@@ -91,7 +91,9 @@ async function readSegmentVisualCandidates(params: SeedParams, segment: ForkTran
                             rowsByToolId.set(toolId, rows);
                         }
                     }
-                    for (const message of reducer(reduceState, [normalized], null).messages) {
+                    const update = reducer(reduceState, [normalized], null);
+                    for (const id of update.removedRootMessageIds ?? []) reducedById.delete(id);
+                    for (const message of update.messages) {
                         reducedById.set(message.id, message);
                     }
                 } catch {

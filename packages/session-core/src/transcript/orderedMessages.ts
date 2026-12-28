@@ -11,13 +11,16 @@ export type OrderedTranscript = {
  * Apply reducer output without changing any previously published transcript.
  * Unchanged Message objects and unchanged order keep their references.
  */
-export function applyReducedMessages<T extends OrderedTranscript>(prev: T, changed: readonly Message[]): T {
-    const idsToRemove = new Set<string>();
+export function applyReducedMessages<T extends OrderedTranscript>(
+    prev: T, changed: readonly Message[], removedRootMessageIds: readonly string[] = [],
+): T {
+    const removed = new Set(removedRootMessageIds.filter(id => Object.hasOwn(prev.messagesById, id)));
+    const idsToRemove = new Set(removed);
     const idsToInsert: string[] = [];
-    const messagesById = patchMessageRecord(prev.messagesById, changed);
+    const messagesById = patchMessageRecord(prev.messagesById, changed, removed);
     if (messagesById === prev.messagesById) return prev;
     for (const message of changed) {
-        const previous = prev.messagesById[message.id];
+        const previous = removed.has(message.id) ? undefined : prev.messagesById[message.id];
         if (previous === message) continue;
         if (!previous) {
             idsToInsert.push(message.id);
@@ -26,7 +29,7 @@ export function applyReducedMessages<T extends OrderedTranscript>(prev: T, chang
             idsToInsert.push(message.id);
         }
     }
-    if (idsToInsert.length === 0) return { ...prev, messagesById };
+    if (idsToInsert.length === 0 && removed.size === 0) return { ...prev, messagesById };
 
     const uniqueInsertIds = Array.from(new Set(idsToInsert));
     uniqueInsertIds.sort((a, b) => compareTranscriptMessagesOldestFirst(messagesById[a]!, messagesById[b]!));
