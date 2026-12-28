@@ -44,6 +44,15 @@ it('shows a verified Community listing in Discover and both exact listing views'
     const ordinary: RegistryItemSummaryV1 = { ...verified, itemId: 'moonrise', title: 'Moonrise', publisher: { name: 'Another author' } };
     const listingUrl = new URL(communityIndexListingUrlV1(catalogUrl, verified.itemId));
     listingUrl.searchParams.set('creatorProfile', '1');
+    const avatarUrl = 'https://profiles.example.test/release-author.png';
+    const expectAvatarFallback = (surface: string) => {
+        const byline = document.querySelector(`${surface} .store-byline`);
+        const avatar = byline?.querySelector('img');
+        expect(avatar?.getAttribute('src')).toBe(avatarUrl);
+        avatar?.dispatchEvent(new Event('error'));
+        expect(byline?.querySelector('img')).toBeNull();
+        expect(byline?.querySelector('[aria-hidden="true"]')?.textContent).toBe('RA');
+    };
     const exactVersion = communityIndexVersionUrlV1(catalogUrl, verified.itemId, verified.version);
     const payload = freezeRegistryWorkflowV1({
         version: verified.version,
@@ -62,7 +71,7 @@ it('shows a verified Community listing in Discover and both exact listing views'
         }
         if (url === listingUrl.href) {
             return Response.json({ status: 'live', summary: verified, markdownDescription: '', galleryKeys: [], cover: null,
-                creatorAccountId: null, versions: [{ version: verified.version, changelog: null, createdAt: 1 }] });
+                creatorAccountId: 'publisher', creatorProfile: { profileUrl: 'https://profiles.example.test/@release_author', avatarUrl }, versions: [{ version: verified.version, changelog: null, createdAt: 1 }] });
         }
         if (url === exactVersion) return Response.json({ summary: verified, payload, fetchedAt: 1 });
         throw new Error(`Unexpected Store request ${url}`);
@@ -81,8 +90,10 @@ it('shows a verified Community listing in Discover and both exact listing views'
 
     open('#item-community-starlight');
     await vi.waitFor(() => expect(document.querySelector('[data-sheet] .id__meta .v')?.textContent).toBe('Verified'));
+    expectAvatarFallback('[data-sheet]');
     const pageLink = document.querySelector<HTMLAnchorElement>('[data-sheet] [data-open-page]');
     expect(pageLink?.hash).toBe('#page-community-starlight');
     open(pageLink!.hash);
     await vi.waitFor(() => expect(document.querySelector('[data-page] .lp__sub .v')?.textContent).toBe('Verified'));
+    expectAvatarFallback('[data-page]');
 });

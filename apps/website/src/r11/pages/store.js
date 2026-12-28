@@ -680,13 +680,23 @@ const publisherByline = (it, fallback) => {
   const avatar = safeUrl(it.creatorProfile?.avatarUrl);
   const url = safeUrl(it.creatorProfile?.profileUrl);
   const initials = label.trim().split(/\s+/u).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
+  const initialsMark = `<span class="store-byline__mark" aria-hidden="true">${esc(initials)}</span>`;
   const mark = avatar
-    ? `<img class="store-byline__mark" src="${avatar}" alt="" referrerpolicy="no-referrer">`
-    : `<span class="store-byline__mark" aria-hidden="true">${esc(initials)}</span>`;
+    ? `<img data-publisher-avatar class="store-byline__mark" src="${avatar}" alt="" referrerpolicy="no-referrer"><template>${initialsMark}</template>`
+    : initialsMark;
   const name = `${mark}${esc(label)}`;
   return url ? `<a class="store-byline" href="${url}" target="_blank" rel="noopener">${name}</a>`
     : `<span class="store-byline">${name}</span>`;
 };
+
+document.addEventListener('error', event => {
+  const avatar = event.target;
+  if (!(avatar instanceof HTMLImageElement) || !avatar.hasAttribute('data-publisher-avatar')) return;
+  const fallback = avatar.nextElementSibling;
+  if (!(fallback instanceof HTMLTemplateElement)) return;
+  avatar.replaceWith(fallback.content);
+  fallback.remove();
+}, true);
 
 // One listing, everywhere it opens: the overlay and the standalone page both render listingBody(), so no fact can live in one and not the other.
 // Order follows the app's listing (DESIGN.md, A listing): identity, one sentence, the kind's one action with its consequence, then what it
