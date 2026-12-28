@@ -1587,7 +1587,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' });
         expect(readConfirmation()).toBeUndefined();
         expect(registryPaths).toEqual([
-            'GET /v1/community-index/listings/weekly-review',
+            'GET /v1/community-index/listings/weekly-review', // Open-time notice.
+            'GET /v1/community-index/listings/weekly-review', // Apply verifies that version 2 is still offered.
             'GET /v1/community-index/listings/weekly-review/versions/2',
         ]);
         const header = WorkflowDefinitionArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(boundary.artifact.header));
@@ -1604,7 +1605,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.automationCreates).toEqual([]);
         await screen.unmount();
         const reopened = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
-        await vi.waitFor(() => expect(registryPaths).toHaveLength(3));
+        await vi.waitFor(() => expect(registryPaths).toHaveLength(4));
+        expect(registryPaths.at(-1)).toBe('GET /v1/community-index/listings/weekly-review');
         await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' }));
         expect(reopened.findHostByTestId('workflow-editor-store-update-notice')).toBeNull();
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -3748,7 +3750,11 @@ describe('WorkflowEditorHostScreen composition', () => {
         await screen.unmount();
         screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
         expect(readBodyProps()?.projectTarget).toEqual(saved);
-        expect(screen.findByTestId('workflow-editor-how-where-summary')?.props.children).toContain(chosenSandbox.presetId);
+        const sandboxLabel = ` · ${t('homeSettings.choices.sandbox')}`;
+        const summary = () => screen.findByTestId('workflow-editor-how-where-summary')?.props.children;
+        // This fixture has no readable preset name or bundled Sandbox type.
+        expect(summary()).toContain(sandboxLabel);
+        expect(summary()).not.toContain(chosenSandbox.presetId);
 
         expect(await run()).toEqual(saved?.sessionPlacement);
 
@@ -3756,7 +3762,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         await screen.pressByTestIdAsync('workflow-editor-machine-option:sandbox-default');
         await save();
         expect(getStorage().getState().authoringMemory.workflowProjectTargetsByDefinitionId[source.definitionId]).toEqual(project);
-        expect(screen.findByTestId('workflow-editor-how-where-summary')?.props.children).not.toContain(chosenSandbox.presetId);
+        expect(summary()).not.toContain(sandboxLabel);
         expect(await run()).toBeUndefined();
     });
 
@@ -7400,8 +7406,14 @@ describe('WorkflowEditorHostScreen composition', () => {
             await act(async () => {});
             expect(readBodyProps()?.draftStore.get()).toMatchObject({ name: 'Definition B' });
 
+            const savedAtMs = editorArtifacts.read(definitionB)?.updatedAt;
+            expect(savedAtMs).toBe(1);
+            const definitionBStatus = { kind: 'saved', savedAtMs };
+            expect(readBodyProps()?.saveStatus).toEqual(definitionBStatus);
+
+            const definitionA = createdDefinitionId();
             slowCreate.resolve({
-                definitionId: createdDefinitionId(),
+                definitionId: definitionA,
                 access: 'owner',
                 revision: { headerVersion: 1, bodyVersion: 1 },
                 metadata: { title: 'Source A' },
@@ -7409,10 +7421,9 @@ describe('WorkflowEditorHostScreen composition', () => {
             });
             await act(async () => {});
 
-            // Source B is showing its own hydrated revision, not the one source
-            // A's save just created.
-            // (A leaked save would have stamped B as "saved just now".)
-            expect(readBodyProps()?.saveStatus).toEqual({ kind: 'saved', savedAtMs: null });
+            await vi.waitFor(() => expect(editorArtifacts.read(definitionA)).toBeDefined());
+            expect(readBodyProps()?.draftStore.get()).toMatchObject({ name: 'Definition B' });
+            expect(readBodyProps()?.saveStatus).toEqual(definitionBStatus);
             await screen.unmount();
         });
 
