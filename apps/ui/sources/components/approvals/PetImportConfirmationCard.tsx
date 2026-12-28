@@ -15,7 +15,7 @@ import { usePetSettingsOpeners } from '@/components/pets/add/usePetSettingsOpene
 import { PetPoseGrid } from '@/components/pets/render/PetPoseGrid';
 import { usePetAddUndo } from '@/components/pets/source/usePetImport';
 import { usePetSelectionAction } from '@/components/pets/source/usePetSelectionAction';
-import { usePetSpritesheetSource } from '@/components/pets/render/usePetSpritesheetSource';
+import { usePetSpritesheetSourceResult } from '@/components/pets/render/usePetSpritesheetSource';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -71,12 +71,12 @@ export const PetImportConfirmationCard = React.memo(
         validation.digest,
       ],
     );
-    const spritesheet = usePetSpritesheetSource(source, null);
-    // The daemon decoded the sheet: its dimensions, not any label, say which atlas it is.
-    const atlas = getPetAtlasForDimensionsV1(
-      validation.width,
-      validation.height,
-    );
+    const previewSheet = usePetSpritesheetSourceResult(source, undefined, {
+      fallbackWhileLoading: false,
+      fallbackOnError: false,
+    });
+    const spritesheet = source && previewSheet.status === 'ready' ? previewSheet.source : null;
+    const atlas = getPetAtlasForDimensionsV1(validation.width, validation.height);
     const { outcome } = props.confirmation;
     const added = React.useMemo(() => (outcome ? petAddOutcomeOfImport(outcome) : null), [outcome]);
     const { progress, onUndo } = usePetAddUndo(added?.undo ?? null, props.serverId ?? undefined);
