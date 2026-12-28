@@ -1130,6 +1130,29 @@ describe('native child resumption', () => {
     }] : []);
   });
 
+  it('restores a stopped child on replay when a later send fails to resume it', () => {
+    const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
+    tracker.observe(workflowToolUse({ id: 'wf', name: 'Parent' }), { updatedAt: 0, live: false });
+    for (const id of ['a', 'b']) {
+      tracker.observe(subagentTask({ id, description: id, parentToolUseId: 'wf' }), { updatedAt: 1, live: false });
+      tracker.observe({
+        type: 'user', sessionId: 'claude-session-1', toolUseResult: { status: 'async_launched', agentId: `native-${id}` },
+        message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'launched' }] },
+      }, { updatedAt: 2, live: false });
+    }
+    expect(tracker.getRunSnapshot('wf')?.agents.map(agent => agent.status)).toEqual(['active', 'active']);
+
+    const stopped = "Agent native-a was stopped by the user and won't be resumed.";
+    tracker.observe({
+      type: 'user', sessionId: 'claude-session-1', toolUseResult: { success: false, message: stopped },
+      message: { content: [{ type: 'tool_result', tool_use_id: 'send-message-a', is_error: true, content: stopped }] },
+    }, { updatedAt: 3, live: false });
+
+    const run = tracker.getRunSnapshot('wf');
+    expect(run?.status).toBe('active');
+    expect(run?.agents.map(agent => [agent.id, agent.status])).toEqual([['a', 'cancelled'], ['b', 'active']]);
+  });
+
   it('reopens only the exact native child on a successful resumed invocation and settles its trusted native outcome', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
     tracker.observe(workflowToolUse({ id: 'wf', name: 'Parent' }), { updatedAt: 0 });

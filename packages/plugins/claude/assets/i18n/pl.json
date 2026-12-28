@@ -33,6 +33,8 @@
   "settingsAgents.plugins.claude.sessionRetention.invalidSettings": "Napraw nieprawidłowy JSON ustawień Claude i połącz komputer ponownie.",
   "settingsAgents.plugins.claude.sessionRetention.permissionDenied": "Zezwól na dostęp do pliku ustawień Claude i połącz komputer ponownie.",
   "settingsAgents.plugins.claude.sessionRetention.writeFailed": "Nie udało się zapisać ustawień Claude. Sprawdź dostęp do pliku i połącz komputer ponownie.",
+  "settingsAgents.plugins.claude.sessionRetention.accountRevisionConflict": "Minimalny okres przechowywania na Twoim koncie się zmienił. Sprawdź aktualną wartość przed ponownym zapisaniem.",
+  "settingsAgents.plugins.claude.sessionRetention.accountWriteFailed": "Nie udało się zapisać minimalnego okresu przechowywania na Twoim koncie. Spróbuj ponownie.",
   "settingsAgents.plugins.claude.sessionRetention.managedUnreadable": "Nie udało się odczytać ustawień organizacji. Przed zmianą przechowywania sprawdź uprawnienia w Claude.",
   "settingsAgents.plugins.claude.sessionRetention.group": "Grupa",
   "settingsAgents.plugins.claude.sessionRetention.title": "Przechowywanie sesji",

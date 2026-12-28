@@ -3604,6 +3604,90 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
+  it('replays the pending SDK wake when a runtime listener rejoins', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default',
+      happierSessionId: 'happy-wake-replay',
+    });
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const runtime = createClaudeNativeSessionRuntimeFromOperations(operations,
+      { kind: 'create', sessionId: 'happy-wake-replay', cwd: '/tmp/claude-project' }, context);
+    const snapshots: Extract<AgentSessionRuntimeEvent, { kind: 'runtime-activity-snapshot' }>[] = [];
+    const subscription = runtime.watch(event => {
+      if (event.kind === 'runtime-activity-snapshot') snapshots.push(event);
+    });
+    try {
+      await expect(runtime.send({ inputIds: ['wake-input'], input: { text: 'Schedule a wake' },
+        delivery: { kind: 'newTurn', turnId: 'wake-turn' } })).resolves.toEqual({ status: 'admitted' });
+      const providerSessionId = 'claude-provider-session-1';
+      await exec.emitSessionHook(providerSessionId, {
+        hook_event_name: 'PostToolUse', tool_name: 'ScheduleWakeup',
+        tool_input: { delaySeconds: 120, reason: 'check again', prompt: 'continue', noop: false },
+        tool_response: 'Scheduled wakeup',
+      });
+      await exec.emitSessionHook(providerSessionId, {
+        hook_event_name: 'Stop',
+        session_crons: [{ id: 'wake-1', schedule: '0 12 1 1 *', recurring: false, prompt: 'continue' }],
+      });
+      await exec.emit({ type: 'result', subtype: 'success', session_id: providerSessionId });
+      const live = await vi.waitFor(() => {
+        const snapshot = snapshots.at(-1)!;
+        expect(snapshot).toMatchObject({ activeCount: 0, scheduledWake: { pendingUntil: expect.any(Number) } });
+        return snapshot;
+      });
+      subscription.dispose();
+
+      const laterEvents: AgentSessionRuntimeEvent[] = [];
+      const later = runtime.watch(event => laterEvents.push(event));
+      try {
+        const replay = laterEvents.find(event => event.kind === 'runtime-activity-snapshot');
+        expect(replay).toEqual({ ...live, sequence: expect.any(Number) });
+        expect(replay!.sequence).toBeGreaterThan(live.sequence);
+      } finally { later.dispose(); }
+    } finally { subscription.dispose(); await runtime.dispose(); }
+  });
+
+  it('preserves the typed SDK refusal of a live model update in the runtime outcome', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default',
+      happierSessionId: 'happy-config-cause', initialModelId: 'claude-sonnet-4-6',
+    });
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const runtime = createClaudeNativeSessionRuntimeFromOperations(operations,
+      { kind: 'create', sessionId: 'happy-config-cause', cwd: '/tmp/claude-project' }, context);
+    const failureCause = { code: 'provider_endpoint_unavailable', phase: 'turn_start', failureReason: 'permission_denied', httpStatus: 503 } as const;
+    try {
+      await expect(runtime.send({ inputIds: ['config-input'], input: { text: 'Start a turn' },
+        delivery: { kind: 'newTurn', turnId: 'config-turn' } })).resolves.toEqual({ status: 'admitted' });
+      const handle = await exec.spawnClient.mock.results[0].value;
+      await exec.emit({ type: 'system', subtype: 'init', session_id: 'native-config-cause' });
+      const writeRecord = handle.client.writeRecord.bind(handle.client);
+      vi.spyOn(handle.client, 'writeRecord').mockImplementation(async (record, options) => {
+        if (record && typeof record === 'object' && Reflect.get(record, 'type') === 'control_request'
+          && Reflect.get(record, 'request')?.subtype === 'apply_flag_settings') {
+          throw Object.assign(new Error('Native model transport refused'), { failureCause });
+        }
+        return await writeRecord(record, options);
+      });
+      await expect(runtime.updateConfiguration({
+        mode: { value: null, updatedAtMs: 1 },
+        model: { value: 'claude-haiku-4-5', updatedAtMs: 2 },
+        permissionIntent: { value: 'default', updatedAtMs: 1 },
+        options: {},
+      })).resolves.toMatchObject({
+        status: 'rejected', diagnostic: { code: 'claude_live_settings_refused', details: { failureCause } },
+      });
+    } finally { await runtime.dispose(); }
+  });
+
   it('uses the SDK permission callback when a session hook plugin cannot be created', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();

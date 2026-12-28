@@ -1363,7 +1363,11 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       }
       return {
         status: result?.status === 'unsupported' ? 'unsupported' : 'rejected',
-        diagnostic: diagnostic(result?.reason ?? 'claude_configuration_rejected', 'Claude rejected the configuration update.'),
+        diagnostic: diagnostic(
+          result?.reason ?? 'claude_configuration_rejected',
+          'Claude rejected the configuration update.',
+          result?.failureCause ? result : undefined,
+        ),
       };
     },
     watch(listener) {
@@ -1380,12 +1384,9 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       }
       if (currentActivity && !disposed) {
         listener(Object.freeze({
-          kind: currentActivity.kind,
-          state: currentActivity.state,
-          activeCount: currentActivity.activeCount,
+          ...currentActivity,
           sequence: ++sequence,
           sessionId: request.sessionId,
-          emittedAtMs: currentActivity.emittedAtMs,
         }));
       }
       return { dispose: () => { listeners.delete(listener); } };
