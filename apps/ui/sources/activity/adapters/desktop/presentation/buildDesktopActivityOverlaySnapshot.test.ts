@@ -955,6 +955,45 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         expect(snapshot.defaultTarget).toBe('open-session:session-permission?serverId=server-1');
     });
 
+    it.each([
+        { selection: 'multiple', minSelections: 2 },
+        { multiSelect: true },
+        { selection: 'single' },
+    ])('offers inline answers only for single choices (%j)', (selection) => {
+        const session = createSessionFixture({
+            id: 'asking-session', encryptionMode: 'plain', active: true, presence: 'online',
+            pendingUserActionRequestCount: 1,
+            agentState: { requests: { question: {
+                tool: 'AskUserQuestion', kind: 'user_action', createdAt: 950,
+                arguments: { questions: [{
+                    question: 'Which regions?',
+                    options: [{ label: 'East' }, { label: 'West' }],
+                    ...selection,
+                }] },
+            } } },
+        });
+        const snapshot = buildDesktopActivityOverlaySnapshot({
+            source: createOverlaySource({ sessions: [session] }),
+            activityPolicy: resolveActivitySurfacePolicy({}),
+            desktopPolicy: createDesktopPolicy(),
+            nowMs: 1_000,
+        });
+        const card = buildDesktopActivityOverlayModel({
+            snapshot, policy: createDesktopPolicy(), sharedActivity: EMPTY_SHARED_ACTIVITY,
+        }).expanded.cards?.find(card => card.kind === 'user_question');
+
+        expect(card?.actions.at(-1)?.actionIdentifier).toBe(snapshot.userQuestions[0]?.openActionIdentifier);
+        if ('selection' in selection && selection.selection === 'single') {
+            expect(card?.actions.filter(action => action.actionIdentifier === 'session.user_action.answer'))
+                .toEqual(expect.arrayContaining([
+                    expect.objectContaining({ label: 'East', data: expect.objectContaining({ answers: [{ question: 'Which regions?', answer: 'East' }] }) }),
+                    expect.objectContaining({ label: 'West', data: expect.objectContaining({ answers: [{ question: 'Which regions?', answer: 'West' }] }) }),
+                ]));
+        } else {
+            expect(card?.actions).toHaveLength(1);
+        }
+    });
+
     it('preserves canonical permission identity when a newer unread renderable supplies attention', () => {
         const canonicalSession = createSessionFixture({
             encryptionMode: 'plain',

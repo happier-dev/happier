@@ -36,14 +36,15 @@ function buildRequestActivityInstanceId(params: Readonly<{
     );
 }
 
-function buildAskUserQuestionDirectOptions(request: {
-    arguments?: unknown;
-}): DesktopActivityOverlayRequestSnapshot['directOptions'] {
+function buildAskUserQuestionDirectOptions(
+    request: { arguments?: unknown },
+    semantic: AgentRequestSemanticSummary,
+): DesktopActivityOverlayRequestSnapshot['directOptions'] {
+    if (semantic.questions.length !== 1 || semantic.questions[0]?.selection !== 'single') return [];
     const rawQuestions = Array.isArray((request.arguments as { questions?: unknown } | undefined)?.questions)
         ? ((request.arguments as { questions: ReadonlyArray<{
             question?: unknown;
             options?: unknown;
-            multiSelect?: unknown;
         }> }).questions)
         : [];
     if (rawQuestions.length !== 1) {
@@ -63,8 +64,7 @@ function buildAskUserQuestionDirectOptions(request: {
                 : '',
         })).filter((option) => option.label.length > 0)
         : [];
-    const multiSelect = firstQuestion?.multiSelect === true;
-    if (!question || multiSelect || options.length === 0) {
+    if (!question || options.length === 0) {
         return [];
     }
 
@@ -190,7 +190,7 @@ export function buildDesktopActivityOverlayRequestSnapshots(params: Readonly<{
         for (const request of candidate.presentationSource ? listSessionListPresentationUserActionRequests(candidate.presentationSource)
             : 'agentState' in candidate.session ? listPendingUserActionRequestsFromSession(candidate.session) : []) {
             const semantic = ceiling === 'include_preview' ? readActivityRequestSemanticSummary(request) : undefined;
-            const directOptions = semantic ? buildAskUserQuestionDirectOptions(request) : [];
+            const directOptions = semantic ? buildAskUserQuestionDirectOptions(request, semantic) : [];
 
             userQuestions.push({
                 kind: 'user_question',
