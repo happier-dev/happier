@@ -78,8 +78,8 @@ export async function readTriageExactFixPullRequest(
     ...(outcome.sourceUpdatedAtMs === undefined ? {} : { sourceUpdatedAtMs: outcome.sourceUpdatedAtMs }) } };
 }
 
-/** One mounted off-page snapshot and status read, belonging to this Account and exact admitted candidate. */
-export function useTriageOffPageFixPullRequest(candidate: TriageFixPullRequestV1 | null): TriageSelectedObservationV1 | null {
+/** The off-page snapshot and status read, belonging to this Account and exact admitted candidate. */
+export function useTriageOffPageFixPullRequest(candidate: TriageFixPullRequestV1 | null, refreshGeneration?: number): TriageSelectedObservationV1 | null {
   const host = usePluginHostApi();
   const owner = usePluginUiEphemeralSharedScope();
   const [settled, setSettled] = useState<Readonly<{
@@ -110,7 +110,7 @@ export function useTriageOffPageFixPullRequest(candidate: TriageFixPullRequestV1
       if (!controller.signal.aborted) setSettled({ owner, host, candidate, selected });
     }).catch(() => { if (!controller.signal.aborted) setSettled({ owner, host, candidate, selected: null }); });
     return () => controller.abort();
-  }, [candidate, host, owner]);
+  }, [candidate, host, owner, refreshGeneration]);
   // Read ingress retains equal candidate identity; a new reference carries new admitted authority/evidence.
   return settled !== null && settled.owner === owner && settled.host === host && settled.candidate === candidate ? settled.selected : null;
 }
@@ -191,7 +191,7 @@ export function useTriageDetailFixPullRequest(input: Readonly<{
 
   const primary = state?.kind === 'ready' ? state.primary : null;
   const primaryRow = primary === null ? null : findRow(rows, primary.entryRef);
-  const offPage = useTriageOffPageFixPullRequest(primaryRow === null ? primary : null);
+  const offPage = useTriageOffPageFixPullRequest(primaryRow === null ? primary : null, input.refreshGeneration);
   const selected = useMemo(
     () => primaryRow !== null ? readTriageSelectedObservationV1(primaryRow)
       : offPage,

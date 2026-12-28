@@ -109,7 +109,9 @@ describe('off-page fix PR Account lifetime', () => {
     } finally { await fixture.kit.dispose(); }
   });
 
-  it.each(['native', 'user', 'session'] as const)('opens an off-page %s fix and forwards its exact selection to detail', async (origin) => {
+  it.each([
+    ['native', false], ['user', false], ['session', false], ['native', true],
+  ] as const)('opens a %s fix and forwards its exact selection to detail (loaded: %s)', async (origin, loaded) => {
     const fixture = createTriageSourceV1Fixture();
     const source = { pluginId: 'happier.scm.forge.github', localId: 'github-forge' };
     const alertRef = { source, kindId: 'dependabot-alert', collisionScope: 'github:1424792902', entryId: '1' };
@@ -132,15 +134,25 @@ describe('off-page fix PR Account lifetime', () => {
     const reads: string[] = [];
     const detailInputs: unknown[] = [];
     let resolveAssociation: (() => void) | undefined;
+    let refreshGeneration = 0;
+    const display = { title: 'Dependency alert', scopeLabel: 'triage-qa-sandbox' };
+    const loadedFix = foldTriagePostMutationObservation({ row: null, lanes: [], activeSourceInstanceIds: [sourceInstanceId],
+      assembledAtMs: observation.observedAtMs, observation: { entryRef: pullRequestRef, sourceInstanceId,
+        observedAtMs: observation.observedAtMs, outcome: { kind: 'present', locator, snapshot: observation.snapshot, viewer: observation.viewer } } });
+    if (loadedFix === null) throw new Error('Expected the loaded fix');
+    const rows = loaded ? [row, loadedFix] : [row];
     const kit = await createPluginUiTestkit({
       identity: { instanceId: 'dependabot-fix-navigation', mountNonce: 'dependabot-fix-navigation' },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' }, surfaceContext: context,
       surface: defineUiSurface(() => {
-        const fix = useTriageDetailFixPullRequest({ context, row, rows: [row], workflowSubject: 'issue',
-          instance: fixture.configuredInstance,
-          display: { title: 'Dependency alert', scopeLabel: 'triage-qa-sandbox' } });
-        return fix.navigation === null ? <Text value="Resolving fix" />
-          : <Button title="Open pull request" onPress={() => { void fix.navigation?.open(); }} />;
+        const fix = useTriageDetailFixPullRequest({ context, row, rows, workflowSubject: 'issue',
+          instance: fixture.configuredInstance, display, refreshGeneration });
+        const checks = fix.facts?.find(fact => fact.id === 'fixture/checks')?.value;
+        return <Stack>
+          {checks?.kind === 'status' ? <Text value={checks.value} /> : null}
+          {fix.navigation === null ? <Text value="Resolving fix" />
+            : <Button title="Open pull request" onPress={() => { void fix.navigation?.open(); }} />}
+        </Stack>;
       }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: accountScope() }),
       handlers: {
@@ -148,13 +160,18 @@ describe('off-page fix PR Account lifetime', () => {
           if (typeof action !== 'string') throw new Error('Expected a Triage Action');
           reads.push(action);
           if (action === 'marks/read-fix-pull-requests-v1') {
-            await new Promise<void>(resolve => { resolveAssociation = resolve; });
+            if (refreshGeneration === 0) await new Promise<void>(resolve => { resolveAssociation = resolve; });
             return answer;
           }
           if (action === 'entries/reobserve-v1') return { kind: 'observed', entryRef: pullRequestRef,
             observation: { sourceInstanceId, observedAtMs: observation.observedAtMs,
               outcome: { kind: 'present', locator, viewer: observation.viewer,
                 snapshot: { ...observation.snapshot, title: 'Dependency fix' } } } };
+          if (action === 'entries/read-pull-request-status-v1') return {
+            kind: 'status', observedAtMs: 100 + refreshGeneration, checks: null, review: null, merge: null, branch: null,
+            facts: [{ id: 'fixture/checks', importance: 'primary',
+              value: { kind: 'status', value: refreshGeneration === 0 ? 'Checks pending' : 'Checks passed', tone: 'neutral' } }],
+          };
           if (action === 'entries/read-detail-v1') { detailInputs.push(input); return { kind: 'unavailable' }; }
           throw new Error(`Unexpected Action: ${action}`);
         },
@@ -170,8 +187,19 @@ describe('off-page fix PR Account lifetime', () => {
       expect(opened[0]?.view).toEqual({ pluginId: 'happier.triage', localId: 'triage' });
       expect(parseTriageEntryDetailLaunchInput(opened[0]?.input)).toMatchObject({ status: 'valid',
         input: { entryRef: pullRequestRef, sourceInstance: { source, sourceInstanceId } } });
-      expect(reads.filter(action => action === 'entries/reobserve-v1')).toHaveLength(1);
-      expect(detailInputs).toEqual([{ v: 1, entryRef: pullRequestRef, sourceInstanceId, sourceInstanceRowId }]);
+      expect(reads.filter(action => action === 'entries/reobserve-v1')).toHaveLength(loaded ? 0 : 1);
+      expect(detailInputs).toEqual([{ v: 1, entryRef: pullRequestRef, sourceInstanceId, ...(loaded ? {} : { sourceInstanceRowId }) }]);
+      if (origin === 'native') {
+        if (!loaded) await expect(kit.getByText('Checks pending')).resolves.toBeDefined();
+        await act(async () => { await kit.updateSurface({ ...context }); });
+        expect(reads.filter(action => action === 'entries/read-pull-request-status-v1')).toHaveLength(loaded ? 0 : 1);
+        refreshGeneration += 1;
+        await act(async () => { await kit.updateSurface({ ...context }); });
+        expect(reads.filter(action => action === 'marks/read-fix-pull-requests-v1')).toHaveLength(2);
+        expect(reads.filter(action => action === 'entries/reobserve-v1')).toHaveLength(loaded ? 0 : 2);
+        expect(reads.filter(action => action === 'entries/read-pull-request-status-v1')).toHaveLength(loaded ? 0 : 2);
+        if (!loaded) await expect(kit.getByText('Checks passed')).resolves.toBeDefined();
+      }
     } finally { resolveAssociation?.(); await kit.dispose(); }
   });
 
