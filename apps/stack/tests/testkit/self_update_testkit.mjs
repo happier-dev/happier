@@ -26,6 +26,11 @@ if (args[0] === 'view') {
 if (args[0] === 'install') {
   const stderr = process.env.NPM_INSTALL_STDERR;
   if (stderr) process.stderr.write(stderr);
+  if (process.env.NPM_INSTALL_SIGNAL) {
+    process.kill(process.pid, process.env.NPM_INSTALL_SIGNAL);
+    setInterval(() => {}, 1000);
+    return;
+  }
   const exitCode = Number(process.env.NPM_INSTALL_EXIT_CODE || ${JSON.stringify(String(installExitCode))});
   process.exit(Number.isFinite(exitCode) ? exitCode : 0);
 }
