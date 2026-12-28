@@ -246,6 +246,8 @@ export const PublicShareReviewCommentResultV1Schema = lazyZodSchema(() => z.stri
 }));
 export const PublicShareReviewOwnerCommentsV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: z.nullable(z.string().check(z.minLength(1))),
+  /** Present only when an exact own-reply lookup found this ID. */
+  matchedLocalId: z.optional(DiscussionLocalIdSchema),
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
   comments: z.array(z.extend(PublicShareReviewCommentV1Schema, {
     email: z.optional(PublicShareReviewEmailV1Schema), hidden: z.boolean(), author: PublicShareReviewAuthorV1Schema,

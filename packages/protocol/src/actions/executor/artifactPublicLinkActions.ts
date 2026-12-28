@@ -1,5 +1,6 @@
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { throwIfAborted } from '../../abortSignal.js';
+import { sameStrictJsonValue } from '../../json/sameStrictJsonValue.js';
 import { DiscussionErrorCodeV1Schema, type DiscussionErrorCodeV1 } from '../../discussions/errors.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema,
   ArtifactSignedInLinkCreateRequestV1Schema, ArtifactSignedInLinkEnsureResponseV1Schema, ArtifactSignedInLinkJoinReadV1Schema, ArtifactSignedInLinkJoinCommitInputV1Schema,
@@ -197,7 +198,7 @@ function requiresReviewKey(error: unknown): boolean {
 }
 
 type OwnerReviewTarget = Readonly<{ artifactId: string; shareId: string }>;
-type OwnerReviewListTarget = OwnerReviewTarget & Readonly<{ beforeSeq?: number; limit?: number; messageSeq?: number }>;
+type OwnerReviewListTarget = OwnerReviewTarget & Readonly<{ beforeSeq?: number; limit?: number; messageSeq?: number; localId?: string }>;
 type OwnerReviewReply = OwnerReviewTarget & Readonly<{ comment: ReturnType<(typeof ArtifactActionInputSchemasV1)['artifact.public_link.comments.reply']['parse']>['comment'] }>;
 type OwnerReviewModeration = OwnerReviewTarget & Readonly<{ commentId: string; hidden?: boolean }>;
 
@@ -219,6 +220,41 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
     const page = await params.read(input, signal);
     throwIfAborted(signal);
     return page;
+  };
+  const replyToOwnerReview = async (target: OwnerReviewReply, signal?: AbortSignal) => {
+    const { artifactId, shareId, comment } = target;
+    if (comment.content.t !== 'plain') return params.reply(target, signal);
+    const plaintext = comment.content.v;
+    // A reply answers an existing comment. Its envelope shows whether a host without a key may send plaintext.
+    const { discussionId, comments } = await readOwnerReview({ artifactId, shareId, limit: 1 }, signal);
+    const encrypted = comments.some(row => row.content.t === 'encrypted');
+    if (!params.openReviewDiscussion && !encrypted) return params.reply(target, signal);
+    const discussion = discussionId ? await params.openReviewDiscussion?.(discussionId, signal) : null;
+    const content = await discussion?.seal(plaintext);
+    throwIfAborted(signal);
+    if (!discussionId || !discussion || !content || encrypted && content.t !== 'encrypted') {
+      throw Object.assign(new Error('artifact_encryption_material_unavailable'), { code: 'artifact_encryption_material_unavailable' });
+    }
+    if (content.t === 'plain') return params.reply(target, signal);
+    try {
+      return await params.reply({ artifactId, shareId, comment: { ...comment, content } }, signal);
+    } catch (error) {
+      if (typeof error !== 'object' || error === null || Reflect.get(error, 'code') !== 'discussion_idempotency_conflict') throw error;
+      throwIfAborted(signal);
+      // A new seal changes the bytes. Recover only the same reply from the owner's exact read.
+      const stored = await readOwnerReview({ artifactId, shareId, localId: comment.localId, limit: 1 }, signal)
+        .then(async page => {
+          const row = page.comments[0];
+          if (page.discussionId !== discussionId || page.matchedLocalId !== comment.localId || row?.author !== 'owner'
+            || row.replyTo !== comment.replyTo || row.content.t !== 'encrypted') return null;
+          const opened = await discussion.open(row.content);
+          if (!sameStrictJsonValue(opened, plaintext, { omitUndefinedObjectMembers: true })) return null;
+          return { id: row.id, content: row.content, replyTo: row.replyTo, createdAt: row.createdAt, mine: row.mine };
+        }).catch(() => null);
+      throwIfAborted(signal);
+      if (!stored) throw error;
+      return { comment: stored };
+    }
   };
   return async (args: Readonly<{ actionId: ArtifactPublicLinkOwnerReviewActionIdV1; input: unknown; signal?: AbortSignal }>): Promise<unknown> => {
     const { actionId, signal } = args;
@@ -249,27 +285,7 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
       return ArtifactActionOutputSchemasV1[actionId].parse({ discussionId: page.discussionId, nextBeforeSeq: page.nextBeforeSeq, comments });
     }
     const { cloudDestination: _destination, ...target } = ArtifactActionInputSchemasV1[actionId].parse(args.input);
-    let payload: unknown;
-    if ('comment' in target) {
-      let comment = target.comment;
-      // A reply answers an existing comment. Its envelope shows whether a host without a key may send plaintext.
-      if (comment.content.t === 'plain') {
-        const { discussionId, comments } = await readOwnerReview({ artifactId: target.artifactId, shareId: target.shareId, limit: 1 }, signal);
-        const encrypted = comments.some(row => row.content.t === 'encrypted');
-        if (params.openReviewDiscussion || encrypted) {
-          const discussion = discussionId ? await params.openReviewDiscussion?.(discussionId, signal) : null;
-          const content = await discussion?.seal(comment.content.v);
-          throwIfAborted(signal);
-          if (!content || encrypted && content.t !== 'encrypted') {
-            throw Object.assign(new Error('artifact_encryption_material_unavailable'), { code: 'artifact_encryption_material_unavailable' });
-          }
-          if (content.t === 'encrypted') comment = { ...comment, content };
-        }
-      }
-      payload = await params.reply({ ...target, comment }, signal);
-    } else {
-      payload = await params.moderate(target, signal);
-    }
+    const payload = 'comment' in target ? await replyToOwnerReview(target, signal) : await params.moderate(target, signal);
     throwIfAborted(signal);
     return ArtifactActionOutputSchemasV1[actionId].parse(payload);
   };
@@ -352,11 +368,12 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
   const review = createArtifactPublicLinkOwnerReviewActionsV1({
     openReviewDiscussion: params.openReviewDiscussion,
     openOwnerEmails: params.openOwnerEmails,
-    read: async ({ artifactId, shareId, beforeSeq, limit, messageSeq }, signal) => {
+    read: async ({ artifactId, shareId, beforeSeq, limit, messageSeq, localId }, signal) => {
       const query = new URLSearchParams({ artifactId,
         ...(beforeSeq === undefined ? {} : { beforeSeq: String(beforeSeq) }),
         ...(messageSeq === undefined ? {} : { messageSeq: String(messageSeq) }),
-        ...(limit === undefined ? {} : { limit: String(limit) }) });
+        ...(limit === undefined ? {} : { limit: String(limit) }),
+        ...(localId === undefined ? {} : { localId }) });
       return PublicShareReviewOwnerCommentsV1Schema.parse(await params.request({ method: 'GET', path: `${reviewPath(shareId)}?${query}`, signal }));
     },
     reply: ({ artifactId, shareId, comment }, signal) => params.request({ method: 'POST', path: reviewPath(shareId), body: { artifactId, comment }, signal }),

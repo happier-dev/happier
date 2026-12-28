@@ -42,13 +42,14 @@ function sharePath({ artifactId, shareId }: PublicationTarget): string {
     return `${publicationPath(artifactId)}/${encodeURIComponent(shareId)}`;
 }
 
-function reviewPath({ artifactId, shareId, beforeSeq, limit, messageSeq, commentId }: PublicationTarget & Readonly<{
-    beforeSeq?: number; limit?: number; messageSeq?: number; commentId?: string;
+function reviewPath({ artifactId, shareId, beforeSeq, limit, messageSeq, localId, commentId }: PublicationTarget & Readonly<{
+    beforeSeq?: number; limit?: number; messageSeq?: number; localId?: string; commentId?: string;
 }>): string {
     const query = new URLSearchParams({ shareId });
     if (beforeSeq !== undefined) query.set('beforeSeq', String(beforeSeq));
     if (limit !== undefined) query.set('limit', String(limit));
     if (messageSeq !== undefined) query.set('messageSeq', String(messageSeq));
+    if (localId !== undefined) query.set('localId', localId);
     const comment = commentId === undefined ? '' : `/${encodeURIComponent(commentId)}`;
     return `${publicationPath(artifactId)}/review-comments${comment}?${query}`;
 }
@@ -168,7 +169,7 @@ export function createAccountServiceDesignPreviewPublicationClient(target: Accou
         revoke(target: PublicationTarget, signal?: AbortSignal) {
             return request(sharePath(target), 'DELETE', PublicShareReviewMutationResultV1Schema, undefined, signal);
         },
-        readReview(input: PublicationTarget & Readonly<{ beforeSeq?: number; limit?: number; messageSeq?: number }>, signal?: AbortSignal) {
+        readReview(input: PublicationTarget & Readonly<{ beforeSeq?: number; limit?: number; messageSeq?: number; localId?: string }>, signal?: AbortSignal) {
             return request(reviewPath(input), 'GET', PublicShareReviewOwnerCommentsV1Schema, undefined, signal);
         },
         reply(input: PublicationTarget & Readonly<{ comment: z.infer<typeof reviewReplySchema>['comment'] }>, signal?: AbortSignal) {

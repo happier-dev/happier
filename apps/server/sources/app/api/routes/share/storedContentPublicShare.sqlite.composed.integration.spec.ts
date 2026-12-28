@@ -629,8 +629,9 @@ describe("stored-content public share owner (real SQLite)", () => {
             } } });
             expect((await app.inject({ method: 'GET', url: `${url}/comments`, headers: b })).json().comments).toEqual([]);
             const settings = `/v1/public-shares/${publicShare.id}`;
+            const replyLocalId = crypto.randomUUID();
             const ownerReply = await app.inject({ method: 'POST', url: `${settings}/review-comments`, headers: ownerHeaders, payload: {
-                artifactId, comment: { localId: crypto.randomUUID(), replyTo: comment.id,
+                artifactId, comment: { localId: replyLocalId, replyTo: comment.id,
                     content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Thank you' }], publicReview: { name: 'Owner' } } } },
             } });
             expect(ownerReply.statusCode, ownerReply.body).toBe(200);
@@ -650,6 +651,18 @@ describe("stored-content public share owner (real SQLite)", () => {
                 expect.objectContaining({ id: ownerReply.json().comment.id, author: 'owner' }),
                 expect.objectContaining({ id: comment.id, author: 'guest', email: { t: 'plain', v: 'ada@example.test' } }),
             ]);
+            const readReply = (localId: string, selectedArtifactId = artifactId) => app.inject({ method: 'GET', headers: ownerHeaders,
+                url: `${settings}/review-comments?${new URLSearchParams({ artifactId: selectedArtifactId, localId, limit: '1' })}` });
+            const exact = await readReply(replyLocalId);
+            expect(exact.statusCode, exact.body).toBe(200);
+            expect(exact.json()).toMatchObject({ matchedLocalId: replyLocalId, nextBeforeSeq: null, comments: [
+                { ...ownerReply.json().comment, author: 'owner' },
+            ] });
+            const guestRow = await db.discussionMessage.findUniqueOrThrow({ where: { id: comment.id } });
+            expect((await readReply(guestRow.localId!)).json()).toEqual({
+                discussionId: ownerPage.json().discussionId, nextBeforeSeq: null, comments: [],
+            });
+            expect((await readReply(replyLocalId, crypto.randomUUID())).statusCode).toBe(403);
             const attention = await readDiscussionAttention({ actorAccountId: owner.id, discussionId: ownerPage.json().discussionId,
                 authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }) });
             expect(attention).toMatchObject({ ok: true, value: { discussions: [{
