@@ -115,7 +115,7 @@ describe('MachineSetupPlanReview', () => {
   it.each([
     { recipeId: 'ssh-fail2ban', values: ['maxretry=5', 'findtime=600', 'bantime=3600', 'maxretry=3', 'findtime=86400', 'bantime=604800'] },
     { recipeId: 'bounded-journal', values: ['SystemMaxUse=1G'] },
-    { recipeId: 'caddy', values: ['# Apps add their sites here when you deploy them.', '0640'] },
+    { recipeId: 'caddy', values: ['initial.json', '"happier_private"', '404', '0640'] },
   ])('discloses the applied $recipeId defaults in Plan changes', async ({ recipeId, values }) => {
     const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-recipes/src/manifest');
     const { resolveMachineRecipeStepInputsV1 } = await import('@happier-dev/protocol/machines/setup/machineRecipeV1');

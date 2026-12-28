@@ -62,6 +62,7 @@ function seats(overrides: Record<string, unknown> = {}) {
   return {
     freeSeats: 3,
     paidSeats: 6,
+    nextBillSeatCount: 5,
     activeMemberCount: 7,
     activeGuestCount: 1,
     monthlyPrice: { amountMinor: 2400, currency: 'usd' },
@@ -121,10 +122,10 @@ describe('Team overview on a Home that sells plans', () => {
     const text = JSON.stringify(screen.tree.toJSON());
     if (platform === 'web') {
       expect(ids(screen)).toContain('team-overview-attention-seat-review:seat-1');
-      expect(text).toContain('teams.billing.overviewSeats(count=6,total=$144)');
+      expect(text).toContain('teams.billing.overviewSeats(count=6,total=$120)');
     } else {
       expect(ids(screen)).not.toContain('team-overview-attention-seat-review:seat-1');
-      expect(text).not.toContain('$144');
+      expect(text).not.toContain('$120');
     }
     expect(text).toContain('teams.usage.overviewNear');
     expect(ids(screen)).not.toContain('team-overview-usage-notice');

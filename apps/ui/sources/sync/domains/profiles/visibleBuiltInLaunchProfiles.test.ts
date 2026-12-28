@@ -13,14 +13,14 @@ describe('post-demotion built-in launch profile catalog', () => {
         }).map((profile) => profile.id)).toEqual(['builtin:code', 'builtin:work']);
     });
 
-    it('retains only contracted evidence-backed Azure and Gemini compatibility profiles', () => {
+    it('retains evidence-backed, unmigrated Azure, Gemini, and DeepSeek compatibility profiles', () => {
         expect(resolveVisibleBuiltInLaunchProfiles({
             lastUsedProfile: 'azure-openai',
             favoriteProfileIds: ['gemini-api-key'],
             profileEnabledById: { 'gemini-vertex': true, deepseek: true },
             secretBindingsByProfileId: { 'gemini-api-key': { GEMINI_API_KEY: 'secret-a' } },
         }).map((profile) => profile.id).sort()).toEqual([
-            'azure-openai', 'builtin:code', 'builtin:work', 'gemini-api-key', 'gemini-vertex',
+            'azure-openai', 'builtin:code', 'builtin:work', 'deepseek', 'gemini-api-key', 'gemini-vertex',
         ]);
     });
 

@@ -925,6 +925,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     async () => {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
+      const movedReleased = await seedReleasedAccount(home.id);
       // Account key mismatch: the stored 0.2 bearer names one Account, the stored key proves another.
       const mismatchedKey = {
         token: released.credentials.token,
@@ -952,7 +953,6 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       ).toEqual([]);
 
       // Home identity mismatch: this address now answers as another Home than the saved profile names.
-      const movedReleased = await seedReleasedAccount(home.id);
       const moved = await focusHome('srv_legacy_exchange_previous_identity', movedUrl);
       expect(await TokenStorage.setCredentialsForServerUrl(movedUrl, { serverId: moved.id },
         movedReleased.credentials)).toBe(true);

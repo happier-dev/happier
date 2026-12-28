@@ -645,7 +645,20 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         }, controller.signal);
         await vi.waitFor(() => expect(readHomeArrival().phase).toBe('failed'));
         act(() => controller.abort());
-        await act(async () => { await finished; });
+        await vi.waitFor(() => expect(modalShowMock).toHaveBeenCalledOnce());
+        const disclosure = modalShowMock.mock.calls[0]?.[0] as unknown as {
+            dismissible?: boolean;
+            props?: { secret?: Uint8Array; onSaved?: () => Promise<void> };
+        };
+        expect(disclosure.dismissible).toBe(false);
+        expect(disclosure.props?.secret).toBeInstanceOf(Uint8Array);
+        expect(disclosure.props!.secret).not.toEqual(new Uint8Array(32));
+        expect(disclosure.props?.onSaved).toBeTypeOf('function');
+        await act(async () => {
+            await disclosure.props!.onSaved!();
+            await finished;
+        });
+        expect(disclosure.props!.secret).toEqual(new Uint8Array(32));
 
         expect(authMock.loginWithCredentials).not.toHaveBeenCalled();
         expect(generatedAsyncBytes).toHaveLength(1);

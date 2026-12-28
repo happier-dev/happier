@@ -214,9 +214,9 @@ it('keeps a reporting Machine on one rail line while presence updates still arri
     const silentRow = screen.tree.findAll(node => typeof node.type !== 'string'
         && node.props.testID === `settings.machines.row.${profileId}.silent-machine` && 'title' in node.props)[0]!;
     expect(silentRow.props.subtitle).toBeUndefined();
-    // The full rail owns section presence, fleet attention and Pool lifecycle presence.
+    // The full rail owns section presence, fleet attention, Pool lifecycle and the Updates badge.
     // A row must add no singleton presence reader; released setup attachments do not count as live work.
-    expect(liveSubscriptions.size).toBe(3);
+    expect(liveSubscriptions.size).toBe(4);
     commits.mockClear();
     const { act } = await import('react-test-renderer');
     const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');

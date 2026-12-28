@@ -48,7 +48,7 @@ import { buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRe
 import { DISCUSSION_MODEL_SLOT_MENTION_KIND } from '@/components/discussions/discussionComposerDocument';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
-describe('W84 UI automations & discussions parallel cost contracts', () => {
+describe('W84 UI automation reads and Discussion invitation cost contracts', () => {
     it('fetches multi-page automation definition display chunks concurrently in readAutomationDefinitionDisplaysByIds', async () => {
         automationTracker.listActive = 0;
         automationTracker.listPeak = 0;
@@ -68,7 +68,7 @@ describe('W84 UI automations & discussions parallel cost contracts', () => {
         expect(automationTracker.listPeak).toBeGreaterThanOrEqual(2);
     });
 
-    it('launches multiple unlaunched model participant mentions concurrently in prepareDiscussionParticipantMentions', async () => {
+    it('launches every mentioned model through the single active Discussion invitation', async () => {
         const slotCount = 5;
         let cursor = 0;
         const mentions = Array.from({ length: slotCount }, (_, i) => {
@@ -91,17 +91,23 @@ describe('W84 UI automations & discussions parallel cost contracts', () => {
 
         let inviteActive = 0;
         let invitePeak = 0;
+        const invitedSlots: string[] = [];
         const result = await prepareDiscussionParticipantMentions({
             document: { text, mentions } as never,
             discussionId: 'disc-1',
             isCurrent: () => true,
             repository: {
+                scope: { serverId: 'srv-1', accountId: 'acct-1' },
                 participants: vi.fn(async () => ({
                     kind: 'succeeded' as const,
                     value: {
                         participants: Array.from({ length: slotCount }, (_, i) => ({
                             participant: { kind: 'model' as const, participantSlotId: `slot-${i}` },
-                            launch: { kind: 'provider', providerId: 'claude' },
+                            launch: {
+                                executionTarget: { serverId: 'srv-1', machineId: 'machine-1' },
+                                directory: { kind: 'path', path: '/workspace' },
+                                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                            },
                             answerPolicy: 'mention',
                             sessionId: null,
                         })),
@@ -109,9 +115,10 @@ describe('W84 UI automations & discussions parallel cost contracts', () => {
                 })),
             } as never,
             inviteExecutable: vi.fn(async (_target: unknown, opts: { participantSlotId: string }) => {
+                invitedSlots.push(opts.participantSlotId);
                 inviteActive += 1;
                 invitePeak = Math.max(invitePeak, inviteActive);
-                await delay(20);
+                await Promise.resolve();
                 inviteActive -= 1;
                 return {
                     kind: 'succeeded' as const,
@@ -126,6 +133,7 @@ describe('W84 UI automations & discussions parallel cost contracts', () => {
         });
 
         expect(result.kind).toBe('ready');
-        expect(invitePeak).toBe(slotCount);
+        expect(invitedSlots).toEqual(['slot-0', 'slot-1', 'slot-2', 'slot-3', 'slot-4']);
+        expect(invitePeak).toBe(1);
     });
 });

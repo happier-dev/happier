@@ -1,7 +1,8 @@
 import React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act } from 'react-test-renderer';
 import { standardCleanup } from '@/dev/testkit';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installTerminalRouteCommonModuleMocks, initializeTerminalRouteRuntimeForTests, renderTerminalRoute } from './terminalRouteTestHelpers';
 import { TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY } from '@/utils/path/terminalConnectWebBootstrap';
 
@@ -10,8 +11,8 @@ type ReactActEnvironmentGlobal = typeof globalThis & {
 };
 (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT = true;
 
-const globalWindow = globalThis as unknown as { window?: Window };
-const originalWindow = globalWindow.window;
+const connectUrl = 'https://ui.example.test/terminal/connect';
+let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>>;
 
 installTerminalRouteCommonModuleMocks();
 
@@ -21,36 +22,16 @@ describe('TerminalConnectScreen hash parsing', () => {
     beforeEach(async () => {
         const { clearPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
         clearPendingTerminalConnect();
-        globalWindow.window = {
-            location: {
-                hash: '#server=https%3A%2F%2Fexample.test&key=abcdefghijklmnop',
-                pathname: '/terminal/connect',
-                search: '',
-                href: 'https://ui.example.test/terminal/connect#server=https%3A%2F%2Fexample.test&key=abcdefghijklmnop',
-            },
-            history: { replaceState: vi.fn() },
-        } as unknown as Window;
+        browser = await installBrowserRuntimeForTests({ url: connectUrl });
     });
 
     afterEach(() => {
         standardCleanup();
-        if (originalWindow === undefined) {
-            Reflect.deleteProperty(globalThis, 'window');
-        } else {
-            globalWindow.window = originalWindow;
-        }
+        browser.restore();
     });
 
     it('shows invalid-link state when hash contains no key parameter', async () => {
-        globalWindow.window = {
-            location: {
-                hash: '#server=https%3A%2F%2Fexample.test',
-                pathname: '/terminal/connect',
-                search: '',
-                href: 'https://ui.example.test/terminal/connect#server=https%3A%2F%2Fexample.test',
-            },
-            history: { replaceState: vi.fn() },
-        } as unknown as Window;
+        browser.reconfigureUrl(`${connectUrl}#server=https%3A%2F%2Fexample.test`);
 
         const Screen = (await import('@/app/(app)/terminal/connect')).default;
         const screen = await renderTerminalRoute(Screen);
@@ -72,16 +53,6 @@ describe('TerminalConnectScreen hash parsing', () => {
             serverIdentityId: 'srv_example_test',
         });
 
-        globalWindow.window = {
-            location: {
-                hash: '',
-                pathname: '/terminal/connect',
-                search: '',
-                href: 'https://ui.example.test/terminal/connect',
-            },
-            history: { replaceState: vi.fn() },
-        } as unknown as Window;
-
         const Screen = (await import('@/app/(app)/terminal/connect')).default;
 
         const screen = await renderTerminalRoute(Screen);
@@ -91,15 +62,7 @@ describe('TerminalConnectScreen hash parsing', () => {
     });
 
     it('does not consent to an incomplete query-string request', async () => {
-        globalWindow.window = {
-            location: {
-                hash: '',
-                pathname: '/terminal/connect',
-                search: '?server=https%3A%2F%2Fexample.test&key=abcdefghijklmnop',
-                href: 'https://ui.example.test/terminal/connect?server=https%3A%2F%2Fexample.test&key=abcdefghijklmnop',
-            },
-            history: { replaceState: vi.fn() },
-        } as unknown as Window;
+        browser.reconfigureUrl(`${connectUrl}?server=https%3A%2F%2Fexample.test&key=abcdefghijklmnop`);
 
         const Screen = (await import('@/app/(app)/terminal/connect')).default;
 
@@ -111,24 +74,9 @@ describe('TerminalConnectScreen hash parsing', () => {
 
     it('parses key from bootstrapped sessionStorage when the hash was stripped before router init', async () => {
 
-        const storage = new Map<string, string>();
-        storage.set(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY, '#server=https%3A%2F%2Fexample.test&key=abcdefghijklmnop'
+        const storage = browser.window.sessionStorage;
+        storage.setItem(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY, '#server=https%3A%2F%2Fexample.test&key=abcdefghijklmnop'
             + '&pairingSecret=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE&createdAt=1000&expiresAt=61000');
-
-        globalWindow.window = {
-            location: {
-                hash: '',
-                pathname: '/terminal/connect',
-                search: '',
-                href: 'https://ui.example.test/terminal/connect',
-            },
-            history: { replaceState: vi.fn() },
-            sessionStorage: {
-                getItem: (key: string) => storage.get(key) ?? null,
-                setItem: (key: string, value: string) => storage.set(key, value),
-                removeItem: (key: string) => storage.delete(key),
-            } as unknown as Storage,
-        } as unknown as Window;
 
         const Screen = (await import('@/app/(app)/terminal/connect')).default;
 
@@ -136,7 +84,7 @@ describe('TerminalConnectScreen hash parsing', () => {
         await act(async () => {});
 
         expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
-        expect(storage.has(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY)).toBe(false);
+        expect(storage.getItem(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY)).toBeNull();
         expect(screen.getTextContent()).toContain('terminal.olderLinkTitle');
     });
 });

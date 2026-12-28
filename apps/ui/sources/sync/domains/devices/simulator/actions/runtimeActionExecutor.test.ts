@@ -344,10 +344,12 @@ describe('UI simulator runtime action executor', () => {
         if (!mod?.createSimulatorPreviewRuntimeActionExecutor) return;
 
         const dispatchAction = vi.fn(async () => ({ ok: true as const, result: acceptedControlResult }));
+        const executeOnMachine = vi.fn(async () => acceptedControlResult);
         const execute = mod.createSimulatorPreviewRuntimeActionExecutor({
             resolveMachineId: () => 'machine_1',
             fetchSnapshot: vi.fn(async () => ({ ok: true as const, snapshot })),
             dispatchAction,
+            executeOnMachine,
         });
         const disabledResult = {
             ok: false,
@@ -392,6 +394,8 @@ describe('UI simulator runtime action executor', () => {
                     },
                 },
             }),
+        ];
+        const machineQualityActions: readonly RuntimeActionExecuteArgs[] = [
             runtimeArgs({
                 actionId: 'devices.simulator.stream.fps.set',
                 input: {
@@ -417,8 +421,20 @@ describe('UI simulator runtime action executor', () => {
         }
         expect(dispatchAction).toHaveBeenCalledTimes(forwardedStreamActions.length);
 
-        // Absolute orientation has no scrcpy producer path → still statically-unbacked + pre-denied.
+        expect(executeOnMachine).not.toHaveBeenCalled();
+        for (const [index, args] of machineQualityActions.entries()) {
+            await expect(execute(args)).resolves.toEqual(acceptedControlResult);
+            expect(executeOnMachine).toHaveBeenNthCalledWith(index + 1, {
+                ...args,
+                context: { ...args.context, externalActionTarget: { kind: 'machine', machineId: 'machine_1' } },
+            });
+        }
+        expect(executeOnMachine).toHaveBeenCalledTimes(machineQualityActions.length);
+        expect(dispatchAction).toHaveBeenCalledTimes(forwardedStreamActions.length);
+
+        // Absolute orientation has no scrcpy producer path and remains disabled.
         dispatchAction.mockClear();
+        executeOnMachine.mockClear();
         await expect(execute(runtimeArgs({
             actionId: 'devices.simulator.input.orientation',
             input: {
@@ -435,6 +451,7 @@ describe('UI simulator runtime action executor', () => {
             },
         }))).resolves.toEqual(disabledResult);
         expect(dispatchAction).not.toHaveBeenCalled();
+        expect(executeOnMachine).not.toHaveBeenCalled();
     });
 
     it('forwards resource-gated scrcpy gestures to the daemon instead of pre-denying them (M1)', async () => {

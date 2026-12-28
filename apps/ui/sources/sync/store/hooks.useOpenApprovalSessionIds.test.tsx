@@ -117,7 +117,7 @@ describe('useOpenApprovalSessionReferences', () => {
         const retained = Array.from({ length: 139 }, (_, index) => make(index));
         const presentations = [] as const;
         publishApprovalTestState({ isDataReady: true, artifacts: Object.fromEntries(retained.map(row => [row.id, row])) });
-        const admit = vi.spyOn(approvalAdmission, 'approvalArtifactBodyMatchesHeaderV1');
+        const admit = vi.spyOn(approvalAdmission, 'readApprovalArtifactAdmissionV1');
         try {
             const hook = await renderHook(() => ({ open: useOpenApprovalArtifactsForSession(target),
                 references: useOpenApprovalSessionReferences(),

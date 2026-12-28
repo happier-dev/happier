@@ -724,7 +724,8 @@ describe('Unscoped useStorage sweep Wave 1 cost contracts', () => {
 
         const avatarScreen = await renderScreen(<AvatarProbe />);
 
-        expect(usageHook.getCurrent().projection.pools).toEqual([]);
+        expect(usageHook.getCurrent().projection.pools).toMatchObject([{ groupId: pool.groupId }]);
+        expect(usageHook.getCurrent().projection.pools[0]?.name).not.toBe('Studio');
         expect(avatarScreen.findByTestId('account-avatar-supporter-ring')).toBeNull();
 
         groupsReads = 0;
@@ -795,7 +796,7 @@ describe('Unscoped useStorage sweep Wave 1 cost contracts', () => {
                 supporterRingVisible: true,
             }));
         });
-        expect(usageHook.getCurrent().projection.pools).toHaveLength(1);
+        expect(usageHook.getCurrent().projection.pools).toMatchObject([{ groupId: pool.groupId, name: 'Studio' }]);
         expect(usagePlansRenders - usageBeforeGroup).toBeGreaterThanOrEqual(1);
         expect(machineAuthRenders - machineAuthBeforeGroup).toBeGreaterThanOrEqual(1);
         expect(avatarScreen.findByTestId('account-avatar-supporter-ring')).not.toBeNull();

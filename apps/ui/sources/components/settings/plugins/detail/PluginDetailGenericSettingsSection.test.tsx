@@ -1797,6 +1797,9 @@ describe('PluginDetailGenericSettingsSection', () => {
     });
 
     it('adopts a rejected Account-key CAS snapshot without replaying the selected reference', async () => {
+        // Give this CAS sequence its own Account and retained Settings revision.
+        const accountId = 'account-key-cas';
+        await restoreTestAccount(accountId);
         const { screen } = await renderSection(createProjection(1, [ACCOUNT_SECRET_FIELD], 'account'));
         const winner = applyAccountSettingsSavedSecretMutation(seededAccountSecrets(), { kind: 'unbindPluginSecret',
             target: { pluginId: PLUGIN_ID, localId: 'accountToken' }, expectedSecretId: 'saved-accountToken', expectedSecretUpdatedAt: 1,
@@ -1804,7 +1807,7 @@ describe('PluginDetailGenericSettingsSection', () => {
         // The competing write lands at the HTTP CAS boundary, after Action admission.
         accountSettingsPost = async (_input, next) => {
             accountSettingsPost = null;
-            accountSettingsHttp.replaceAccountSettings('account-a', { version: 2, content: { t: 'plain', v: winner } });
+            accountSettingsHttp.replaceAccountSettings(accountId, { version: 2, content: { t: 'plain', v: winner } });
             return next();
         };
         await chooseAccountKey(screen);

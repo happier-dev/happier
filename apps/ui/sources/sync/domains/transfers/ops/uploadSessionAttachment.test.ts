@@ -117,7 +117,7 @@ describe('uploadSessionAttachment', () => {
         expect(classifyTransferFailure({ errorCode: readRpcErrorCode(failure), thrown: failure })).toBe(reason);
         expect(applyDraftPatch).toHaveBeenLastCalledWith('draft', expect.objectContaining({
             status: 'error', error: describeUploadFailure(reason, t('common.machine')),
-        }));
+        }), source);
         if (kind === 'receiver size limit') expect(transport.finalize).not.toHaveBeenCalled();
         else expect(transport.call).not.toHaveBeenCalled();
     });
