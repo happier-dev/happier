@@ -206,6 +206,8 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
         const origin = routeHrefRef.current;
         const destination = normalizeCurrentRouteHref(href, origin);
         if (destination === null || destination === origin) return;
+        // Idle navigation updates only the ref, so start tracking at this departure's origin.
+        setDepartureRouteHref(origin);
         setState(previous => {
             if (!previous.modals.some(modal => modal.id === id && modal.visible && !isSuspended(modal, origin))) return previous;
             // Yield the presenting stack together. An underlying dialog or a card hung from it
