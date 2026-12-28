@@ -365,6 +365,13 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         ? <ProviderFeatureAvailabilityNotice presentation={availabilityPresentation} />
         : null;
     const localScopeShown = (localDiscoveryEnabled || Boolean(machineError)) && !availabilityPresentation;
+    const targetChip = localScopeShown ? (
+        <MachineAdministrationTargetSelector
+            selection={providerTarget.selection}
+            presentation="chip"
+            testIDPrefix="settings.providers.administration.target"
+        />
+    ) : null;
     const machineState = providerTarget.selection.state;
     const firstLoad = !availabilityPresentation && loading && !data;
     const empty = !availabilityPresentation && data !== null && collection.total === 0;
@@ -488,6 +495,8 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
     if (empty) {
         return (
             <ItemList testID="settings-providers-screen" containerStyle={styles.centeredPane}>
+                {localDiscoveryEnabled && (providerTarget.selection.candidates.length > 0 || providerTarget.selection.selectedTarget)
+                    ? <View style={styles.headerActions}>{targetChip}</View> : null}
                 <SettingSection section={PROVIDERS_SETTINGS.sectionRefs.connections}
                     answersFor={[PROVIDERS_SETTINGS.sectionRefs.local]}>
                     <ProviderCollectionInvitation available={data?.available ?? []} onAdd={openAdd} onAddCustom={openAddCustom} />
@@ -510,13 +519,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         return (
             <ProviderSettingsHome
                 available={data.available}
-                targetChip={localScopeShown ? (
-                    <MachineAdministrationTargetSelector
-                        selection={providerTarget.selection}
-                        presentation="chip"
-                        testIDPrefix="settings.providers.administration.target"
-                    />
-                ) : null}
+                targetChip={targetChip}
                 onAdd={openAdd}
                 onConnect={connectContribution}
             >
@@ -606,13 +609,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
             machineDescription={localScopeShown ? presentProvidersPageDescription(providerTarget.selection.state) : undefined}
             actions={(
                 <View style={styles.headerActions}>
-                    {localScopeShown ? (
-                        <MachineAdministrationTargetSelector
-                            selection={providerTarget.selection}
-                            presentation="chip"
-                            testIDPrefix="settings.providers.administration.target"
-                        />
-                    ) : null}
+                    {targetChip}
                     {!home && collection.total > 0 && !searchable ? filter.filterButton : null}
                     {addMenu}
                 </View>

@@ -17,7 +17,7 @@ import {
 } from '@/dev/testkit/harness/providerSettingsHarness';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { measureMountedCollections, renderScreenWithHappierUi as renderScreen } from '@/dev/testkit/render/renderInCollectionLayout';
-import { act } from '@/dev/testkit';
+import { act, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { answerTeamCredentialDiscoveryForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -122,6 +122,12 @@ installSettingsViewCommonModuleMocks({
         return { ...router.module, Stack };
     },
     storage: 'real',
+});
+
+// The test renderer has no viewport for the Machine picker's virtualized rows.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
 });
 
 vi.mock('@/components/ui/popover', async (importOriginal) => {
@@ -1386,6 +1392,49 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await waitForHomeGovernance(() => expect(screen.findHostByTestId('settings-providers-all')).not.toBeNull());
         await screen.pressByTestIdAsync('settings-providers-all');
         expect(routerReplace).toHaveBeenCalledWith('/(app)/settings/providers');
+    });
+
+    it.each([
+        ['stacked', true], ['split', true], ['stacked', false], ['split', false],
+    ] as const)('offers a discovery target on the empty %s Providers landing when discovery is enabled (%s)', async (layout, enabled) => {
+        await account.publishMachines(account.serverId, [machine, createMachineFixture({ ...machine, id: 'machine-b' })]);
+        await account.selectMachine(account.serverId, null);
+        await account.publishFeatures(account.serverId, createRootLayoutFeaturesResponse({ features: {
+            providers: { enabled: true, localDiscovery: { enabled } },
+            localServices: { enabled: true, inventory: { enabled: true } },
+        } }));
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async request =>
+            createProviderConnectionsDescribeFixture({ connections: [], discoveryCandidates: [{
+                v: 1, machineId: request.machineId, contributionKey: 'happier.provider.ollama/ollama', providerName: 'Ollama',
+                endpointTemplateId: 'native', normalizedEndpointUrl: request.machineId === 'machine-b'
+                    ? 'http://127.0.0.1:11435/' : 'http://127.0.0.1:11434/',
+                candidateId: 'discovery-candidate:v1:empty-landing', evidence: { kind: 'attributed_listener' },
+                ownership: 'adopted', connection: { status: 'enable_default' },
+            }] }));
+        const { ProviderSettingsIndex } = await import('./ProviderSettingsIndex');
+        const screen = await renderScreen(<ProviderSettingsIndex />, layout);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings-providers-invitation')).not.toBeNull());
+        const target = 'settings.providers.administration.target';
+        expect(providerConnectionReads()).toHaveLength(0);
+        if (!enabled) {
+            expect(screen.findByTestId(target + '.chip')).toBeNull();
+            return;
+        }
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(target + '.chip')).not.toBeNull());
+        await withPopoverWebGlobals(async () => {
+            await screen.pressByTestIdAsync(target + '.chip');
+            await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(target + '.picker-list')).not.toBeNull());
+            await screen.pressByTestIdAsync(target + '.picker-option:machine-b');
+        });
+        await waitForHomeGovernance(() => expect(providerConnectionReads().at(-1)?.machineId).toBe('machine-b'));
+        const picker = await openProviderPicker(screen, screen.findByTestId('settings-providers-invitation-add')
+            ? 'settings-providers-invitation-add' : 'settings-providers-add');
+        const foundEndpoints = () => picker.config().catalog.items.flatMap((row: {
+            kind: string; found?: { kind: string; candidate?: { normalizedEndpointUrl: string } };
+        }) => row.found?.kind === 'candidate' ? [row.found.candidate?.normalizedEndpointUrl] : []);
+        await waitForHomeGovernance(() => expect(foundEndpoints()).toEqual(['http://127.0.0.1:11435/']));
+        expect(new Set(providerConnectionReads().map(read => read.machineId))).toEqual(new Set(['machine-b']));
     });
 
     it('invites a wide collection with nothing to select to add its first provider', async () => {
