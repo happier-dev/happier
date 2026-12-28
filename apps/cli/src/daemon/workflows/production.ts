@@ -6,6 +6,7 @@ import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, Analy
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { deserializeUsageCostUsd, remainingUsageCostUsd, subtractUsageMoney, usageMoneyFromNumber, usageMoneyToNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
@@ -2281,6 +2282,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   prepareAcceptedWorkspaceTarget?: typeof prepareWorkflowAcceptedWorkspaceTarget;
   copyScheduledProjectFiles?: (claim: WorkflowClaimForCoordination,
     copy: Parameters<import('./resolveWorkflowWorkspace').CopyScheduledProjectFiles>[0]) => ReturnType<import('./resolveWorkflowWorkspace').CopyScheduledProjectFiles>;
+  /** Project Open on this computer, for the claimed Run's requester. */
+  openScheduledRepository?: ReturnType<typeof import('./workflowMachineTransport').createWorkflowRunMachineTransport>['invokeProjectFilesSource'];
   restoreManagedWorkspaceSource?: import('./resolveWorkflowWorkspace').RestoreManagedWorkflowWorkspaceSource;
   openRunSandbox?: OpenWorkflowRunSandbox;
   resolveRequesterFolder?: import('./resolveWorkflowWorkspace').ResolveWorkflowRequesterFolder;
@@ -2778,9 +2781,26 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             .openReadWithPresetFiles(read, claim.signal);
           return opened.presetProjectFiles;
         };
+        const openScheduledRepository = params.openScheduledRepository;
+        const poolTarget = { serverId: workspaceServerId, machineId: params.machineId };
+        let poolProject = sessionPlacement?.kind === 'pool' ? placeWorkflowPoolRunV1(poolTarget, sessionPlacement) : undefined;
+        // The Pool's computer was picked for this claim, so its saved repository is opened here, once for the whole Run.
+        // The attempt names the folder: a claim that ended before its Run was accepted leaves an unfinished one behind.
+        if (openScheduledRepository && !unused && poolProject && sessionPlacement?.kind === 'pool'
+          && sessionPlacement.projectFiles?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(sessionPlacement.projectFiles)
+          && claim.automationCause?.kind === 'trigger' && claim.automationCause.triggerKind === 'schedule') {
+          const signal = claim.signal ?? new AbortController().signal;
+          const [{ prepareEnrolledSessionProjectFiles }, { createManagedSessionDirectories }] = await Promise.all([
+            import('@/session/creation/prepareEnrolledSessionProjectFiles'), import('@/session/creation/managedSessionDirectories')]);
+          const files = await prepareEnrolledSessionProjectFiles({ projectFiles: sessionPlacement.projectFiles, executionTarget: poolTarget,
+            targetDirectory: createManagedSessionDirectories().prepareForCreation({
+              sessionCreationTag: JSON.stringify(['workflow-project-files', claim.runId, claim.attempt]) }).directory,
+            invokeReviewedChild: child => openScheduledRepository(child, signal), signal });
+          if (!files.ok) return { ok: false, code: files.errorCode, message: files.error } as const;
+          poolProject = { ...placeWorkflowPoolRunV1(poolTarget, { projectFiles: { kind: 'none' } }), directory: files.directory };
+        }
         return await (params.prepareAcceptedWorkspaceTarget ?? prepareWorkflowAcceptedWorkspaceTarget)({
-          projectTarget: sessionPlacement?.kind === 'pool' && unused === undefined
-            ? placeWorkflowPoolRunV1({ serverId: workspaceServerId, machineId: params.machineId }, sessionPlacement)
+          projectTarget: poolProject && unused === undefined ? poolProject
             : { machineId: params.machineId, directory: onPreset && unused ? WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 : directory,
               ...(claimWorkspaceRefId ? { workspaceRefId: claimWorkspaceRefId } : {}),
               ...(sessionPlacement && sessionPlacement.kind !== 'pool' && unused === undefined ? { sessionPlacement } : {}) },

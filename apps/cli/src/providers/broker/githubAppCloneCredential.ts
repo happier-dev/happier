@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
 import {
@@ -13,12 +14,16 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     type PluginInstallationPublisherRequesterOperationV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { projectExternalActionGitHubAppCloneSelectionV1,
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 
 import axios from '@/api/client/credentialAxios';
+import { projectExternalActionIssuerFailure } from '@/api/externalActionIssuerRefusal';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readCredentialEpochFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readCurrentMachineInstallation, type CurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
-import { readStoredCredentials } from '@/persistence';
+import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 
 /** A finite Home issue and local open; the clear credential never enters the target command or request. */
@@ -76,6 +81,43 @@ export async function readGitHubAppCloneCredential(input: Readonly<{
     } catch {
         return { ok: false, code: 'github_credential_unavailable' };
     }
+}
+
+/**
+ * A Workflow Run opens its repository without a Session start or Project Open to show Home.
+ * Home admits this one clone for the Run's own requester instead, and decides their repository access.
+ */
+export async function admitRunRepositoryOpen(input: Readonly<{
+    credentials: StoredCredentials;
+    requesterAccountId: string;
+    runId: string;
+    serverIdentityId: string;
+    project: OpenProjectInputV1;
+    signal: AbortSignal;
+}>): Promise<Readonly<{ ok: true; authorization: ExternalActionExecutionAuthorizationV1 }> | ActionExecuteFailure> {
+    const { token } = input.credentials;
+    const tokenEpochHint = readCredentialEpochFromToken(token);
+    const installation = await readCurrentMachineInstallation();
+    if (tokenEpochHint === null || !installation) return { ok: false, errorCode: 'requester_unavailable', error: 'requester_unavailable' };
+    const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+    const [{ readAccountEncryptionModeFromCurrentness }, { prepareExternalActionRequesterAccountAuthorizationResult }] = await Promise.all([
+        import('@/api/client/accountEncryptionMode'), import('@/api/externalActionExecutionAuthorization')]);
+    const accountEncryptionMode = await readAccountEncryptionModeFromCurrentness({
+        token, credentials: input.credentials, serverBaseUrl: serverHttpBaseUrl, signal: input.signal });
+    const { machineId, identity } = installation;
+    const issued = await prepareExternalActionRequesterAccountAuthorizationResult({
+        actionId: 'projects.open', input: input.project, requestId: input.runId,
+        target: { kind: 'machine', machineId }, machineId, accountId: input.requesterAccountId, accountEncryptionMode,
+        token, tokenEpochHint, authorityCeiling: 'account_automation',
+        // Only Home reads the signed selection; nobody opens this request, so it needs no Account key.
+        ...(accountEncryptionMode === 'e2ee' ? { actionCrypto: { writePolicy: 'invocation' as const,
+            material: { type: 'dataKey' as const, machineKey: new Uint8Array(randomBytes(32)) } } } : {}),
+        serverId: input.serverIdentityId, serverIdentityId: input.serverIdentityId, serverHttpBaseUrl,
+        installationId: identity.installationId, privateKey: identity.privateKey, signal: input.signal,
+    });
+    input.signal.throwIfAborted();
+    return 'authorization' in issued ? { ok: true, authorization: issued.authorization }
+        : projectExternalActionIssuerFailure(issued, 'requester_unavailable');
 }
 
 /** Controller custody and the original Action proof are required for an App clone. */

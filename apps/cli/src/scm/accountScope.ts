@@ -51,7 +51,7 @@ export function resolveScmAccountStorageDirectory(directory: string, accountId =
 type ScmRequesterAccountContext = import('@/daemon/sessionEncryption/requesterAccountActionContext').RequesterAccountActionContext;
 export type ScmRequesterConnectedAccounts = Pick<import('@/plugins/runtime/invocation/services/connectedAccounts').StablePluginConnectedAccountsOwner,
   'getBinding' | 'listAccounts' | 'materialize'>;
-type ScmRequesterOperationSelection = import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner')
+export type ScmRequesterOperationSelection = import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner')
   .ConnectedAccountPurposeBindingOwner['prepareOperationSelection'];
 /** The existing finite requester material (`prepareRequesterOperationMaterial`), as the daemon wires it. */
 export type ScmRequesterCredentialMaterial = Readonly<{
@@ -145,8 +145,10 @@ export async function runWithScmRequesterCredentials<T>(input: Readonly<{
 }
 
 /** Member child side: the parent already selected this requester; the child binds the same candidates. */
-export function runWithAdmittedScmRequesterCredentials<T>(connectedAccounts: ScmRequesterConnectedAccounts | null, effect: () => T): T {
-  return requesterCredentials.run({ account: null, connectedAccounts }, effect);
+export function runWithAdmittedScmRequesterCredentials<T>(connectedAccounts: ScmRequesterConnectedAccounts | null, effect: () => T,
+  prepareOperationSelection?: ScmRequesterOperationSelection): T {
+  return requesterCredentials.run({ account: null, connectedAccounts,
+    ...(prepareOperationSelection ? { prepareOperationSelection } : {}) }, effect);
 }
 
 /** An explicit public read has no connected or ambient credential candidates. */
