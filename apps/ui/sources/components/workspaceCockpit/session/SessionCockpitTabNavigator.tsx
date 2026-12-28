@@ -6,6 +6,8 @@ import * as React from 'react';
 import { useSessionMachineControlTargetState, useSessionWorkspaceNotShared } from '@/components/sessions/model/useSessionMachineTarget';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { useIsFocused } from '@react-navigation/native';
+import { resolveHappierTabPanelAccessibility } from '@happier-dev/plugin-ui/presentation';
+import { t } from '@/text';
 import { Platform, StyleSheet, View, type ViewProps } from 'react-native';
 
 import {
@@ -313,10 +315,12 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
                                 />
                             )}
                         >
-                            {surfaces.map((surface) => (
-                                <Tab.Screen key={surface} name={surface}>
+                            {surfaces.map((surface) => {
+                                const tab = cockpit ? catalog.find(entry => entry.owner === 'rightSidebar' && entry.id === surface)?.tab : undefined;
+                                const panelLabel = tab?.owner === 'plugin' ? tab.label : tab ? t(tab.labelKey) : undefined;
+                                return <Tab.Screen key={surface} name={surface}>
                                     {({ navigation }) => (
-                                        <SessionCockpitSceneActivityBoundary surface={surface}>
+                                        <SessionCockpitSceneActivityBoundary surface={surface} panelLabel={panelLabel}>
                                             <SessionCockpitSceneNavigationBoundary
                                                 cockpit={cockpit}
                                                 surface={surface}
@@ -343,8 +347,8 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
                                             </SessionCockpitSceneNavigationBoundary>
                                         </SessionCockpitSceneActivityBoundary>
                                     )}
-                                </Tab.Screen>
-                            ))}
+                                </Tab.Screen>;
+                            })}
                         </Tab.Navigator>
                     </PluginDetailsDestinationLaunchScope>
                     </PluginSurfacePaneLaunchScope>
@@ -468,6 +472,7 @@ export function SessionCockpitPanePresentationBoundary(props: React.PropsWithChi
 const SessionCockpitSceneActivityBoundary = React.memo((props: Readonly<{
     children: React.ReactNode;
     surface: SessionMobileSurface;
+    panelLabel?: string;
 }>) => {
     // Chat raised as the Ask sheet over another scene is live there: its composer takes the caret and the taps.
     const askRaised = usePhoneAskSheet()?.phase === 'open' && props.surface === 'chat';
@@ -477,6 +482,7 @@ const SessionCockpitSceneActivityBoundary = React.memo((props: Readonly<{
     return (
         <WebInertView
             testID={`session-cockpit-scene:${props.surface}`}
+            {...(isWeb && !askRaised ? resolveHappierTabPanelAccessibility({ accessibilityLabel: props.panelLabel }) : undefined)}
             style={styles.scene}
             collapsable={false}
             inert={isWeb && !isFocused ? true : undefined}

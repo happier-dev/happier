@@ -204,6 +204,17 @@ class RetainedTabScroll extends Component<RetainedTabScrollProps, object, SavedT
   }
 }
 
+export function resolveHappierTabPanelAccessibility(props: Readonly<{
+  labelledBy?: string;
+  accessibilityLabel?: string;
+}>) {
+  return {
+    role: props.labelledBy !== undefined || props.accessibilityLabel !== undefined ? 'tabpanel' as const : undefined,
+    accessibilityLabel: props.accessibilityLabel,
+    'aria-labelledby': props.labelledBy,
+  };
+}
+
 /**
  * One panel's mounted subtree and the single owner of its active interval.
  *
@@ -241,7 +252,8 @@ function HappierTabPanel(props: Readonly<{
     readers: new Set<HappierRetainedScrollAnchorReaderInternal>(),
   } : null, [retainedScroll]);
   const panelRef = useRef<View>(null);
-  const named = props.labelledBy !== undefined || props.accessibilityLabel !== undefined;
+  const panelAccessibility = resolveHappierTabPanelAccessibility(props);
+  const named = panelAccessibility.role !== undefined;
   useLayoutEffect(() => {
     const panel: unknown = panelRef.current;
     if (Platform.OS !== 'web' || !active || !named
@@ -297,10 +309,8 @@ function HappierTabPanel(props: Readonly<{
       <HappierUiAnimationActivityProviderInternal active={props.active}>
       <View
         ref={panelRef}
-        role={named ? 'tabpanel' : undefined}
-        accessibilityLabel={props.accessibilityLabel}
+        {...panelAccessibility}
         nativeID={props.nativeID}
-        aria-labelledby={props.labelledBy}
         // A retained panel keeps its subtree but must not occupy layout or be
         // reachable by assistive technology, or the surface would expose
         // several panels for one selected tab.

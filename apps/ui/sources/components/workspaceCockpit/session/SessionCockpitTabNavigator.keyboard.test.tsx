@@ -1076,6 +1076,30 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
         }
     });
 
+    it('names the Files tab panel when cockpit navigation opens it on web', async () => {
+        const { Platform } = await import('react-native');
+        const { t } = await import('@/text');
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+
+        try {
+            const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
+            const screen = await renderScreen(
+                <SessionCockpitTabNavigator initialSurface="chat" scopeId="session:s1" sessionId="s1" terminalTabAvailable={false} />,
+            );
+
+            await act(async () => { navigatorState.registeredChrome?.switchSurface('browse'); });
+            expect(navigatorState.activeRouteName).toBe('browse');
+            expect(screen.findHostByTestId('session-cockpit-scene:browse')?.props).toMatchObject({
+                role: 'tabpanel',
+                accessibilityLabel: t('common.files'),
+                'aria-hidden': undefined,
+            });
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
+    });
+
     it('hides inactive native scene descendants from accessibility and pointer interaction', async () => {
         const { Platform } = await import('react-native');
         const originalPlatform = Platform.OS;

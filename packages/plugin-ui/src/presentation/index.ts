@@ -97,6 +97,8 @@ export { happierDiscretePressStyle } from './interaction/pressFeedback.js';
 export { HAPPIER_PAINT_FADE_DURATION_CSS, happierHoverPaintTransitionStyle } from './interaction/pressFeedback.js';
 // Host-only: an icon button's unpainted press frame, shared per disabled state (core IconButton's press host).
 export { resolveHappierIconButtonFrame } from './interaction/iconButtonChrome.js';
+// Host-only: a custom navigator can use the same named panel semantics as Tabs.
+export { resolveHappierTabPanelAccessibility } from './navigation/Tabs.js';
 // Host-only: a tab bar shows the pressed tab before its owner builds the new surface (P03-TAB-SWITCH). Core bars and
 // the public Tabs draw through it; not part of the governed public plugin API.
 export { useHappierTabSelection } from './navigation/tabSelection.js';
