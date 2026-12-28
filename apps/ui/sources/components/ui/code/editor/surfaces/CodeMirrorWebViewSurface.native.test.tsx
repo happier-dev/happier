@@ -446,7 +446,7 @@ describe('CodeMirrorWebViewSurface (native)', () => {
         emitEnvelope({ v: 1, type: 'ready', payload: { ok: true } });
         const listener = vi.fn();
         ref.current!.subscribeSelection!(listener);
-        // Unknown geometry is asked for, never guessed.
+        const stopWatching = ref.current!.watchGeometry!([{ line: 2, character: null }, { line: 3, character: 5 }]);
         expect(ref.current!.getLineRect!(2)).toBeNull();
         expect(ref.current!.getPositionRect!(3, 5)).toBeNull();
         const watched = postMessageSpy.mock.calls.map(([raw]) => JSON.parse(raw)).filter((envelope) => envelope.type === 'geometry.watch').at(-1);
@@ -464,6 +464,21 @@ describe('CodeMirrorWebViewSurface (native)', () => {
         // A new document starts with no geometry.
         await screen.update(<CodeMirrorWebViewSurface ref={ref} resetKey="geometry-2" value="other" language="text" onChange={vi.fn()} />);
         expect(ref.current!.getPositionRect!(3, 5)).toBeNull();
+        stopWatching();
+        await screen.unmount();
+    });
+    it('keeps a line that a single read asked for up to date as the text scrolls', async () => {
+        postMessageSpy.mockClear();
+        const ref = React.createRef<CodeEditorHandle>();
+        const screen = await renderScreen(<CodeMirrorWebViewSurface ref={ref} resetKey="anchor" value="one" language="text" onChange={() => {}} />);
+        emitEnvelope({ v: 1, type: 'ready', payload: { ok: true } });
+        expect(ref.current!.getLineRect!(1)).toBeNull();
+        expect(postMessageSpy.mock.calls.map(([raw]) => JSON.parse(raw)).filter(envelope => envelope.type === 'geometry.watch').at(-1)?.payload.positions)
+            .toEqual([{ line: 1, character: null }]);
+        const answer = (y: number) => emitEnvelope({ v: 1, type: 'geometry', payload: { items: [{ line: 1, character: null, rect: { x: 40, y, width: 300, height: 18 } }] } });
+        answer(20);
+        answer(-60);
+        expect(ref.current!.getLineRect!(1)?.y).toBe(-60);
         await screen.unmount();
     });
     it('reveals after document initialization and publishes engine history without rerendering its host', async () => {

@@ -23,6 +23,8 @@ import type { CodeEditorHandle as PortableCodeEditorHandle, CodeEditorProps as P
 export type CodeEditorProps = PortableCodeEditorProps & Readonly<{ accessibilityLabel?: string }>;
 export type { CodeEditorSelectionRange, CodeEditorCompletionPosition, CodeEditorCompletionItem, CodeEditorCompletionSource } from '@happier-dev/plugin-ui/presentation';
 export type CodeEditorHandle = PortableCodeEditorHandle & Readonly<{
+    /** Keep these positions measured until the returned cleanup runs. */
+    watchGeometry?: (positions: readonly Readonly<{ line: number; character: number | null }>[]) => () => void;
     /** Compare and replace at the active engine's mutation point, acknowledging the actual effect. */
     replaceDocumentIfCurrent?: (edit: import('./editorDocumentReplacement').EditorDocumentReplacement) => Promise<import('./editorDocumentReplacement').EditorDocumentReplacementResult>;
     setLanguageIntelligence?: (port: CodeEditorLanguageIntelligence | null) => void;

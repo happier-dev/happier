@@ -232,6 +232,7 @@ function usePeekPlacement(
     const getLineRect = handle?.getLineRect;
     if (!target || (!getLineRect && !getPeekZoneRect)) { setPlacement(null); return; }
     const line = target.line;
+    const stopWatching = handle?.watchGeometry?.([{ line, character: null }]);
     const update = () => {
       const zone = getPeekZoneRect?.() ?? null;
       const rect = zone ?? getLineRect?.(line) ?? null;
@@ -251,7 +252,11 @@ function usePeekPlacement(
       });
     };
     update();
-    return handle?.subscribeSelection?.(update);
+    const unsubscribe = handle?.subscribeSelection?.(update);
+    return () => {
+      unsubscribe?.();
+      stopWatching?.();
+    };
   }, [handle, target, regionRef, getPeekZoneRect, zoneGap]);
   return { placement, zoned };
 }

@@ -52,4 +52,31 @@ describe('FileEditorAgentPresence (Edit mode)', () => {
             expect(screen.findByTestId('file-editor-agent-caret')).toBeNull();
         } finally { await screen.unmount(); standardCleanup(); }
     });
+
+    it('measures only the caret place in use, and nothing once it is gone', async () => {
+        const boundary = editorBoundary();
+        const watched: { line: number; character: number | null }[] = [];
+        let value = text;
+        const handle: TextEditorHandle = {
+            ...boundary.handle,
+            getValue: () => value,
+            watchGeometry: (positions) => {
+                watched.push(...positions);
+                return () => { for (const position of positions) watched.splice(watched.indexOf(position), 1); };
+            },
+        };
+        const presence = { startLine: 14, endLine: 15, agentId: null, agentName: 'Claude', reducedMotion: false };
+        const screen = await renderScreen(<FileEditorAgentPresence handle={handle} presence={presence} />, {
+            createNodeMock: () => ({ measureInWindow: (cb: (x: number, y: number, w: number, h: number) => void) => cb(80, 150, 800, 600) }),
+        });
+        try {
+            await act(async () => {});
+            expect(watched).toEqual([{ line: 14, character: null }, { line: 15, character: null }, { line: 15, character: 7 }]);
+            value = text.replace('line 15', 'line 15!');
+            await act(async () => { boundary.scroll(0); });
+            expect(watched).toEqual([{ line: 14, character: null }, { line: 15, character: null }, { line: 15, character: 8 }]);
+            await screen.update(<FileEditorAgentPresence handle={handle} presence={null} />);
+            expect(watched).toEqual([]);
+        } finally { await screen.unmount(); standardCleanup(); }
+    });
 });

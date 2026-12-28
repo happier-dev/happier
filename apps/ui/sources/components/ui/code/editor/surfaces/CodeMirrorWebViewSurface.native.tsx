@@ -152,7 +152,9 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         historyRef.current = { canUndo: false, canRedo: false };
         for (const listener of historyListenersRef.current) listener(historyRef.current);
         geometryRef.current.clear();
-        geometryWatchRef.current.clear();
+        for (const [key, watch] of geometryWatchRef.current) {
+            if (watch.subscribers === 0) geometryWatchRef.current.delete(key);
+        }
     }, [props.resetKey]);
     const [decorations] = React.useState(() => new Map<EditorDecorationLayer, readonly EditorDecoration[]>());
     const decorationsRef = React.useRef(decorations);
@@ -165,14 +167,16 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         selectionRef.current = selection;
         for (const listener of selectionListenersRef.current) listener();
     }, []);
-    // Geometry the host draws over (Track's caret and wash): asked of the WebView once per line/position and
-    // answered again as the text moves. Rects arrive in the WebView's coordinates; the container adds its origin.
+    // Geometry the host draws over (Track's caret and wash), answered again as the text moves. Rects arrive in the
+    // WebView's coordinates; the container adds its origin.
     type GeometryRect = NonNullable<ReturnType<NonNullable<CodeEditorHandle['getLineRect']>>>;
+    type GeometryPosition = Parameters<NonNullable<CodeEditorHandle['watchGeometry']>>[0][number];
     const containerRef = React.useRef<View | null>(null);
     const originRef = React.useRef({ x: 0, y: 0 });
     const [geometryMap] = React.useState(() => new Map<string, GeometryRect | null>());
     const geometryRef = React.useRef(geometryMap);
-    const [geometryWatchMap] = React.useState(() => new Map<string, { line: number; character: number | null }>());
+    // Zero subscribers: a single read asked for the position. It stays measured, so a later read isn't out of date.
+    const [geometryWatchMap] = React.useState(() => new Map<string, { position: GeometryPosition; subscribers: number }>());
     const geometryWatchRef = React.useRef(geometryWatchMap);
 
     const wrapLines = props.wrapLines ?? true;
@@ -395,16 +399,50 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         return pending;
     }, [requestDocumentSnapshot]);
 
+    const postGeometryWatches = React.useCallback(() => {
+        if (!readyRef.current) return;
+        postEnvelope({ v: 1, type: 'geometry.watch', payload: {
+            positions: Array.from(geometryWatchRef.current.values(), ({ position }) => position),
+        } });
+    }, [postEnvelope]);
+
+    const watchGeometry = React.useCallback<NonNullable<CodeEditorHandle['watchGeometry']>>((positions) => {
+        let changed = false;
+        const keys = positions.map((position) => {
+            const key = `${position.line}:${position.character ?? ''}`;
+            const watch = geometryWatchRef.current.get(key);
+            if (watch) {
+                watch.subscribers += 1;
+            } else {
+                geometryWatchRef.current.set(key, { position, subscribers: 1 });
+                changed = true;
+            }
+            return key;
+        });
+        if (changed) postGeometryWatches();
+        return () => {
+            let removed = false;
+            for (const key of keys) {
+                const watch = geometryWatchRef.current.get(key)!;
+                watch.subscribers -= 1;
+                if (watch.subscribers > 0) continue;
+                geometryWatchRef.current.delete(key);
+                geometryRef.current.delete(key);
+                removed = true;
+            }
+            if (removed) postGeometryWatches();
+        };
+    }, [postGeometryWatches]);
+
     const readGeometry = React.useCallback((line: number, character: number | null): GeometryRect | null => {
         const key = `${line}:${character ?? ''}`;
         if (!geometryWatchRef.current.has(key)) {
-            geometryWatchRef.current.set(key, { line, character });
-            if (readyRef.current) postEnvelope({ v: 1, type: 'geometry.watch', payload: { positions: [...geometryWatchRef.current.values()] } });
-            return null;
+            geometryWatchRef.current.set(key, { position: { line, character }, subscribers: 0 });
+            postGeometryWatches();
         }
         const rect = geometryRef.current.get(key);
         return rect ? { ...rect, x: rect.x + originRef.current.x, y: rect.y + originRef.current.y } : null;
-    }, [postEnvelope]);
+    }, [postGeometryWatches]);
     React.useImperativeHandle(
         ref,
         () => ({
@@ -420,6 +458,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
             getSelection: () => selectionRef.current,
             getLineRect: (line) => readGeometry(line, null),
             getPositionRect: (line, character) => readGeometry(line, character),
+            watchGeometry,
             subscribeSelection: (listener) => {
                 selectionListenersRef.current.add(listener);
                 return () => { selectionListenersRef.current.delete(listener); };
@@ -469,7 +508,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
             getSignatureHelp: () => signatureRef.current,
             subscribeSignatureHelp: listener => { signatureListenersRef.current.add(listener); return () => { signatureListenersRef.current.delete(listener); }; },
         }),
-        [find, flushPendingChange, inlineSuggestions, postEnvelope, readGeometry, replaceDocumentIfCurrent, runCommand, setLanguageIntelligence],
+        [find, flushPendingChange, inlineSuggestions, postEnvelope, readGeometry, replaceDocumentIfCurrent, runCommand, setLanguageIntelligence, watchGeometry],
     );
 
     const sendInit = React.useCallback(() => {
@@ -494,8 +533,8 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         postNextEdit();
         if (findRequestRef.current) postFind({ v: 1, type: 'find.set', payload: findRequestRef.current });
         for (const [layer, items] of decorationsRef.current) postEnvelope({ v: 1, type: 'decorations.set', payload: { layer, items } });
-        if (geometryWatchRef.current.size) postEnvelope({ v: 1, type: 'geometry.watch', payload: { positions: [...geometryWatchRef.current.values()] } });
-    }, [postEnvelope, postFind, postIntelligence, postNextEdit, settleNextEditApply]);
+        if (geometryWatchRef.current.size) postGeometryWatches();
+    }, [postEnvelope, postFind, postGeometryWatches, postIntelligence, postNextEdit, settleNextEditApply]);
 
     React.useEffect(() => {
         if (lastDocRef.current === props.value) return;
@@ -781,9 +820,11 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
                             if (!item || typeof item !== 'object') continue;
                             const value = item as Record<string, unknown>;
                             if (!Number.isInteger(value.line) || (value.character !== null && !Number.isInteger(value.character))) continue;
+                            const key = `${value.line}:${value.character ?? ''}`;
+                            if (!geometryWatchRef.current.has(key)) continue;
                             const rect = value.rect && typeof value.rect === 'object' ? value.rect as Record<string, unknown> : null;
                             const valid = rect && ['x', 'y', 'width', 'height'].every((key) => typeof rect[key] === 'number' && Number.isFinite(rect[key]));
-                            geometryRef.current.set(`${value.line}:${value.character ?? ''}`, valid
+                            geometryRef.current.set(key, valid
                                 ? { x: Number(rect.x), y: Number(rect.y), width: Number(rect.width), height: Number(rect.height) } : null);
                         }
                         for (const listener of selectionListenersRef.current) listener();

@@ -16,7 +16,10 @@ import { createCodeMirrorDecorations } from './codeMirrorDecorations';
 import { createCodeMirrorLanguageIntelligence } from './codeMirrorLanguageIntelligence';
 import { createCodeMirrorInlineSuggestions } from './codeMirrorInlineSuggestions';
 import { CodeMirrorWebViewSurface } from '../surfaces/CodeMirrorWebViewSurface.native';
-import type { CodeEditorHandle } from '../codeEditorTypes';
+import type { CodeEditorHandle, TextEditorHandle } from '../codeEditorTypes';
+import { FileEditorPanel } from '@/components/workspaces/files/file/editor/FileEditorPanel';
+import { FileEditorAgentPresence } from '@/components/workspaces/files/file/editor/FileEditorAgentPresence';
+import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
 import { createEditorDocumentHistory } from '../editorDocumentHistory';
 import { renderScreen } from '@/dev/testkit';
 import { getFileLanguageFromPath } from '@/utils/code/fileLanguage';
@@ -34,6 +37,7 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('react-native-webview', () => ({
     // Only the native transport is replaced; both bridge and surface run unchanged.
     WebView: React.forwardRef((props: { onMessage: NonNullable<typeof nativeBoundary.onMessage> }, ref) => {
@@ -49,7 +53,7 @@ vi.mock('./codemirrorWebViewBundle.generated', async (importOriginal) => ({
     CODEMIRROR_WEBVIEW_BUNDLE_JS: '/* installed modules supplied by test */',
 }));
 
-type Envelope = { v: number; type: string; payload: { doc?: string; requestId?: string; message?: string; status?: unknown } };
+type Envelope = { v: number; type: string; payload: { doc?: string; requestId?: string; message?: string; status?: unknown; items?: { line: number; character: number | null }[] } };
 
 /** Hermes keeps no function source: `toString()` answers a stub whose body is not the function. */
 function withHermesFunctionSource<T>(build: () => T): T {
@@ -135,6 +139,67 @@ describe('native CodeMirror WebView line endings', () => {
                 else Reflect.deleteProperty(Range.prototype, name);
             }
         };
+    });
+
+    it('measures a shared overlay line until the last overlay closes', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+        const outbound: string[] = [];
+        nativeBoundary.postMessage.mockImplementation(raw => { outbound.push(raw); });
+        const comment = { startLine: 2, endLine: 2, content: null, close() {} };
+        const presence = { startLine: 1, endLine: 2, agentId: null, agentName: 'Agent', reducedMotion: true };
+        function Surface({ publishHandle, observe }: {
+            publishHandle: React.RefCallback<TextEditorHandle>;
+            observe: (handle: TextEditorHandle | null) => void;
+        }) {
+            const publish = React.useCallback((handle: TextEditorHandle | null) => {
+                publishHandle(handle);
+                observe(handle);
+            }, [publishHandle, observe]);
+            return React.createElement(CodeMirrorWebViewSurface, {
+                ref: publish, resetKey: 'overlays', value: 'one\ntwo\nthree', language: 'text', onChange() {},
+            });
+        }
+        function Overlays({ showComment, showPresence }: { showComment: boolean; showPresence: boolean }) {
+            const [handle, setHandle] = React.useState<TextEditorHandle | null>(null);
+            const editorRef = React.useRef<TextEditorHandle | null>(null);
+            return React.createElement(KeyboardShortcutProvider, { handlers: {} },
+                React.createElement(FileEditorPanel, {
+                    resetKey: 'overlays', value: 'one\ntwo\nthree', language: 'text', surfaceId: 'overlays', editorRef,
+                    onChange() {},
+                    inlineComment: showComment ? comment : null,
+                    renderEditor: publishHandle => React.createElement(Surface, { publishHandle, observe: setHandle }),
+                }),
+                React.createElement(FileEditorAgentPresence, { handle, presence: showPresence ? presence : null }),
+            );
+        }
+        const screen = await renderScreen(React.createElement(Overlays, { showComment: true, showPresence: true }));
+        const bridge = bootBridge(raw => nativeBoundary.onMessage?.({ nativeEvent: { data: raw } }));
+        cleanup = bridge.cleanup;
+        const deliver = (raw: string) => { const envelope = JSON.parse(raw); bridge.send(envelope.type, envelope.payload); };
+        nativeBoundary.postMessage.mockImplementation(deliver);
+        const scroll = async () => {
+            await act(async () => { vi.advanceTimersByTime(64); });
+            const start = bridge.messages.length;
+            await act(async () => {
+                bridge.getView().scrollDOM.dispatchEvent(new Event('scroll'));
+                vi.advanceTimersByTime(64);
+            });
+            return bridge.messages.slice(start).flatMap(message => message.type === 'geometry'
+                ? message.payload.items?.map(({ line, character }) => ({ line, character })) ?? []
+                : []);
+        };
+        try {
+            await act(async () => { for (const raw of outbound.splice(0)) deliver(raw); });
+            expect(await scroll()).toEqual(expect.arrayContaining([{ line: 1, character: null }, { line: 2, character: null }]));
+            await screen.update(React.createElement(Overlays, { showComment: true, showPresence: false }));
+            expect(await scroll()).toEqual([{ line: 2, character: null }]);
+            await screen.update(React.createElement(Overlays, { showComment: false, showPresence: false }));
+            expect(await scroll()).toEqual([]);
+        } finally {
+            await screen.unmount();
+            nativeBoundary.postMessage.mockReset();
+            nativeBoundary.onMessage = null;
+        }
     });
 
     it('sets monospace fallbacks in the isolated editor for a native-only font', () => {

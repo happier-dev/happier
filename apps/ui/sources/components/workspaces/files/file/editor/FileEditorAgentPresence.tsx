@@ -65,6 +65,13 @@ export function FileEditorAgentPresence(
       setPlacement(null);
       return;
     }
+    const watchGeometry = handle.watchGeometry;
+    const stopWatchingLines = watchGeometry?.([
+      { line: startLine, character: null },
+      { line: endLine, character: null },
+    ]);
+    let caretCharacter: number | null = null;
+    let stopWatchingCaret: (() => void) | undefined;
     const update = () => {
       const layer = layerRef.current;
       const first = getLineRect(startLine);
@@ -75,6 +82,11 @@ export function FileEditorAgentPresence(
       }
       const text =
         handle.getValue().replace(/\r\n/g, '\n').split('\n')[endLine - 1] ?? '';
+      if (watchGeometry && caretCharacter !== text.length) {
+        stopWatchingCaret?.();
+        caretCharacter = text.length;
+        stopWatchingCaret = watchGeometry([{ line: endLine, character: caretCharacter }]);
+      }
       const end = getPositionRect?.(endLine, text.length) ?? null;
       layer.measureInWindow((x, y) => {
         const top = (first ?? last)!;
@@ -100,7 +112,12 @@ export function FileEditorAgentPresence(
       });
     };
     update();
-    return handle.subscribeSelection?.(update);
+    const unsubscribe = handle.subscribeSelection?.(update);
+    return () => {
+      unsubscribe?.();
+      stopWatchingCaret?.();
+      stopWatchingLines?.();
+    };
   }, [endLine, handle, startLine]);
   if (!presence) return null;
   return (
