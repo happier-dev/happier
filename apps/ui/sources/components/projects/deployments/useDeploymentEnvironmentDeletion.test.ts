@@ -847,6 +847,7 @@ describe('Environment deletion client over the Action owner', () => {
         await waitForHomeGovernance(() => expect(done).toHaveBeenCalled());
         expect(Modal.alertAsync).toHaveBeenCalledWith(
             expect.stringMatching(/Shop Production.*removed from Happier/),
+            expect.stringMatching(/Shop is no longer on Railway/),
         );
     });
 

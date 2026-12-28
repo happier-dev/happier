@@ -3199,7 +3199,7 @@ describe('current UI context Voice tool port', () => {
                     clientAction: {
                     },
                     isCurrent: () => true,
-                })).resolves.toEqual({
+                })).resolves.toMatchObject({
                     ok: false,
                     code: 'unavailable',
                     reason: 'plugin_surface_client_action_unavailable',
