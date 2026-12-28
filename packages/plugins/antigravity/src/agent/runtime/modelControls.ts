@@ -18,15 +18,9 @@ export const antigravityModelControls: AgentAcpModelControls = {
   resolveModelUpdate({ modelId, modelState }) {
     const models = modelState?.availableModels ?? [];
     if (models.some(model => model.id === modelId)) return null;
-    const match = RETIRED_EFFORT_SUFFIX.exec(modelId);
-    if (!match) return null;
-    const [, familyId, effort] = match as unknown as [string, string, string];
-    if (!models.some(model => model.id === familyId)) return null;
-    const effortOption = models.flatMap(model => model.modelOptions ?? [])
-      .find(option => option.id === ANTIGRAVITY_EFFORT_CONFIG_ID);
-    if (!effortOption) return null;
-    // Keep the current effort when this account's catalog lacks the saved level.
-    const value = effortOption.options?.some(option => option.value === effort) ? effort : effortOption.currentValue;
-    return { modelId: familyId, configOptions: { [ANTIGRAVITY_EFFORT_CONFIG_ID]: value } };
+    const [, familyId, effort] = RETIRED_EFFORT_SUFFIX.exec(modelId) ?? [];
+    if (!familyId || !effort || !models.some(model => model.id === familyId)) return null;
+    // The host can check which efforts are offered once the family is selected.
+    return { modelId: familyId, configOptions: { [ANTIGRAVITY_EFFORT_CONFIG_ID]: effort } };
   },
 };

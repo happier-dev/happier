@@ -2673,7 +2673,7 @@ export class AcpBackend implements CatalogAcpBackend {
       : this.options.projectSetModelResponse?.({ response, requestedModelId, requestMeta, targetModel }) ?? null;
   }
 
-  async setSessionConfigOption(sessionId: SessionId, configId: string, valueId: string): Promise<void> {
+  async setSessionConfigOption(sessionId: SessionId, configId: string, valueId: string): Promise<ReadonlyArray<SessionConfigOption> | null> {
     if (this.disposed) {
       throw new Error('Backend has been disposed');
     }
@@ -2699,7 +2699,7 @@ export class AcpBackend implements CatalogAcpBackend {
     if (this.restrictsSessionModes && normalizedConfigId === 'mode') {
       if (this.options.permissionSessionModeIds) throw new Error('ACP mode is owned by session controls');
       await this.setSessionMode(normalizedSessionId, normalizedValueId);
-      return;
+      return null;
     }
     if (this.hidesSessionConfigModeControls
       && !this.sessionConfigOptionsState?.some(option => option.id === normalizedConfigId)) {
@@ -2762,7 +2762,9 @@ export class AcpBackend implements CatalogAcpBackend {
         this.sessionConfigOptionsState = next;
         this.emit({ type: 'event', name: 'config_options_update', payload: { configOptions: next } });
       }
+      return next;
     }
+    return null;
   }
 
   // Promise resolver for waitForIdle - set when waiting for response to complete
@@ -3879,13 +3881,16 @@ export class AcpBackend implements CatalogAcpBackend {
     const modelConfigOptionId = this.options.modelConfigOptionId
       ?? resolveSessionModelConfigOption(this.sessionConfigOptionsState ?? [])?.id;
     if (modelConfigOptionId) {
-      await this.setSessionConfigOption(
+      const targetOptions = await this.setSessionConfigOption(
         normalizedSessionId,
         modelConfigOptionId,
         providerModelId,
       );
       for (const [configId, valueId] of Object.entries(resolvedUpdate?.configOptions ?? {})) {
-        await this.setSessionConfigOption(normalizedSessionId, configId, valueId);
+        const option = targetOptions?.find(option => option.id === configId);
+        if (option?.options?.some(choice => choice.value === valueId)) {
+          await this.setSessionConfigOption(normalizedSessionId, configId, valueId);
+        }
       }
       return;
     }

@@ -46,12 +46,22 @@ type AcpPromptRecording = readonly (
   | { stopReason: string }
 )[];
 
+type AcpModelCatalog = Readonly<{
+  currentModelId: string;
+  models: readonly Readonly<{
+    id: string;
+    name: string;
+    effort?: Readonly<{ currentValue: string; options: readonly string[] }>;
+  }>[];
+}>;
+
 type AcpWire = Readonly<{
   environment?: Readonly<Record<string, string>>;
   authMethod?: string;
   effortOption?: string;
   resetEffortOnModelChange?: true;
   models?: 'metadata' | 'suffix';
+  recordedModelCatalog?: AcpModelCatalog;
   journal?: 'gemini' | 'kimi';
   /** The vendor's own modes. A conversation opens in the first. */
   modes?: readonly [string, ...string[]];
@@ -172,9 +182,19 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       const geminiChat = (sessionId: string) => geminiLaunchHome
         ? join(geminiLaunchHome, '.gemini', 'tmp', 'workspace', 'chats', `session-${sessionId}.jsonl`)
         : undefined;
-      const choices: Record<string, string> = { model: 'default-model', effort: 'medium' };
-      const models = ['default-model', 'chosen-model'];
+      const catalog = wire.recordedModelCatalog;
+      const modelChoices = catalog?.models.map(({ id, name }) => ({ value: id, name }))
+        ?? ['default-model', 'chosen-model'].map(value => ({ value, name: value }));
+      const models = modelChoices.map(({ value }) => value);
       const efforts = ['low', 'medium', 'high'];
+      const choices: Record<string, string> = { model: catalog?.currentModelId ?? 'default-model', effort: 'medium' };
+      const recordedEffort = () => catalog?.models.find(model => model.id === choices.model)?.effort;
+      function resetRecordedEffort() {
+        const effort = recordedEffort();
+        if (effort) choices.effort = effort.currentValue;
+        else delete choices.effort;
+      }
+      if (catalog) resetRecordedEffort();
       const nativeModel = () => `${choices.model}-${choices.effort}`;
       let mode = replayModes?.[0];
       const describe = () => ({
@@ -188,9 +208,11 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         })) },
       } : { configOptions: [
         { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: choices.model,
-          options: models.map(value => ({ value, name: value })) },
-        { id: effortOption, name: 'Effort', category: 'thought_level', type: 'select', currentValue: choices.effort,
-          options: efforts.map(value => ({ value, name: value })) },
+          options: modelChoices },
+        ...(!catalog || recordedEffort() ? [{
+          id: effortOption, name: 'Effort', category: 'thought_level', type: 'select', currentValue: choices.effort,
+          options: (recordedEffort()?.options ?? efforts).map(value => ({ value, name: value })),
+        }] : []),
       ] }) });
       let buffered = '';
       socket.setEncoding('utf8').on('error', () => undefined).on('data', chunk => {
@@ -246,8 +268,15 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               choices.effort = params.value.slice(last + 1);
             } else if (params.configId === 'model') {
               if (wire.resetEffortOnModelChange && choices.model !== params.value) choices.effort = 'medium';
-              choices.model = params.value;
+              if (choices.model !== params.value) {
+                choices.model = params.value;
+                if (catalog) resetRecordedEffort();
+              }
             } else {
+              if (catalog && !recordedEffort()?.options.includes(params.value)) {
+                write(socket, { id, error: { code: -32602, message: 'Unavailable effort' } });
+                continue;
+              }
               choices.effort = params.value;
             }
             write(socket, { id, result: describe() });
@@ -285,7 +314,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             live = { socket, sessionId: params.sessionId, promptId: id, correlationId: params._meta?.promptId ?? '', turnId };
             const text = promptText(params.prompt);
             prompts.push({ text,
-              model: choices.model!, effort: choices.effort!, conversation: params.sessionId, resumed, ...(mode ? { mode } : {}) });
+              model: choices.model!, effort: choices.effort ?? null, conversation: params.sessionId, resumed, ...(mode ? { mode } : {}) });
             if (answerLost) { answerLost = false; live = null; socket.destroy(); return; }
             if (wire.recordPrompt) {
               void replayPrompt(wire.recordPrompt(launchEnv, mode, text));
@@ -430,7 +459,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         ...(agentId === 'gemini' ? { launchSecret: { name: 'GEMINI_API_KEY', value: 'gemini-fixture-key' } } : {}),
         services: { exec, settings, connectedAccounts, logger: { debug() {}, info() {}, warn() {}, error() {} } },
         readLiveRelayClients: () => sockets.size,
-        model: 'chosen-model', effort: 'low', effortOption, vendor: {
+        model: wire.recordedModelCatalog?.currentModelId ?? 'chosen-model', effort: wire.recordedModelCatalog ? null : 'low', effortOption, vendor: {
           emitStdout(line) { readLive().socket.write(line + '\n'); },
           prompts, steers, get stops() { return stops; }, get running() { return sockets.size; },
           acp: {
@@ -571,6 +600,8 @@ export const withAuggieEngine = acpEngine('auggie', createAuggieAgentRuntime);
 export const withCodeBuddyEngine = acpEngine('codebuddy', createCodeBuddyAgentRuntime);
 export const withFxEngine = acpEngine('fx', createFxAgentRuntime, { steering: 'fx' });
 export const withAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, { effortOption: 'thought_level', steering: 'prompt' });
+export const withRecordedAntigravityModelEngine = (recordedModelCatalog: AcpModelCatalog) =>
+  acpEngine('antigravity', createAntigravityAgentRuntime, { effortOption: 'thought_level', recordedModelCatalog });
 export const withQuietAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, { effortOption: 'thought_level', steering: 'prompt', quietStart: true });
 export const withCustomAcpEngine = acpEngine('custom-acp', createCustomAcpAgentRuntime, { configured: true });
 export const withOhMyPiEngine = acpEngine('ohMyPi', createOhMyPiAgentRuntime, { effortOption: 'reasoning_effort', steering: 'injected' });
