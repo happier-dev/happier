@@ -56,7 +56,9 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    router: { canGoBack: vi.fn(() => false) },
+}).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key, params) =>
     params && typeof params === 'object' && 'presets' in params ? `${key}:${String(params.presets)}` : key }));
 const harness = createHomeGovernanceHarness();
@@ -93,7 +95,7 @@ beforeEach(async () => {
     alert.mockReset();
     confirm.mockReset().mockResolvedValue(false);
     // A secret's page is the route's `secret`; no test inherits the previous one's.
-    (await import('expo-router')).router.setParams({ secret: undefined });
+    (await import('expo-router')).router.setParams({ secret: undefined, add: undefined, serverId: undefined });
     writeClipboard.mockClear();
     installBrowserClipboardBoundary(async text => { await writeClipboard(text); });
     const { Modal } = await import('@/modal');
@@ -102,13 +104,15 @@ beforeEach(async () => {
 });
 afterEach(async () => { await connection?.dispose(); connection = null; standardCleanup(); clearActiveUnsavedChangesGuard(); });
 
-async function mount(editAccess = true, initializeSync = false, beforeRender?: (scope: ServerAccountScope) => Promise<void>) {
+async function mount(editAccess = true, initializeSync = false, beforeRender?: (scope: ServerAccountScope) => Promise<void>,
+    additionalRequestOrigins?: readonly string[]) {
     const serverId = await harness.addHome({ name: 'Secrets Home', serverUrl: 'https://secret-editor.test',
         serverIdentityId: 'srv_secret_editor', accountId: 'account-owner', teamsEnabled: true, currentAccount: true });
     await harness.selectHomes([serverId]);
     if (initializeSync) {
         connection = await restoreServerAccountForTest({ serverUrl: 'https://secret-editor.test', serverIdentityId: 'srv_secret_editor', accountId: 'account-owner',
             credentials: { token: createAccountTokenForTests('account-owner', { currentAccount: true }) },
+            additionalRequestOrigins,
             request: (input, init) => harness.request(input, init),
         });
     }
@@ -1447,6 +1451,63 @@ describe('Saved Secret reveal leaf on the Saved Secrets page', () => {
         expect(text).not.toContain('test-secret');
         if (error !== 'forbidden') expect(text).not.toContain(error);
     });
+});
+
+it('opens an empty Add Secret draft on the displayed Home and cancels with or without history', async () => {
+    const otherHomeUrl = 'https://other-secrets.test';
+    const { screen, scope: focusedHome } = await mount(false, true, undefined, [otherHomeUrl]);
+    const { router } = await import('expo-router');
+    const { buildCommandPaletteCommands } = await import('@/components/appShell/commandPalette/buildCommandPaletteCommands');
+    const { getActiveServerSnapshot, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const { SavedSecretCreateEditor } = await import('@/components/secrets/SavedSecretCreateEditor');
+    const { buildCredentialsSecretRoute } = await import('@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes');
+    const otherHomeId = await harness.addHome({ name: 'Other Secrets Home', serverUrl: otherHomeUrl,
+        serverIdentityId: 'srv_other_secret_editor', accountId: 'account-other', teamsEnabled: true, currentAccount: true, active: false });
+    const displayedHome = { serverId: resolveServerProfileScopeIdForIdentifier(otherHomeId), accountId: 'account-other' };
+    const secret = { ...entry('secret-a'), name: 'Other Home credential', ownerAccountId: displayedHome.accountId };
+    harness.answer(otherHomeId, '/v1/account/saved-secrets/resources', { body: { resources: [secret] } });
+    const detailHref = buildCredentialsSecretRoute({ ref: secret.ref, serverId: otherHomeId });
+
+    // Expo is the boundary here. Apply its destination hrefs as route params.
+    const followHref = (href: string) => {
+        const params = new URLSearchParams(href.split('?')[1]);
+        router.setParams({ secret: params.get('secret') ?? undefined, add: params.get('add') ?? undefined,
+            serverId: params.get('serverId') ?? undefined });
+    };
+    vi.mocked(router.push).mockImplementationOnce(href => followHref(String(href)));
+    vi.mocked(router.back).mockImplementationOnce(() => followHref(detailHref));
+    await act(async () => followHref(detailHref));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(secret.name));
+    const focusBefore = getActiveServerSnapshot().serverId;
+    expect(resolveServerProfileScopeIdForIdentifier(focusBefore)).toBe(focusedHome.serverId);
+    const commands = buildCommandPaletteCommands({
+        sessionsById: {}, isDev: false, activeSessionId: null,
+        features: { executionRunsEnabled: false, voiceEnabled: false },
+        nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} },
+        actions: { execute: async () => ({ ok: true }) }, alert: () => {},
+    });
+    const add = commands.find(command => command.id === 'new-session');
+    expect(add?.title).toBe('secretsSettings.add');
+    await act(async () => { await add?.action(); });
+
+    await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-editor')).not.toBeNull());
+    expect(screen.findAllByType(SavedSecretCreateEditor)[0]?.props.scope).toEqual(displayedHome);
+    expect(screen.findByTestId('saved-secret-create-name')?.props.value).toBe('');
+    expect(screen.findByTestId('saved-secret-create-value')?.props.value).toBe('');
+    expect(getActiveServerSnapshot().serverId).toBe(focusBefore);
+    vi.mocked(router.canGoBack).mockReturnValueOnce(true);
+    await screen.pressByTestIdAsync('saved-secret-create-cancel');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(secret.name));
+    expect(screen.findByTestId('saved-secret-create-editor')).toBeNull();
+
+    // A direct open starts at the draft without a previous entry.
+    await act(async () => followHref(buildCredentialsSecretRoute({ add: true, serverId: otherHomeId })));
+    await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-editor')).not.toBeNull());
+    vi.mocked(router.replace).mockImplementationOnce(href => followHref(String(href)));
+    await screen.pressByTestIdAsync('saved-secret-create-cancel');
+    await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-editor')).toBeNull());
+    expect(router.replace).toHaveBeenLastCalledWith(`/(app)/settings/connected-services/secrets?serverId=${encodeURIComponent(otherHomeId)}`);
+    expect(getActiveServerSnapshot().serverId).toBe(focusBefore);
 });
 
 /** Opens a secret's own page the way the Credentials rail and the Secrets list do: through the route. */

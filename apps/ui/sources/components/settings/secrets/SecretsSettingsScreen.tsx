@@ -92,11 +92,11 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
     const selectedRefNow = React.useRef(selectedRef);
     selectedRefNow.current = selectedRef;
     const addParam = params.add === '1';
-    React.useEffect(() => {
+    const cancelAdd = () => selectEditor(() => {
         if (!addParam) return;
-        setCreating(true);
-        router.setParams({ add: undefined });
-    }, [addParam, router]);
+        if (router.canGoBack()) router.back();
+        else router.replace(buildCredentialsSecretRoute({ serverId: homeId ?? undefined }) as never);
+    });
     const accessEntry = accessSelection === null || accessSelection.scopeKey !== scopeKey
         ? null
         : catalog.entries.find((entry) => entry.ref === accessSelection.ref) ?? null;
@@ -427,7 +427,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         }),
     })) : undefined;
 
-    const createEditor = creating ? (
+    const createEditor = (creating || (addParam && scope)) ? (
         <SavedSecretCreateEditor
             scope={scope}
             enableSourceConnectionTest
@@ -438,7 +438,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             approvalId={approvalId}
             requestApproval={approval.requestApproval}
             onOpenApproval={openApproval}
-            onCancel={clearEditors}
+            onCancel={cancelAdd}
             onDirtyChange={updateEditorDirty}
             onCreated={async (ref, storage) => {
                 clearEditors();
@@ -446,7 +446,8 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
                 // A new secret opens as its page; a shared one opens on who can use it, as sharing is why it
                 // was created.
                 if (storage !== 'personal') setAccessSelection({ scopeKey: `${scope.serverId}:${scope.accountId}`, ref });
-                openSecret(ref);
+                if (addParam) router.replace(buildCredentialsSecretRoute({ ref, serverId: homeId ?? undefined }) as never);
+                else openSecret(ref);
             }}
         />
     ) : null;
@@ -498,8 +499,11 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             onDeleteShared={catalog.sharedEnabled ? removeShared : undefined}
             onDeleteCorruptShared={catalog.sharedEnabled ? removeCorruptShared : undefined}
             moveToVault={moveToVault}
-            onAdd={() => selectEditor(() => setCreating(true))}
-            onCancelAdd={() => { void runGuardedNavigation(clearEditors); }}
+            onAdd={() => selectEditor(() => {
+                if (selectedRef) router.push(buildCredentialsSecretRoute({ add: true, serverId: homeId ?? undefined }) as never);
+                else setCreating(true);
+            })}
+            onCancelAdd={cancelAdd}
             createEditor={createEditor}
             accessEditor={accessEditor}
             onOpenSecret={openSecret}

@@ -27,7 +27,7 @@ const confirm = vi.hoisted(() => vi.fn());
 const modalModule = vi.hoisted(() => {
     let module: Promise<unknown> | null = null;
     return () => module ??= import('@/dev/testkit/mocks/modal').then(({ createModalModuleMock }) =>
-        createModalModuleMock({ confirmResult: true, spies: { alert, confirm } }).module);
+        createModalModuleMock({ confirmResult: true, renderCustomModals: true, spies: { alert, confirm } }).module);
 });
 vi.mock('@/modal', () => modalModule());
 // One route for the test and the screen: the file's mock and the settings helper's must not each build their own.
@@ -60,6 +60,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
     standardCleanup();
+    (await import('@/modal')).Modal.hideAll();
     clearActiveUnsavedChangesGuard();
     resetSavedSecretCatalogEngineForTests();
     await home?.dispose();
@@ -331,68 +332,113 @@ it('keeps the entered replacement when a backup cannot be identified and explain
     expect(home.updates).toHaveLength(0);
 });
 
-it('re-keys the named backup through its controller before retrying the entered replacement', async () => {
+it('retries the missing backup Environment and moves each backup once before replacing', async () => {
     const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
-    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const { DeploymentBackupConfigurationV1Schema } = await import('@happier-dev/deployments/contracts/v1');
     const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
     const { DeploymentBackupConfigureInputV1Schema } = await import('@happier-dev/protocol/deployments/deploymentBackupConfigureV1');
     const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { ModalProvider } = await import('@/modal');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    const accountId = 'account-a';
+    const backupConfiguration = (environmentId: string) => DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
+        destinationRef: { pluginId: 'com.acme.backups', localId: 'archive' }, occurrenceId: 'archive', config: { path: '/backups' },
+        credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
+        ownership: { environmentId, prefix: '' }, retention: { kind: 'keep', daily: 14 },
+        sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }] });
+    const environmentIds = ['environment-backups', 'environment-archive'];
+    const environments = new Map<string, MachineBackedDeploymentEnvironmentHeaderFixtureV1>();
+    const events: string[] = [];
     let controller: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
-    let environment: MachineBackedDeploymentEnvironmentHeaderFixtureV1 | null = null;
-    let serverUrl = 'https://unused.example.test';
-    let rekeyed = false;
+    let archiveAvailable = false;
+    let failedArchiveReads = 0;
+    let recoveredArchiveReads = 0;
+    const serverUrl = 'https://backup-retry.example.test';
     const serverIdentityId = `srv_${'7'.repeat(32)}`;
-    home = await createSecretSettingsTestHarness({ serverIdentityId, settings: settingsParse({ secrets: [] }), handleRequest: async (path, init) => {
-        if (path === '/v1/account/saved-secrets/resources/update' && !rekeyed) {
-            return Response.json({ error: 'backup_rekey_required',
-                backups: [{ environmentId: 'environment-backups', role: 'repositoryPassword' }], hasOtherBackups: false }, { status: 409 });
+    home = await createSecretSettingsTestHarness({ serverUrl, serverIdentityId, accountId,
+        token: createAccountTokenForTests(accountId, { currentAccount: true }), settings: settingsParse({ secrets: [] }), handleRequest: async (path, init) => {
+        if (path === '/v1/account/saved-secrets/resources/update') {
+            events.push('replace');
+            if (!environmentIds.every(id => events.includes(id))) {
+                return Response.json({ error: 'backup_rekey_required',
+                    backups: environmentIds.map(environmentId => ({ environmentId, role: 'repositoryPassword' })),
+                    hasOtherBackups: false }, { status: 409 });
+            }
         }
-        if (environment && path === `/v1/deployments/environments/${environment.id}`) {
-            return Response.json({ ok: true, environment, targetLinks: [] });
+        for (const [id, environment] of environments) {
+            if (path.split('?')[0] !== `/v1/deployments/environments/${id}`) continue;
+            if (id === 'environment-archive') {
+                if (!archiveAvailable) {
+                    failedArchiveReads++;
+                    return Response.json({ error: 'deployment_read_failed' }, { status: 503 });
+                }
+                recoveredArchiveReads++;
+            }
+            const targetLink = createDeploymentTargetLinkHeaderV1({ id: environment.runtimeTargetLinkId,
+                environmentId: id, machines: ['machine-a'],
+                members: [{ machineId: 'machine-a', installationId: 'backup-installation', state: 'active' }] });
+            return Response.json({ ok: true, environment, targetLinks: [targetLink] });
         }
         return controller ? await controller.handle(new URL(path, serverUrl), init) ?? null : null;
     } });
-    serverUrl = new URL(String(home.request.mock.calls[0]![0])).origin;
-    environment = createDeploymentEnvironmentHeaderV1({ id: 'environment-backups', serverId: home.scope.serverId });
-    const detail = createDeploymentEnvironmentDetailV1({ environment });
     const account = await captureLazyActionAccountContext(home.scope.serverId);
     try {
-        await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
-            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Customer backups' },
-            body: JSON.stringify({ ...detail.content, name: 'Customer backups' }) });
+        for (const [index, id] of environmentIds.entries()) {
+            const environment = createDeploymentEnvironmentHeaderV1({
+                id, serverId: home.scope.serverId, owner: { kind: 'account', accountId: home.scope.accountId },
+                createdByAccountId: home.scope.accountId, contentArtifactId: `artifact-${id}`, revision: index + 3,
+            });
+            environments.set(id, environment);
+            const detail = createDeploymentEnvironmentDetailV1({ environment });
+            await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: id },
+                body: JSON.stringify({ ...detail.content, name: id, backup: backupConfiguration(id) }) });
+        }
     } finally { account.dispose(); }
-    const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
-        destinationRef: { pluginId: 'com.acme.backups', localId: 'archive' }, occurrenceId: 'archive', config: { path: '/backups' },
-        credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
-        ownership: { environmentId: environment.id, prefix: '' }, retention: { kind: 'keep', daily: 14 },
-        sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }] });
+
     controller = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: home.scope.accountId,
-        machineId: environment.controllerMachineId, actionId: 'deployments.backups.configure', tokenEpoch: 0,
+        machineId: 'machine-a', installationId: 'backup-installation', actionId: 'deployments.backups.configure', tokenEpoch: 0,
         execute: raw => {
             const input = DeploymentBackupConfigureInputV1Schema.parse(raw);
-            expect(input).toMatchObject({ environmentId: environment!.id, expectedRevision: environment!.revision, intent: 'rekeyAndSave' });
+            const environment = environments.get(input.environmentId)!;
+            expect(input.expectedRevision).toBe(environment.revision);
             if (input.intent !== 'rekeyAndSave') throw new Error('Expected re-key');
-            expect(home!.updates).toHaveLength(0);
             expect(home!.creations).toHaveLength(1);
             expect(input.replacement).toEqual({ ref: `happier:shared-secret:v1:${home!.creations[0]!.resourceId}`, resourceRevision: 1 });
-            rekeyed = true;
-            return { kind: 'configured', environmentId: environment!.id, revision: environment!.revision + 1, configuration };
+            events.push(environment.id);
+            return { kind: 'configured', environmentId: environment.id, revision: environment.revision + 1, configuration: backupConfiguration(environment.id) };
         } });
     const { entry } = await home.addOwnerResource();
-    const screen = await renderSecretPage(entry.ref);
+    const screen = await renderSecretPage(entry.ref, <ModalProvider />);
     await waitForSecretPage(entry.ref, screen);
     await screen.pressByTestIdAsync(`saved-secret:${entry.ref}:rotate`);
     await act(async () => screen.changeTextByTestId(`saved-secret:${entry.ref}:edit-input`, 'synthetic-replacement'));
-    await screen.pressByTestIdAsync(`saved-secret:${entry.ref}:edit-save`);
-    const { Modal } = await import('@/modal');
-    await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
-    expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.props).toMatchObject({
-        input: { value: 'synthetic-replacement', details: { backups: [{ environmentId: 'environment-backups' }] } },
+    // Replace stays pending until the person closes the review, so start it without awaiting its result.
+    await act(async () => { void screen.pressByTestId(`saved-secret:${entry.ref}:edit-save`); });
+    await vi.waitFor(() => {
+        expect(screen.findByTestId('secrets.backup-rekey.start')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('environment-backups');
     });
+    await screen.pressByTestIdAsync('secrets.backup-rekey.start');
+    await vi.waitFor(() => expect(screen.findByTestId('secrets.backup-rekey.partial')).not.toBeNull());
+    expect(events).toEqual(['replace', 'environment-backups']);
+    expect(failedArchiveReads).toBeGreaterThan(0);
+    expect(home.creations).toHaveLength(1);
     expect(home.updates).toHaveLength(0);
-    expect(rekeyed).toBe(false);
+
+    const archive = environments.get('environment-archive')!;
+    environments.set(archive.id, { ...archive, revision: archive.revision + 1 });
+    archiveAvailable = true;
+    await screen.pressByTestIdAsync('secrets.backup-rekey.retry');
+    await vi.waitFor(() => expect(recoveredArchiveReads).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(events).toEqual(['replace', ...environmentIds, 'replace']));
+    await vi.waitFor(() => expect(screen.findByTestId('secrets.backup-rekey.finished')).not.toBeNull());
+    expect(home.creations).toHaveLength(1);
+    expect(home.updates).toHaveLength(1);
+    await screen.pressByTestIdAsync('secrets.backup-rekey.cancel');
+    await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${entry.ref}:edit-input`)).toBeNull());
 });
 
 it.each([false, true])('confirms unreadable-reference consequences before deletion: %s', async accepted => {
@@ -537,10 +583,11 @@ vi.mock('expo-file-system', async () =>
     (await import('@/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock().module);
 
 /** A secret's own page is the route's `secret`, as when the Credentials rail or the Secrets list opens it. */
-async function renderSecretPage(ref: string) {
+async function renderSecretPage(ref: string, modalHost?: React.ReactElement<{ children?: React.ReactNode }>) {
     (await import('expo-router')).router.setParams({ secret: ref });
     const { SecretsSettingsScreen } = await import('./SecretsSettingsScreen');
-    return renderScreen(<SecretsSettingsScreen />);
+    const page = <SecretsSettingsScreen />;
+    return renderScreen(modalHost ? React.cloneElement(modalHost, {}, page) : page);
 }
 
 async function waitForSecretPage(ref: string, screen: Awaited<ReturnType<typeof renderScreen>>) {

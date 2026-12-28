@@ -113,34 +113,29 @@ function SavedSecretBackupRekeySheet(
   );
 
   // Each backup is named by its Environment; the same read gives the revision the re-key is admitted against.
+  const readEnvironments = React.useCallback(async (rows: readonly Backup[], signal: AbortSignal) => {
+    const transport = createDeploymentReadTransport(input.lifetime);
+    const scope = input.lifetime.scope;
+    const entries = await Promise.all(rows.map(async ({ environmentId }) => {
+      const read = await transport.readEnvironment(scope, environmentId, { signal });
+      if (read.ok && read.value.content) {
+        return [environmentId, { environment: { ...read.value.environment, name: read.value.content.name } }] as const;
+      }
+      const { code, retryable } = read.ok
+        ? { code: 'deployment_content_unavailable', retryable: false }
+        : read.failure;
+      return [environmentId, { failure: { ok: false, error: code, errorCode: code, details: { retryable } } }] as const;
+    }));
+    return Object.fromEntries(entries);
+  }, [input.lifetime]);
   React.useEffect(() => {
     const controller = new AbortController();
-    const transport = createDeploymentReadTransport(input.lifetime);
-    const scope = {
-      serverId: input.lifetime.scope.serverId,
-      accountId: input.lifetime.scope.accountId,
-    };
-    void Promise.all(
-      backups.map(async (backup) => {
-        const read = await transport.readEnvironment(
-          scope,
-          backup.environmentId,
-          { signal: controller.signal },
-        );
-        if (read.ok && read.value.content) {
-          return [backup.environmentId, { environment: { ...read.value.environment, name: read.value.content.name } }] as const;
-        }
-        const { code, retryable } = read.ok
-          ? { code: 'deployment_content_unavailable', retryable: false }
-          : read.failure;
-        return [backup.environmentId, { failure: { ok: false, error: code, errorCode: code, details: { retryable } } }] as const;
-      }),
-    ).then((rows) => {
+    void readEnvironments(backups, controller.signal).then((rows) => {
       if (controller.signal.aborted) return;
-      setEnvironments(Object.fromEntries(rows));
+      setEnvironments((current) => ({ ...rows, ...current }));
     });
     return () => controller.abort();
-  }, [backups, input.lifetime]);
+  }, [backups, readEnvironments]);
 
   const blocked = input.details.hasOtherBackups || backups.length === 0;
   const run = React.useCallback(async () => {
@@ -172,12 +167,21 @@ function SavedSecretBackupRekeySheet(
       };
     }
     const selection = replacement.current;
+    const remaining = backups.filter(({ environmentId }) => steps[environmentId] !== 'done');
+    let reads = environments;
+    if (phase === 'partial') {
+      const missing = remaining.filter(({ environmentId }) => !environments[environmentId]?.environment);
+      if (missing.length > 0) {
+        const refreshed = await readEnvironments(missing, new AbortController().signal);
+        reads = { ...environments, ...refreshed };
+        setEnvironments((current) => ({ ...current, ...refreshed }));
+      }
+    }
     const actions = createDeploymentActions(input.lifetime);
     let failed = false;
     const failures: ActionExecuteFailure[] = [];
-    for (const backup of backups) {
-      if (steps[backup.environmentId] === 'done') continue;
-      const read = environments[backup.environmentId];
+    for (const backup of remaining) {
+      const read = reads[backup.environmentId];
       const environment = read?.environment;
       if (!environment && read?.failure) failures.push(read.failure);
       setSteps((current) => ({
@@ -211,7 +215,7 @@ function SavedSecretBackupRekeySheet(
     }
     const result = await input.retryReplace();
     setPhase(result.ok ? 'finished' : 'replaceFailed', !result.ok && result.failure?.actionFailure ? [result.failure.actionFailure] : []);
-  }, [backups, environments, input, setPhase, steps]);
+  }, [backups, environments, input, phase, readEnvironments, setPhase, steps]);
 
   const busy = phase === 'running';
   const primary =

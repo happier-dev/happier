@@ -17,13 +17,12 @@ export function buildMultiProviderPoolSettingsRoute(poolId?: string | null | 'ad
     return `/(app)${SETTINGS_ROUTES.connectedServicesPools}${query}`;
 }
 
-/** A Saved Secret beside the rail (`ref`), or the new-secret draft (`add`). */
-export function buildCredentialsSecretRoute(input: Readonly<{ ref: string; serverId?: string; sharedWithTeamId?: string }> | Readonly<{ add: true }>): string {
-    const query = new URLSearchParams('ref' in input
-        ? { secret: input.ref, ...(input.serverId ? { serverId: input.serverId } : {}),
-            ...(input.sharedWithTeamId ? { sharedWithTeamId: input.sharedWithTeamId } : {}) }
-        : { add: '1' });
-    return `/(app)${CONNECTED_SERVICES_SECRETS_ROUTE}?${query}`;
+/** The Saved Secrets list, a selected secret (`ref`), or the new-secret draft (`add`). */
+export function buildCredentialsSecretRoute(input: Readonly<{ ref: string; serverId?: string; sharedWithTeamId?: string }> | Readonly<{ add?: true; serverId?: string }>): string {
+    const query = new URLSearchParams('ref' in input ? { secret: input.ref } : input.add ? { add: '1' } : {});
+    if (input.serverId) query.set('serverId', input.serverId);
+    if ('ref' in input && input.sharedWithTeamId) query.set('sharedWithTeamId', input.sharedWithTeamId);
+    return `/(app)${CONNECTED_SERVICES_SECRETS_ROUTE}${query.size > 0 ? `?${query}` : ''}`;
 }
 const ACCOUNT_ROUTE = `${CONNECTED_SERVICES_COLLECTION_ROUTE}/account`;
 
