@@ -371,7 +371,7 @@ export function createProjectManifestEditorModel(
       });
       persist();
     },
-    reloadCurrent() {
+    reloadCurrent({ discard = false } = {}) {
       current = snapshot.conflict ?? current;
       basis = current.basis;
       originalText = bytesOf(current);
@@ -383,11 +383,12 @@ export function createProjectManifestEditorModel(
         draft: next,
         formEnabled: next.status === 'valid',
         mode: next.status === 'valid' ? snapshot.mode : 'raw',
-        dirty: startsUnsaved(current),
+        dirty: !discard && startsUnsaved(current),
         conflict: null,
         error: null,
       });
       persist();
+      return basis.kind;
     },
     async save(): Promise<EditorUpdateResult | null> {
       if (

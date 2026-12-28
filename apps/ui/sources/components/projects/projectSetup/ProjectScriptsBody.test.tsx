@@ -863,7 +863,7 @@ describe('ProjectScriptsBody setup affordance', () => {
     expect(shared.calls.filter(call => call.actionId === 'projects.inspect').map(call => call.input.read.kind)).toEqual(['scripts', read]);
   });
 
-  it('pays for whole-project preselection only after explicit Create', async () => {
+  it('preselects scripts on Create and returns to Scripts when the new file is discarded', async () => {
     isolateManifestDrafts();
     shared.inspection = { definition: { basis: { kind: 'absent' }, document: null }, detection,
       importCandidates: [{ source: nativeRef('test'), usage: 'script', availability: 'available', preselected: true }] };
@@ -872,6 +872,14 @@ describe('ProjectScriptsBody setup affordance', () => {
     await screen.pressByTestIdAsync('scripts.create');
     await vi.waitFor(() => expect(screen.findByTestId('project-manifest-editor.script:test')).toBeTruthy());
     expect(shared.calls.filter(call => call.actionId === 'projects.inspect').map(call => call.input.read.kind)).toEqual(['scripts', 'create']);
+
+    await screen.pressByTestIdAsync('project-manifest-editor.discard');
+    expect(screen.findByTestId('scripts.noProjectFile')).toBeTruthy();
+    expect(screen.findByTestId('project-manifest-editor')).toBeNull();
+    expect(shared.calls.find(call => call.actionId === 'projects.manifest.update')).toBeUndefined();
+
+    await screen.pressByTestIdAsync('scripts.create');
+    await vi.waitFor(() => expect(screen.findByTestId('project-manifest-editor.script:test')).toBeTruthy());
   });
 
   it('opens the author document without native discovery and reads compact imports only on disclosure', async () => {

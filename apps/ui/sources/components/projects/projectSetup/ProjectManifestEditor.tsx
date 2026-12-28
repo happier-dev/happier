@@ -384,8 +384,8 @@ function ProjectManifestEditorLeaf(
     if (result?.status === 'saved') props.onSaved();
   };
   const discard = () => {
-    model.reloadCurrent();
-    setRawResetKey((value) => value + 1);
+    if (model.reloadCurrent({ discard: true }) === 'absent') props.onBack();
+    else setRawResetKey((value) => value + 1);
   };
   const conflict = snapshot.conflict;
   const invalid =
