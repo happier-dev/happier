@@ -719,10 +719,14 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         expect(LocalServiceEstablishmentFailureV1Schema.parse(failure.details.establishmentFailure).cause).toBe(cause);
     });
 
-    it.each(['0.0.0.0', '::'])('discovers an owned wildcard listener at %s through its loopback endpoint', async address => {
+    it.each([
+        ['0.0.0.0', [['0.0.0.0', 5173]], 'http://127.0.0.1:5173'],
+        ['::', [['::', 5173]], 'http://[::1]:5173'],
+        ['both loopback families and an inspector port', [['::1', 5173], ['127.0.0.1', 5173], ['127.0.0.1', 9229]], 'http://127.0.0.1:5173'],
+    ] as const)('discovers an owned listener at %s through its loopback endpoint', async (_shape, bindings, baseUrl) => {
         vi.useFakeTimers();
         vi.spyOn(localServiceScan, 'scanPlatformLocalServices').mockResolvedValue({
-            listeners: [{ address, port: 5173, protocol: 'tcp', pid: 42 }],
+            listeners: bindings.map(([address, port]) => ({ address, port, protocol: 'tcp', pid: 42 })),
             processes: new Map([[42, { pid: 42, command: 'python3 -m http.server 5173', processOwnership: 'self' }]]),
             workspaces: [], diagnostics: [],
         });
@@ -736,8 +740,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         expect(result).toHaveProperty('handle');
         if (!('handle' in result)) throw result.error;
         try {
-            expect(result.handle.snapshot()).toMatchObject({ state: 'healthy', port: 5173,
-                baseUrl: address === '::' ? 'http://[::1]:5173' : 'http://127.0.0.1:5173' });
+            expect(result.handle.snapshot()).toMatchObject({ state: 'healthy', port: 5173, baseUrl });
         } finally { await result.handle.dispose(); }
     });
 

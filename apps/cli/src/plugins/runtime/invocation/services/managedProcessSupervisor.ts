@@ -1785,6 +1785,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 entries: inventorySnapshot.entries.filter(candidate => candidate.state === 'listening'
                     && (candidate.address.kind === 'loopback' || candidate.address.kind === 'wildcard')),
                 managedPid, minimumConfidence,
+                declaredPort: spec.mode.kind === 'managedSpawn' ? spec.mode.port : undefined,
             });
             const entry = selected ? inventorySnapshot.entries.find(({ id }) => id === selected.id) : undefined;
             return { selected, family: entry?.address.family, ownerPid: selected?.provenance?.process?.pid ?? null,
