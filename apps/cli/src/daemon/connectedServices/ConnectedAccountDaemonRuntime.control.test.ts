@@ -7,7 +7,8 @@ import {
 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountRevokeResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { createManualTokenConnectedAccount } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
@@ -677,6 +678,10 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
 
   it('returns the committed revocation when the caller aborts inside credential deletion', async () => {
     const controller = new AbortController();
+    const manual = createManualTokenConnectedAccount({
+      name: 'Acme', keyDescription: 'an Acme key', codePrefix: 'acme', headers: [],
+      probe: { async verify() { throw new Error('Revocation does not probe the vendor'); } },
+    });
     const deleteCredential = vi.fn(async () => {
       controller.abort();
       return { success: true as const };
@@ -729,7 +734,8 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
         token: 'token-1',
         establishedRuntimeOwner: {
           invokeWithReceipt: vi.fn(async () => ({
-            result: { status: 'remoteUnsupported' as const },
+            // The stand-in host invokes the actual SDK callback at the vendor port.
+            result: await manual.runtime.revoke({ signal: controller.signal } as Parameters<typeof manual.runtime.revoke>[0]),
             basis: {
               credentialRevision: 'credential-1',
               credentialConfigurationRevision: 'configuration-1',
@@ -753,14 +759,16 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       },
     });
 
-    await expect(runtime.control({
+    const reply = await runtime.control({
       operation: 'revokeAccount',
       account,
       cleanupGroupReferences: true,
-    }, { signal: controller.signal })).resolves.toEqual({
+    }, { signal: controller.signal });
+    expect(ConnectedAccountRevokeResponseV1Schema.parse(reply)).toEqual({
       status: 'revoked',
       account,
       remoteStatus: 'remoteUnsupported',
+      revocationInstruction: 'Revoke this key in the Acme dashboard.',
     });
     expect(deleteCredential).toHaveBeenCalledOnce();
   });

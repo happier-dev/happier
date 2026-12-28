@@ -803,6 +803,8 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                             status: 'revoked' as const,
                             account: command.account,
                             remoteStatus: result.remoteStatus,
+                            ...('revocationInstruction' in result && result.revocationInstruction
+                                ? { revocationInstruction: result.revocationInstruction } : {}),
                         })
                         : Object.freeze({
                             status: 'outcomeUnknown' as const,

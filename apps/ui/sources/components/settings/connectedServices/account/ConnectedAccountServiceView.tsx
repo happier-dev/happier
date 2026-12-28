@@ -1634,11 +1634,17 @@ const ConnectedAccountServiceController = React.memo(
                 if (!result || !isControllerCurrent()) return false;
             }
             if (result.status === 'revoked') {
-                if ('savedSecretCleanup' in result && result.savedSecretCleanup === 'incomplete') {
-                    await Modal.alertAsync(t('connectedServicesSettings.detailRemoveAccount'),
-                        'savedSecretCleanupReason' in result && result.savedSecretCleanupReason === 'unreadable_references'
-                            ? t('connectedServicesSettings.detailRemoveSavedSecretCleanupUnreadablePresets')
-                            : t('connectedServicesSettings.detailRemoveSavedSecretCleanupIncomplete'));
+                const cleanupNotice = 'savedSecretCleanup' in result && result.savedSecretCleanup === 'incomplete'
+                    ? ('savedSecretCleanupReason' in result && result.savedSecretCleanupReason === 'unreadable_references'
+                        ? t('connectedServicesSettings.detailRemoveSavedSecretCleanupUnreadablePresets')
+                        : t('connectedServicesSettings.detailRemoveSavedSecretCleanupIncomplete'))
+                    : undefined;
+                const instruction = result.revocationInstruction;
+                if (instruction || cleanupNotice) {
+                    await Modal.alertAsync(
+                        instruction ? t('connectedServicesSettings.detailAccountRemoved') : t('connectedServicesSettings.detailRemoveAccount'),
+                        [instruction, cleanupNotice].filter(Boolean).join('\n\n'),
+                    );
                 }
                 return true;
             }

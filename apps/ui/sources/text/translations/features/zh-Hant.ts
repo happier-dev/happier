@@ -6314,6 +6314,7 @@ const zhHant: ConnectedServicesSettingsCopy = {
     detailUsedByPoolInUse: ({ pool }) => `透過 ${pool} · 正在使用`,
     detailUsedByCould: '可以使用 · 目前以其他方式登入',
     detailInPool: ({ pool }) => `在 ${pool} 中`,
+    detailAccountRemoved: '帳戶已移除',
     detailRemoveAccount: '移除帳戶',
     detailRemoveNote: ({ service }) => `在所有機器上將 Happier 從此 ${service} 帳戶登出。`,
     detailWorksOnTitle: '可用於',

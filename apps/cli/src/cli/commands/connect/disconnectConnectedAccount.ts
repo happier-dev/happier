@@ -37,7 +37,8 @@ export async function disconnectConnectedAccount(params: Readonly<{
   if (result.status === 'revoked') {
     console.log(ok(`${title}: disconnected (${name})`));
     if (result.remoteStatus !== 'remoteRevoked') {
-      console.log(dim(`Happier no longer has this sign-in. To end it at ${title} too, sign out there.`));
+      console.log(dim(result.revocationInstruction
+        ?? `Happier no longer has this sign-in. To end it at ${title} too, sign out there.`));
     }
     if ('savedSecretCleanup' in result && result.savedSecretCleanup === 'incomplete') {
       console.log(warn('A saved secret of this account could not be removed. Check it in Settings > Saved secrets.'));

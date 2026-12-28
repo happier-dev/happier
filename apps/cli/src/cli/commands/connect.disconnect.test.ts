@@ -84,6 +84,14 @@ it('finds the account behind an Agent name, whichever of its services holds it',
   expect(revoked.map(({ account: ref }) => ref)).toEqual([accounts[2]!.ref]);
 });
 
+it('shows how to revoke a manually entered key after disconnecting it', async () => {
+  const revocationInstruction = 'Revoke the Acme key at https://acme.example/keys.';
+  revoke = command => ({ status: 'revoked', account: command.account, remoteStatus: 'remoteUnsupported', revocationInstruction });
+  const { failure, shown } = await disconnect('anthropic', '--account', 'keys@example.com');
+  expect(failure).toBeNull();
+  expect(shown).toContain(revocationInstruction);
+});
+
 it('removes nothing when the id fits accounts of two services, and shows the command for each', async () => {
   const { failure } = await disconnect('claude', '--profile', 'default');
   expect(revoked).toEqual([]);

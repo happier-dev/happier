@@ -234,6 +234,7 @@ export const en = {
     detailUsedByPoolInUse: ({ pool }: { pool: string }) => `Through ${pool} · in use now`,
     detailUsedByCould: 'Can use it · they sign in their own way today',
     detailInPool: ({ pool }: { pool: string }) => `in ${pool}`,
+    detailAccountRemoved: 'Account removed',
     detailRemoveAccount: 'Remove account',
     detailRemoveAccountConfirm: ({ name }: { name: string }) => `Remove ${name}?`,
     detailRemovePresets: ({ names }: { names: string }) => `Machine presets that use it: ${names}. They can’t create machines until you choose another account for them.`,

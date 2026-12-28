@@ -6394,6 +6394,7 @@ const ca: ConnectedServicesSettingsCopy = {
     detailUsedByPoolInUse: ({ pool }) => `A través de ${pool} · en ús ara`,
     detailUsedByCould: 'El poden fer servir · avui inicien la sessió pel seu compte',
     detailInPool: ({ pool }) => `a ${pool}`,
+    detailAccountRemoved: 'Compte eliminat',
     detailRemoveAccount: 'Elimina el compte',
     detailRemoveNote: ({ service }) => `Tanca la sessió de Happier en aquest compte de ${service} a totes les màquines.`,
     detailWorksOnTitle: 'Funciona a',

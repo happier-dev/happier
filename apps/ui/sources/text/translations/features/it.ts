@@ -6402,6 +6402,7 @@ const it: ConnectedServicesSettingsCopy = {
     detailUsedByPoolInUse: ({ pool }) => `Tramite ${pool} · in uso ora`,
     detailUsedByCould: 'Possono usarlo · oggi accedono a modo loro',
     detailInPool: ({ pool }) => `in ${pool}`,
+    detailAccountRemoved: 'Account rimosso',
     detailRemoveAccount: 'Rimuovi account',
     detailRemoveNote: ({ service }) => `Disconnette Happier da questo account ${service} su ogni macchina.`,
     detailWorksOnTitle: 'Funziona su',

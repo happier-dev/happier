@@ -4786,9 +4786,11 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const bindings = seedPurposeDefaults({ kind: 'account', account: targetAccount.ref }, actionsSettingsV1);
         installDescription({ ...described, accounts: [targetAccount] });
         const approvals = installApprovalBoundary();
+        const revocationInstruction = 'Revoke the Acme key at https://acme.example/keys.';
         handleControl = command => command.operation === 'revokeAccount'
-            ? { status: 'revoked', account: targetAccount.ref, remoteStatus: 'remoteUnsupported' }
+            ? { status: 'revoked', account: targetAccount.ref, remoteStatus: 'remoteUnsupported', revocationInstruction }
             : command.operation === 'listPendingAttempts' ? { status: 'pendingAttempts', attempts: [] } : description;
+        vi.mocked(Modal.alertAsync).mockClear();
         platform.confirm.mockResolvedValue(accepted);
         const screen = await focusedScreen();
         await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:action:disconnect')).not.toBeNull());
@@ -4801,7 +4803,13 @@ describe('ConnectedAccountSetupController real ownership', () => {
             operation: 'revokeAccount', account: targetAccount.ref, cleanupGroupReferences: false,
             expectedCredentialRevision: credentialRevision,
         }] : []);
-        if (!accepted) {
+        if (accepted) {
+            expect(Modal.alertAsync).toHaveBeenCalledWith(
+                t('connectedServicesSettings.detailAccountRemoved'),
+                [revocationInstruction, t('connectedServicesSettings.detailRemoveSavedSecretCleanupIncomplete')].join('\n\n'),
+            );
+        } else {
+            expect(Modal.alertAsync).not.toHaveBeenCalled();
             expect(purposeBoundary!.readBindings()).toEqual(bindings);
             expect(screen.findHostByTestId('qualified-account-detail')).not.toBeNull();
         }

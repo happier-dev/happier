@@ -6428,6 +6428,7 @@ const ru: ConnectedServicesSettingsCopy = {
     detailUsedByPoolInUse: ({ pool }) => `Через ${pool} · используется сейчас`,
     detailUsedByCould: 'Могут использовать · сейчас входят по-своему',
     detailInPool: ({ pool }) => `в ${pool}`,
+    detailAccountRemoved: 'Аккаунт удалён',
     detailRemoveAccount: 'Удалить аккаунт',
     detailRemoveNote: ({ service }) => `Выходит из этого аккаунта ${service} в Happier на всех машинах.`,
     detailWorksOnTitle: 'Работает на',

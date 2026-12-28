@@ -446,6 +446,7 @@ export const ConnectedAccountRevokedResponseV1Schema = lazyZodSchema(() => z.str
     status: z.literal('revoked'),
     account: asProtocolZod(QualifiedConnectedAccountRefSchema),
     remoteStatus: z.enum(['remoteRevoked', 'remoteUnsupported', 'remoteNotAttempted']),
+    revocationInstruction: z.optional(z.string()),
   }));
 
 const ConnectedAccountControlConflictResponseSchema = lazyZodSchema(() =>

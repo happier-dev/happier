@@ -6353,6 +6353,7 @@ const ja: ConnectedServicesSettingsCopy = {
     detailUsedByPoolInUse: ({ pool }) => `${pool} 経由 · 現在使用中`,
     detailUsedByCould: '使用可能 · 現在は別の方法でサインイン',
     detailInPool: ({ pool }) => `${pool} に参加`,
+    detailAccountRemoved: 'アカウントを削除しました',
     detailRemoveAccount: 'アカウントを削除',
     detailRemoveNote: ({ service }) => `すべてのマシンでこの ${service} アカウントから Happier をサインアウトします。`,
     detailWorksOnTitle: '使えるマシン',

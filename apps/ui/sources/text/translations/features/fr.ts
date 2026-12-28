@@ -6429,6 +6429,7 @@ const fr: ConnectedServicesSettingsCopy = {
     detailUsedByPoolInUse: ({ pool }) => `Via ${pool} · utilisé en ce moment`,
     detailUsedByCould: 'Peuvent l’utiliser · se connectent autrement pour l’instant',
     detailInPool: ({ pool }) => `dans ${pool}`,
+    detailAccountRemoved: 'Compte supprimé',
     detailRemoveAccount: 'Supprimer le compte',
     detailRemoveNote: ({ service }) => `Déconnecte Happier de ce compte ${service} sur toutes les machines.`,
     detailWorksOnTitle: 'Fonctionne sur',
