@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -61,6 +61,23 @@ it('uses the addressed Machine request for rooted read, list and tree while reta
       expect.soft(await invoke(RPC_METHODS.READ_FILE, { path: join(rootPath, fileName) })).toMatchObject(readSuccess);
       expect.soft(await addressed(RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE, { rootPath, path: join(workingDirectory, fileName) }))
         .toMatchObject({ success: false, errorCode: 'access_denied' });
+
+      const nested = join(rootPath, 'packages', 'app');
+      const linkedRoot = join(directory, 'linked-root');
+      const linkedNested = join(directory, 'linked-nested');
+      await mkdir(nested, { recursive: true });
+      await writeFile(join(nested, fileName), 'nested content');
+      await symlink(rootPath, linkedRoot, 'junction');
+      await symlink(nested, linkedNested, 'junction');
+
+      const read = (rootPath: string, path: string) => addressed(RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE, { rootPath, path });
+      const rootFile = join(rootPath, fileName);
+      const nestedFile = join(nested, fileName);
+      expect(await read(linkedRoot, rootFile)).toMatchObject(readSuccess);
+      expect(await read(linkedNested, rootFile)).toMatchObject({ success: false, errorCode: 'access_denied' });
+      expect(await read(linkedNested, nestedFile)).toMatchObject({
+        success: true, content: Buffer.from('nested content').toString('base64'),
+      });
     } finally {
       await registration.dispose();
     }

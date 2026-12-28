@@ -12,6 +12,8 @@ import {
     downloadDaemonWorkspaceFileToDestination,
     uploadDaemonWorkspaceFileFromReader,
 } from '@/sync/domains/transfers/runtime/transferRuntime';
+import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
+import { isAbsoluteLocalPath } from '@/utils/path/resolvePathRelativeToRoot';
 import { resolveUploadRelativePath } from '@/sync/domains/transfers/uploadRelativePath';
 import { resolveLocalUploadSourceSizeBytes } from '@/sync/runtime/files/localUploadSourceReader';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -209,7 +211,8 @@ export async function buildUploadEntryPlan(input: UploadEntryPlanInput): Promise
 }
 
 async function planUploadEntries(input: UploadEntryPlanInput): Promise<UploadEntryPlan> {
-    const destinationDir = String(input.destinationDir ?? '').trim().replace(/\\/g, '/').replace(/\/+$/g, '');
+    const destinationDir = input.destinationDir.trim();
+    const absoluteDestination = isAbsoluteLocalPath(destinationDir.replace(/\\/g, '/'));
     const tasks: Array<{ entry: WorkspaceUploadEntry; targetPath: string; overwrite: boolean; sizeBytes: number }> = [];
 
     const invalidPaths: string[] = [];
@@ -217,7 +220,10 @@ async function planUploadEntries(input: UploadEntryPlanInput): Promise<UploadEnt
     for (const entry of input.entries) {
         if (input.signal?.aborted) return uploadCanceledPlan();
         const relativePath = String(entry.relativePath ?? '').trim();
-        const targetPath = resolveUploadRelativePath(destinationDir, relativePath);
+        const entryPath = resolveUploadRelativePath(absoluteDestination ? '' : destinationDir, relativePath);
+        const targetPath = entryPath && absoluteDestination
+            ? resolveMachineAbsolutePath({ rootPath: destinationDir, requestPath: entryPath, pathKind: 'workspace_entry' })
+            : entryPath;
         if (!targetPath) {
             invalidPaths.push(relativePath || '(empty)');
             continue;

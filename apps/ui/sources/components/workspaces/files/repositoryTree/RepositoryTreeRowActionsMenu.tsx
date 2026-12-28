@@ -67,6 +67,8 @@ const renderNoTrigger = () => null;
 
 export function RepositoryTreeRowActionsMenu(props: Readonly<{
     path: string;
+    rowPath?: string;
+    omitPathMutation?: boolean;
     href?: string | null;
     kind: 'file' | 'directory';
     disableWriteActions: boolean;
@@ -137,11 +139,12 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
         originalFile: share.originalFile,
         saveAsArtifact: props.fileMenuContext?.saveAsArtifact ?? saveFolderAsArtifact,
         shareFile: props.fileMenuContext?.shareFile ?? (file ? share.shareFile : undefined),
-        rename: props.fileMenuContext?.rename ?? (() => props.onSelect('repository-tree-menuitem-rename')),
+        rename: props.omitPathMutation ? undefined
+            : props.fileMenuContext?.rename ?? (() => props.onSelect('repository-tree-menuitem-rename')),
         download: props.fileMenuContext?.download ?? (props.kind === 'file' && props.downloadActionsEnabled ? () => props.onSelect('repository-tree-menuitem-download') : undefined),
         openBeside: props.fileMenuContext?.openBeside ?? (workspaceOpen.items.some(item => item.id === 'workspace.open.right')
             ? () => { workspaceOpen.open('splitRight'); } : undefined),
-    }), [file, machineReachable, saveFolderAsArtifact, props.downloadActionsEnabled, props.fileMenuContext, props.kind, props.onSelect, share.mentionInComposer,
+    }), [file, machineReachable, saveFolderAsArtifact, props.downloadActionsEnabled, props.fileMenuContext, props.kind, props.omitPathMutation, props.onSelect, share.mentionInComposer,
         share.copyLink, share.copyPath, share.openInDefaultApp, share.originalFile, share.shareFile, unavailableReason, workspaceOpen]);
     const sharedItems = React.useMemo(() => resolveFileMenuItems(sharedContext, 'treeRow'), [sharedContext]);
     const sharedActions = React.useMemo(() => sharedItems.map(item => ({
@@ -176,7 +179,7 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
                         },
                     ] satisfies RepositoryTreeRowActionItem[])
                     : []),
-                deleteItem,
+                ...(props.omitPathMutation ? [] : [deleteItem]),
             ];
         }
 
@@ -204,11 +207,12 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
                 icon: 'upload',
                 color: theme.colors.text.secondary,
             } satisfies RepositoryTreeRowActionItem] : []),
-            deleteItem,
+            ...(props.omitPathMutation ? [] : [deleteItem]),
         ];
-    }, [props.disableWriteActions, props.downloadActionsEnabled, props.folderCreation?.newFolder, props.folderCreation?.upload, props.kind, theme.colors.text.secondary]);
+    }, [props.disableWriteActions, props.downloadActionsEnabled, props.folderCreation?.newFolder, props.folderCreation?.upload, props.kind, props.omitPathMutation, theme.colors.text.secondary]);
 
-    const menuTitle = props.path.split('/').filter(Boolean).at(-1) ?? props.path;
+    const rowPath = props.rowPath ?? props.path;
+    const menuTitle = rowPath.split('/').filter(Boolean).at(-1) ?? rowPath;
     // Lab FB1k: open first (under the file's name), then share, the row's own file operations, and Discard
     // last and red, each run of rows set apart by a quiet rule.
     const rowActions = React.useMemo<ItemAction[]>(() => {
@@ -236,9 +240,9 @@ export function RepositoryTreeRowActionsMenu(props: Readonly<{
     const menuGroupCount = new Set(rowActions.map(action => action.group?.id)).size;
     const menuContentHeightPx = (rowActions.length + 1) * MENU_ROW_METRICS.minHeightPx
         + menuGroupCount * 2 * MENU_ROW_METRICS.groupSeparatorSpacingPx;
-    const folder = props.path.split('/').filter(Boolean).slice(0, -1).join('/');
+    const folder = rowPath.split('/').filter(Boolean).slice(0, -1).join('/');
     const phoneSheet = React.useMemo(() => (folder ? { subtitle: folder } : {}), [folder]);
-    const safePath = React.useMemo(() => toTestIdSafeValue(props.path), [props.path]);
+    const safePath = React.useMemo(() => toTestIdSafeValue(rowPath), [rowPath]);
     const triggerId = `repository-tree-row-menu-${safePath}`;
 
     return (

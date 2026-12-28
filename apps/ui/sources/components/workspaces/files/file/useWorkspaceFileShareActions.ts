@@ -1,3 +1,5 @@
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 const EMPTY_SCOPED_KEYS: readonly string[] = Object.freeze([]);
@@ -125,7 +127,7 @@ export function useWorkspaceFileShareActions(input: WorkspaceFileShareActionsInp
     }, [workspaceRoot, absolutePath]);
     const workspace = input.workspaceScope;
     const mentionInComposer = actionScope && workspace ? () => reportFileShareFailure(async () => {
-        if (!execution.isCurrent()) return;
+        if (!areServerAccountScopesEqual(actionScope, getActiveServerAccountScope())) return;
         await mention(buildRepositoryFileDragItem({ scope: { serverId: workspace.serverId, accountId: actionScope.accountId }, workspace,
             entryKind: input.entryKind ?? 'file',
             path: resolveMachineAbsolutePath({ rootPath: expandedRoot ?? workspace.rootPath, requestPath: input.path, pathKind: 'workspace_entry' }),

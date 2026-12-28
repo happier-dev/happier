@@ -22,13 +22,13 @@ import { Typography } from '@/constants/Typography';
 import { HAPPIER_TREE_ROW_METRICS as TREE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { usePaneHeaderSlotContent, type PaneHeaderLine } from '@/components/appShell/panes/paneHeaderSlot';
 import { selectScmChangedFileByPath } from '@/scm/scmStatusFiles';
-import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
-import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 import { RepositoryTreeCreateMenu } from '@/components/workspaces/files/repositoryTree/RepositoryTreeCreateMenu';
 import type { FileMenuContext } from '@/components/workspaces/files/file/fileMenus';
 import { applyFileDiscardAction } from '@/scm/operations/applyFileDiscardAction';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import type { WorkspaceFileTarget } from '@happier-dev/protocol/actions/workspaceActionFamily';
+import { useRepositoryTreeWorkingTreeNavigation } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { useSessionGalleryOpener } from '@/components/sessions/panes/details/useSessionGalleryOpenActions';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { GallerySkeleton } from '@/components/workspaces/files/gallery/GallerySkeleton';
@@ -128,6 +128,9 @@ function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowser
         kind: 'sessionDetails', params: { id: props.sessionId, ...(serverId ? { serverId } : {}),
             ...serializeSessionPaneUrlState({ details: { kind: 'file', path } }) },
     }), [props.sessionId, serverId]);
+    const repositoryFileTarget = React.useMemo<WorkspaceFileTarget | null>(() => serverId && !props.onRequestClose
+        ? { kind: 'session', sessionId: props.sessionId, serverId } : null, [props.onRequestClose, props.sessionId, serverId]);
+    const repositoryFileNavigation = useRepositoryTreeWorkingTreeNavigation(repositoryFileTarget);
     // The pane header's live line: where this Session works ("folder on machine"), then how many files changed (the Git pane's words).
     const rootPath = scope?.rootPath ?? (displayIdentity.basePath || null);
     // The same checkout reachability the page's notice says: out of reach, no change fact can arrive.
@@ -137,13 +140,9 @@ function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowser
     // A changed file's row menu ends with Discard all changes in this file, the Session's own discard (lab FB1k).
     const scmWriteEnabled = useFeatureEnabled('scm.writeOperations');
     const commitStrategy = useSetting('scmCommitStrategy');
-    const buildFileMenuContext = React.useCallback((path: string, changedOnly: boolean): Partial<FileMenuContext> => {
+    const buildFileMenuContext = React.useCallback((repositoryPath: string): Partial<FileMenuContext> => {
         if (!scmWriteEnabled || !scmSnapshot || scmSnapshot.capabilities?.writeDiscard !== true) return {};
-        // All files names a row from this Session's folder; changes are named from the repository's, which can be further up.
-        const repositoryPath = changedOnly ? path : rootPath && scmSnapshot.repo.rootPath ? resolvePathRelativeToRoot({
-            path: resolveMachineAbsolutePath({ rootPath, requestPath: path, pathKind: 'workspace_entry' }),
-            root: scmSnapshot.repo.rootPath, preservePathSpelling: true }) : null;
-        const file = repositoryPath ? selectScmChangedFileByPath(scmSnapshot, repositoryPath) : undefined;
+        const file = selectScmChangedFileByPath(scmSnapshot, repositoryPath);
         if (!file) return {};
         return { changes: { discardAll: () => applyFileDiscardAction({ sessionId: props.sessionId, serverId: serverId ?? undefined,
             sessionPath: rootPath, file, snapshot: scmSnapshot, scmWriteEnabled, commitStrategy, surface: 'files' }) } };
@@ -183,6 +182,7 @@ function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowser
             {...props}
             scope={scope}
             fileHref={fileHref}
+            repositoryFileNavigation={repositoryFileNavigation}
             buildFileMenuContext={buildFileMenuContext}
             contextKey={props.sessionId}
             effectsEnabled={machineRpcTargetAvailable}

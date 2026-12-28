@@ -100,6 +100,37 @@ describe('admitted native filesystem operation', () => {
     });
   });
 
+  it('deletes only the addressed repository file under linked session roots', async () => {
+    await withTempDir('happier-native-linked-session-', async directory => {
+      const repository = join(directory, 'repo');
+      const nested = join(repository, 'packages', 'app');
+      const linkedRoot = join(directory, 'linked-root');
+      const linkedNested = join(directory, 'linked-nested');
+      await mkdir(nested, { recursive: true });
+      const rootFile = join(repository, 'package.json');
+      const nestedFile = join(nested, 'package.json');
+      await writeFile(rootFile, 'repository file');
+      await writeFile(nestedFile, 'session file');
+      await symlink(repository, linkedRoot, 'junction');
+      await symlink(nested, linkedNested, 'junction');
+
+      const deleteFile = (rootPath: string, path: string) => executeFilesystemEffectOperation({
+        actionId: 'daemon.filesystem.delete', input: { rootPath, path, recursive: false },
+        workingDirectory: rootPath, accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] },
+      });
+      await expect(deleteFile(linkedNested, rootFile)).resolves.toMatchObject({ success: false, errorCode: 'access_denied' });
+      await expect(deleteFile(linkedNested, nested)).resolves.toMatchObject({ success: false, errorCode: 'root_refused' });
+      expect(await readFile(rootFile, 'utf8')).toBe('repository file');
+      expect(await readFile(nestedFile, 'utf8')).toBe('session file');
+
+      await expect(deleteFile(linkedRoot, rootFile)).resolves.toMatchObject({ success: true });
+      await expect(readFile(rootFile)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile(nestedFile, 'utf8')).toBe('session file');
+      await expect(deleteFile(linkedNested, nestedFile)).resolves.toMatchObject({ success: true });
+      await expect(readFile(nestedFile)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
   it('settles cancellation before native IO without making another Home admission', async () => {
     await withTempDir('happier-native-filesystem-cancel-', async root => {
       const controller = new AbortController();

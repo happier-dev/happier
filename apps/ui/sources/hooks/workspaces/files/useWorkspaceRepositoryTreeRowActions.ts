@@ -16,10 +16,12 @@ import type { RepositoryTreeRowActionMenuItemId } from '@/components/workspaces/
 import { deletePathConfirm } from '@/components/workspaces/files/repositoryTree/deletePathConfirm';
 import { renamePathPrompt } from '@/components/workspaces/files/repositoryTree/renamePathPrompt';
 import { showRenameConflictResolutionDialog } from '@/components/workspaces/files/repositoryTree/showRenameConflictResolutionDialog';
+import { isSafeWorkspaceRelativePath } from '@/utils/path/isSafeWorkspaceRelativePath';
 import { previewFileRenameEdits, showFileRenameReview } from '@/components/workspaces/files/intelligence/showFileRenameReview';
 
 type RepositoryTreeNodeLike = Readonly<{
     path: string;
+    absoluteRoot?: string;
     type: 'file' | 'directory';
 }>;
 
@@ -77,6 +79,7 @@ export function useWorkspaceRepositoryTreeRowActions(params: Readonly<{
     onRequestDownload?: ((params: Readonly<{ path: string; asZip: boolean }>) => Promise<{ ok: true } | { ok: false; error: string; canceled?: true }>) | null;
 }>): Readonly<{
     onSelectRowMenuItem: (node: RepositoryTreeNodeLike, itemId: RepositoryTreeRowActionMenuItemId) => Promise<void>;
+    copyLink: (href: string) => Promise<void>;
     isRenaming: boolean;
 }> {
     const {
@@ -89,6 +92,9 @@ export function useWorkspaceRepositoryTreeRowActions(params: Readonly<{
         writeActionsEnabled,
     } = params;
     const writeClipboard = useClipboardWrite(workspaceScope?.serverId ?? null);
+    const copyLink = React.useCallback(async (href: string) => {
+        if (!await writeClipboard(href)) Modal.alert(t('common.error'), t('items.failedToCopyToClipboard'));
+    }, [writeClipboard]);
     const expandedPathsRef = React.useRef(expandedPaths);
     React.useEffect(() => {
         expandedPathsRef.current = expandedPaths;
@@ -126,7 +132,7 @@ export function useWorkspaceRepositoryTreeRowActions(params: Readonly<{
 
         if (itemId === 'repository-tree-menuitem-rename') {
             if (!writeActionsEnabled) return;
-            let nextPath = await renamePathPrompt({ currentPath: node.path });
+            let nextPath = await renamePathPrompt({ currentPath: node.path, absoluteRoot: node.absoluteRoot });
             if (!nextPath || !current()) return;
 
             if (!target || !files) {
@@ -137,7 +143,7 @@ export function useWorkspaceRepositoryTreeRowActions(params: Readonly<{
             // "Update imports": when a language server would follow the move with edits, the person reviews
             // them first; its apply moves the file. Otherwise, or on "Rename only", the plain move below.
             // A remote computer's language server isn't asked: this query answers for the computer that reaches it.
-            if (node.type === 'file' && !target.workspace) {
+            if (node.type === 'file' && !target.workspace && isSafeWorkspaceRelativePath(node.path) && isSafeWorkspaceRelativePath(nextPath)) {
                 const accountId = lifetime?.scope.accountId ?? null;
                 const edits = await previewFileRenameEdits({ scope: target, accountId, path: node.path, newPath: nextPath });
                 if (!current()) return;
@@ -280,5 +286,5 @@ export function useWorkspaceRepositoryTreeRowActions(params: Readonly<{
         }
     }, [performRowMenuAction]);
 
-    return React.useMemo(() => ({ onSelectRowMenuItem, isRenaming }), [onSelectRowMenuItem, isRenaming]);
+    return React.useMemo(() => ({ onSelectRowMenuItem, copyLink, isRenaming }), [onSelectRowMenuItem, copyLink, isRenaming]);
 }

@@ -25,6 +25,9 @@ import { ManagedWorkspaceStoppedState } from '@/components/workspaces/reachabili
 
 import { t } from '@/text';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
+import type { WorkspaceFileOpenInput } from '@happier-dev/protocol/actions/workspaceActionFamily';
+import { buildWorkspaceFileLink } from '@/utils/url/sessionFileDeepLink';
+import type { RepositoryTreePathMapping } from '@/components/workspaces/files/repositoryTree/repositoryTreePathMapping';
 import { useScmTreeBadgeIndex } from '@/components/workspaces/files/repositoryTree/useScmTreeBadgeIndex';
 import { buildScmTreeBadgeSignature } from '@/components/workspaces/files/repositoryTree/scmTreeBadges';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
@@ -56,6 +59,11 @@ const ADMISSION_UNAVAILABLE = 'admission_unavailable';
 
 export type WorkspaceRepositoryTreeWebDropTarget = RepositoryFileDropTarget;
 export type WorkspaceRepositoryDirectoryState = Readonly<{ loaded: boolean; loading: boolean; error: string | null }>;
+
+export type RepositoryTreeFileNavigation = Readonly<{
+    resolve: (path: string) => WorkspaceFileOpenInput;
+    open: (file: WorkspaceFileOpenInput, intent: 'preview' | 'pinned') => void;
+}>;
 
 type WorkspaceRepositoryTreeNode = LazyDirectoryTreeNode;
 
@@ -111,8 +119,11 @@ type WorkspaceRepositoryTreeListProps = Readonly<{
     onExpandedPathsChange: (paths: string[]) => void;
     onOpenFile: (fullPath: string) => void;
     fileHref?: (fullPath: string) => string | null;
+    repositoryFileNavigation?: RepositoryTreeFileNavigation;
     onOpenFilePinned?: (fullPath: string) => void;
     scmSnapshot?: ScmWorkingSnapshot | null;
+    /** Files browsers may list a workspace rooted inside the repository in SCM status. */
+    pathMapping?: RepositoryTreePathMapping;
     /** Trailing per-row actions; the row reveals them (hover/focus/selected; long press on touch). */
     renderRowActions?: ((node: WorkspaceRepositoryTreeNode, control: FilesystemBrowserRowActionsControl) => React.ReactNode) | null;
     /** Permanent trailing metadata, visible without hover or opening the row's actions. */
@@ -194,18 +205,19 @@ function isDirectoryNode(node: { type: WorkspaceRepositoryTreeNode['type'] }): b
     return node.type === 'directory';
 }
 
-function buildWebDropTarget(node: WorkspaceRepositoryTreeNode): WorkspaceRepositoryTreeWebDropTarget {
-    if (node.type === 'directory') {
-        return {
-            destinationDir: node.path,
-            hoverPath: node.path,
-            autoExpandDirectoryPath: !node.isExpanded && !node.isLoadingChildren ? node.path : null,
-        };
-    }
+function buildWebDropTarget(
+    node: WorkspaceRepositoryTreeNode,
+    actionPath: string | null,
+    workspacePath: string | null,
+    changedPathMapping: RepositoryTreePathMapping | undefined,
+): WorkspaceRepositoryTreeWebDropTarget {
+    const directory = node.type === 'directory';
+    const parentPath = node.parentDirectoryPath ?? '';
     return {
-        destinationDir: node.parentDirectoryPath ?? '',
+        destinationDir: directory || actionPath === null ? actionPath
+            : changedPathMapping ? changedPathMapping.toWorkspaceActionPath(parentPath) : parentPath,
         hoverPath: node.path,
-        autoExpandDirectoryPath: null,
+        autoExpandDirectoryPath: directory && !node.isExpanded && !node.isLoadingChildren ? workspacePath : null,
     };
 }
 
@@ -268,8 +280,13 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
 
     const preservedPaths = React.useMemo(() => [
         ...(props.revealedPaths ?? []),
-        ...(props.scmSnapshot?.entries.flatMap(entry => entry.previousPath ? [entry.path, entry.previousPath] : [entry.path]) ?? []),
-    ], [props.revealedPaths, props.scmSnapshot]);
+        ...(props.scmSnapshot?.entries.flatMap(entry => {
+            const paths = entry.previousPath ? [entry.path, entry.previousPath] : [entry.path];
+            return props.pathMapping
+                ? paths.map(props.pathMapping.toWorkspacePath).filter((path): path is string => Boolean(path))
+                : paths;
+        }) ?? []),
+    ], [props.pathMapping, props.revealedPaths, props.scmSnapshot]);
     const { rootLoading: treeRootLoading, rootError: treeRootError, rootErrorCode: treeRootErrorCode, rootLoaded, nodes: treeNodes, toggleDirectory: toggleTreeDirectory, retryRoot, retryDirectory, gitIgnoreAvailable, liveFileWrites, arrivedPaths, recoveryInFlight } = useWorkspaceRepositoryTreeBrowser({
         scope: props.scope,
         enabled: props.directoryListing !== false,
@@ -367,12 +384,15 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
     }, []);
     const badgeIndex = useScmTreeBadgeIndex(props.scmSnapshot ?? null);
     const badgeSignature = buildScmTreeBadgeSignature(props.scmSnapshot ?? null);
-    const selectedPath = props.selectedPath ?? null;
+    const selectedPath = changedOnly && props.selectedPath != null && props.pathMapping
+        ? props.pathMapping.toRepositoryPath(props.selectedPath)
+        : props.selectedPath ?? null;
     const [selectedPathStore] = React.useState(() => createStore<string | null>(() => selectedPath));
     React.useLayoutEffect(() => { selectedPathStore.setState(selectedPath, true); }, [selectedPathStore, selectedPath]);
     const rowRenderState = React.useMemo(() => ({
         accountScope,
         workspaceScope: props.scope,
+        pathMapping: props.pathMapping,
         treeKeyboard,
         badgeIndex,
         changedOnly,
@@ -383,6 +403,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         claimArrival,
         onOpenFile,
         fileHref: props.fileHref,
+        repositoryFileNavigation: props.repositoryFileNavigation,
         onOpenFilePinned: props.onOpenFilePinned,
         webFileDropEnabled: props.webFileDropEnabled,
         renderRowActions: props.renderRowActions,
@@ -402,6 +423,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         props.scope.serverId,
         props.scope.machineId,
         props.scope.rootPath,
+        props.pathMapping,
         treeKeyboard,
         badgeIndex,
         changedOnly,
@@ -412,6 +434,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         claimArrival,
         onOpenFile,
         props.fileHref,
+        props.repositoryFileNavigation,
         props.onOpenFilePinned,
         props.webFileDropEnabled,
         props.renderRowActions,
@@ -488,21 +511,29 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
     ]);
     const rowVisualExtraData = React.useMemo(() => ({
         href: props.fileHref,
+        repositoryFileNavigation: props.repositoryFileNavigation,
+        pathMapping: props.pathMapping,
         metadata: props.renderRowMetadata,
         subtitle: props.renderRowSubtitle,
         visual: rowVisualSignature,
         touchPrimaryPointer,
-    }), [props.fileHref, props.renderRowMetadata, props.renderRowSubtitle, rowVisualSignature, touchPrimaryPointer]);
+    }), [props.fileHref, props.pathMapping, props.repositoryFileNavigation, props.renderRowMetadata, props.renderRowSubtitle, rowVisualSignature, touchPrimaryPointer]);
 
     const renderRow = React.useCallback(({ node, showDivider }: FilesystemBrowserRowRenderInput) => {
         const rowState = rowRenderStateRef.current;
         const rowTestId = `repository-tree-row-${toTestIdSafeValue(node.path)}`;
-        const badge = rowState.badgeIndex
+        const repositoryPath = !rowState.changedOnly && rowState.pathMapping
+            ? rowState.pathMapping.toRepositoryPath(node.path)
+            : node.path;
+        const changedPathMapping = rowState.changedOnly ? rowState.pathMapping : undefined;
+        const workspacePath = changedPathMapping ? changedPathMapping.toWorkspacePath(node.path) : node.path;
+        const actionPath = workspacePath ?? changedPathMapping?.toWorkspaceActionPath(node.path) ?? null;
+        const badge = rowState.badgeIndex && repositoryPath !== null
             ? (
                 node.type === 'file'
-                    ? rowState.badgeIndex.getFileBadge(node.path)
+                    ? rowState.badgeIndex.getFileBadge(repositoryPath)
                     : node.type === 'directory'
-                        ? rowState.badgeIndex.getDirectoryBadge(node.path)
+                        ? rowState.badgeIndex.getDirectoryBadge(repositoryPath)
                         : null
             )
             : null;
@@ -526,7 +557,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                 : '';
 
         const metadata = rowState.renderRowMetadata?.(node);
-        const liveWrite = node.type === 'file' ? rowState.liveFileWrites.get(node.path) : undefined;
+        const liveWrite = node.type === 'file' && workspacePath !== null ? rowState.liveFileWrites.get(workspacePath) : undefined;
         // Spins in the change mark's slot while the write runs, then the letter returns (lab FB1 `.fl-wspin`).
         const writingMark = liveWrite ? (
             <ActivitySpinner testID={`${rowTestId}-writing`} size={iconMatchedSpinnerSize(12)} color={rowState.theme.colors.text.secondary}
@@ -621,16 +652,24 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         const proposalEmphasis = rowState.rowProposal && (node.type === 'file' || node.type === 'directory')
             ? proposalEmphasisOf(rowState.rowProposal, node)
             : null;
-        const arrived = (node.type === 'file' || node.type === 'directory') && rowState.claimArrival(node.path);
+        const arrived = workspacePath !== null && (node.type === 'file' || node.type === 'directory') && rowState.claimArrival(workspacePath);
+        const filePath = node.type === 'file' ? workspacePath : null;
+        const repositoryNavigation = node.type === 'file' && filePath === null ? rowState.repositoryFileNavigation : undefined;
+        const repositoryFile = repositoryNavigation?.resolve(node.path);
+        const openPreview = repositoryNavigation && repositoryFile ? () => repositoryNavigation.open(repositoryFile, 'preview')
+            : filePath === null ? undefined : () => rowState.onOpenFile(filePath);
+        const openPinned = repositoryNavigation && repositoryFile ? () => repositoryNavigation.open(repositoryFile, 'pinned')
+            : filePath === null ? undefined : () => (rowState.onOpenFilePinned ?? rowState.onOpenFile)(filePath);
+        const href = repositoryFile ? buildWorkspaceFileLink(repositoryFile) : filePath === null ? null : rowState.fileHref?.(filePath) ?? null;
         return (
             <TreeRowArrival arrived={arrived}>
-            <WorkspaceDestinationRow existingMenu={Boolean(rowActions)} href={node.type === 'file' ? rowState.fileHref?.(node.path) ?? null : null}
-                dragSource={rowState.accountScope?.serverId === rowState.workspaceScope.serverId}
+            <WorkspaceDestinationRow existingMenu={Boolean(rowActions)} href={href}
+                dragSource={actionPath !== null && rowState.accountScope?.serverId === rowState.workspaceScope.serverId}
                 entityTitle={node.type === 'directory' ? `${node.name}/` : node.name}
-                entityItem={(node.type === 'file' || node.type === 'directory') && rowState.accountScope?.serverId === rowState.workspaceScope.serverId
+                entityItem={actionPath !== null && (node.type === 'file' || node.type === 'directory') && rowState.accountScope?.serverId === rowState.workspaceScope.serverId
                     ? buildRepositoryFileDragItem({
                         scope: rowState.accountScope, workspace: rowState.workspaceScope, entryKind: node.type,
-                        path: resolveMachineAbsolutePath({ rootPath: rowState.workspaceScope.rootPath, requestPath: node.path }),
+                        path: resolveMachineAbsolutePath({ rootPath: rowState.workspaceScope.rootPath, requestPath: actionPath, pathKind: 'workspace_entry' }),
                     }) : null}
                 // Every row mounts again as it scrolls in: the emphasis rides the destination's own host.
                 style={proposalEmphasis === 'in'
@@ -647,7 +686,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                 testID={rowTestId}
                 treeItemProps={rowState.treeKeyboard.getRowProps(node, active,
                     node.type === 'directory' ? () => { void rowState.toggleDirectory(node.path); } : undefined,
-                    node.type === 'file' ? () => (rowState.onOpenFilePinned ?? rowState.onOpenFile)(node.path) : undefined,
+                    openPinned,
                 )}
                 node={node}
                 title={node.type === 'info' && node.infoKind === 'truncated'
@@ -699,27 +738,23 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                     node.type !== 'file' && node.type !== 'directory'
                         ? undefined
                         : node.type === 'file'
-                            ? () => rowState.onOpenFile(node.path)
+                            ? openPreview
                             : rowState.folderPage
                                 ? () => rowState.folderPage?.onOpenFolder(node.path)
                                 : () => {
                                     void rowState.toggleDirectory(node.path);
                                 }
                 }
-                onDoublePress={
-                    node.type === 'file'
-                        ? () => (rowState.onOpenFilePinned ?? rowState.onOpenFile)(node.path)
-                        : undefined
-                }
+                onDoublePress={openPinned}
                 paddingRight={8}
                 style={{
-                    backgroundColor: rowState.webDropHoverPath === node.path ? rowState.theme.colors.surface.pressed : undefined,
+                    backgroundColor: actionPath !== null && rowState.webDropHoverPath === node.path ? rowState.theme.colors.surface.pressed : undefined,
                 }}
                 wrapContent={
                     Platform.OS === 'web'
                         ? ({ content }) => (node.type === 'directory' || node.type === 'file') && rowState.webFileDropEnabled === true
                             ? (
-                                <WebDropTargetView testID={`${rowTestId}-drop-target`} repositoryFileDropTarget={buildWebDropTarget(node)}>
+                                <WebDropTargetView testID={`${rowTestId}-drop-target`} repositoryFileDropTarget={buildWebDropTarget(node, actionPath, workspacePath, changedPathMapping)}>
                                     {content}
                                 </WebDropTargetView>
                             )

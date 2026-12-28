@@ -9,10 +9,70 @@ import { nativeDocumentPickerBoundary } from '@/components/workspaces/files/repo
 installSessionFilesViewBoundaries({ confirmResult: true });
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
-const { ProjectBrowseFilesSurface } = await import('./ProjectBrowseFilesSurface');
+const { ProjectBrowseFilesSurface, ProjectFilesPaneSurface } = await import('./ProjectBrowseFilesSurface');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
 beforeAll(prepareSessionFilesViewTestkit);
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
+
+it.each([
+    { folder: 'nested', rootPath: '/project-repo/packages/client' },
+    { folder: 'linked', rootPath: '/linked-project-repo' },
+])('opens the working-tree diff from a $folder Project Files companion', async ({ rootPath }) => {
+    const { FilesystemBrowserRow } = await import('@/components/ui/filesystemBrowser/FilesystemBrowserRow');
+    const { WorkspaceDestinationRow } = await import('@/components/appShell/workspace/WorkspaceDestinationRow');
+    const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
+    const { createWorkspaceState, createWorkspaceEmptyTab } = await import('@/components/appShell/workspace/workspaceState');
+    const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
+    const { parseSearchFileTarget, readWorkspaceFileLinkView } = await import('@/utils/url/sessionFileDeepLink');
+    const repoRoot = '/project-repo';
+    const path = 'catalog.json';
+    const workspaceRefId = 'review-project';
+    const snapshot = fileViewSnapshot({ rootPath: repoRoot, entries: [{
+        path, previousPath: null, kind: 'modified', includeStatus: '', pendingStatus: '',
+        hasIncludedDelta: false, hasPendingDelta: true,
+        stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 0, isBinary: false },
+    }] });
+    const project = fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {
+        if (request.method === RPC_METHODS.LIST_DIRECTORY) return { success: true, truncated: false, entries: [] };
+        if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot };
+        return { success: false, errorCode: 'FEATURE_UNSUPPORTED' };
+    } });
+    const admitted = vi.fn(async () => ({ ok: true as const }));
+    const unregister = registerMountedWorkspaceAction(admitted);
+    try {
+        const screen = await project.render(<WorkspaceNavigationProvider value={{
+            active: true, state: createWorkspaceState(createWorkspaceEmptyTab('session')),
+            canGoBack: false, canGoForward: false, openHref: () => false,
+            activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {},
+            navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+            registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+        }}><ProjectFilesPaneSurface scopeId="project-diff" scope={project.scope}
+            workspaceRef={{ id: workspaceRefId, ...project.scope, createdAtMs: 1 }}
+            onOpenFile={() => {}} onOpenFilePinned={() => {}} /></WorkspaceNavigationProvider>);
+        await vi.waitFor(() => expect(screen.findByTestId('repository-tree-show-changed')).toBeTruthy());
+        await screen.pressByTestIdAsync('repository-tree-show-changed');
+        const rowId = `repository-tree-row-${toTestIdSafeValue(path)}`;
+        await vi.waitFor(() => expect(screen.findByTestId(rowId)).toBeTruthy());
+        const href = screen.findAllByType(WorkspaceDestinationRow).find(row => row.props.entityTitle === path)?.props.href;
+        expect(href).toEqual(expect.any(String));
+        expect(parseSearchFileTarget(href!)).toMatchObject({ workspaceRefId, path, rootPath: repoRoot });
+        expect(readWorkspaceFileLinkView(Object.fromEntries(new URL(href!, 'https://happier.invalid').searchParams)))
+            .toMatchObject({ view: 'changes', rootPath: repoRoot });
+        const row = screen.findAllByType(FilesystemBrowserRow).find(row => row.props.node.path === path);
+        await screen.pressByTestIdAsync(rowId);
+        await React.act(async () => row?.props.onDoublePress?.());
+        for (const mode of ['preview', 'newTab']) {
+            await vi.waitFor(() => expect(admitted).toHaveBeenCalledWith(expect.objectContaining({
+                actionId: 'workspace.tabs.open',
+                input: { file: { target: { kind: 'project', workspaceRefId, serverId: project.scope.serverId,
+                    machineId: project.scope.machineId, rootPath }, path, rootPath: repoRoot,
+                    view: 'changes', changesScope: { kind: 'workingTree' } }, mode },
+            })));
+        }
+    } finally {
+        unregister();
+    }
+});
 
 it('keeps the Files companion browsing while promoting a literal file to existing Details', async () => {
     const rootPath = '/files-companion-promotion';
