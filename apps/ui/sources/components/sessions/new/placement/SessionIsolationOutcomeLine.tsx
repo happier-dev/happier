@@ -35,10 +35,16 @@ export function SessionIsolationOutcomeLine(
     testID?: string;
   }>,
 ): React.ReactElement | null {
-  const content = props.outcome.speaks ? <SessionIsolationOutcomeContent {...props} outcome={props.outcome} /> : null;
-  // A remote workspace's line can carry the Agent choice, so every one of its outcomes keeps that control's height:
-  // switching in place, copy or offline never moves a bottom-anchored composer.
-  const remote = props.outcome.speaks && (props.outcome.kind === 'remote'
+  const { outcome } = props;
+  const content = outcome.speaks ? (
+    <>
+      <SessionIsolationOutcomeContent {...props} outcome={outcome} />
+      {outcome.copy ? <OutcomeRow testID={`${props.testID ?? 'session-isolation-outcome'}.copy`}
+        glyph={outcome.copy.glyph} text={outcome.copy.text} link={null} /> : null}
+    </>
+  ) : null;
+  // Keep the Agent choice's clearance reserved for remote workspaces.
+  const remote = outcome.speaks && (outcome.copy || outcome.kind === 'remote'
     || ((props.outcome.kind === 'offline' || props.outcome.kind === 'absent') && props.outcome.inRemoteWorkspace === true));
   return props.reserveSpace
     ? <View testID="session-isolation-outcome-slot" style={[styles.slot, remote ? styles.slotWithControl : null]}>{content}</View>
@@ -127,7 +133,7 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
   }
   const { fresh, machine } = outcome;
   // On the person's own Machine the folder field names where the work runs, so a start that copies nothing only says where.
-  const projectFiles = bringsFiles || props.projectFiles?.override?.kind === 'none' ? props.projectFiles : undefined;
+  const projectFiles = !outcome.copy && (bringsFiles || props.projectFiles?.override?.kind === 'none') ? props.projectFiles : undefined;
   return sandboxRow(projectFiles, (both) => projectFiles
     ? t(fresh ? (both ? 'machineDetailPage.projectFiles.withFresh' : 'machineDetailPage.projectFiles.intoFresh')
       : (both ? 'machineDetailPage.projectFiles.withKept' : 'machineDetailPage.projectFiles.intoKept'), { name, machine })

@@ -18,7 +18,7 @@ export function resolveSessionTargetPlace(input: Readonly<{
 }>): SessionTargetPlace | null {
     if (input.startsElsewhere) return null;
     const workspace = input.remoteWorkspace;
-    if (workspace) return workspace.placement === 'in_place' && workspace.agent === 'workspace'
+    if (workspace?.placement === 'in_place') return workspace.agent === 'workspace'
         ? { kind: 'workspace', name: workspace.workspaceName?.trim() || readSessionPathName(workspace.rootPath) || workspace.rootPath }
         : null;
     return input.isolation?.choice?.kind === 'sandbox' ? { kind: 'sandbox' } : null;
