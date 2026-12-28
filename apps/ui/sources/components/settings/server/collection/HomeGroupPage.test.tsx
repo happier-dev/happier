@@ -24,10 +24,14 @@ vi.mock('@/modal', async () => {
     return createModalModuleMock().module;
 });
 
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+
 // Collect the real UI graph before the behavior deadline; reset only its canonical
 // profile caches so each seeded storage scope remains isolated without reloading it.
 await import('./HomeGroupPage');
 await import('./HomesCollection');
+const { HomesSettingsIndex } = await import('./HomesSettingsIndex');
 const { resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
 
 beforeEach(() => {
@@ -52,6 +56,7 @@ beforeEach(() => {
 afterEach(() => {
     standardCleanup();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
 });
 
 async function renderDraft(chromeShowsTitle = false) {
@@ -65,6 +70,58 @@ async function renderDraft(chromeShowsTitle = false) {
 }
 
 describe('Home group draft', () => {
+    it('can start a new group from the narrow Homes page with no groups yet', async () => {
+        const { HomeGroupPage } = await import('./HomeGroupPage');
+        const { HomesCollectionProvider } = await import('./HomesCollection');
+        const homes = <HomesCollectionProvider><HomesSettingsIndex /></HomesCollectionProvider>;
+        const screen = await renderScreen(homes);
+        await screen.pressByTestIdAsync('settings.homes.addMenu.trigger');
+        await vi.waitFor(() => expect(screen.findByTestId('dropdown-option-group')).not.toBeNull());
+        await screen.pressByTestIdAsync('dropdown-option-group');
+        await vi.waitFor(() => expect(routes.spies.push).toHaveBeenLastCalledWith('/settings/server/groups/new'));
+
+        await screen.update(<HomesCollectionProvider><HomeGroupPage groupId={null} /></HomesCollectionProvider>);
+        await act(async () => screen.changeTextByTestId('settings.homes.groupDraft.name', 'Workshop Homes'));
+        await screen.pressByTestIdAsync('settings.homes.groupDraft.save');
+        expect(routes.spies.replace).toHaveBeenLastCalledWith('/settings/server');
+
+        await screen.update(homes);
+        expect(screen.findAllByProps({ title: 'Workshop Homes' }).length).toBeGreaterThan(0);
+    });
+
+    it.each([false, true])('shows the creation menu only where allowed as the Homes layout splits (locked: %s)', async (locked) => {
+        if (locked) {
+            vi.stubGlobal('isTauri', true);
+            vi.stubGlobal('document', {});
+            vi.stubGlobal('window', {
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+                __HAPPIER_WEB_RUNTIME_CONFIG__: {
+                    organizationPolicyJson: JSON.stringify({
+                        schemaVersion: 1,
+                        organization: 'Example Co',
+                        home: { url: 'https://home-a.example.test', locked: true },
+                    }),
+                },
+            });
+        }
+        const { HappierListDetailLayout } = await import('@happier-dev/plugin-ui/presentation');
+        const { HomesCollectionProvider, HomesCollectionRail } = await import('./HomesCollection');
+        const screen = await renderScreen(<HomesCollectionProvider>
+            <HappierListDetailLayout testID="homes-layout" minListWidth={260} minDetailWidth={480}
+                list={layout => layout?.mode === 'split' ? <HomesCollectionRail /> : null}
+                detail={<HomesSettingsIndex />} detailActive stackedPane="detail" />
+        </HomesCollectionProvider>);
+        for (const width of [390, 1200]) {
+            await act(async () => screen.findHostByTestId('homes-layout')!.props.onLayout({
+                nativeEvent: { layout: { x: 0, y: 0, width, height: 800 } },
+            }));
+            expect(screen.findAllByProps({ testID: 'settings.homes.addMenu.trigger' })
+                .filter(node => typeof node.type === 'string')).toHaveLength(locked ? 0 : 1);
+            if (locked) expect(screen.findByTestId('organization-policy-home')).not.toBeNull();
+        }
+    });
+
     it.each(['rail', 'page'] as const)('includes a Home address and sign-in state in its %s collection row accessible name', async (variant) => {
         const { HomesCollectionList, HomesCollectionProvider } = await import('./HomesCollection');
         const screen = await renderScreen(<HomesCollectionProvider><HomesCollectionList variant={variant} /></HomesCollectionProvider>);
