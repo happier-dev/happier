@@ -225,7 +225,7 @@ export function createLocalServiceActionRoutes(input: Readonly<{
                 && target.kind === 'managed_service' && resource.serviceTarget?.managedServiceId === target.handle.instanceId);
         const browserTarget = preview ? buildLocalServicePreviewBrowserTarget(preview) : undefined;
         const locator = destination ?? (browserTarget ? { serverId: context.serverId ?? configuration.activeServerId,
-            machineId: browserTarget.machineId, targetId: browserTarget.targetId } : null);
+            machineId: browserTarget.machineId, targetId: browserTarget.targetId, sessionId: browserTarget.sessionId } : null);
         const destinationUrl = locator && buildLocalServiceDeclarationPreviewLandingUrlV1(configuration.webappUrl, locator);
         if (destinationUrl) return LocalServiceCopyUrlResultV1Schema.parse({ ...receipt, destinationUrl });
         // Rows without a private destination can still copy their displayed listener in the app.

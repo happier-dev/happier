@@ -26,7 +26,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { normalizeLocalServiceScan } from '../inventory/scanner';
-import { parseLocalServiceDeclarationPreviewLandingUrlV1 } from '@happier-dev/protocol/local/services/preview/v1';
+import { buildLocalServiceDeclarationPreviewLandingUrlV1, parseLocalServiceDeclarationPreviewLandingUrlV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { projectWorktreeRuntimeEnvironment } from '@/workspaces/execution/projectWorktreeRuntime';
 import { createLocalServiceLauncherFeed } from '../launch/feed';
 import { buildBrowserLaunchpadRows, selectRunningServiceForEndedPreview } from '../../../../../../ui/sources/sync/domains/browser/targets/suggestions';
@@ -898,6 +898,24 @@ describe('createLocalServicePreviewRoutes lifecycle', () => {
         expect(first.response.preview.previewId).not.toBe(other.response.preview.previewId);
         expect(other.response.preview.resource.sessionId).toBe('session-2');
         expect(new URL(other.response.preview.accessUrl ?? '').pathname).toBe('/second');
+
+        for (const { response: { preview } } of [first, unscoped]) {
+            const locator = parseLocalServiceDeclarationPreviewLandingUrlV1(
+                buildLocalServiceDeclarationPreviewLandingUrlV1('https://happier.test', {
+                    serverId: 'home-a', machineId: MACHINE_ID, targetId: preview.previewId,
+                    sessionId: preview.resource.sessionId,
+                }),
+            );
+            expect(locator).not.toBeNull();
+            if (!locator) throw new Error('Expected the copied preview locator');
+            const reopen = { machineId: locator.machineId, launchTargetId: locator.targetId, sessionId: locator.sessionId };
+            expect(await routes.openOrCreate(reopen)).toMatchObject({
+                ok: true, response: { status: 'existing', preview: { previewId: preview.previewId } },
+            });
+            expect(await routes.openOrCreate({ ...reopen, sessionId: 'session-2' })).toEqual({
+                ok: false, reasonCode: 'preview_session_mismatch',
+            });
+        }
         const navigated = await routes.openOrCreate({ machineId: MACHINE_ID, sessionId: 'session-1', inventoryEntryId: 'entry-vite', initialPath: { pathname: '/new', search: '?tab=3' } });
         expect(navigated.ok).toBe(true);
         if (navigated.ok) expect(new URL(navigated.response.preview.accessUrl ?? '').pathname).toBe('/new');

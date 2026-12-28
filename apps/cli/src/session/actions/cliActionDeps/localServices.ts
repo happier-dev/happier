@@ -32,7 +32,7 @@ export type CliLocalServiceHost = Readonly<{
 function destinationUrl(target: BrowserViewTargetV1 | undefined, serverId: string): string | null {
   if (target?.kind === 'externalUrl') return target.url;
   return target?.kind === 'localServicePreview' ? buildLocalServiceDeclarationPreviewLandingUrlV1(configuration.webappUrl,
-    { serverId, machineId: target.machineId, targetId: target.targetId }) : null;
+    { serverId, machineId: target.machineId, targetId: target.targetId, sessionId: target.sessionId }) : null;
 }
 
 export function createCliLocalServiceActionDeps(

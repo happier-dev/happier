@@ -10,6 +10,14 @@ import {
 import { LocalServicePreviewNativeRegistrationRequestV1Schema } from './nativeDirect.js';
 
 describe('private declaration preview locator', () => {
+  it('round trips the owning Session of a registered preview without adding an access grant', () => {
+    const locator = { serverId: 'home', machineId: 'machine', targetId: 'registered-preview', sessionId: 'session-a' };
+    const url = buildLocalServiceDeclarationPreviewLandingUrlV1('https://ui.example.test', locator);
+    expect(parseLocalServiceDeclarationPreviewLandingUrlV1(url)).toEqual(locator);
+    expect(parseLocalServiceDeclarationPreviewLandingUrlV1(url.replace('session-a', ''))).toBeNull();
+    expect(new URL(url).searchParams.has('previewToken')).toBe(false);
+  });
+
   it('round trips a declaration without binding a service occurrence or access grant', () => {
     const locator = { serverId: 'home', machineId: 'machine', targetId: 'declaration/one' };
     const url = buildLocalServiceDeclarationPreviewLandingUrlV1('https://ui.example.test', locator);

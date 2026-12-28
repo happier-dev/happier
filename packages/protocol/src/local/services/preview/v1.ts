@@ -8,13 +8,14 @@ import { LocalServiceInventoryEntryActionTargetV1Schema, LocalServiceManagedServ
 
 export const LOCAL_SERVICE_PREVIEW_ID_MAX_LENGTH = 256;
 
-export type LocalServiceDeclarationPreviewLocatorV1 = Readonly<{ serverId: string; machineId: string; targetId: string }>;
+export type LocalServiceDeclarationPreviewLocatorV1 = Readonly<{ serverId: string; machineId: string; targetId: string; sessionId?: string }>;
 
 /** Private UI route consumer opens this stable target through the existing preview Action.
  * This URL carries no grant; each visit requires the person's current Home admission.
  */
 export function formatLocalServiceDeclarationPreviewLandingPathV1(locator: LocalServiceDeclarationPreviewLocatorV1): string {
-  return `/preview-service/${encodeURIComponent(locator.machineId)}/${encodeURIComponent(locator.targetId)}?serverId=${encodeURIComponent(locator.serverId)}`;
+  const session = locator.sessionId === undefined ? '' : `&sessionId=${encodeURIComponent(locator.sessionId)}`;
+  return `/preview-service/${encodeURIComponent(locator.machineId)}/${encodeURIComponent(locator.targetId)}?serverId=${encodeURIComponent(locator.serverId)}${session}`;
 }
 
 export function buildLocalServiceDeclarationPreviewLandingUrlV1(uiBaseUrl: string, locator: LocalServiceDeclarationPreviewLocatorV1): string {
@@ -28,9 +29,13 @@ export function parseLocalServiceDeclarationPreviewLandingUrlV1(value: string): 
     const match = /^\/preview-service\/([^/]+)\/([^/]+)$/.exec(url.pathname);
     const serverId = url.searchParams.get('serverId');
     if (!match || !serverId?.trim()) return null;
+    const sessionId = url.searchParams.get('sessionId');
     const target = BrowserLocalServicePreviewTargetV1Schema.safeParse({ kind: 'localServicePreview',
-      machineId: decodeURIComponent(match[1]!), targetId: decodeURIComponent(match[2]!) });
-    return target.success ? { serverId, machineId: target.data.machineId, targetId: target.data.targetId } : null;
+      machineId: decodeURIComponent(match[1]!), targetId: decodeURIComponent(match[2]!),
+      ...(sessionId !== null ? { sessionId } : {}) });
+    if (!target.success) return null;
+    return { serverId, machineId: target.data.machineId, targetId: target.data.targetId,
+      ...(target.data.sessionId ? { sessionId: target.data.sessionId } : {}) };
   } catch { return null; }
 }
 

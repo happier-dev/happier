@@ -68,7 +68,8 @@ export async function resolveLocalServiceBrowserTarget(target: LocalServiceBrows
         // The stable locator selects a Home and declaration, never an access URL or process.
         if (!deps.accountLifetime || !areServerProfileIdentifiersEquivalent(target.serverId, deps.accountLifetime.scope.serverId))
             return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
-        request = { machineId: target.machineId, launchTargetId: target.targetId };
+        request = { machineId: target.machineId, launchTargetId: target.targetId,
+            ...(target.sessionId ? { sessionId: target.sessionId } : {}) };
     } else {
         const startFailure = resolveLocalServiceStartFailure(target);
         if (startFailure) return { status: 'denied', reasonCode: startFailure.reasonCode };
