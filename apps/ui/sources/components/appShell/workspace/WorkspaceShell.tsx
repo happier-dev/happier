@@ -33,7 +33,6 @@ import { executeWorkspaceUiAction } from './workspaceActionRuntime';
 import { resolveWorkspaceTopRowGroupIds, WorkspaceBarGeometryContext } from './titleBar/workspaceBarGeometry';
 // The body selector shares Expo's already-loaded context, not a second lazy graph.
 import { WorkspaceDestinationBody as DestinationBody } from './WorkspaceDestinationBody';
-import { getDeviceType } from '@/utils/platform/responsive';
 import { mountedTabHoldsUnsavedWork } from '@/utils/navigation/runGuardedNavigation';
 import { readRetainedSessionLayerKeepCount, selectUnmountedHiddenSessionLayers } from '@/sync/engine/sessions/sessionTranscriptRetention';
 import { HorizontalSafeAreaProvider, ScreenSafeAreaFrame, useHorizontalSafeArea, useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
@@ -358,18 +357,18 @@ function WorkspaceGroupView(props: Readonly<{
     const safeGroup = toTestIdSafeValue(group.id);
     const geometry = React.useContext(WorkspaceBarGeometryContext);
     const frameRef = React.useRef<View | null>(null);
-    // Hidden title chrome retains its last real wide geometry; phone measurements cannot retire tabs.
+    const usesTitleBar = props.tabsInTitleBar && !workspace.phone;
     const publishFrame = React.useCallback(() => {
-        if (!geometry || !props.tabsInTitleBar || getDeviceType() === 'phone') return;
+        if (!geometry || !usesTitleBar) return;
         frameRef.current?.measureInWindow?.((x, _y, width) => {
             if (Number.isFinite(x) && Number.isFinite(width) && width > 0) geometry.setGroupFrame(group.id, { x, width });
         });
-    }, [geometry, group.id, props.tabsInTitleBar]);
+    }, [geometry, group.id, usesTitleBar]);
     React.useLayoutEffect(() => {
-        if (!geometry || !props.tabsInTitleBar) return;
+        if (!geometry || !usesTitleBar) return;
         publishFrame();
         return () => geometry.setGroupFrame(group.id, null);
-    }, [geometry, group.id, props.tabsInTitleBar, publishFrame]);
+    }, [geometry, group.id, usesTitleBar, publishFrame]);
     return <View ref={frameRef} testID={`workspace-group-${safeGroup}`} style={[styles.group, safeContentPadding]} onLayout={publishFrame}>
         {props.tabsInTitleBar || workspace.phone ? null : <View style={styles.strip}>
             <WorkspaceGroupTabs workspace={workspace} group={group} catalog={props.catalog}

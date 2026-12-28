@@ -18,7 +18,7 @@ import { registerMountedWorkspaceAction } from '../workspaceActionRuntime';
 import { AppShellMaterialFrame } from '@/components/navigation/shell/AppShellMaterialFrame';
 import { AppShellTitleStrip } from '@/components/navigation/shell/appRail/AppShellTitleStrip';
 import { invokeTestInstanceHandler } from '@/dev/testkit/render/renderScreen';
-import { View } from 'react-native';
+import { Dimensions, View } from 'react-native';
 import { readHitFrameReach } from '@/dev/testkit/harness/hitFrameReach';
 import { HappierUiPlatformProvider } from '@happier-dev/plugin-ui/environment';
 import { DocumentTabStrip, type DocumentTabItem } from '@/components/ui/navigation/DocumentTabStrip';
@@ -99,7 +99,7 @@ function Harness(props: Readonly<{ initial: WorkspaceState; clusterEndPx: number
     };
     return <WorkspaceNavigationProvider value={value}>
         <WorkspaceBarGeometryContext.Provider value={geometry}>
-            {React.createElement('WorkspaceStateProbe', { state, dispatch })}
+            {React.createElement('WorkspaceStateProbe', { state, dispatch, geometry })}
             {props.tabsOnly ? <WorkspaceGroupTabs workspace={value} group={state.groups['group:1']} catalog={props.catalog ?? EMPTY_CATALOG}
                 focused placement="bar" /> : props.chromeActive === undefined ? <>
                 <WorkspaceTitleBar catalog={EMPTY_CATALOG} clusterEndPx={props.clusterEndPx} stripHeightPx={40} trailingStartPx={props.trailingStartPx} />
@@ -209,6 +209,40 @@ describe('WorkspaceTitleBar', () => {
             expect(stripTabs()).toBe(0);
         } finally {
             await screen.unmount();
+        }
+    });
+    it('maximizes and restores a lower pane through the title strip in a narrow full window', async () => {
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 500, height: 800, scale: 1, fontScale: 1 });
+        const initial = threePanes();
+        const frames = windowMeasurement({
+            'workspace-title-bar': { x: 0, width: 500 },
+            'workspace-group-group_1': { x: 0, width: 245 },
+            'workspace-group-group_2': { x: 255, width: 245 },
+            'workspace-group-group_3': { x: 255, width: 245 },
+        });
+        const screen = await renderScreen(<Harness initial={initial} clusterEndPx={0} />, { createNodeMock: frames });
+        const togglePane = async (maximized: string | null) => {
+            const lowerTab = screen.findAllByTestId('workspace-tab-d').find(node => typeof node.props.onLongPress === 'function');
+            expect(lowerTab).toBeDefined();
+            await act(async () => { lowerTab?.props.onLongPress({}); });
+            await screen.pressByTestIdAsync('workspace-tab-menu-maximize');
+            await vi.waitFor(() => { expect(stateOf(screen).maximizedGroupId).toBe(maximized); });
+        };
+        try {
+            expect(screen.findByTestId('workspace-bar-segment-group:3')).toBeNull();
+            await togglePane('group:3');
+            expect(screen.findByTestId('workspace-bar-segment-group:3')).not.toBeNull();
+            await togglePane(null);
+            expect(screen.findByTestId('workspace-bar-segment-group:1')).not.toBeNull();
+            expect(screen.findByTestId('workspace-bar-segment-group:3')).toBeNull();
+
+            await screen.update(<Harness initial={initial} clusterEndPx={0} phone />);
+            expect(screen.root.findByType('WorkspaceStateProbe' as unknown as React.ElementType).props.geometry.getFrames().size).toBe(0);
+            expect(screen.findByTestId('workspace-title-bar')).toBeNull();
+            expect(screen.findByTestId('workspace-tab-d')).toBeNull();
+        } finally {
+            await screen.unmount();
+            dimensions.mockRestore();
         }
     });
     it('changes only the affected document descriptor across a 120-tab title, pin and selection publication', async () => {
