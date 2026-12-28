@@ -18,6 +18,7 @@ import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { SETTINGS_ROUTES, settingsRoutePathname } from '@/components/settings/catalog/routes';
 import { useResolvedSettingsPageCatalog } from '@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog';
 import type { ResolvedSettingsPageNode, SettingsPageIconFactory, SettingsPageSearchResult } from '@/components/settings/catalog/types';
 
@@ -45,8 +46,9 @@ export function useSettingsSearch(options: Readonly<{
     const { clearOnOpen, tag } = options;
     const openRoute = React.useCallback((route: string) => {
         const outcome = runGuardedNavigation(() => {
-            if (clearOnOpen) setQuery('');
-            const destination = clearOnOpen ? route
+            const clearQuery = clearOnOpen || settingsRoutePathname(route) === SETTINGS_ROUTES.general;
+            if (clearQuery) setQuery('');
+            const destination = clearQuery ? route
                 : `${route}${route.includes('?') ? '&' : '?'}${SETTINGS_SEARCH_RETURN_QUERY_PARAM}=1`;
             router.navigate(destination as never);
         });

@@ -15,6 +15,7 @@ const featureGateState = vi.hoisted(() => ({
     enabled: (_featureId: string) => true,
 }));
 const pathnameState = vi.hoisted(() => ({ value: '/settings' }));
+const routeParams = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 const routerPushSpy = vi.hoisted(() => vi.fn());
 const routerNavigateSpy = vi.hoisted(() => vi.fn());
 
@@ -36,6 +37,7 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({
         pathname: () => pathnameState.value,
+        params: () => routeParams.value,
         router: { navigate: routerNavigateSpy, push: routerPushSpy },
     }).module;
 });
@@ -117,6 +119,7 @@ afterEach(async () => {
 describe('SettingsPageSearch', () => {
     afterEach(() => {
         routerNavigateSpy.mockReset();
+        routeParams.value = {};
     });
 
     async function renderSearch() {
@@ -262,6 +265,38 @@ describe('SettingsPageSearch', () => {
 
         await screen.pressByTestIdAsync('settings-page-search.result.notifications');
         expect(routerNavigateSpy).toHaveBeenCalledWith('/settings/notifications?settingsSearch=1');
+    });
+
+    it('reveals Privacy policy in the overview when opened from its own search', async () => {
+        const { SettingsPageSearch } = await import('./SettingsPageSearch');
+        const { SettingsShell } = await import('./SettingsShell');
+        const { SettingsAboutSection } = await import('../SettingsAboutSection');
+        const { useRouter } = await import('@/components/appShell/workspace/destinationRoute');
+        const { OVERVIEW_SETTINGS } = await import('../overview/overviewSettings');
+        const anchor = OVERVIEW_SETTINGS.settings.privacyPolicy.anchor;
+        function About() {
+            const router = useRouter();
+            return <SettingsAboutSection appVersion="test" handleGitHub={vi.fn()} handleVersionClick={vi.fn()}
+                router={router} showChangelog={false} />;
+        }
+        const scrollIntoView = vi.fn();
+        routerNavigateSpy.mockImplementation((route: string) => {
+            routeParams.value = Object.fromEntries(new URL(route, 'https://settings.example').searchParams);
+        });
+        const screen = await renderScreen(withAccount(<SettingsShell><SettingsPageSearch>
+            <About />
+        </SettingsPageSearch></SettingsShell>), {
+            createNodeMock: (element) => element.props.nativeID === `setting-${anchor}` ? { scrollIntoView } : null,
+        });
+        await openSearchField(screen);
+        await typeQuery(screen, 'privacyPolicy');
+        expect(screen.findByTestId(`setting-reveal.${anchor}`)).toBeNull();
+
+        await screen.pressByTestIdAsync('settings-page-search.result.setting.settings.privacyPolicy');
+
+        expect(routerNavigateSpy).toHaveBeenCalledWith('/settings?setting=settings.privacyPolicy');
+        expect(screen.findByTestId(`setting-reveal.${anchor}`)).toBeTruthy();
+        await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
     });
 
     it('opens a setting at its row, and keeps the query for the way back', async () => {
