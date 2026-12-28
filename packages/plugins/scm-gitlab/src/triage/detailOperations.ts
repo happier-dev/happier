@@ -147,7 +147,11 @@ export async function readGitlabPullRequestStatus(input: unknown, context: Plugi
   }
   const { route, dependencies } = read.readContext;
   const [pipelines, approvals] = await Promise.all([
-    readGitlabPipelinesPage({ route, perPage: GITLAB_MAX_DETAIL_PAGE_SIZE_V1, position: { kind: 'first' } }, dependencies),
+    readGitlabPipelinesPage({
+      route, perPage: GITLAB_MAX_DETAIL_PAGE_SIZE_V1, position: { kind: 'first' },
+      headSha: read.result.nativeRevision ?? null,
+      currentOnly: true,
+    }, dependencies),
     readGitlabApprovalsSurface({ route, includeRules: false }, dependencies),
   ]);
   let checks: TriagePullRequestStatusV1['checks'] = null;
@@ -584,6 +588,7 @@ async function listGitlabPipelinesUnbounded(
     route: admitted.route,
     perPage: request.limit,
     position: position.position,
+    headSha: request.headSha ?? null,
   }, admitted.dependencies);
   if (!page.ok) return unavailable(projectGitlabSourceFailure(page.failure));
 

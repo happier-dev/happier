@@ -360,8 +360,10 @@ function GitlabStoryChanges({ input }: Readonly<{ input: TriageDetailSurfaceInpu
   </TriageDetailChangeSummary>;
 }
 
-function GitlabStoryChecks({ state, rollup }: GitlabPipelinesControllerV1): React.ReactElement | null {
-  return <TriageDetailChecks title="Pipelines" titleKey="plugins.gitlab.ui.tabs.pipelines" rollup={state.kind === 'ready' ? rollup : null}>
+type GitlabStoryChecksProps = Pick<GitlabPipelinesControllerV1, 'state' | 'currentRollup'>;
+
+function GitlabStoryChecks({ state, currentRollup }: GitlabStoryChecksProps): React.ReactElement | null {
+  return <TriageDetailChecks title="Pipelines" titleKey="plugins.gitlab.ui.tabs.pipelines" rollup={currentRollup === 'empty' ? null : currentRollup}>
     <PageFailureBanner state={state} />
   </TriageDetailChecks>;
 }
@@ -392,7 +394,7 @@ function OverviewPanel({
   nowMs: number;
   controller: GitlabOverviewControllerV1;
   body: ReturnType<typeof projectGitlabDetailBody>;
-  pipelines?: GitlabPipelinesControllerV1;
+  pipelines?: GitlabStoryChecksProps;
   headerOwnsStatus?: boolean;
 }>): React.ReactElement {
   const text = usePluginTranslation();
@@ -859,7 +861,10 @@ function ChangesPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>
     state.canLoadMore, state.pending, controller.loadMore);
   const changesUrl = gitlabChangesEvidenceUrlV1(input.observation.locator.webUrl);
   // The page's one refresh re-reads these files; the panel draws no refresh of its own.
-  useTriagePageRefresh(controller.refresh);
+  useTriagePageRefresh(() => {
+    rawDiff.reset();
+    controller.refresh();
+  });
   // Leaving Files closes its open file (and the diff read is released with the panel).
   React.useEffect(() => { if (!active) setFocusPath(null); }, [active]);
   const openCommands = React.useMemo<readonly TriageSourcePanelCommandV1[]>(() => state.rows.filter(gitlabFileOpenable)
@@ -1408,8 +1413,11 @@ function GitlabDetailBody({
   const overview = useGitlabOverview(input, mountedPanel !== undefined);
   const effectiveInput = React.useMemo(() => gitlabEffectiveInput(input, overview.value), [input, overview.value]);
   const body = React.useMemo(() => projectGitlabDetailBody(effectiveInput), [effectiveInput]);
-  const pipelines = useGitlabPipelines(input, { active: kindId === 'merge-request'
-    && (publishesStatus || mountedPanel === 'overview' || mountedPanel === 'checks') });
+  const pipelines = useGitlabPipelines(input, {
+    active: kindId === 'merge-request' && (overview.value !== null || overview.failure !== null)
+      && (publishesStatus || mountedPanel === 'overview' || mountedPanel === 'checks'),
+    headSha: effectiveInput.observation.nativeRevision ?? null,
+  });
   const merge = body.fields.find((field) => field.kind === 'status' && field.id === GITLAB_MERGE_STATUS_FACT_ID);
   const mergeValue = merge?.kind === 'status' ? merge.value : undefined;
   const mergeTone = merge?.kind === 'status' ? merge.tone : undefined;
@@ -1421,18 +1429,16 @@ function GitlabDetailBody({
     const kind = projectGitlabApprovalDecision(value);
     return kind === null ? undefined : { kind, people: kind === 'approved' ? value.approvedBy : [] };
   }, [approvals.state]);
-  const { state: pipelineState, rollup } = pipelines;
+  const { state: pipelineState, currentRollup } = pipelines;
   const checksRead = pipelineState.kind;
-  const noPipelines = pipelineState.kind === 'ready' && pipelineState.rows.length === 0
-    && pipelineState.incomplete === null && !pipelineState.canLoadMore && pipelineState.omittedRowCount === 0;
   React.useLayoutEffect(() => {
     if (!publishesStatus || offerStatus === undefined) return;
     const checks: TriageDetailSourceStatusV1['checks'] = checksRead === 'idle' || checksRead === 'loading'
-      ? 'reading' : noPipelines ? 'empty' : checksRead === 'ready' ? { rollup } : null;
+      ? 'reading' : currentRollup === 'empty' ? 'empty' : currentRollup === null ? null : { rollup: currentRollup };
     offerStatus({ kind: 'detail', merge: mergeValue === undefined || mergeTone === undefined ? null
       : { value: mergeValue, tone: mergeTone }, checks, ...(review === undefined ? {} : { review }) });
     return () => offerStatus(null);
-  }, [checksRead, mergeTone, mergeValue, noPipelines, offerStatus, publishesStatus, review, rollup]);
+  }, [checksRead, currentRollup, mergeTone, mergeValue, offerStatus, publishesStatus, review]);
 
   const admittedReview = kindId === 'merge-request' ? input.admittedReview : undefined;
   const visible = gitlabVisibleDetailTabs(kindId, { admittedReview: admittedReview !== undefined });

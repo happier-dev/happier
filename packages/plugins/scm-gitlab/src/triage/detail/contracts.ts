@@ -324,7 +324,10 @@ export type GitlabApprovalsResultV1 = ReturnType<typeof GitlabApprovalsResultV1S
 
 /* ----------------------------------------------------------------- pipelines */
 
-export const GitlabPipelinesInputV1Schema = pagedPlaneInput;
+export const GitlabPipelinesInputV1Schema = defineProtocolObject({
+  ...pagedPlaneFields,
+  headSha: IdentifierSchema.optional(),
+}, { policy: 'closed' });
 export type GitlabPipelinesInputV1 = ReturnType<typeof GitlabPipelinesInputV1Schema.parse>;
 
 export const GitlabProjectedPipelineRowV1Schema = defineProtocolObject({
@@ -332,6 +335,7 @@ export const GitlabProjectedPipelineRowV1Schema = defineProtocolObject({
   status: LabelSchema,
   ref: LabelSchema.optional(),
   sha: IdentifierSchema.optional(),
+  sourceSha: IdentifierSchema.optional(),
   source: LabelSchema.optional(),
   webUrl: LocationSchema.optional(),
   createdAtMs: TimestampSchema.optional(),

@@ -52,7 +52,7 @@ import { projectGitlabPresentObservation } from './sourceObservation.js';
 import { buildGitlabItemUrl } from './detail/routes.js';
 import type { GitlabDetailRouteInputV1 } from './detail/routes.js';
 import type { GitlabDetailReadDependenciesV1 } from './detail/reads.js';
-import { readGitlabPipelineStatusesPage } from './detail/reads.js';
+import { readGitlabPipelineStatusesPage, resolveGitlabFirstPipelineSource } from './detail/reads.js';
 import { projectGitlabOpeningChecksFact } from './detail/projection.js';
 
 type GitlabOverviewReadContext = Readonly<{ route: GitlabDetailRouteInputV1; dependencies: GitlabDetailReadDependenciesV1 }>;
@@ -237,7 +237,12 @@ export async function getGitlabTriageEntry(
           perPage: 1,
           position: { kind: 'first' },
         }, captured.readContext.dependencies);
-    const fact = projectGitlabOpeningChecksFact(read?.ok ? read.value : null, result.nativeRevision ?? null);
+    const headSha = result.nativeRevision ?? null;
+    const context = captured.readContext;
+    const page = read?.ok && context !== undefined
+      ? await resolveGitlabFirstPipelineSource(read.value, context.route, headSha, context.dependencies)
+      : null;
+    const fact = projectGitlabOpeningChecksFact(page, headSha);
     result = { ...result, snapshot: { ...result.snapshot, facts: [...result.snapshot.facts, fact] } };
   }
   const project = (text: string, descriptionTruncated: boolean) => ({

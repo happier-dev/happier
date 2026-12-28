@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import React, { act } from 'react';
+import React, { act, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { TriagePostMutationCompletionProvider } from '@happier-dev/triage-sources/ui';
+import { TriageActivityAgentProvider, TriagePostMutationCompletionProvider } from '@happier-dev/triage-sources/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -101,7 +101,19 @@ async function pressFile(detail: PluginUiTestkit, path: string): Promise<void> {
   await act(async () => { await detail.press(file!); });
 }
 
-async function mountFiles(dispatched: string[]): Promise<PluginUiTestkit> {
+async function mountFiles(
+  dispatched: string[],
+  holdOldDiff?: (signal: AbortSignal) => Promise<string>,
+  refresh?: { current: () => void },
+): Promise<PluginUiTestkit> {
+  let version = 0;
+  function RefreshableFiles({ children }: Readonly<{ children: React.ReactNode }>) {
+    const [refreshGeneration, setRefreshGeneration] = useState(0);
+    if (refresh !== undefined) refresh.current = () => { version += 1; setRefreshGeneration(version); };
+    return <TriageActivityAgentProvider value={{ events: [], tail: null, refreshGeneration }}>
+      {children}
+    </TriageActivityAgentProvider>;
+  }
   let detail!: PluginUiTestkit;
   await act(async () => {
     detail = await createPluginUiTestkit({
@@ -109,21 +121,21 @@ async function mountFiles(dispatched: string[]): Promise<PluginUiTestkit> {
       authorPlugin: { id: GITLAB_PLUGIN_ID, version: '0.0.0' },
       surface: (context) => (
         <TriagePostMutationCompletionProvider onComplete={async () => {}}>
-          {renderSurface(context) as React.ReactNode}
+          <RefreshableFiles>{renderSurface(context) as React.ReactNode}</RefreshableFiles>
         </TriagePostMutationCompletionProvider>
       ),
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: LAUNCH_INPUT,
       handlers: {
-        executeAction: async ({ action }) => {
+        executeAction: async ({ action, signal }) => {
           const localId = (action as Readonly<{ localId?: string }>).localId ?? '';
           dispatched.push(localId);
           if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listChanges) {
             return {
               kind: 'changes',
               rows: [
-                { path: 'src/provider.ts', newFile: false, renamedFile: false, deletedFile: false, lines: { additions: 1, deletions: 1 } },
+                { path: 'src/provider.ts', newFile: false, renamedFile: false, deletedFile: false, lines: { additions: version === 0 ? 1 : 2, deletions: 1 } },
                 { path: 'src/other.ts', newFile: true, renamedFile: false, deletedFile: false },
               ],
               // A deployment that does not state its diff limits is GitLab's normal answer, not a warning.
@@ -133,7 +145,9 @@ async function mountFiles(dispatched: string[]): Promise<PluginUiTestkit> {
             } as unknown as JsonValue;
           }
           if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.readRawDiff) {
-            return { kind: 'rawDiff', text: RAW_DIFF, truncated: false } as unknown as JsonValue;
+            const text = version > 0 ? RAW_DIFF.replace('providerAfter', 'providerAfterPush').replace('otherAfter', 'otherAfterPush')
+              : holdOldDiff === undefined ? RAW_DIFF : await holdOldDiff(signal!);
+            return { kind: 'rawDiff', text, truncated: false } as unknown as JsonValue;
           }
           return { kind: 'unavailable', failure: { class: 'transient', code: 'unset' } } as unknown as JsonValue;
         },
@@ -162,6 +176,39 @@ describe('the mounted GitLab Files panel', () => {
     expect(document.body.textContent).not.toContain('Load raw diff evidence');
     // Each file keeps the shared row menu.
     expect(list!.querySelectorAll('[aria-label="More actions"]')).toHaveLength(2);
+  });
+
+  it.each([false, true])('refreshes open patches and file counts together (old request pending: %s)', async pending => {
+    const dispatched: string[] = [];
+    let oldSignal: AbortSignal | undefined;
+    let release!: (text: string) => void;
+    const old = new Promise<string>(resolve => { release = resolve; });
+    const refresh = { current: () => {} };
+    const detail = await mountFiles(dispatched, pending ? signal => { oldSignal = signal; return old; } : undefined, refresh);
+    await detail.press(await detail.getByRole('tab', { name: 'Changes' }));
+    await settleFiles();
+    await pressFile(detail, 'src/provider.ts');
+    try {
+      if (pending) {
+        await settle(() => oldSignal !== undefined);
+        expect(oldSignal?.aborted).toBe(false);
+      } else {
+        await settle(() => bodyText().includes('providerAfter'));
+        expect(bodyText()).toContain('providerAfter');
+      }
+      await act(async () => { refresh.current(); });
+      await settle(() => bodyText().includes('providerAfterPush'));
+      expect.soft(document.querySelector(FILES_LIST)?.textContent).toContain('+2');
+      if (pending) expect.soft(oldSignal?.aborted).toBe(true);
+      await act(async () => { release(RAW_DIFF); });
+      expect.soft(bodyText()).toContain('providerAfterPush');
+      await pressFile(detail, 'src/other.ts');
+      await settle(() => bodyText().includes('otherAfterPush'));
+      expect(bodyText()).toContain('otherAfterPush');
+      expect(dispatched.filter(id => id === GITLAB_TRIAGE_DETAIL_ACTION_IDS.readRawDiff)).toHaveLength(2);
+    } finally {
+      release(RAW_DIFF);
+    }
   });
 
   it('opens one file in place from one diff read, and reads nothing until a file opens', async () => {

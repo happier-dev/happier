@@ -12,6 +12,12 @@ import {
   GITLAB_PLUGIN_ID,
   GITLAB_TRIAGE_DETAIL_ACTION_IDS,
 } from '../../triage/contribution.js';
+import { listGitlabPipelines } from '../../triage/detailOperations.js';
+import {
+  createStubGitlabTransport,
+  GITLAB_TEST_COLLISION_SCOPE,
+  gitlabTestConfiguredInstance,
+} from '../../triage/testkit/gitlabTriage.test-support.js';
 import { renderSurface } from '../renderSurface.js';
 
 /** A Files row names itself by its path (its title is middle-ellipsized, so the path is not one text node). */
@@ -74,12 +80,15 @@ const LAUNCH_INPUT = {
   linkedSessions: [],
 } as unknown as JsonValue;
 
+const CURRENT_HEAD = 'b'.repeat(40);
+
 function overviewResult(description: string): JsonValue {
   return {
     kind: 'overview',
     observedAtMs: 1_760_000_700_100,
     observation: {
       kind: 'present',
+      nativeRevision: CURRENT_HEAD,
       localRef: LOCAL_REF,
       locator: LOCATOR,
       snapshot: SNAPSHOT,
@@ -133,7 +142,7 @@ const HEADER_FACTS = [
 async function mountDetail(
   executeAction: NonNullable<PluginUiTestkitHostHandlers['executeAction']>,
   panel?: string,
-  withHeader = false,
+  offerStatus?: NonNullable<React.ComponentProps<typeof TriageEvidenceDisclosureProvider>['disclosure']['primaryWrite']>['offerStatus'],
 ): Promise<PluginUiTestkit> {
   let detail!: PluginUiTestkit;
   await act(async () => {
@@ -144,8 +153,8 @@ async function mountDetail(
         const body = <TriagePostMutationCompletionProvider onComplete={async () => {}}>
           {renderSurface(context) as React.ReactNode}
         </TriagePostMutationCompletionProvider>;
-        return withHeader ? <TriageEvidenceDisclosureProvider disclosure={{
-          available: false, async disclose() { return { kind: 'inert' }; }, primaryWrite: { offer() {}, offerStatus() {} },
+        return offerStatus ? <TriageEvidenceDisclosureProvider disclosure={{
+          available: false, async disclose() { return { kind: 'inert' }; }, primaryWrite: { offer() {}, offerStatus },
         }}>{body}</TriageEvidenceDisclosureProvider> : body;
       },
       surfaceContext: createSurfaceContextFixture(),
@@ -175,7 +184,7 @@ describe('the mounted GitLab detail-panel lifecycle', () => {
         observation: { kind: 'present', localRef: LOCAL_REF, locator: LOCATOR,
           snapshot: { ...SNAPSHOT, facts: HEADER_FACTS }, viewer: VIEWER },
       } : unavailableChanges();
-    }, 'overview', true);
+    }, 'overview', () => {});
     await expect(detail.getByText('The requested repair.')).resolves.toBeDefined();
     expect(document.body.textContent).not.toContain('Merge status: Mergeable');
     expect(document.body.textContent).not.toContain('No pipelines');
@@ -233,7 +242,7 @@ describe('the mounted GitLab detail-panel lifecycle', () => {
       if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.readOverview) return overviewResult('Repair');
       if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listChanges) return changesResult('src/story.ts', null);
       if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listPipelines) return {
-        kind: 'pipelines', rows: [], failingCount, runningCount, passingCount,
+        kind: 'pipelines', rows: [{ id: 'pipeline-1', sha: CURRENT_HEAD, status: 'success' }], failingCount, runningCount, passingCount,
         rollupPipelineId: 'pipeline-1', omittedRowCount: 0, projectionTruncated: false,
       };
       return { kind: 'unavailable', failure: { class: 'transient', code: 'fixture-unavailable' } };
@@ -242,6 +251,60 @@ describe('the mounted GitLab detail-panel lifecycle', () => {
     await expect(detail.getByRole('image', { name: label })).resolves.toBeDefined();
     await expect(detail.getByText(summary)).resolves.toBeDefined();
   });
+  it.each([true, false])('uses a merged result in Overview and the mounted header only for the current head (%s)', async (current) => {
+    const merged = 'c'.repeat(40);
+    const offered: unknown[] = [];
+    const stub = createStubGitlabTransport({ respond: request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/merge_requests/412/pipelines')) return { status: 200, body: [{
+        id: 91, sha: merged, ref: 'refs/merge-requests/412/merge', status: 'success',
+      }] };
+      if (path.endsWith(`/repository/commits/${merged}`)) return { status: 200, body: {
+        id: merged, parent_ids: ['d'.repeat(40), current ? CURRENT_HEAD : 'a'.repeat(40)],
+      } };
+      if (path.endsWith('/pipelines/91/jobs')) return { status: 200, body: [{ id: 1, name: 'unit', status: 'success' }] };
+      return undefined;
+    } });
+    const detail = await mountDetail(async ({ action, input }) => {
+      const localId = typeof action === 'string' ? action : action.localId;
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.readOverview) return overviewResult('Repair');
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listChanges) return changesResult('src/story.ts', null);
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listPipelines) {
+        return await listGitlabPipelines({
+          ...input as object, instance: gitlabTestConfiguredInstance(),
+          localRef: { ...LOCAL_REF, collisionScope: GITLAB_TEST_COLLISION_SCOPE },
+        }, stub.context) as JsonValue;
+      }
+      return unavailableChanges();
+    }, 'overview', value => { if (value !== null) offered.push(value); });
+    await expect(detail.getByText('src/story.ts')).resolves.toBeDefined();
+    if (current) {
+      expect.soft(offered.at(-1)).toMatchObject({ kind: 'detail', checks: { rollup: { passingCount: 1 } } });
+      await expect(detail.getByRole('image', { name: 'Passed' })).resolves.toBeDefined();
+    } else {
+      expect(offered.at(-1)).toMatchObject({ kind: 'detail', checks: null });
+      await expect(detail.queryByRole('image', { name: 'Passed' })).resolves.toBeUndefined();
+    }
+  });
+
+  it('keeps a previous head’s passing pipeline out of Overview and the hosting header', async () => {
+    const offered: unknown[] = [];
+    const detail = await mountDetail(async ({ action }) => {
+      const localId = typeof action === 'string' ? action : action.localId;
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.readOverview) return overviewResult('Repair');
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listChanges) return changesResult('src/story.ts', null);
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listPipelines) return {
+        kind: 'pipelines', rows: [{ id: 'pipeline-1', sha: 'a'.repeat(40), status: 'success' }],
+        failingCount: 0, runningCount: 0, passingCount: 3, rollupPipelineId: 'pipeline-1',
+        omittedRowCount: 0, projectionTruncated: false,
+      };
+      return unavailableChanges();
+    }, 'overview', value => { if (value !== null) offered.push(value); });
+    await expect(detail.getByText('src/story.ts')).resolves.toBeDefined();
+    await expect(detail.queryByRole('image', { name: 'Passed' })).resolves.toBeUndefined();
+    expect(offered.at(-1)).toMatchObject({ kind: 'detail', checks: null });
+  });
+
   it('does not turn an unavailable job breakdown into a passing story state', async () => {
     const detail = await mountDetail(async ({ action }) => {
       const localId = (action as Readonly<{ localId?: string }>).localId;

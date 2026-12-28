@@ -38,13 +38,14 @@ const secondVersionPage = `https://forge.example${item}/versions?per_page=100&pa
 function gitlabAfterNewerPush(
   versions: readonly Readonly<{ id: number }>[] = [newerVersion, queuedVersion],
   continuation?: 'match' | 'exhausted' | 'failed',
+  liveDiffHead = newerHead,
 ) {
   return createStubGitlabTransport({ origin: baseUrl, respond: ({ url }) => {
     const path = new URL(url).pathname;
     if (path === item) return { status: 200, body: { id: 123, iid: 4, project_id: 77, source_project_id: 77,
       title: 'Update widgets', state: 'opened', source_branch: 'feature', target_branch: 'main',
       references: { full: 'acme/widgets!4' }, web_url: `${baseUrl}/acme/widgets/-/merge_requests/4`, sha: newerHead, changes_count: '1',
-      diff_refs: { base_sha: newerBase, start_sha: targetTip, head_sha: newerHead } } };
+      diff_refs: { base_sha: newerBase, start_sha: targetTip, head_sha: liveDiffHead } } };
     if (path === `${item}/versions`) {
       if (url === secondVersionPage) return continuation === 'failed'
         ? { status: 503, body: { message: 'Unavailable' } }
@@ -105,8 +106,8 @@ async function prepareQueued(observed: Readonly<{ baseSha: string; headSha: stri
 }
 
 describe('GitLab Review queued before a newer push', () => {
-  it('reviews the version its event named, not the newer one', async () => {
-    const transport = gitlabAfterNewerPush();
+  it.each([newerHead, queuedHead])('reads the queued version while the live diff head is %s', async liveDiffHead => {
+    const transport = gitlabAfterNewerPush(undefined, undefined, liveDiffHead);
     const { result, target } = await deliver(transport);
     expect(result).toEqual({ kind: 'settled', disposition: 'accepted' });
     if (target?.comparisonSource.kind !== 'pullRequest' || target.occurrenceNativeRevision === undefined) throw new Error('The queued version was not kept');
@@ -120,7 +121,15 @@ describe('GitLab Review queued before a newer push', () => {
     const captured = await readPullRequestComparison({ source: prepared.result.comparisonSource,
       readPage: createPullRequestComparisonPageReader(async (_action, input) =>
         GitlabChangesResultV1Schema.parse(await listGitlabChanges(input, transport.context))) });
-    expect(captured).toMatchObject({ state: 'complete', before: queuedBase, after: queuedHead, files: [{ path: 'queued.ts' }] });
+    expect.soft(captured).toMatchObject({ state: 'complete', before: queuedBase, after: queuedHead, files: [{ path: 'queued.ts' }] });
+    const action = prepared.result.comparisonSource.locator.sourceAction;
+    if (action === undefined || typeof action.input !== 'object' || action.input === null || Array.isArray(action.input)) {
+      throw new Error('Missing comparison input');
+    }
+    const current = await listGitlabChanges({ ...action.input, comparison: true }, transport.context);
+    expect(current).toMatchObject(liveDiffHead === newerHead
+      ? { kind: 'changedFiles', rows: [{ path: 'newer.ts' }] }
+      : { kind: 'unavailable', failure: { code: 'gitlab-comparison-endpoints-unavailable' } });
   });
 
   it.each(['match', 'exhausted', 'failed'] as const)('settles a retained revision when the next version page is %s', async continuation => {
