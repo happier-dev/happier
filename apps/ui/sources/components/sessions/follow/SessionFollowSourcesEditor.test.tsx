@@ -14,6 +14,8 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -838,7 +840,7 @@ describe('SessionFollowSourcesEditor', () => {
             deliveryState: 'eligible', hasPendingUpdates: false,
         }] } });
         followState.rows = { 'home-a': {
-            'source-a': createSessionListRenderableSessionFixture({ id: 'source-a', metadata: { name: 'Alpha source', path: '/repo/alpha' }, encryptionMode: 'plain' }),
+            'source-a': createSessionListRenderableSessionFixture({ id: 'source-a', metadata: { name: 'Alpha source', path: '/repo/alpha', flavor: 'example-agent' }, encryptionMode: 'plain' }),
         } };
         const screen = await renderSettingsView(<SessionFollowSourcesEditor
             destination={createSessionFixture({ id: 'destination-a' })} serverId="home-a" destinationMachineId={null}
@@ -853,6 +855,20 @@ describe('SessionFollowSourcesEditor', () => {
         expect(text).toContain('session.follow.sources.row:Alpha source');
         expect(text).toContain('session.follow.sources.panelSubtitle');
         expect(screen.findByTestId('session-follow-source-source-a-remove')).not.toBeNull();
+        const agentMarks = () => screen.findAllByType(SessionAgentCatalogIdentityIcon);
+        expect(agentMarks()).toHaveLength(2);
+
+        await act(async () => {
+            storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { 'home-a': ['private'] } });
+            storage.getState().setSessionTagAssignmentsOptimistic('home-a', 'source-a', ['private']);
+            setScreenSharingPrivacyActive(true);
+        });
+        expect(screen.findByTestId('session-follow-source-source-a-panel')).not.toBeNull();
+        expect(agentMarks()).toHaveLength(0);
+        expect(screen.findAllByType(Icon).filter((icon) => icon.props.name === 'stack')).toHaveLength(2);
+        await act(async () => setScreenSharingPrivacyActive(false));
+        expect(agentMarks()).toHaveLength(2);
+
         await act(async () => { screen.findByTestId('session-follow-source-source-a-done')?.props.onPress?.(); });
         expect(screen.findByTestId('session-follow-source-source-a-panel')).toBeNull();
         expect(api.remove).not.toHaveBeenCalled();

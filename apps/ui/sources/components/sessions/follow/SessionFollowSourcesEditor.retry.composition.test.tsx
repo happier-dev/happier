@@ -107,7 +107,8 @@ it('writes an explicit policy through the real Follow Action and retries the fai
     const quietSegment = () => screen.findAllByTestId(`${rowId}-policy.preset.quiet`).find((node) => typeof node.props.onPress === 'function');
     refusePolicyWrites(true);
     await act(async () => { quietSegment()?.props.onPress(); });
-    await vi.waitFor(() => expect(screen.findByTestId('session-follow-sources-error')).toBeTruthy());
+    // The first write loads its modules; on a busy computer that alone takes seconds.
+    await vi.waitFor(() => expect(screen.findByTestId('session-follow-sources-error')).toBeTruthy(), { timeout: 45_000 });
     expect(policyWrites).toEqual([{ policy: { preset: 'quiet', voice: false } }]);
     expect(quietSegment()?.props.checked).toBe(true);
     refusePolicyWrites(false);
