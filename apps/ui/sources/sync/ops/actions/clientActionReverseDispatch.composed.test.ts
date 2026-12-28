@@ -2173,6 +2173,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     releases.push(() => registerVoiceAdapters(previousAdapters));
     const rootId = 'teleport-root';
     const carrierId = 'teleport-carrier';
+    let expectedCarrierId = carrierId;
     const machine = createMachineFixture({ id: 'teleport-machine', activeAt: Date.now(),
       storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
     publishMachineActivityForTest([machine]);
@@ -2194,7 +2195,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         throw new Error('Unexpected Voice daemon method: ' + method);
       }
       const resume = SessionResumeRequestV1Schema.parse(params);
-      expect(resume).toMatchObject({ type: 'resume-session', sessionId: carrierId,
+      expect(resume).toMatchObject({ type: 'resume-session', sessionId: expectedCarrierId,
         directory: '/Users/tester/project', agentTarget: { kind: 'agent',
           identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
       resumedCarrierIds.push(resume.sessionId);
@@ -2228,11 +2229,9 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       createSessionFixture({ id: rootId, serverId, metadata }),
       createSessionFixture({ id: carrierId, serverId, metadata: carrierMetadata }),
     ]);
-    let carrier = createPlainSessionCurrentProjectionRecordFixture({ id: carrierId, metadata: carrierMetadata });
     const root = createPlainSessionCurrentProjectionRecordFixture({ id: rootId, metadata });
     homes.answer(serverId, `GET /v2/sessions/${rootId}${buildSessionDetailAccessProjectionQuery(serverId)}`, { body: { session: root } });
     const carrierPath = `/v2/sessions/${carrierId}`;
-    homes.answer(serverId, `GET ${carrierPath}${buildSessionDetailAccessProjectionQuery(serverId)}`, { select: () => ({ body: { session: carrier } }) });
     const sessionBatch = createSessionReadBatchHttpBoundary(request => request.path === '/v2/sessions/read-batch' ? undefined
       : homes.request(request.url, { method: request.method, headers: request.headers, signal: request.signal }));
     homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: async (body, request) => {
@@ -2242,21 +2241,28 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       if (!response) throw new Error('Expected the canonical Session batch fixture to respond');
       return { status: response.status, body: await response.json() };
     } });
-    homes.answer(serverId, `PATCH ${carrierPath}`, { select: input => {
-      // Only the Home's HTTP tuple storage/ACK is replaced; Sync's parser,
-      // privacy projection, binding and carrier custody remain real.
-      const patch = SessionMetadataTuplePatchV1Schema.parse(input);
-      if (patch.mode !== 'owner') throw new Error('Expected an owner metadata tuple');
-      expect(patch.sharedMetadata.expectedVersion).toBe(carrier.metadataVersion);
-      expect(patch.agentState.expectedVersion).toBe(carrier.agentStateVersion);
-      carrier = { ...carrier, metadata: patch.sharedMetadata.ciphertext,
-        metadataVersion: carrier.metadataVersion + 1, ownerMetadata: patch.ownerMetadata,
-        agentState: patch.agentState.ciphertext, agentStateVersion: carrier.agentStateVersion + 1 };
-      return { body: SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true,
-        metadataLayoutVersion: 1, sharedMetadata: { version: carrier.metadataVersion },
-        agentState: { version: carrier.agentStateVersion } }) };
-    } });
-    releases.push(() => voiceSessionBindingStore.getState().unbind(carrierId));
+    const serveCarrier = (id: string, carriedMetadata: typeof carrierMetadata) => {
+      let carrier = createPlainSessionCurrentProjectionRecordFixture({ id, metadata: carriedMetadata });
+      const path = `/v2/sessions/${id}`;
+      homes.answer(serverId, `GET ${path}${buildSessionDetailAccessProjectionQuery(serverId)}`, { select: () => ({ body: { session: carrier } }) });
+      homes.answer(serverId, `PATCH ${path}`, { select: input => {
+        // Only the Home's HTTP tuple storage/ACK is replaced; Sync's parser,
+        // privacy projection, binding and carrier custody remain real.
+        const patch = SessionMetadataTuplePatchV1Schema.parse(input);
+        if (patch.mode !== 'owner') throw new Error('Expected an owner metadata tuple');
+        expect(patch.sharedMetadata.expectedVersion).toBe(carrier.metadataVersion);
+        expect(patch.agentState.expectedVersion).toBe(carrier.agentStateVersion);
+        carrier = { ...carrier, metadata: patch.sharedMetadata.ciphertext,
+          metadataVersion: carrier.metadataVersion + 1, ownerMetadata: patch.ownerMetadata,
+          agentState: patch.agentState.ciphertext, agentStateVersion: carrier.agentStateVersion + 1 };
+        return { body: SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true,
+          metadataLayoutVersion: 1, sharedMetadata: { version: carrier.metadataVersion },
+          agentState: { version: carrier.agentStateVersion } }) };
+      } });
+      releases.push(() => voiceSessionBindingStore.getState().unbind(id));
+      return () => carrier;
+    };
+    const readCarrier = serveCarrier(carrierId, carrierMetadata);
     const receive = createUiClientActionReverseHandler({ serverId, accountId: 'relay-account', isCurrent: () => true });
     const clientActionExecute = createClientActionReverseDispatcher(() => ({
       hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
@@ -2275,17 +2281,22 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID))
       .toMatchObject({ conversationSessionAddress: { serverId, sessionId: carrierId },
         targetSessionAddress: { serverId, sessionId: rootId } });
-    expect(carrier.metadataVersion).toBeGreaterThan(1);
+    expect(readCarrier().metadataVersion).toBeGreaterThan(1);
     expect(homes.requestsFor(carrierPath).every(request => request.serverId === serverId)).toBe(true);
     if (surface === 'agent') {
       // An Agent acts on any Session its person can view, not only its own
-      // (b98bf81b619, owner ruling 12-10); the carrier follows it there.
-      storage.getState().applySessions([createSessionFixture({ id: 'another-root', serverId, metadata })]);
+      // (b98bf81b619, owner ruling 12-10). Voice continues that Session's own conversation there.
+      expectedCarrierId = 'another-carrier';
+      const anotherMetadata = { ...carrierMetadata, codexSessionId: 'another-carrier-thread',
+        voiceConversationScopeV1: { v: 1 as const, kind: 'session_root' as const, sessionRootId: 'another-root' } };
+      serveCarrier(expectedCarrierId, anotherMetadata);
+      storage.getState().applySessions([createSessionFixture({ id: 'another-root', serverId, metadata }),
+        createSessionFixture({ id: expectedCarrierId, serverId, metadata: anotherMetadata })]);
       expect(await caller.execute('ui.voice_agent.teleport', { sessionId: 'another-root' }, {
         surface, authority: 'account_automation', defaultSessionId: rootId,
       })).toEqual({ ok: true, result: { ok: true, sessionId: 'another-root' } });
       expect(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID))
-        .toMatchObject({ conversationSessionAddress: { serverId, sessionId: carrierId },
+        .toMatchObject({ conversationSessionAddress: { serverId, sessionId: expectedCarrierId },
           targetSessionAddress: { serverId, sessionId: 'another-root' } });
     }
   });
