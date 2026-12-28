@@ -13827,6 +13827,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     },
     runningPrograms: {
       unlistedPrograms: 'Hay programas en ejecución y la persona propietaria del equipo puede verlos y detenerlos.',
+      guestPreviewCount: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'vista previa', plural: 'vistas previas' })}`,
+      guestSomethingRunning: 'Hay algo en marcha',
       subtitle: 'Iniciados por esta sesión',
       subtitleOnMachine: ({ machine }: { machine: string }) => `Iniciados por esta sesión en ${machine}`,
       offlineTitle: ({ machine }: { machine: string }) => `${machine} está sin conexión`,

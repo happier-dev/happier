@@ -13049,6 +13049,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         },
         runningPrograms: {
             unlistedPrograms: 'Hi ha programes en execució i la persona propietària de l’ordinador els pot veure i aturar.',
+            guestPreviewCount: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'previsualització', plural: 'previsualitzacions' })}`,
+            guestSomethingRunning: 'Hi ha alguna cosa en marxa',
             subtitle: 'Iniciats per aquesta sessió',
             subtitleOnMachine: ({ machine }: { machine: string }) => `Iniciats per aquesta sessió a ${machine}`,
             offlineTitle: ({ machine }: { machine: string }) => `${machine} no té connexió`,

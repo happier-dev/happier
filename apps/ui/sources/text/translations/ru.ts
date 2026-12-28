@@ -13681,6 +13681,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     },
     runningPrograms: {
       unlistedPrograms: 'Некоторые программы сейчас работают, и владелец компьютера может их увидеть и остановить.',
+      guestPreviewCount: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'предпросмотр', few: 'предпросмотра', many: 'предпросмотров' })}`,
+      guestSomethingRunning: 'Что-то работает',
       subtitle: 'Запущены в этой сессии',
       subtitleOnMachine: ({ machine }: { machine: string }) => `Запущены в этой сессии на ${machine}`,
       offlineTitle: ({ machine }: { machine: string }) => `${machine} не в сети`,

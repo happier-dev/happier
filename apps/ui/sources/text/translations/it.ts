@@ -14057,6 +14057,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     },
     runningPrograms: {
       unlistedPrograms: 'Alcuni programmi sono in esecuzione e chi possiede il computer può vederli e arrestarli.',
+      guestPreviewCount: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'anteprima', plural: 'anteprime' })}`,
+      guestSomethingRunning: 'C’è qualcosa in esecuzione',
       subtitle: 'Avviati da questa sessione',
       subtitleOnMachine: ({ machine }: { machine: string }) => `Avviati da questa sessione su ${machine}`,
       offlineTitle: ({ machine }: { machine: string }) => `${machine} è offline`,

@@ -11486,6 +11486,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
         runningPrograms: {
             unlistedPrograms: '有一些程式正在執行，電腦的擁有者可以查看並停止它們。',
+            guestPreviewCount: ({ count }: { count: number }) => `${count} 個預覽`,
+            guestSomethingRunning: '有內容正在執行',
             subtitle: '由此工作階段啟動',
             subtitleOnMachine: ({ machine }: { machine: string }) => `由此工作階段在 ${machine} 上啟動`,
             offlineTitle: ({ machine }: { machine: string }) => `${machine} 已離線`,

@@ -13937,6 +13937,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     },
     runningPrograms: {
       unlistedPrograms: 'Há programas em execução e o proprietário do computador pode vê-los e pará-los.',
+      guestPreviewCount: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'pré-visualização', plural: 'pré-visualizações' })}`,
+      guestSomethingRunning: 'Há algo em execução',
       subtitle: 'Iniciados por esta sessão',
       subtitleOnMachine: ({ machine }: { machine: string }) => `Iniciados por esta sessão em ${machine}`,
       offlineTitle: ({ machine }: { machine: string }) => `${machine} está offline`,

@@ -4,11 +4,13 @@ import type { DaemonTerminalListEntryV1 } from '@happier-dev/protocol/daemon/ter
 import type { LocalServiceSessionProgramSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { selectLocalServiceInventoryPresentationRows } from '@/sync/domains/local/services/inventory/store';
 import { useLocalServiceSessionProgramSummary } from '@/sync/domains/local/services/inventory/useLocalServiceSessionProgramSummary';
 import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/launch/store';
 import type { LocalServiceBrowserOpenTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 import { buildLocalServiceRows, inventoryIdFromTarget, type ServiceRow } from '@/sync/domains/local/services/serviceRow';
+import { useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import {
@@ -147,6 +149,13 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     // The launcher can supply Session previews even when the Machine inventory is unavailable.
     const { refreshState, generatedAt } = feeds.inventoryState;
     const inventoryRefused = refreshState === 'unavailable' && generatedAt === null;
+    const machineTarget = React.useMemo(() => [{ serverId, machineId }], [serverId, machineId]);
+    const sharedMachine = useServerScopedMachineRecordSelection(machineTarget, state => {
+        const record = resolveServerScopedMachine(state, serverId, machineId);
+        return record ? record.isShared === true : null;
+    });
+    // Sharing is already known while the detailed feeds are asleep.
+    const guest = sharedMachine ?? inventoryRefused;
     // A guest can't read the inventory; their Session summary answers instead.
     const inventoryStatus = inventoryRefused && props.summary ? 'ready' : refreshState === 'error' || refreshState === 'unavailable'
         ? 'error' : generatedAt === null ? 'loading' : 'ready';
@@ -306,7 +315,8 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         <>
             <SessionRunningProgramsPill
                 programs={programs}
-                summary={!open || programs.length === 0 ? props.summary : null}
+                summary={guest || !open || programs.length === 0 ? props.summary : null}
+                guest={guest}
                 inventoryStatus={inventoryStatus}
                 hasUnlistedPrograms={hasUnlistedPrograms}
                 open={open}

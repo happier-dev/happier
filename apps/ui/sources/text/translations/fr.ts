@@ -13664,6 +13664,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     },
     runningPrograms: {
       unlistedPrograms: 'Des programmes sont en cours d’exécution et la personne propriétaire de l’ordinateur peut les voir et les arrêter.',
+      guestPreviewCount: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'aperçu', plural: 'aperçus' })}`,
+      guestSomethingRunning: 'Quelque chose est en cours',
       subtitle: 'Démarrés par cette session',
       subtitleOnMachine: ({ machine }: { machine: string }) => `Démarrés par cette session sur ${machine}`,
       offlineTitle: ({ machine }: { machine: string }) => `${machine} est hors ligne`,

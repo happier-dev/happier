@@ -13735,6 +13735,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         },
         runningPrograms: {
             unlistedPrograms: 'Einige Programme laufen und die Person, der der Computer gehört, kann sie sehen und beenden.',
+            guestPreviewCount: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'Vorschau', plural: 'Vorschauen' })}`,
+            guestSomethingRunning: 'Etwas läuft',
             subtitle: 'Von dieser Session gestartet',
             subtitleOnMachine: ({ machine }: { machine: string }) => `Von dieser Session auf ${machine} gestartet`,
             offlineTitle: ({ machine }: { machine: string }) => `${machine} ist offline`,

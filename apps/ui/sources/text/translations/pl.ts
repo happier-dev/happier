@@ -13657,6 +13657,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     },
     runningPrograms: {
       unlistedPrograms: 'Niektóre programy są uruchomione i właściciel komputera może je zobaczyć oraz zatrzymać.',
+      guestPreviewCount: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'podgląd', few: 'podglądy', many: 'podglądów' })}`,
+      guestSomethingRunning: 'Coś działa',
       subtitle: 'Uruchomione przez tę sesję',
       subtitleOnMachine: ({ machine }: { machine: string }) => `Uruchomione przez tę sesję na ${machine}`,
       offlineTitle: ({ machine }: { machine: string }) => `${machine} jest offline`,

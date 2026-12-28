@@ -14816,6 +14816,8 @@ const enLocalServices = {
   },
   runningPrograms: {
     unlistedPrograms: 'Some programs are running and the computer’s owner can see and stop them.',
+    guestPreviewCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'preview' : 'previews'}`,
+    guestSomethingRunning: 'Something is running',
     subtitle: 'Started by this session',
     subtitleOnMachine: ({ machine }: { machine: string }) => `Started by this session on ${machine}`,
     offlineTitle: ({ machine }: { machine: string }) => `${machine} is offline`,

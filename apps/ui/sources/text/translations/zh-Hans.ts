@@ -13470,6 +13470,8 @@ export const zhHans: TranslationStructure = {
     },
     runningPrograms: {
       unlistedPrograms: '有一些程序正在运行，电脑的所有者可以查看并停止它们。',
+      guestPreviewCount: ({ count }: { count: number }) => `${count} 个预览`,
+      guestSomethingRunning: '有内容正在运行',
       subtitle: '由此会话启动',
       subtitleOnMachine: ({ machine }: { machine: string }) => `由此会话在 ${machine} 上启动`,
       offlineTitle: ({ machine }: { machine: string }) => `${machine} 已离线`,

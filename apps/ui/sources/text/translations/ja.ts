@@ -14131,6 +14131,8 @@ localTailscale: {
     },
     runningPrograms: {
       unlistedPrograms: '実行中のプログラムがあり、コンピューターの所有者はそれらを確認して停止できます。',
+      guestPreviewCount: ({ count }: { count: number }) => `${count}件のプレビュー`,
+      guestSomethingRunning: '実行中のものがあります',
       subtitle: 'このセッションで起動',
       subtitleOnMachine: ({ machine }: { machine: string }) => `このセッションが ${machine} で起動`,
       offlineTitle: ({ machine }: { machine: string }) => `${machine} はオフラインです`,

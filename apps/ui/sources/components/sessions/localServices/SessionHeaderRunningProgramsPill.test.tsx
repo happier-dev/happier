@@ -1,11 +1,13 @@
 import * as React from 'react';
 import type { LocalServiceInventorySnapshotV1, LocalServiceSessionProgramSummaryV1, SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { DetailsTabHeaderActionsCompactContext } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import type { MachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import type { ServiceRow } from '@/sync/domains/local/services/serviceRow';
 import { applyLocalServiceInventorySnapshot, createLocalServiceInventoryState, type LocalServiceInventoryState } from '@/sync/domains/local/services/inventory/store';
+import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 
 const sessionSummaryMock = vi.fn<(input: { enabled: boolean }) => LocalServiceSessionProgramSummaryV1 | null>();
@@ -202,7 +204,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(useLiveFeedsMock).toHaveBeenLastCalledWith(expect.objectContaining({ observe: false }));
     });
 
-    it('shows both Session preview ports and clears the guest notice when private work ends', async () => {
+    it('labels two ports from one Program as previews for a guest and preserves the unlisted notice', async () => {
         inventoryGeneration = null;
         inventoryRefreshState = 'unavailable';
         const ports = [4321, 4322];
@@ -221,10 +223,16 @@ describe('SessionHeaderRunningProgramsPill', () => {
         const panel = (open: boolean) => <SessionHeaderRunningProgramsPill
             sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1"
             available open={open} fromOverflow={false} onOpenChange={() => {}} />;
-        sessionSummaryMock.mockReturnValue({ runningCount: 3, ports });
+        // A single Program can expose both ports in the guest summary.
+        sessionSummaryMock.mockReturnValue({ runningCount: 2, ports });
         const screen = await renderScreen(panel(false));
+        expect(screen.getTextContent()).toContain('2 previews');
         expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel)
-            .toBe(t('localServices.runningPrograms.runningWithPortsA11y', { count: 3, ports: ':4321 :4322' }));
+            .toBe('2 previews');
+
+        sessionSummaryMock.mockReturnValue({ runningCount: 3, ports });
+        await screen.update(panel(false));
+        expect(screen.getTextContent()).toBe('2 previews');
         await screen.update(panel(true));
         for (const port of ports) {
             expect(screen.findByTestId(`session-program-row-inventory:listener-${port}`)).not.toBeNull();
@@ -233,7 +241,37 @@ describe('SessionHeaderRunningProgramsPill', () => {
 
         sessionSummaryMock.mockReturnValue({ runningCount: 2, ports });
         await screen.update(panel(true));
+        expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel)
+            .toBe('2 previews');
         expect(screen.findByTestId('session-running-programs-unlisted')).toBeNull();
+
+        sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [ports[0]] });
+        await screen.update(panel(false));
+        expect(screen.getTextContent()).toBe('1 preview');
+    });
+
+    it('labels a preview on a shared computer in compact chrome before requesting inventory', async () => {
+        const machine = createMachineFixture({ id: 'guest-machine', isShared: true });
+        const { machineListByServerId, machineRecordsByServerId, machineListStatusByServerId } = storage.getState();
+        storage.setState({
+            machineListByServerId: { ...machineListByServerId, 'server-1': [machine] },
+            machineRecordsByServerId: { ...machineRecordsByServerId, 'server-1': { [machine.id]: machine } },
+            machineListStatusByServerId: { ...machineListStatusByServerId, 'server-1': 'idle' },
+        });
+        try {
+            inventoryGeneration = null;
+            sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [4321] });
+            const screen = await renderScreen(
+                <DetailsTabHeaderActionsCompactContext.Provider value>
+                    <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId={machine.id} />
+                </DetailsTabHeaderActionsCompactContext.Provider>,
+            );
+            expect(screen.getTextContent()).toBe('1 preview');
+            expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel).toBe('1 preview');
+            expect(useLiveFeedsMock).toHaveBeenLastCalledWith(expect.objectContaining({ observe: false }));
+        } finally {
+            storage.setState({ machineListByServerId, machineRecordsByServerId, machineListStatusByServerId });
+        }
     });
 
     it.each([true, false])('tells a guest that nothing runs once their own summary is known: %s', async (known) => {
@@ -272,6 +310,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         const screen = await renderScreen(
             <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
         );
+        expect(screen.getTextContent()).toBe(withListener ? '1 preview' : 'Something is running');
         await screen.pressByTestIdAsync('session-running-programs-pill');
         expect(screen.findByTestId('session-running-programs-unlisted')).not.toBeNull();
         expect(screen.findByTestId('session-program-row-guest-worker')).toBeNull();
