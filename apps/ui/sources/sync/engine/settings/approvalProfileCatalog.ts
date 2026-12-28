@@ -1,7 +1,7 @@
 import { listReadableApprovalProfilesV1, readBoundApprovalProfileV1, loadReadableApprovalProfilesV1,
     executeApprovalProfileArtifactChangeV1, APPROVAL_PROFILE_ARTIFACT_KIND_V1,
     type ApprovalProfileArtifactChangeV1, type ApprovalProfileArtifactChangeResultV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { getBuiltInApprovalProfileV1, type ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { artifactKindsMayIncludeKindV1 } from '@happier-dev/protocol/changes';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -204,7 +204,8 @@ export async function readApprovalProfileDescriptor(account: Account, id: string
 
 /** A collapsed stored selection asks only for its existing Artifact display header. */
 export async function requestApprovalProfileDescriptors(binding: ServerCredentialAccountScopeBinding, ids: readonly string[]): Promise<void> {
-    if (ids.length === 0) return;
+    const artifactIds = ids.filter(id => getBuiltInApprovalProfileV1(id) === null);
+    if (artifactIds.length === 0) return;
     const lifetime = captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: binding.scope, credentialKey: binding.credentialKey });
     const entry = entryFor(binding.scope, lifetime);
     const state = readRegisteredStorageState();
@@ -212,7 +213,7 @@ export async function requestApprovalProfileDescriptors(binding: ServerCredentia
         && areServerAccountScopesEqual(state?.settingsScope, binding.scope);
     const descriptors = copyDescriptors(entry.snapshot.descriptors);
     let needsRead = entry.snapshot.unavailable || (entry.snapshot.stale && entry.stopObservation !== undefined);
-    for (const id of ids) {
+    for (const id of artifactIds) {
         entry.descriptorIds.add(id);
         if (Object.hasOwn(descriptors, id)) continue;
         const artifact = canReuse ? state?.artifacts[id] : undefined;

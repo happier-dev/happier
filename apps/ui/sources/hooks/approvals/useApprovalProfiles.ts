@@ -10,6 +10,8 @@ import { requestApprovalProfileCatalog, requestApprovalProfileDescriptors, subsc
     type ApprovalProfileDescriptor } from '@/sync/engine/settings/approvalProfileCatalog';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+
 const PROFILE_SETTINGS_KEYS = ['actionsSettingsV1'] as const;
 const EMPTY_PROFILES: readonly ApprovalProfileV1[] = Object.freeze([]);
 const EMPTY_ROWS: readonly ReadableApprovalProfileV1[] = Object.freeze([]);
@@ -85,5 +87,7 @@ export function resolveApprovalProfileMachineDefault(
 ): ApprovalProfileMachineDefault {
     if (!machineId) return null;
     const id = source.machineApprovalProfiles[machineId];
-    return { profile: id ? source.displayProfiles.find(profile => profile.id === id) ?? null : null };
+    const builtInTitle = builtInApprovalProfileTitle(id);
+    return { profile: id && builtInTitle ? { id, name: builtInTitle }
+        : id ? source.displayProfiles.find(profile => profile.id === id) ?? null : null };
 }

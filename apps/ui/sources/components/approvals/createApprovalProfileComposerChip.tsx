@@ -31,7 +31,8 @@ const CHIP_KEY = 'new-session-approval-profile';
 
 /** The field's own choices (ApprovalProfileSelect's list) as the chip row's one selection step. */
 function buildRootStep(params: ChipParams): SelectionListStep {
-    const choices = buildApprovalProfileChoices('draft', params.profiles, CHIP_KEY, params.machineDefault);
+    const choices = buildApprovalProfileChoices('draft', params.profiles, CHIP_KEY, params.machineDefault, undefined,
+        approvalProfileChoiceId('draft', params.value));
     return {
         id: `${CHIP_KEY}-root`,
         title: t('workflows.triggers.guided.profile.title'),

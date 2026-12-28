@@ -9,6 +9,8 @@ import { storage } from '@/sync/domains/state/storage';
 import { ModalProvider } from '@/modal';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { t } from '@/text';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { APPROVAL_PROFILE_ACCOUNT_OPTION_ID } from '@/components/approvals/ApprovalProfileSelect';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -31,6 +33,30 @@ const initialState = storage.getState();
 afterEach(() => { standardCleanup(); storage.setState(initialState, true); });
 
 describe('Session setup approval profile', () => {
+    it.each([
+        [EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, 'approvalProfilePage.externalRestrictedTitle'],
+        [READ_ONLY_APPROVAL_PROFILE_ID, 'settingsApiTokens.detail.readOnlyActions'],
+    ] as const)('names the selected bundled profile %s in an empty catalog', async (profileId, titleKey) => {
+        const account = await createSecretSettingsTestHarness({ mode: 'plain' });
+        try {
+            const session = createSessionFixture({ serverId: account.scope.serverId, metadataVersion: 5 });
+            session.metadataLayoutVersion = 1;
+            session.ownerMetadataView = { ...session.metadata!, approvalProfileId: profileId };
+            storage.setState({ sessions: { ...storage.getState().sessions, [session.id]: session } });
+            const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
+                <ModalProvider><SessionSetupSections session={session} serverId={account.scope.serverId} /></ModalProvider>
+            </InjectedAuthProvider>);
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(titleKey)));
+                expect(screen.findByTestId('session-approval-profile-missing')).toBeNull();
+                expect(account.request.mock.calls.some(([, init]) => String(init?.body).includes(profileId))).toBe(false);
+                await screen.pressByTestIdAsync('session-approval-profile-row');
+                await vi.waitFor(() => expect(screen.findByTestId(`session-approval-profile:${profileId}`)).not.toBeNull());
+                expect(screen.findByTestId('session-approval-profile:edit')).toBeNull();
+            } finally { await screen.unmount(); }
+        } finally { await account.dispose(); }
+    });
+
     it.each(['apply', 'keep'] as const)('shows the typed missing fallback and holds an explicit clear against a newer Session until %s', async decision => {
         const account = await createSecretSettingsTestHarness({ mode: 'plain' });
         const profile = { name: 'Release approval' };
