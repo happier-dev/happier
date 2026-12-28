@@ -134,8 +134,8 @@ function ProjectPageCatalogContent(props: React.ComponentProps<typeof ProjectPag
     const state = useProjectNavigationCatalog({ target, placements, policyContext: context.policyContext, localize, sidebar, activePage, baseline });
     previous.current = { authority: declarations.accountLifetime, target, locale, state };
     const pane = useAppPaneScope(scopeId, scope => ({ isOpen: scope?.right.isOpen, activeTabId: scope?.right.activeTabId }));
-    const { navigateToSegment } = useProjectRouteActions({ workspaceRef: props.workspaceRef,
-        activeRootPath: props.activeRootPath, activeWorktreeId: props.activeWorktreeId });
+    const { navigateToSegment, openTerminal } = useProjectRouteActions({ workspaceRef: props.workspaceRef,
+        activeRootPath: props.activeRootPath, activeWorktreeId: props.activeWorktreeId, pane });
     const routerRef = useProjectRouteRouterRef();
     const detailsOpen = useActiveDetailsPaneOpen(scopeId);
     const terminalsOpen = useActiveTerminalsOpen(scopeId);
@@ -149,6 +149,7 @@ function ProjectPageCatalogContent(props: React.ComponentProps<typeof ProjectPag
                 return;
             }
             if (companion.owner === 'plugin') pane.selectRightDestination({ kind: 'plugin', destination: companion.placement.binding.destination });
+            else if (companion.id === 'terminal') openTerminal();
             else pane.openRight({ tabId: companion.id });
         } else if (item.page) void navigateToSegment({ selection: item.page.selection.kind === 'plugin' && selection.kind === 'plugin'
             && item.id === activePageId ? selection : item.page.selection, method: phone ? 'replace' : 'push' });

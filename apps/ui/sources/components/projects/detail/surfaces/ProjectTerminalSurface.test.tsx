@@ -542,6 +542,7 @@ describe('Project terminal through the incumbent pane workspace', () => {
                 rpc: outputRpc.mock.calls.map(([request]) => request.method), text: screen.getTextContent(),
                 rows: readCurrentProjectAccountRows(storage.getState())?.status,
             })).not.toBeNull());
+            expect(outputRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_LIST)).toHaveLength(1);
             expect(screen.findByTestId('project-terminal-workspace-list-row-sibling-shell')).not.toBeNull();
             expect(screen.findByTestId('project-terminal-workspace-list-row-ended')).toBeNull();
             expect(screen.findByTestId('project-terminal-workspace-list-row-private')).toBeNull();

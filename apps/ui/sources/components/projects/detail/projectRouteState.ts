@@ -55,6 +55,10 @@ export function readProjectRouteCompanion(params: Readonly<Record<string, string
         try { value = JSON.parse(readProjectRouteStringParam(params.rightDestination) ?? 'null'); }
         catch { return null; }
     }
+    return parseProjectRouteCompanion(value);
+}
+
+function parseProjectRouteCompanion(value: unknown): PluginUiNewSessionSeedOriginV1['companion'] | null {
     const parsed = PluginUiNewSessionSeedOriginV1Schema.shape.companion.safeParse(value);
     return parsed.success ? parsed.data ?? null : null;
 }
@@ -432,7 +436,7 @@ export function buildProjectNewSessionOrigin(input: Readonly<{
     const resource = input.resource === undefined
         ? readProjectFileRouteTarget(routeParams) ?? (initialCommit ? { kind: 'commit' as const, sha: initialCommit } : null)
         : input.resource;
-    const companion = input.companion === undefined ? readProjectRouteCompanion(routeParams) : input.companion;
+    const companion = input.companion === undefined ? readProjectRouteCompanion(routeParams) : parseProjectRouteCompanion(input.companion);
     const parsed = PluginUiNewSessionSeedOriginV1Schema.safeParse({
         kind: 'project', purpose: 'session', accountId: input.scope.accountId, workspace: input.workspace, page: input.page,
         ...(surface ? { surface } : {}), ...(codeLocation ? { codeLocation } : {}),

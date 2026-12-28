@@ -76,7 +76,7 @@ describe('WorkspaceRepositoryTreeBrowserView (drag overlay)', () => {
     });
 
     function statRequests() { return fixture.requests.filter(request => request.method === RPC_METHODS.STAT_FILE); }
-    async function renderBrowser(inputs: HTMLInputElement[] = []) {
+    async function renderBrowser(inputs: HTMLInputElement[] = [], folderPath?: string) {
         const { useActiveServerAccountScope, useServerScopedMachine, useLocalSetting } = await import('@/sync/domains/state/storage');
         const { useServerFeaturesSnapshotForServerId } = await import('@/sync/domains/features/featureDecisionRuntime');
         const { isBrowserIrohHost } = await import('@/sync/runtime/browserIroh/hostEligibility');
@@ -115,6 +115,7 @@ describe('WorkspaceRepositoryTreeBrowserView (drag overlay)', () => {
             <><AdmissionProjection /><WorkspaceRepositoryTreeBrowserView
                 scope={fixture.scope}
                 scmSnapshot={null}
+                folderPage={folderPath ? { path: folderPath, onOpenFolder: () => {} } : undefined}
                 onOpenFile={vi.fn()}
             /></>,
             { createNodeMock: element => {
@@ -143,20 +144,24 @@ describe('WorkspaceRepositoryTreeBrowserView (drag overlay)', () => {
         expect(screen.getTextContent()).toContain('src/components');
     });
 
-    it('shows drop feedback and dispatches files to the row at release rather than an earlier hover', async () => {
-        const { screen, dropZone, admission } = await renderBrowser();
+    it.each([
+        [null, '/repo/nested/a.txt'],
+        ['', '/repo/a.txt'],
+        ['src/release', '/repo/src/release/a.txt'],
+    ])('uses the release destination %s from a nested folder', async (destination, path) => {
+        const { screen, dropZone, admission } = await renderBrowser([], 'nested');
         await drag(dropZone, 'dragenter', { types: ['Files'] });
         expect(screen.findByTestId('repository-tree-drop-overlay'), admission()).toBeTruthy();
 
         const file = new File(['hello'], 'a.txt');
         const releaseRow = document.createElement('div');
-        releaseRow.setAttribute('data-repository-drop-destination', 'src/release');
+        if (destination !== null) releaseRow.setAttribute('data-repository-drop-destination', destination);
         dropZone.appendChild(releaseRow);
-        await drag(releaseRow, 'drop', { types: ['Files'], files: [file] });
+        await drag(destination === null ? dropZone : releaseRow, 'drop', { types: ['Files'], files: [file] });
         await flushHookEffects();
 
         await vi.waitFor(() => expect(statRequests()).toContainEqual(expect.objectContaining({
-            targetId: 'm1', method: RPC_METHODS.STAT_FILE, payload: { rootPath: '/repo', path: '/repo/src/release/a.txt' },
+            targetId: 'm1', method: RPC_METHODS.STAT_FILE, payload: { rootPath: '/repo', path },
         })));
     });
 

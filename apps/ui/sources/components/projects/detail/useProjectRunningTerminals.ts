@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { DaemonTerminalListResponseV1Schema } from '@happier-dev/protocol/daemon/terminal';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DaemonTerminalListResponseV1Schema, type DaemonTerminalShellAvailabilityV1 } from '@happier-dev/protocol/daemon/terminal';
 import type { SessionTerminalWorkspaceV1 } from '@happier-dev/protocol/terminal/workspace';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { EMPTY_TERMINAL_WORKSPACE, reduceSessionTerminalWorkspace } from '@/components/sessions/terminal/sessionTerminalWorkspace';
@@ -9,6 +10,8 @@ import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/worksp
 export type ProjectRunningTerminalsState = Readonly<{
     status: 'idle' | 'loading' | 'ready' | 'unavailable';
     workspace: SessionTerminalWorkspaceV1;
+    availability?: DaemonTerminalShellAvailabilityV1;
+    failure?: ActionExecuteFailure;
 }>;
 
 /** An empty pane discovers existing processes; only an explicit selection restores a local record. */
@@ -26,7 +29,7 @@ export function useProjectRunningTerminals(scopeId: string, authority: ProjectTe
                 // The Machine census includes every accepted checkout. The Project owner below
                 // selects this Project's members, including sibling checkouts on this Machine.
                 const result = await execute('machines.terminal.list', { serverId: authority.workspace.serverId,
-                    machineId: authority.machineId, ...(isManagedWorkspaceRefV2(authority.workspace) ? { workspace: authority.workspace } : {}) }, {
+                    machineId: authority.machineId, ...(isManagedWorkspaceRefV2(authority.workspace) ? { workspace: authority.workspace } : { machineShell: true }) }, {
                     surface: 'ui', authority: 'present_user', serverId: authority.workspace.serverId,
                     expectedAccountId: authority.scope.accountId, signal: controller.signal,
                 });
@@ -37,7 +40,14 @@ export function useProjectRunningTerminals(scopeId: string, authority: ProjectTe
                         const terminal = resolveRunningProjectTerminalMember(scopeId, authority, entry);
                         if (terminal) workspace = reduceSessionTerminalWorkspace(workspace, { type: 'open', terminal });
                     }
-                    state = { status: 'ready', workspace };
+                    const availability = listed.data.machineShell ?? undefined;
+                    state = { status: 'ready', workspace, availability, failure: availability?.ok === false ? availability : undefined };
+                } else if (!result.ok) {
+                    state = { ...state, failure: result };
+                } else if (listed?.success && !listed.data.ok) {
+                    state = { ...state, failure: listed.data };
+                } else {
+                    state = { ...state, failure: { ok: false, errorCode: 'terminal_invalid_response', error: 'terminal_invalid_response' } };
                 }
             } catch {
                 // Refused, unsupported and unreadable discovery all remain visibly unavailable.

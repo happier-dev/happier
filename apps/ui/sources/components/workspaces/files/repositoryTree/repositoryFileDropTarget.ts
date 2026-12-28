@@ -19,7 +19,7 @@ export function writeRepositoryFileDropTarget(host: HTMLElement, target: Reposit
 }
 
 /** Semantic destination from the currently mounted row, used for hover AND release. */
-export function readRepositoryFileDropTarget(event: WebFileDragEvent): RepositoryFileDropTarget | null {
+export function readRepositoryFileDropTarget(event: WebFileDragEvent, defaultDestinationDir = ''): RepositoryFileDropTarget | null {
     if (!isWebFileDragEvent(event)) return null;
     const target = event.target;
     const candidate = target && 'closest' in target && typeof target.closest === 'function'
@@ -32,5 +32,5 @@ export function readRepositoryFileDropTarget(event: WebFileDragEvent): Repositor
         destinationDir: row.getAttribute('data-repository-drop-destination') ?? '',
         hoverPath: row.getAttribute('data-repository-drop-hover'),
         autoExpandDirectoryPath: row.getAttribute('data-repository-drop-expand'),
-    } : { destinationDir: '', hoverPath: null, autoExpandDirectoryPath: null };
+    } : { destinationDir: defaultDestinationDir, hoverPath: null, autoExpandDirectoryPath: null };
 }

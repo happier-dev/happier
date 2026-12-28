@@ -58,6 +58,13 @@ describe('project route state', () => {
         expect(restoredParams).toMatchObject({ right: 'widgets', worktreeId: '@root', serverId: scope.serverId });
         expect(readProjectFileRouteTarget(restoredParams)).toEqual(file);
     });
+    it.each(['problems', 'references'])('starts a new Session with %s open on the right', companion => {
+        const scope = { accountId: 'account-a', serverId: 'home-a' };
+        const workspace = { serverId: scope.serverId, workspaceId: 'project', machineId: 'machine', rootPath: '/project' };
+        expect(buildProjectNewSessionOrigin({ scope, workspace, page: 'changes', routeParams: {}, companion }))
+            .toMatchObject({ kind: 'project', workspace, page: 'changes' });
+    });
+
     it('keeps plugin identity and local location when the checkout changes without leaking built-in selection', () => {
         const href = buildProjectRouteHref({ workspaceRefId: workspaceRef.id, serverId: workspaceRef.serverId,
             selection: { kind: 'plugin', destination: { pluginId: 'acme.tools', localId: 'builds' }, subPath: 'runs/42/page' },

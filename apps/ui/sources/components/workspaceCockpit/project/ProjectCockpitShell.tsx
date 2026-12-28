@@ -142,7 +142,7 @@ const ProjectCockpitSurface = React.memo((props: ProjectCockpitShellProps) => {
                 onSelectRootPath={props.onSelectRootPath} actions={actions} onShowAllChanges={openRepositoryCommit} />
         </RetainedPanelSurface>
         {props.surface === 'code' || isChangesSurface(props.surface) ? null : <ProjectCockpitPage {...props} workspaceScope={workspaceScope}
-            checkoutWorkspace={checkoutWorkspace} navigateToSurface={navigateToSurface} navigateToPage={navigateToPage}
+            checkoutWorkspace={checkoutWorkspace} navigateToPage={navigateToPage}
             selectDashboard={selectDashboard} actions={actions} />}
     </>;
 });
@@ -213,11 +213,11 @@ type ProjectSurfaceController = ReturnType<typeof useProjectSurfaceController>;
 
 /** Every page other than Code and Changes, drawn for the current page only. */
 function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfaceController,
-    'checkoutWorkspace' | 'navigateToSurface' | 'navigateToPage' | 'selectDashboard'> & Readonly<{
+    'checkoutWorkspace' | 'navigateToPage' | 'selectDashboard'> & Readonly<{
     workspaceScope: WorkspaceScopeBase;
     actions: ReturnType<typeof useProjectSurfaceActions>;
 }>) {
-    const { workspaceScope, checkoutWorkspace, navigateToSurface, navigateToPage, selectDashboard } = props;
+    const { workspaceScope, checkoutWorkspace, navigateToPage, selectDashboard } = props;
     const { openFileInDetails, openFileInDetailsPinned } = props.actions;
     if (props.surface === 'browse') {
         return <ProjectFilesScreen workspaceRef={props.workspaceRef} activeWorktreeId={props.activeWorktreeId}
@@ -254,7 +254,7 @@ function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfac
     }
 
     if (props.surface === 'services') {
-        return <ProjectServicesSurface {...props} navigateToSurface={navigateToSurface} />;
+        return <ProjectServicesSurface {...props} />;
     }
 
     if (props.surface === 'overview') {
@@ -263,7 +263,7 @@ function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfac
             onSelectDashboard={selectDashboard} />;
     }
 
-    const openServices = () => navigateToSurface('services');
+    const openServices = () => navigateToPage('services');
     if (props.surface === 'scripts') {
         const scriptsWorkspace = checkoutWorkspace ? resolveProjectScriptsWorkspace(checkoutWorkspace) : null;
         return scriptsWorkspace ? <ProjectScriptsBody workspace={scriptsWorkspace} testID="project-scripts-screen" onOpenServices={openServices} outputScopeId={props.scopeId} />
@@ -300,12 +300,12 @@ function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfac
 }
 
 const ProjectServicesSurface = React.memo((props: ProjectCockpitShellProps & Readonly<{
-    navigateToSurface: (surface: ProjectMobileSurface) => void;
+    navigateToPage: ProjectSurfaceController['navigateToPage'];
 }>) => {
     const isPhone = useDeviceType() === 'phone';
     const addService = React.useCallback(() => {
-        props.navigateToSurface('scripts');
-    }, [props.navigateToSurface]);
+        props.navigateToPage('scripts');
+    }, [props.navigateToPage]);
     const { binding: accountLifetime } = useServerCredentialAccountScopeBinding(props.workspaceRef.serverId);
     const openServiceInBrowser = useServicesOpenInBrowser({
         scopeId: props.scopeId,

@@ -129,6 +129,94 @@ describe('the mounted Project Code destination', () => {
         await vi.waitFor(() => expect(new URL(navigations.at(-1)!, 'https://happier.test').searchParams.get('codePath')).toBe(''));
     });
 
+    it('opens the Project Terminal into the bottom dock from its assigned shortcut', async () => {
+        const { Dimensions } = await import('react-native');
+        const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
+        const { ProjectPageCatalogProvider } = await import('@/components/projects/navigation/useProjectPageCatalog');
+        const { ProjectRightSidebarProvider } = await import('@/components/projects/detail/ProjectRightPanel');
+        const { buildProjectPaneScopeId } = await import('@/components/projects/detail/projectPaneScope');
+        const rootPath = '/project-terminal-navigation';
+        fixture = await createSessionFilesViewFixture({ rootPath, rpc: () => ({ success: false, errorCode: 'FEATURE_UNSUPPORTED' }) });
+        const ref = { id: 'terminal-navigation', ...fixture.scope, label: 'Terminal navigation', createdAtMs: 1 };
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [ref] });
+        const scopeId = buildProjectPaneScopeId(ref.id, ref.serverId);
+        function PaneProbe() {
+            const command = useKeyboardCommand();
+            const { scopeState } = useAppPaneScope(scopeId);
+            return React.createElement('TerminalPaneProbe', {
+                openTerminal: () => command('session.panel.terminal.open'),
+                bottom: scopeState?.bottom,
+                right: scopeState?.right,
+            });
+        }
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+        try {
+            const screen = await fixture.render(<KeyboardShortcutProvider handlers={{}}>
+                <ProjectPageCatalogProvider scopeId={scopeId} workspaceRef={ref} activeRootPath={rootPath}>
+                    <ProjectRightSidebarProvider scopeId={scopeId} workspaceRef={ref} activeRootPath={rootPath} onSelectRootPath={() => {}}>
+                        <PaneProbe />
+                    </ProjectRightSidebarProvider>
+                </ProjectPageCatalogProvider>
+            </KeyboardShortcutProvider>);
+            const read = () => screen.root.findByType('TerminalPaneProbe').props;
+            await act(async () => { expect(read().openTerminal()).toBe(true); });
+            await vi.waitFor(() => expect(read().bottom).toMatchObject({ isOpen: true, activeTabId: 'terminal' }));
+            expect(read().right?.isOpen ?? false).toBe(false);
+        } finally {
+            dimensions.mockRestore();
+        }
+    });
+
+    it('opens Scripts and returns to Services from the desktop Project links', async () => {
+        const { resolveProjectCockpitRouteFromPathname } = await import('./projectCockpitState');
+        const { ProjectRightPanelServicesView } = await import('@/components/projects/detail/services/ProjectRightPanelServicesView');
+        const { ProjectScriptsBody } = await import('@/components/projects/projectSetup/ProjectScriptsBody');
+        const rootPath = '/project-service-navigation';
+        fixture = await createSessionFilesViewFixture({ rootPath, rpc: () => ({ success: false, errorCode: 'FEATURE_UNSUPPORTED' }) });
+        const ref = { id: 'service-navigation', ...fixture.scope, label: 'Service navigation', createdAtMs: 1 };
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [ref] });
+        const tabId = 'service-navigation';
+        let state = createWorkspaceState({ id: tabId, target: { kind: 'project', params: {
+            workspaceRefId: ref.id, serverId: ref.serverId,
+        } }, pinned: false, preview: false });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false,
+            inbox: true, workflows: false, friends: false } });
+        const navigations: string[] = [];
+        const navigation = createWorkspaceNavigationAdapter({ getState: () => state, getCatalog: () => catalog,
+            dispatch: action => { state = reduceWorkspaceState(state, action); }, createId: () => tabId,
+            onChange: () => {}, transport: { commit: href => { navigations.push(href); } },
+        });
+        const servicesHref = `/projects/${ref.id}/services?serverId=${ref.serverId}`;
+        navigation.initialize(servicesHref);
+        const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null, createId: () => tabId });
+        unregisterWorkspace = registerMountedWorkspaceAction(request => execute(request.actionId, request.input));
+
+        const renderLocation = (href: string) => {
+            const url = new URL(href, 'https://happier.test');
+            const route = resolveProjectCockpitRouteFromPathname(url.pathname);
+            return <DestinationInstanceHost tabId={tabId}
+                ref={{ kind: 'project', params: { workspaceRefId: ref.id, ...Object.fromEntries(url.searchParams) } }}
+                pathname={url.pathname} focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {}, setParams: () => {} }}>
+                <ProjectCockpitShell workspaceRef={ref} scopeId="project-service-navigation" activeRootPath={rootPath}
+                    surface={route?.surface ?? 'overview'} isFocused onSelectRootPath={() => {}} />
+            </DestinationInstanceHost>;
+        };
+        const screen = await fixture.render(renderLocation(servicesHref));
+        await act(async () => screen.findByType(ProjectRightPanelServicesView).props.onAddService());
+        await vi.waitFor(() => expect(navigations).toHaveLength(1));
+        const scriptsHref = new URL(navigations[0]!, 'https://happier.test');
+        expect(scriptsHref.pathname).toBe(`/projects/${ref.id}/scripts`);
+        expect(scriptsHref.searchParams.get('serverId')).toBe(ref.serverId);
+        await screen.update(fixture.wrap(renderLocation(scriptsHref.href)));
+        await act(async () => screen.findByType(ProjectScriptsBody).props.onOpenServices());
+        await vi.waitFor(() => expect(navigations).toHaveLength(2));
+        const returnedHref = new URL(navigations[1]!, 'https://happier.test');
+        expect(returnedHref.pathname).toBe(`/projects/${ref.id}/services`);
+        expect(returnedHref.searchParams.get('serverId')).toBe(ref.serverId);
+        await screen.update(fixture.wrap(renderLocation(returnedHref.href)));
+        expect(screen.findByType(ProjectRightPanelServicesView)).toBeTruthy();
+    });
+
     it('keeps the built Code tree when the Project returns to Code from another page', async () => {
         const rootPath = '/project-code-retained';
         fixture = await createSessionFilesViewFixture({ rootPath, rpc: request => {

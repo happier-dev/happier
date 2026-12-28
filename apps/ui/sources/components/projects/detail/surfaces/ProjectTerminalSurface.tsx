@@ -33,7 +33,8 @@ import { buildProjectMemberTerminalKey, buildProjectTerminalKey, resolveProjectT
 import { SessionTerminalTrustNotice } from '@/components/sessions/terminal/strip/SessionTerminalTrustNotice';
 import { usePaneDestinationWindowActions } from '@/components/appShell/panes/useOpenPaneDestinationWindow';
 import { useProjectRunningTerminals } from '../useProjectRunningTerminals';
-import { useMachineShellAvailability } from '@/hooks/machine/useMachineShellAvailability';
+import { resolveMachineShellAvailabilityState } from '@/hooks/machine/useMachineShellAvailability';
+import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { resolveTerminalFailureMessage } from '@/components/sessions/terminal/terminalErrorCopy';
 import { readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { initializeSessionTerminalWorkspaceForScope } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
@@ -67,11 +68,18 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
     const [retired, setRetired] = React.useState(false);
     const dispatch = useAppPaneContext(value => value.dispatch);
     const managed = authority !== null && isManagedWorkspaceRefV2(authority.workspace);
-    const running = useProjectRunningTerminals(props.scopeId, authority, renderTerminals && !retired && workspace.tabs.length === 0);
-    const shell = useMachineShellAvailability({
-        serverId: authority?.workspace.serverId ?? props.serverId,
-        machineId: authority?.machineId ?? props.machineId,
-        enabled: !managed && renderTerminals && !retired && workspace.tabs.length === 0 && Boolean(authority),
+    const discover = renderTerminals && !retired && workspace.tabs.length === 0;
+    const running = useProjectRunningTerminals(props.scopeId, authority, discover);
+    const presence = useMachinePresenceSummary(authority?.workspace.serverId ?? props.serverId, authority?.machineId);
+    const shellState = resolveMachineShellAvailabilityState({
+        enabled: !managed && discover,
+        machineId: authority?.machineId,
+        executionReady: true,
+        reachability: presence.reachability,
+        settled: running.status === 'ready' || running.status === 'unavailable',
+        unsupported: running.status === 'ready' && !running.availability,
+        availability: running.availability ?? null,
+        failure: running.failure ?? null,
     });
     const recovering = workspace.tabs.length === 0 && running.status === 'ready' && running.workspace.tabs.length > 0;
     const presentedWorkspace = recovering ? running.workspace : workspace;
@@ -185,18 +193,18 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
     const terminalMachine = context.sessionMachineName ?? props.machineId;
     const parentAnnouncesMachine = useCheckoutReachabilityAnnouncement(props.serverId, authority?.machineId);
     // Only the Machine's own shell needs Manage. A guest opens one in the folder of their own Project, as in their Session.
-    const machineOpensShells = shell.state.kind === 'available' || shell.state.kind === 'needsManage';
-    const canOpenNewShell = workspace.tabs.length > 0 || (managed ? running.status === 'ready' : machineOpensShells);
-    const shellStateBlocksEmpty = !managed && workspace.tabs.length === 0 && !machineOpensShells;
+    const machineOpensShells = shellState.kind === 'available' || shellState.kind === 'needsManage';
+    const canOpenNewShell = workspace.tabs.length > 0 || (running.status === 'ready' && (managed || machineOpensShells));
+    const shellStateBlocksEmpty = !managed && presentedWorkspace.tabs.length === 0 && !machineOpensShells;
     if (!authority || retired || running.status === 'loading' || running.status === 'unavailable' || shellStateBlocksEmpty) {
-        const loading = authority && !retired && (running.status === 'loading' || !managed && shell.state.kind === 'loading');
-        if (authority && !retired && !loading && shell.state.kind === 'offline') {
+        const loading = authority && !retired && (running.status === 'loading' || !managed && shellState.kind === 'loading');
+        if (authority && !retired && !loading && shellState.kind === 'offline') {
             if (openStartsComputer) return <SurfaceStateCard testID="project-terminal-asleep" kind="empty" iconName="terminal" scene="noTerminal"
                 title={t('terminalWorkspace.states.notOpen')} action={{ label: t('common.open'), onPress: openShell }} />;
             return <SurfaceFreshnessLine testID="project-terminal-unreachable" reason={t('terminalWorkspace.states.offlineEmpty')}
                 machineUnreachable={{ name: terminalMachine, announced: parentAnnouncesMachine, retry: retryMachineReachability }} />;
         }
-        const shellFailure = authority && !retired && !loading && shell.state.kind === 'unavailable' ? shell.failure : null;
+        const shellFailure = authority && !retired && !loading ? running.failure ?? null : null;
         const failureDetails = shellFailure ? readSafeFailureDetails(shellFailure.details) : {};
         return <SurfaceStateCard kind={loading ? 'loading' : 'unavailable'} iconName="terminal"
             title={!authority || retired ? t('machines.terminals.denied')

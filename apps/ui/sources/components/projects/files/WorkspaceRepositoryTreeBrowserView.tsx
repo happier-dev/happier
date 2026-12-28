@@ -620,6 +620,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         }
     }, [captureCurrentUploadAcquisition, createFile, createFolder, selectUploadDestination, startNativeUploads, transferActionsAvailable, uploadDestinationDir]);
 
+    const dropBackgroundDirectory = folderPage?.path ?? '';
     const dropZoneHandlers = useWebFileDropZone({
         enabled: transferActionsAvailable && Platform.OS === 'web',
         onFileDragActiveChange: webDropState.onFileDragActiveChange,
@@ -627,7 +628,9 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
             const dataTransfer = event?.dataTransfer;
             if (!dataTransfer) return;
             const isCurrent = captureCurrentUploadAcquisition();
-            const destinationDir = readRepositoryFileDropTarget(event)?.destinationDir ?? folderPage?.path ?? '';
+            const target = readRepositoryFileDropTarget(event, dropBackgroundDirectory);
+            if (!target) return;
+            const destinationDir = target.destinationDir;
             // The browser supplies the concrete DataTransfer at this external boundary.
             const dropped = await readWebDroppedEntries(dataTransfer as DataTransfer);
             const entries: WorkspaceUploadEntry[] = dropped.map((entry) => ({
@@ -642,7 +645,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
     const dropZoneHandlersWithRoot = React.useMemo(() => ({
         ...dropZoneHandlers,
         onDragEnter: (event: WebFileDragEvent) => {
-            const target = readRepositoryFileDropTarget(event);
+            const target = readRepositoryFileDropTarget(event, dropBackgroundDirectory);
             if (target) {
                 webDropState.onDropTargetChange(target);
                 props.onWebDropTargetChange?.(target);
@@ -650,14 +653,14 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
             dropZoneHandlers.onDragEnter(event);
         },
         onDragOver: (event: WebFileDragEvent) => {
-            const target = readRepositoryFileDropTarget(event);
+            const target = readRepositoryFileDropTarget(event, dropBackgroundDirectory);
             if (target) {
                 webDropState.onDropTargetChange(target);
                 props.onWebDropTargetChange?.(target);
             }
             dropZoneHandlers.onDragOver(event);
         },
-    }), [dropZoneHandlers, webDropState.onDropTargetChange, props.onWebDropTargetChange]);
+    }), [dropBackgroundDirectory, dropZoneHandlers, webDropState.onDropTargetChange, props.onWebDropTargetChange]);
 
     /** Files picked from a folder's menu upload into that folder (lab p-code ACTIONS). */
     const uploadInto = React.useCallback((destinationDir: string) => {
@@ -872,7 +875,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                 />
                 <RepositoryTreeDropOverlay
                     visible={webDropState.fileDragActive}
-                    destinationLabel={webDropState.dropDestinationDir || folderPage?.path || rootLabel}
+                    destinationLabel={webDropState.dropDestinationDir || rootLabel}
                 />
                 {props.scrollOverlay}
             </View>
