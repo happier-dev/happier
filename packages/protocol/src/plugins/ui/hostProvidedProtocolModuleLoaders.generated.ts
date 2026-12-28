@@ -124,6 +124,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/actionApprovalPolicy': () => require('@happier-dev/protocol/actions/actionApprovalPolicy'),
     '@happier-dev/protocol/actions/actionApprovalPreference': () => require('@happier-dev/protocol/actions/actionApprovalPreference'),
     '@happier-dev/protocol/actions/actionApprovalPresentation': () => require('@happier-dev/protocol/actions/actionApprovalPresentation'),
+    '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1': () => require('@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1'),
     '@happier-dev/protocol/actions/actionApprovalSurface': () => require('@happier-dev/protocol/actions/actionApprovalSurface'),
     '@happier-dev/protocol/actions/actionApprovalValueReferences': () => require('@happier-dev/protocol/actions/actionApprovalValueReferences'),
     '@happier-dev/protocol/actions/actionAudiencePolicy': () => require('@happier-dev/protocol/actions/actionAudiencePolicy'),
