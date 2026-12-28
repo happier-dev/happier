@@ -483,6 +483,7 @@ describe("planned Session Team credential selection (SQLite)", () => {
         }));
 
         await expect(write(intent)).resolves.toEqual({ ok: true });
+        if (intent.resourceId === null) throw new Error('Expected a selected Team resource');
         const { providerModelSelection, ...binding } = intent;
         await expect(write(restatement === 'named' ? { ...binding, providerModelSelection } : binding))
             .resolves.toEqual({ ok: true });

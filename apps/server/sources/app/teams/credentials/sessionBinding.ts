@@ -1593,7 +1593,7 @@ function validateResolvedSessionTeamCredentialBindingIntent(
         return { ok: false, reason: "invalid_input" };
     }
     // The member's picked Direct model is admitted here, before their device publishes the sealed key.
-    if (intent.slot.kind === "provider_model" && result.binding.deliveryMode === "direct"
+    if (intent.resourceId !== null && intent.slot.kind === "provider_model" && result.binding.deliveryMode === "direct"
         && result.resource.requestPolicyJson !== null) {
         let decoded: unknown;
         try { decoded = JSON.parse(result.resource.requestPolicyJson); } catch { return { ok: false, reason: "resource_corrupt" }; }
