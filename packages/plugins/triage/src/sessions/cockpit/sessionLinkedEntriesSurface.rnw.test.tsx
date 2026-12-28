@@ -1407,6 +1407,23 @@ describe('the mounted Session cockpit', () => {
         expect(document.body.textContent).toContain('reconnect-request');
     });
 
+    it('refreshes a failed Channels read beside a readable issue link', async () => {
+        const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
+        let unavailable = true;
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID },
+            null, true, null, undefined, true, undefined, async () => ({ kind: 'complete',
+                links: [{ entryRef: { ...linkRow().entryRef, kindId: 'issue' }, sessionId: SESSION_ID, linkedAtMs: 10, displayPath: 'Readable issue' }],
+            }), undefined, false, false, renderSessionLinkedEntriesSurface, undefined, undefined,
+            async () => ({ kind: 'relations', links: [],
+                failures: unavailable ? [{ sessionId: SESSION_ID, code: 'unavailable' }] : [] }));
+        await expect(fixture.getByText('Readable issue')).resolves.toBeDefined();
+        await expect(fixture.getByText('Pull request links could not be read')).resolves.toBeDefined();
+        unavailable = false;
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Refresh' })); });
+        await expect(fixture.queryByText('Pull request links could not be read')).resolves.toBeUndefined();
+        await expect(fixture.getByText('Readable issue')).resolves.toBeDefined();
+    });
+
     it('offers sign-in when a native link read fails before any rows are available', async () => {
         const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
         const code = 'connected_service_credential_reconnect_required';
