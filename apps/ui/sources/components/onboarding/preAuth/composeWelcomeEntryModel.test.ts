@@ -562,34 +562,42 @@ describe('composeWelcomeEntryModel', () => {
             expect(model.actions.some((row) => row.action.kind === 'choose_sign_in_service')).toBe(true);
         });
 
-        it('keeps the direct Home row and drops the identical same-server service row', () => {
+        it.each([
+            { observedHomeServerIdentityId: 'identity-home-a' },
+            { observedHomeAtServiceEndpoint: { home: target, label: 'Home A' } },
+        ])('keeps direct Home rows for matching methods with same-server evidence %j', (evidence) => {
             const authority = selfAuthority('identity-home-a');
             const model = composeWelcomeEntryModel({
                 target: { kind: 'selected_home', home: target, label: 'Home A' },
-                homeMethods: [method('github', 'login', 'keyless'), method('key_challenge', 'login', 'keyed')],
-                observedHomeServerIdentityId: 'identity-home-a',
+                homeMethods: [method('github', 'login', 'keyless'), method('email', 'login', 'keyless'), method('key_challenge', 'login', 'keyed')],
+                ...evidence,
                 context: { kind: 'home' },
                 allowedNavigation: { changeHome: false, selectService: false, scanOrPasteHome: false, createPersonalHome: false },
                 serviceCatalogState: {
                     kind: 'ready', authority, name: 'Home A',
-                    methods: [serviceMethod(authority, 'github'), serviceMethod(authority, 'google')],
+                    methods: [
+                        serviceMethod(authority, 'github'),
+                        serviceMethod(authority, 'email', { kind: 'email_password', action: 'login', mode: 'keyless' }),
+                        serviceMethod(authority, 'google'),
+                    ],
                 },
                 userHistory: 'returning',
             });
 
             expect(methodIds(model)).toEqual([
                 'home:github:login',
+                'home:email:login',
                 'home:key_challenge:login',
                 'account_service:google:login',
             ]);
         });
 
-        it('never dedupes across distinct server identities or distinct method/action/mode/execution', () => {
+        it.each([undefined, 'identity-home-a'])('keeps distinct servers (%s) and distinct method/action/mode/execution', (observedHomeServerIdentityId) => {
             const foreign = selfAuthority('identity-service-b');
             const model = composeWelcomeEntryModel({
                 target: { kind: 'selected_home', home: target, label: 'Home A' },
                 homeMethods: [method('github', 'login', 'keyless')],
-                observedHomeServerIdentityId: 'identity-home-a',
+                observedHomeServerIdentityId,
                 context: { kind: 'home' },
                 allowedNavigation: { changeHome: false, selectService: false, scanOrPasteHome: false, createPersonalHome: false },
                 serviceCatalogState: { kind: 'ready', authority: foreign, name: 'Service B', methods: [serviceMethod(foreign, 'github')] },

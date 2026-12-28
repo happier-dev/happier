@@ -89,8 +89,8 @@ export type ComposeWelcomeEntryModelInput = Readonly<{
     /** The host and port of an explicitly selected custom Home. */
     selectedHomeAddress?: string;
     /**
-     * Exact identity the Home methods were observed from. Only an equal service
-     * identity may be a same-server (`self`) deployment eligible for dedupe.
+     * Exact identity the Home methods were observed from. When known, it takes
+     * precedence over matching endpoint evidence for same-server dedupe.
      */
     observedHomeServerIdentityId?: string;
     /** An admitted Home catalog observed at the exact selected service endpoint, never a fallback Home. */
@@ -192,19 +192,19 @@ function withoutProvision(rows: readonly WelcomeAuthenticationMethod[]): readonl
 
 /**
  * Same-server dual-role dedupe: on a `self` deployment the Home and its own
- * sign-in service advertise the same providers. Only an exact identity match
- * plus an equal method/action/mode/execution is a duplicate, and the direct
- * Home row is always the one retained, so a Home recovery-key action is never
- * collapsed into a token-only Directory action.
+ * sign-in service advertise the same methods. While the Home identity is
+ * pending, use the observed Home at the service endpoint. Keep the direct Home
+ * row when method/action/mode/execution also match.
  */
 function withoutSameServerDuplicates(
     input: ComposeWelcomeEntryModelInput,
 ): readonly WelcomeAuthenticationMethod[] {
     if (input.serviceCatalogState.kind !== 'ready') return [];
     const service = input.serviceCatalogState;
-    if (!input.observedHomeServerIdentityId || service.authority.serverIdentityId !== input.observedHomeServerIdentityId) {
-        return service.methods;
-    }
+    const sameServer = input.observedHomeServerIdentityId === undefined
+        ? input.observedHomeAtServiceEndpoint !== undefined
+        : service.authority.serverIdentityId === input.observedHomeServerIdentityId;
+    if (!sameServer) return service.methods;
     return service.methods.filter((row) => !input.homeMethods.some((home) => (
         home.method.id === row.method.id
         && home.action.id === row.action.id
