@@ -78,6 +78,10 @@ export function readPresetTableImage(item: PresetTableItem): PresetImageState {
   return isOpenedManagedMachinePresetV1(item.preset) ? describePresetImage(item.preset) : NO_IMAGE;
 }
 
+function mayShowConfiguredImage(image: PresetImageState, preset: PresetTableItem['preset']): preset is NonNullable<PresetTableItem['preset']> {
+  return (image.kind === 'none' || image.kind === 'off') && preset !== null && isOpenedManagedMachinePresetV1(preset) && preset.launch !== undefined;
+}
+
 function describePresetTableUnopened(item: PresetTableItem) {
   return item.preset && !isOpenedManagedMachinePresetV1(item.preset)
     ? describeManagedPresetUnopened(item.preset.reason)
@@ -184,6 +188,7 @@ export function usePresetTableAnatomy(
         render: (item) => (
           <PresetImageCell
             image={readPresetTableImage(item)}
+            item={item}
             testID={`preset-table.image.${item.key}`}
           />
         ),
@@ -256,8 +261,9 @@ export function usePresetTableAnatomy(
       // image is quiet; its Rebuild stays on the preset's page. The "…" keeps one slot on every row's end.
       accessibilityLabel: (item) => {
         const unopened = describePresetTableUnopened(item);
+        const image = readPresetTableImage(item);
         return [unopened?.title ?? item.title, item.needs ? describePresetNeed(item.needs) : null,
-          unopened?.reason ?? readPresetTableImage(item).word, item.note]
+          unopened?.reason ?? (mayShowConfiguredImage(image, item.preset) ? null : image.word), item.note]
           .filter(Boolean)
           .join(', ');
       },
@@ -301,18 +307,17 @@ function toneOf(image: PresetImageState): 'warning' | 'danger' | 'secondary' {
 
 /** The image's one word, inked by its tone, with when it was built beneath it on a wide row. */
 export const PresetImageCell = React.memo(function PresetImageCell(
-  props: Readonly<{ image: PresetImageState; testID?: string }>,
+  props: Readonly<{ image: PresetImageState; item?: PresetTableItem; testID?: string }>,
 ) {
   const { image } = props;
   return (
     <View testID={props.testID} style={styles.imageCell}>
       {image.tone === 'quiet' ? (
-        <Text
-          numberOfLines={1}
+        <PresetQuietImageText
+          image={image}
+          item={props.item}
           style={image.kind === 'ready' ? styles.cell : styles.quiet}
-        >
-          {image.word}
-        </Text>
+        />
       ) : (
         <Status
           presentation="inline"
@@ -330,6 +335,18 @@ export const PresetImageCell = React.memo(function PresetImageCell(
     </View>
   );
 });
+
+function PresetQuietImageText(props: Readonly<{ image: PresetImageState; item?: PresetTableItem; style: object }>) {
+  const { image, item, style } = props;
+  return item && mayShowConfiguredImage(image, item.preset)
+    ? <PresetConfiguredImageText serverId={item.serverId} accountScope={item.accountScope} preset={item.preset} fallback={image.word} style={style} />
+    : <Text numberOfLines={1} style={style}>{image.word}</Text>;
+}
+
+function PresetConfiguredImageText(props: Parameters<typeof useManagedPresetFacts>[0] & Readonly<{ fallback: string; style: object }>) {
+  const { image } = useManagedPresetFacts(props);
+  return <Text numberOfLines={1} style={image ? styles.cell : props.style}>{image ?? props.fallback}</Text>;
+}
 
 function PresetSizeCell(props: Readonly<{ item: PresetTableItem }>) {
   if (!props.item.preset)
@@ -439,7 +456,7 @@ function PresetPhoneLine(
       )}
       <Text style={styles.quiet}>·</Text>
       {props.item.needs ? <PresetNeedLine need={props.item.needs} /> : image.tone === 'quiet' ? (
-        <Text numberOfLines={1} style={styles.cell}>{image.word}</Text>
+        <PresetQuietImageText image={image} item={props.item} style={styles.cell} />
       ) : (
         <Status
           presentation="inline"

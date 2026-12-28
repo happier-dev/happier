@@ -126,6 +126,11 @@ export function managedAgentSignInReceiptFacts(agentSignIn: ManagedConfiguration
             ? signIn[0]!.account : signIn.map(entry => `${entry.agent} · ${entry.account}`).join(', ') }] : [];
 }
 
+function readConfiguredImage(reviewedFacts: ManagedConfigurationFactsV1 | undefined,
+    savedFacts: ReturnType<typeof savedConfigurationFacts> | undefined) {
+    return reviewedFacts?.nativeFacts?.image ?? savedFacts?.image;
+}
+
 export function buildManagedConfigurationReceipt(input: ManagedConfigurationReceiptInput): ManagedReceiptModel {
     const facts = input.reviewedFacts;
     // Retain a pending name, but omit an unavailable name rather than inventing one.
@@ -141,7 +146,7 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
     const savedFacts = savedConfigurationFacts(input.launch, input.savedLaunchPresentation?.inputHints);
     const size = facts?.nativeFacts?.size ?? savedFacts.size;
     for (const dimension of billingLocation === 'local' ? ['image', 'location', 'network'] as const : ['location', 'image', 'network'] as const) {
-        const fact = facts?.nativeFacts?.[dimension] ?? (dimension === 'image' ? savedFacts.image : undefined);
+        const fact = dimension === 'image' ? readConfiguredImage(facts, savedFacts) : facts?.nativeFacts?.[dimension];
         if (!fact) continue;
         const value = localized(fact.title);
         if (facts?.nativeFacts?.[dimension]) nativeLabels.push(value);
@@ -320,21 +325,21 @@ type ManagedPresetOfferInput = Readonly<{
  */
 export function describeManagedPresetFacts(preset: ManagedPresetOfferInput,
     localized: (value: PluginLocalizedStringV2) => string = fallbackLocalized): Readonly<{
-    provider: string | null; size: readonly string[]; place: readonly string[]; keep: string | null;
+    provider: string | null; size: readonly string[]; place: readonly string[]; image: string | null; keep: string | null;
 }> {
     const native = preset.reviewedFacts?.nativeFacts;
     const size = preset.funding?.kind === 'home' ? managedSizeDimensions(cloudComputerSizeFacts(preset.funding.size))
         : native?.size ? [localized(native.size.title)] : [];
     const lead = preset.reviewedFacts ? (preset.reviewedFacts.billing.location === 'local' ? native?.image : native?.location) : undefined;
     const place = lead ? [localized(lead.title)] : [];
-    if (preset.launch) {
-        const savedFacts = savedConfigurationFacts(preset.launch, preset.savedLaunchPresentation?.inputHints);
-        if (!native?.size && savedFacts.size) size.push(...managedSizeDimensions(savedFacts.size));
-        if (!native?.image && savedFacts.image) place.push(localized(savedFacts.image.title));
-    }
+    const savedFacts = preset.launch ? savedConfigurationFacts(preset.launch, preset.savedLaunchPresentation?.inputHints) : undefined;
+    const configuredImage = readConfiguredImage(preset.reviewedFacts, savedFacts);
+    const image = configuredImage ? localized(configuredImage.title) : null;
+    if (!native?.size && savedFacts?.size) size.push(...managedSizeDimensions(savedFacts.size));
+    if (!native?.image && image) place.push(image);
     const keep = preset.retention
         ? describeRetentionPolicy({ retention: preset.retention, wakeOnAcceptedMessage: preset.wakeOnAcceptedMessage === true }) : null;
-    return { provider: preset.providerTitle && preset.providerTitle !== preset.name ? preset.providerTitle : null, size, place, keep };
+    return { provider: preset.providerTitle && preset.providerTitle !== preset.name ? preset.providerTitle : null, size, place, image, keep };
 }
 
 /**
