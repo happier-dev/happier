@@ -101,7 +101,7 @@ import {
   type SessionPullRequestNativeStatusV1,
 } from '@happier-dev/triage-protocol/v1';
 import { GithubChecksRunDrilldown } from './detail/checksRunDrilldown.js';
-import { GithubReadFailure, GithubReadFailureDetails, incompleteDescription, isRetryableGithubReadFailure } from './detail/readFailure.js';
+import { describeGithubReadFailure, GithubReadFailure, GithubReadFailureDetails, incompleteDescription, isRetryableGithubReadFailure } from './detail/readFailure.js';
 import { PullRequestReviewPublicationWrite, SingleProposalPublicationWrite, singleProposalPublicationApplies } from './detail/reviewPublicationControls.js';
 import { useGithubWrite, type GithubObservedEntryHandlerV1, type GithubWriteControllerV1 } from './detail/useGithubWrite.js';
 import { describeGithubWriteFailure, githubOperationCapabilityReason, UnavailableOperationWrite } from './detail/writeFeedback.js';
@@ -154,7 +154,6 @@ import {
 // vocabulary so the call sites read as the panel language they already are.
 import {
   resolveTriageRowFactStatusToneV1,
-  describeTriageSourceFailureV1 as failureDescription,
   formatTriageTimestampV1 as formatTimestamp,
   presentTriageStatusWordV1,
   projectTriageDetailFieldTextV1 as fieldValueText,
@@ -2005,10 +2004,6 @@ function GithubOverviewReadFailure({
 }: Readonly<{ controller: GithubOverviewControllerV1 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   if (controller.failure === null) return null;
-  const description = failureDescription(
-    controller.failure,
-    text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text,
-  );
   return controller.value === null
     ? (
       <GithubReadFailure
@@ -2027,7 +2022,10 @@ function GithubOverviewReadFailure({
           'plugins.github.ui.overview.retained',
           'Showing the last overview read',
         )}
-        description={description}
+        description={describeGithubReadFailure(
+          controller.failure,
+          text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text,
+        )}
       /><GithubReadFailureDetails failures={[controller.failure]} /></Stack>
     );
 }
@@ -2399,7 +2397,7 @@ function GithubActivityView({
                     tone="warning"
                     title={stream.unavailable.title}
                     titleKey={stream.unavailable.titleKey}
-                    description={failureDescription(stream.unavailable.failure, readFailed, text)}
+                    description={describeGithubReadFailure(stream.unavailable.failure, readFailed, text)}
                   /><GithubReadFailureDetails failures={stream.failedReads.map(read => read.failure)} /></Stack>
                 )}
             </React.Fragment>
@@ -4002,7 +4000,7 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
               tone="warning"
               title="Part of this feedback could not be read"
               titleKey="plugins.github.ui.feedbackPartial"
-              description={failureDescription(
+              description={describeGithubReadFailure(
                 connectionFailure,
                 text(
                   'plugins.github.ui.feedbackPartial.description',
@@ -4257,7 +4255,7 @@ function GithubChangeStep({ overview, onOpenFile }: Readonly<{
         <Text
           variant="micro"
           tone="warning"
-          value={failureDescription(files.state.failure, text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
+          value={describeGithubReadFailure(files.state.failure, text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
         />
       )}
     </TriageDetailChangeSummary>
@@ -4411,7 +4409,7 @@ function GithubStoryOverview({
                 : exact === null
                 ? text('plugins.github.ui.overview.unavailable', 'The current overview is unavailable')
                 : text('plugins.github.ui.overview.retained', 'Showing the last overview read')}
-              value={failureDescription(readFailure, text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
+              value={describeGithubReadFailure(readFailure, text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
               action={overview.failure === null ? undefined : (
                 <RefreshRow
                   onRefresh={refresh}

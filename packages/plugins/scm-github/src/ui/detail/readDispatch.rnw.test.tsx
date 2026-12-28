@@ -15,6 +15,7 @@ import {
   TriageGetResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { StrictJsonValueSchema } from '@happier-dev/protocol';
 
 import { activate, activateAccount } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
@@ -48,6 +49,7 @@ import {
   type StubHttpResponse,
 } from '../../triage/testkit/githubTriage.test-support.js';
 import { renderSurface } from '../renderSurface.js';
+import catalog from '../../../assets/i18n/fr.json';
 import { TriageEvidenceDisclosureProvider, TriagePostMutationCompletionProvider, useTriageEvidenceDisclosure,
   type TriageDetailStatusOfferV1 } from '@happier-dev/triage-sources/ui';
 import { useTriagePostMutationRow } from '../../../../triage/src/ui/detail/useTriagePostMutationRow.js';
@@ -280,6 +282,107 @@ async function mountRegisteredFiles(
   mounted.push(detail);
   return { detail, transport, producerResults, release, readSignals };
 }
+
+describe('mounted GitHub Overview authentication recovery', () => {
+  const nativeCode = 'plugin_connected_account_native_unavailable';
+  const nativeCopy = catalog['plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable'];
+  const accountCopy = catalog['plugins.triage.sourceSettings.failure.authentication'];
+  const body = 'Exact pull request description from GitHub.';
+
+  it.each([
+    { panel: 'overview', native: true, retain: false },
+    { panel: undefined, native: true, retain: true },
+    { panel: 'overview', native: false, retain: false },
+  ] as const)('shows recovery for the admitted credential ($panel, native=$native, retained=$retain)', async ({ panel, native, retain }) => {
+    let refused = !retain;
+    const { panel: _files, ...opening } = launchInput();
+    const input = {
+      ...opening,
+      ...(panel === undefined ? {} : { panel }),
+      instance: native ? {
+        ...opening.instance,
+        binding: {
+          purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
+          source: 'native',
+          service: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-account' },
+        },
+      } : opening.instance,
+    };
+    let plugin!: Awaited<ReturnType<typeof createPluginTestkit>>;
+    const transport = createStubGithubTransport({
+      ...(native ? { binding: null } : {}),
+      executeAction: (action, actionInput) => {
+        if (typeof action === 'string' || action.pluginId !== GITHUB_PLUGIN_ID) throw new Error('Wrong Action owner');
+        return plugin.invokeAction(action.localId, StrictJsonValueSchema.parse(actionInput), { surface: 'plugin' });
+      },
+      respond: (request) => new URL(request.url).pathname.endsWith('/pulls/1284')
+        ? refused
+          ? { status: 401, body: { message: 'Bad credentials' } }
+          : { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE, body } }
+        : undefined,
+    });
+    const accounts = transport.context.services.connectedAccounts;
+    plugin = await createPluginTestkit({
+      manifest: PLUGIN_MANIFEST,
+      module: { activate, activateAccount },
+      services: {
+        http: transport.context.services.http,
+        actions: transport.context.services.actions,
+        connectedAccounts: {
+          ...accounts,
+          async materialize(...args) {
+            if (native && !refused) {
+              return { kind: 'httpHeaders', headers: { Authorization: 'Bearer test-native' } };
+            }
+            return accounts.materialize(...args);
+          },
+        },
+      },
+    });
+    plugins.push(plugin);
+    const reads: unknown[] = [];
+    let detail!: PluginUiTestkit;
+    await act(async () => {
+      detail = await createPluginUiTestkit({
+        identity: { instanceId: 'github-overview-recovery', mountNonce: 'github-overview-recovery-mount' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: defineUiSurface(renderSurface),
+        launchInput: input,
+        surfaceContext: createSurfaceContextFixture({ locale: 'fr', translations: catalog }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: {
+          executeAction: async ({ action, input: actionInput, signal }) => {
+            if (typeof action === 'string' || action.pluginId !== GITHUB_PLUGIN_ID) throw new Error('Wrong Action owner');
+            if (actionInput === undefined) throw new Error('GitHub detail reads require an input');
+            const result = await plugin.invokeAction(action.localId, actionInput, { surface: 'ui', signal });
+            if (action.localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview) {
+              reads.push(GithubOverviewResultV1Schema.parse(result));
+            }
+            return result;
+          },
+        },
+      });
+    });
+    mounted.push(detail);
+    const refresh = async () => {
+      const button = await detail.getByRole('button', { name: catalog['plugins.github.ui.overview.reread'] });
+      await act(async () => { await detail.press(button); });
+    };
+    if (retain) {
+      await refresh();
+      await vi.waitFor(() => expect(document.body.textContent).toContain(body));
+      refused = true;
+      await refresh();
+    }
+    await vi.waitFor(() => expect(reads.at(-1)).toMatchObject({
+      kind: 'unavailable',
+      failure: { class: 'authentication', code: native ? nativeCode : 'github_unauthorized' },
+    }));
+    expect(document.body.textContent).toContain(catalog[retain ? 'plugins.github.ui.overview.retained' : 'plugins.github.ui.overview.unavailable']);
+    if (retain) expect(document.body.textContent).toContain(body);
+    expect(document.body.textContent).toContain(native ? nativeCopy : accountCopy);
+  });
+});
 
 describe('mounted GitHub Checks refresh', () => {
   const openingHead = GITHUB_PULL_REQUEST_RESPONSE.head.sha;

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ErrorState, Stack, TechnicalDetailsDisclosure, usePluginTranslation, type PluginTranslate } from '@happier-dev/plugin-ui';
-import { describeTriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import { describeTriageSourceFailureV1, type TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import type { GithubReadFailureV1 } from './readBoundary.js';
 
 /**
@@ -53,6 +53,20 @@ export function isRetryableGithubReadFailure(failure: GithubReadFailureV1 | null
   return failure !== null && (failure.retryable ?? failure.class === 'transient');
 }
 
+export function describeGithubReadFailure(
+  failure: TriageSourceFailureV1 | null,
+  fallback: string,
+  text: PluginTranslate,
+): string {
+  if (failure?.code === 'plugin_connected_account_native_unavailable') {
+    return text(
+      'plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable',
+      'GitHub isn’t signed in on this Machine. Sign in there with the gh command.',
+    );
+  }
+  return describeTriageSourceFailureV1(failure, fallback, text);
+}
+
 /** One cold-read presentation shared by Activity, Overview, Files and Checks. */
 export function GithubReadFailure(props: Readonly<{
   title: string;
@@ -63,7 +77,7 @@ export function GithubReadFailure(props: Readonly<{
   const text = usePluginTranslation();
   return <Stack gap="small">
     <ErrorState title={props.title} titleKey={props.titleKey}
-      description={describeTriageSourceFailureV1(props.failures[0] ?? null,
+      description={describeGithubReadFailure(props.failures[0] ?? null,
         text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
       {...(props.failures.some(isRetryableGithubReadFailure) && props.refresh !== undefined ? {
         onRetry: props.refresh, retryLabel: text('forgeCi.state.retry', 'Retry'),
