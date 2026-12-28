@@ -25,7 +25,12 @@ import type { RelayRuntimeDefaults } from '../firstPartyRuntime/relayRuntime.js'
 import type { ManagedRelayPurpose } from '../firstPartyRuntime/personalHome/personalHomeRuntimeSpec.js';
 import type { PersonalHomeRuntimeLayout } from '../firstPartyRuntime/personalHome/layout.js';
 import { buildRelayRuntimeHealthProbeCommand, RELAY_RUNTIME_HEALTH_OK_TOKEN } from './buildRelayRuntimeHealthProbeCommand.js';
+import {
+  PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY,
+  PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV,
+} from '../firstPartyRuntime/serverRuntimeContract.js';
 import { readLaunchdServiceEnabled } from '../service/discovery/readLaunchdDisabledServices.js';
+import { writeOwnerOnlyTextFile } from '../service/ownerOnlyFile.js';
 
 let spawnBackgroundSync!: typeof SpawnBackgroundSync;
 let DEFAULT_HAPPIER_CLOUD_SERVER_URL!: string;
@@ -63,6 +68,9 @@ let withPersonalHomeOperationAdmission!: typeof import('../firstPartyRuntime/per
 let hasMeaningfulPersonalHomeData!: typeof import('../firstPartyRuntime/personalHome/restore.js').hasMeaningfulPersonalHomeData;
 let assertPersonalHomeRelocationSourceAllowsActivation!: typeof import('../firstPartyRuntime/personalHome/relocationCoordinator.js').assertPersonalHomeRelocationSourceAllowsActivation;
 let assertPersonalHomeRelocationDestinationAllowsActivation!: typeof import('../firstPartyRuntime/personalHome/relocationDestination.js').assertPersonalHomeRelocationDestinationAllowsActivation;
+let applyAndVerifyPersonalHomeSignupClosure!: typeof import('../firstPartyRuntime/personalHomeSignupPolicy.js').applyAndVerifyPersonalHomeSignupClosure;
+let PERSONAL_HOME_SIGNUP_POLICY_ENV_KEY!: typeof import('../firstPartyRuntime/personalHomeSignupPolicy.js').PERSONAL_HOME_SIGNUP_POLICY_ENV_KEY;
+let PERSONAL_HOME_SIGNUP_CLOSURE_ENV!: typeof import('../firstPartyRuntime/personalHomeSignupPolicy.js').PERSONAL_HOME_SIGNUP_CLOSURE_ENV;
 let readEffectivePersonalHomeSignupPolicy!: typeof import('../firstPartyRuntime/personalHomeSignupPolicy.js').readEffectivePersonalHomeSignupPolicy;
 let withFirstPartyPayloadMutationLock!: typeof import('../firstPartyRuntime/withFirstPartyPayloadMutationLock.js').withFirstPartyPayloadMutationLock;
 let createPersonalHomeRestorePointWithLease!: typeof import('../firstPartyRuntime/personalHome/restorePoint.js').createPersonalHomeRestorePointWithLease;
@@ -135,7 +143,10 @@ function ensureRelayHostEngineRuntime(): Promise<void> {
     ({ hasMeaningfulPersonalHomeData } = restoreMod);
     ({ assertPersonalHomeRelocationSourceAllowsActivation } = relocCoordMod);
     ({ assertPersonalHomeRelocationDestinationAllowsActivation } = relocDestMod);
-    ({ readEffectivePersonalHomeSignupPolicy } = signupPolicyMod);
+    ({
+      applyAndVerifyPersonalHomeSignupClosure, PERSONAL_HOME_SIGNUP_POLICY_ENV_KEY,
+      PERSONAL_HOME_SIGNUP_CLOSURE_ENV, readEffectivePersonalHomeSignupPolicy,
+    } = signupPolicyMod);
     ({ withFirstPartyPayloadMutationLock } = payloadLockMod);
     ({ createPersonalHomeRestorePointWithLease, openPersonalHomeRestorePointWithLease } = restorePointMod);
     ({
@@ -1688,6 +1699,45 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     };
   }
 
+  async function assertPersonalHomeMutationPrecondition(
+    parsed: RelayRuntimeTaskParams,
+    purpose: ManagedRelayPurpose | undefined,
+  ): Promise<void> {
+    const expected = parsed.expectedPersonalHomeState;
+    if (!expected) return;
+    // Compare durable incumbent facts without projecting the requested purpose onto an absent runtime.
+    const status = await readLocalStatus({ ...parsed, purpose: undefined });
+    const persistedCanonicalServerUrl = status.purpose?.kind === 'personal-home'
+      ? status.purpose.canonicalServerUrl
+      : null;
+    if (status.installed !== expected.installed
+      || persistedCanonicalServerUrl !== expected.canonicalServerUrl
+      || status.dataPresent !== expected.dataPresent) {
+      throw new PersonalHomeBootstrapInterruptedError();
+    }
+    if (!expected.installed && expected.canonicalServerUrl === null && !expected.dataPresent && purpose?.kind === 'personal-home') {
+      const fixedUrl = new URL(purpose.canonicalServerUrl);
+      const fixedPort = Number.parseInt(fixedUrl.port, 10);
+      const bindable = Number.isInteger(fixedPort)
+        && fixedPort > 0
+        && fixedPort <= 65_535
+        && await isLocalRelayPortBindable({ host: fixedUrl.hostname, port: fixedPort });
+      if (!bindable) throw new PersonalHomeBootstrapInterruptedError();
+    }
+  }
+
+  function assertLocalServiceStopped(backend: ServiceBackend, label: string): void {
+    const state = resolveLocalServiceState({ backend, label });
+    const terminalState = classifyLocalServiceTerminalState(state);
+    if (terminalState !== 'registered-inactive' && terminalState !== 'deregistered') {
+      throw new RelayHostLifecyclePostconditionError({
+        action: 'stop',
+        service: projectLocalServiceState(state),
+        terminalState,
+      });
+    }
+  }
+
   async function installLocal(parsed: RelayRuntimeTaskParams): Promise<Readonly<{
     relayUrl: string;
     mode: 'user' | 'system';
@@ -1700,6 +1750,23 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const channel = normalizeChannel(parsed.channel);
     const lane = { platform: process.platform, mode, channel, homeDir: homedir() };
     const defaults = await resolveLocalRelayRuntimeDefaults(lane);
+    // Existing bootstrap callers send closure over the install task. Its exact, conditional
+    // policy-only mutation reuses the installed Home's lifecycle without preparing a payload.
+    const requestedHome = parsed.purpose;
+    if (requestedHome?.kind === 'personal-home'
+      && parsed.expectedPersonalHomeState?.installed
+      && parsed.expectedPersonalHomeState.canonicalServerUrl === requestedHome.canonicalServerUrl
+      && parsed.env?.[PERSONAL_HOME_SIGNUP_POLICY_ENV_KEY] === PERSONAL_HOME_SIGNUP_CLOSURE_ENV[PERSONAL_HOME_SIGNUP_POLICY_ENV_KEY]
+      && Object.keys(parsed.env).length === 1) {
+      await withFirstPartyPayloadMutationLock({
+        installRoot: defaults.installRoot,
+        lockParentDir: dirname(defaults.installRoot),
+        everyHolderRefreshes: true,
+        operation: () => engine.control({ ...parsed, action: 'restart' }, true),
+      });
+      return { relayUrl: requestedHome.canonicalServerUrl, mode, purpose: requestedHome, canonicalServerUrl: requestedHome.canonicalServerUrl };
+    }
+
     const migration = await resolveRelayRuntimeInstallRootMigrationSource(lane);
     const incumbent = resolveRelayRuntimeIncumbentPaths(defaults, migration);
     const persistedPurpose = await readPersistedManagedRelayPurpose(incumbent);
@@ -1920,40 +1987,6 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         platform: process.platform,
       })
       : null;
-    const assertPersonalHomeMutationPrecondition = parsed.expectedPersonalHomeState
-      ? async (): Promise<void> => {
-        const expected = parsed.expectedPersonalHomeState!;
-        // The precondition compares durable incumbent facts. Projecting the caller-requested
-        // purpose onto an absent runtime would make every legitimate fresh install appear to
-        // have raced from `canonicalServerUrl: null` to the requested URL before mutation.
-        const status = await readLocalStatus({ ...parsed, purpose: undefined });
-        const persistedCanonicalServerUrl = status.purpose?.kind === 'personal-home'
-          ? status.purpose.canonicalServerUrl
-          : null;
-        if (
-          status.installed !== expected.installed
-          || persistedCanonicalServerUrl !== expected.canonicalServerUrl
-          || status.dataPresent !== expected.dataPresent
-        ) {
-          throw new PersonalHomeBootstrapInterruptedError();
-        }
-        if (
-          !expected.installed
-          && expected.canonicalServerUrl === null
-          && !expected.dataPresent
-          && purpose?.kind === 'personal-home'
-        ) {
-          const fixedUrl = new URL(purpose.canonicalServerUrl);
-          const fixedPort = Number.parseInt(fixedUrl.port, 10);
-          const bindable = Number.isInteger(fixedPort)
-            && fixedPort > 0
-            && fixedPort <= 65_535
-            && await isLocalRelayPortBindable({ host: fixedUrl.hostname, port: fixedPort });
-          if (!bindable) throw new PersonalHomeBootstrapInterruptedError();
-        }
-      }
-      : null;
-
     const local = await installOrUpdateRelayRuntimeLocal({
       serverBinaryPath,
       channel,
@@ -1966,21 +1999,13 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       onDatabaseUpgradeLine: parsed.onDatabaseUpgradeLine,
       skipHealthCheck: policy.skipHealthCheck === true,
       cleanupLegacyServiceBeforeInstall,
-      ...(assertPersonalHomeMutationPrecondition ? { assertPersonalHomeMutationPrecondition } : {}),
+      ...(parsed.expectedPersonalHomeState ? {
+        assertPersonalHomeMutationPrecondition: () => assertPersonalHomeMutationPrecondition(parsed, purpose),
+      } : {}),
       ...(resolvePersonalHomeUpgradeLayout ? {
         resolvePersonalHomeUpdateLayout: resolvePersonalHomeUpgradeLayout,
         readPersonalHomeWasRunning: async () => (await readLocalStatus({ ...parsed, purpose })).service.active === true,
-        assertPersonalHomeStopped: async () => {
-          const serviceState = resolveLocalServiceState({ backend, label: effectiveServiceName });
-          const terminalState = classifyLocalServiceTerminalState(serviceState);
-          if (terminalState !== 'registered-inactive' && terminalState !== 'deregistered') {
-            throw new RelayHostLifecyclePostconditionError({
-              action: 'stop',
-              service: projectLocalServiceState(serviceState),
-              terminalState,
-            });
-          }
-        },
+        assertPersonalHomeStopped: async () => assertLocalServiceStopped(backend, effectiveServiceName),
         createPersonalHomeRestorePoint: async ({ happierVersion, layout, preparedPayloadRoot }) => {
           if (!existsSync(layout.databasePath)) return null;
           if (!happierVersion) {
@@ -2460,7 +2485,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     }
   }
 
-  return {
+  const engine = {
     async readStatus(params) {
       await ensureRelayHostEngineRuntime();
       const parsed = params;
@@ -2477,7 +2502,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       }
       return await installLocal(parsed);
     },
-    async control(params) {
+    async control(params: Parameters<RelayHostEngine['control']>[0], closeSignup = false) {
       await ensureRelayHostEngineRuntime();
       const parsed = params;
       if (!['start', 'stop', 'restart', 'uninstall', 'activate', 'quarantine'].includes(String(parsed.action))) {
@@ -2513,6 +2538,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
           ? mutationLayout
           : null;
         const runLocalLifecycle = async (): Promise<void> => {
+          if (closeSignup) await assertPersonalHomeMutationPrecondition(parsed, purpose);
           if (personalHomeLayout && (parsed.action === 'start' || parsed.action === 'restart' || parsed.action === 'activate')) {
             await assertPersonalHomeRelocationSourceAllowsActivation(personalHomeLayout.dataDir);
             await assertPersonalHomeRelocationDestinationAllowsActivation(personalHomeLayout.dataDir);
@@ -2528,8 +2554,10 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
           const lifecycleEnvPath = personalHomeLayout
             ? join(personalHomeLayout.configDir, 'server.env')
             : join(defaults.configDir, 'server.env');
-          const lifecycleEnvText = await readOptionalMutationAuthorityText(lifecycleEnvPath);
+          const existingEnvText = await readOptionalMutationAuthorityText(lifecycleEnvPath);
+          const lifecycleEnvText = closeSignup ? applyAndVerifyPersonalHomeSignupClosure(existingEnvText) : existingEnvText;
           const lifecycleEnv = parseEnvText(lifecycleEnvText);
+          const runCommands = !closeSignup || deps.localInstallPolicy?.runServiceCommands !== false;
           const lifecycleReceiptPath = personalHomeLayout
             ? join(personalHomeLayout.dataDir, 'startup-receipt.json')
             : '';
@@ -2539,7 +2567,8 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             : '';
           if (requiresFreshPersonalHomeReceipt) await rm(lifecycleReceiptPath, { force: true });
           const ensureLocalRelayHealthy = async (serviceStartTime: number): Promise<void> => {
-            if (parsed.action !== 'start' && parsed.action !== 'restart' && parsed.action !== 'activate') {
+            if (!runCommands || (closeSignup && deps.localInstallPolicy?.skipHealthCheck === true)
+              || (parsed.action !== 'start' && parsed.action !== 'restart' && parsed.action !== 'activate')) {
               return;
             }
             const baseUrl = resolveConfiguredSelfHostBaseUrl({
@@ -2582,6 +2611,9 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
                 // Managed installation owns SQLite migrations and forward recovery. A normal
                 // start or restart of the installed Home only needs a fresh startup receipt.
                 HAPPIER_SQLITE_AUTO_MIGRATE: '0',
+                ...(closeSignup ? {
+                  [PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV]: PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY,
+                } : {}),
                 HAPPIER_SERVER_STARTUP_RECEIPT_PATH: lifecycleReceiptPath,
                 HAPPIER_SERVER_STARTUP_RECEIPT_NONCE: lifecycleReceiptNonce,
               } : {},
@@ -2597,20 +2629,26 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             taskName: `Happier\\${serviceName}`,
             persistent: parsed.action === 'activate' || parsed.action === 'quarantine',
           });
-          const serviceStartTime = Date.now();
-          await applyServicePlan(plan, { runCommands: true, signal: parsed.signal });
-          await ensureLocalRelayHealthy(serviceStartTime);
-          if (parsed.action === 'stop') {
-            const terminalServiceState = resolveLocalServiceState({ backend, label: serviceName });
-            const terminalState = classifyLocalServiceTerminalState(terminalServiceState);
-            if (terminalState !== 'registered-inactive' && terminalState !== 'deregistered') {
-              throw new RelayHostLifecyclePostconditionError({
+          if (closeSignup) {
+            // Stop the bootstrap process before persisting closure. If activation fails, no
+            // rollback restarts the previous signup policy.
+            if (runCommands) {
+              await applyServicePlan(planServiceAction({
+                backend,
                 action: 'stop',
-                service: projectLocalServiceState(terminalServiceState),
-                terminalState,
-              });
+                label: serviceName,
+                definitionPath: definition.path,
+                taskName: `Happier\\${serviceName}`,
+                persistent: false,
+              }), { runCommands, signal: parsed.signal });
+              assertLocalServiceStopped(backend, serviceName);
             }
+            await writeOwnerOnlyTextFile(lifecycleEnvPath, lifecycleEnvText);
           }
+          const serviceStartTime = Date.now();
+          await applyServicePlan(plan, { runCommands, signal: parsed.signal });
+          await ensureLocalRelayHealthy(serviceStartTime);
+          if (parsed.action === 'stop') assertLocalServiceStopped(backend, serviceName);
           if (parsed.action === 'activate' || parsed.action === 'quarantine') {
             const state = resolveLocalServiceState({ backend, label: serviceName });
             const service = projectLocalServiceState(state);
@@ -2680,5 +2718,6 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         }
       }
     },
-  };
+  } satisfies RelayHostEngine;
+  return engine;
 }

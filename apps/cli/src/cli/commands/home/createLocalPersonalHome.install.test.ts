@@ -1,9 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { createServer, get } from 'node:http';
 import { delimiter, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -36,8 +36,8 @@ afterEach(() => {
   vi.mocked(prepareFirstPartyComponentPayloadFromGitHubRelease).mockReset();
 });
 
-it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstalled', 'alpha beside stable'] as const)(
-  'signs in and closes signup through the installer (%s Home)',
+it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'restart failed', 'uninstalled', 'alpha beside stable'] as const)(
+  'signs in and closes signup on the managed Home (%s)',
   async (scenario) => {
     await withTempDir('happier-home-create-install-', async (root) => {
       vi.stubEnv('HOME', root);
@@ -59,11 +59,14 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
       const lineHome = join(root, alpha ? '.happier-alpha' : '.happier');
       const installRoot = join(lineHome, `self-host-${suffix}`);
       const statePath = join(installRoot, 'self-host-state.json');
+      const installedBinaryPath = join(installRoot, 'bin', 'happier-server');
+      const firstInstalledMtime = 1_000_000;
       const serviceEnvPath = join(root, '.config', 'systemd', 'user', `happier-server-${suffix}.env`);
       const dataDir = join(installRoot, 'data');
       const databasePath = join(dataDir, 'happier-server-light.sqlite');
       const restorePointsDir = join(dataDir, 'backups', 'restore-points');
       const preparedRestorePoints: string[] = [];
+      let migrationSteps = 0;
       const payloadRoot = join(root, 'download');
       const migrationsDir = join(payloadRoot, 'prisma', 'sqlite', 'migrations', migrationName);
       await mkdir(migrationsDir, { recursive: true });
@@ -80,8 +83,11 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
       let anonymousSignup = false;
       let origin = '';
       let createdAccounts = 0;
+      let accountPublicKey: string | undefined;
+      let interruptFirstAccountResponse = scenario === 'interrupted';
+      let failClosedRestart = scenario === 'restart failed';
       const publicSignupReadbacks: boolean[] = [];
-      const server = createServer((request, response) => {
+      const server = createServer(async (request, response) => {
         const authenticated = request.headers.authorization === `Bearer ${token}`;
         const json = (body: object, status = 200) =>
           response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
@@ -116,6 +122,10 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
         }
         if (request.url === '/v1/auth/ping') return json({}, authenticated ? 200 : 401);
         if (request.url === '/v1/auth') {
+          let body = '';
+          for await (const chunk of request) body += String(chunk);
+          const { publicKey } = JSON.parse(body) as { publicKey: string };
+          if (publicKey === accountPublicKey) return json({ token });
           if (!anonymousSignup) return json({ error: 'signup-disabled' }, 403);
           const database = new DatabaseSync(databasePath);
           try {
@@ -124,9 +134,26 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
             database.close();
           }
           createdAccounts += 1;
+          accountPublicKey = publicKey;
+          // Mark the installed file after the first payload and before closure can touch it.
+          utimesSync(installedBinaryPath, firstInstalledMtime / 1_000, firstInstalledMtime / 1_000);
+          if (interruptFirstAccountResponse) {
+            interruptFirstAccountResponse = false;
+            return json({ error: 'fixture-account-response-interrupted' }, 503);
+          }
           return json({ token });
         }
         return json({}, 404);
+      });
+
+      const probeAccountFromNewConnection = () => new Promise<number | undefined>((resolve, reject) => {
+        get(`${origin}/v1/auth/ping`, {
+          agent: false,
+          headers: { Authorization: `Bearer ${token}` },
+        }, (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        }).once('error', reject);
       });
 
       const realSpawnSync = (await vi.importActual<typeof import('node:child_process')>('node:child_process')).spawnSync;
@@ -139,11 +166,16 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
             server.closeAllConnections();
             serviceRunning = false;
           }
-          if (args?.includes('restart') || (args?.includes('enable') && args.includes('--now'))) {
+          if (args?.includes('restart') || args?.includes('start') || (args?.includes('enable') && args.includes('--now'))) {
             const env = parseEnvText(readFileSync(serviceEnvPath, 'utf8'));
             const readValue = (name: string) => env[name]?.slice(1, -1);
             const port = Number(readValue('PORT'));
-            anonymousSignup = readValue('AUTH_ANONYMOUS_SIGNUP_ENABLED') === '1';
+            const configuredSignup = readValue('AUTH_ANONYMOUS_SIGNUP_ENABLED') === '1';
+            if (!configuredSignup && failClosedRestart) {
+              failClosedRestart = false;
+              return { status: 1, stdout: '', stderr: 'fixture-restart-failed', pid: 0, output: [], signal: null };
+            }
+            anonymousSignup = configuredSignup;
             origin = `http://127.0.0.1:${port}`;
             if (!serviceRunning) server.listen(port, '127.0.0.1');
             serviceRunning = true;
@@ -166,6 +198,7 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
       vi.mocked(spawn).mockImplementation((command, args) => {
         expect(command).toBe(join(installRoot, 'bin', 'happier-server'));
         expect(args).toEqual(['--migrate-only']);
+        migrationSteps += 1;
         const child = new EventEmitter() as ReturnType<typeof spawn>;
         void (async () => {
           if (!existsSync(databasePath)) {
@@ -214,18 +247,27 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
         await writeFile(stableUnitPath, '[Service]\nExecStart=/fixture/stable/happier-server\n');
       }
       try {
-        if (!alpha && scenario !== 'fresh') {
-          prepare.mockResolvedValueOnce({
-            componentId: 'happier-server', channel: alpha ? 'alpha' : 'publicdev', payloadRoot,
-            versionId: '', source: null, cleanup: async () => undefined,
-          });
-          await expect(createLocalPersonalHome(runtime)).rejects.toThrow('restore-point version is unavailable');
-          expect(JSON.parse(await readFile(statePath, 'utf8')).version).toBeNull();
+        if (scenario === 'interrupted') {
+          await expect(createLocalPersonalHome(runtime)).rejects.toThrow('fixture-account-response-interrupted');
+          expect(createdAccounts).toBe(1);
+          // Characterize the existing local window after the Account write. An OS restart
+          // before closure publication still loads the original service environment.
+          expect(anonymousSignup).toBe(true);
+          expect(await probeAccountFromNewConnection()).toBe(200);
+          spawnSync('systemctl', ['--user', 'stop', serviceName]);
+          spawnSync('systemctl', ['--user', 'start', serviceName]);
           expect(anonymousSignup).toBe(true);
         }
+        if (scenario === 'restart failed') {
+          await expect(createLocalPersonalHome(runtime)).rejects.toThrow('fixture-restart-failed');
+          expect(createdAccounts).toBe(1);
+          expect(serviceRunning).toBe(false);
+          expect(migrationSteps).toBe(1);
+          // Boot directly from the persisted systemd authority after failed activation.
+          spawnSync('systemctl', ['--user', 'start', serviceName]);
+          expect(anonymousSignup).toBe(false);
+        }
         if (scenario === 'uninstalled') {
-          // Uninstall retains a Home with closed signup. Complete the interrupted
-          // bootstrap before uninstalling it again through the real lifecycle owner.
           await createLocalPersonalHome(runtime);
           const { uninstallRelayRuntime } = await import('@/capabilities/systemTasks/relayRuntime/liveRelayRuntime');
           await uninstallRelayRuntime({ ...runtime, target: { kind: 'local' } });
@@ -235,7 +277,7 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
           preparedRestorePoints.length = 0;
         }
         const complete = await createLocalPersonalHome(runtime);
-        expect(complete).toMatchObject({ homeServerIdentityId: serverIdentityId, accountCreated: alpha || scenario === 'fresh' });
+        expect(complete).toMatchObject({ homeServerIdentityId: serverIdentityId, accountCreated: alpha || scenario === 'fresh' || scenario === 'interrupted' });
         const { getServerProfile } = await import('@/server/serverProfiles');
         await expect(getServerProfile(complete.profileId)).resolves.toMatchObject({
           homeConnectionDescriptor: { homeServerIdentityId: serverIdentityId, canonicalServerUrl: origin },
@@ -248,7 +290,18 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
         expect(publicSignupReadbacks[0]).toBe(true);
         expect(publicSignupReadbacks.at(-1)).toBe(false);
         expect(JSON.parse(await readFile(statePath, 'utf8')).version).toBe(versionId);
-        expect(preparedRestorePoints.length).toBeGreaterThan(0);
+        if (scenario === 'uninstalled') {
+          expect(migrationSteps).toBe(2);
+          expect(preparedRestorePoints.length).toBeGreaterThan(0);
+        } else {
+          expect(migrationSteps).toBe(1);
+          expect((await stat(installedBinaryPath)).mtimeMs).toBe(firstInstalledMtime);
+          expect(preparedRestorePoints).toEqual([]);
+          spawnSync('systemctl', ['--user', 'stop', serviceName]);
+          spawnSync('systemctl', ['--user', 'start', serviceName]);
+          expect(anonymousSignup).toBe(false);
+          expect(await probeAccountFromNewConnection()).toBe(200);
+        }
         if (alpha) {
           expect(new URL(origin).port).not.toBe(String(stablePort));
           expect(await readFile(stableEnvPath, 'utf8')).toBe(stableEnv);
