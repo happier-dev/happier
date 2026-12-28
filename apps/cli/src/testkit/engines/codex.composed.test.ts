@@ -1149,7 +1149,8 @@ it.each(['Session', 'Run'] as const)('shows a failed Codex image tool with its r
 }));
 
 it.each([
-  ['its own socket', undefined],
+  // Codex has no socket of its own on Windows.
+  ...(process.platform === 'win32' ? [] : [['its own socket', undefined] as const]),
   ['standard input and output, as on Windows', 1024 * 1024],
 ] as const)('shows the cleaned native launch refusal when Codex exits before startup over %s', (_route, stdioMaxFrameBytes) => withCodexEngine(async engine => {
   const run = await startRun(engine, 'First message');
@@ -1470,7 +1471,8 @@ it('continues the same Session after Stop releases an uncertain delivery', async
   });
 });
 
-it('shows a Codex terminal prompt and its reply once, from idle through reopening', () => withCodexEngine(async engine => {
+// Codex's own terminal needs that socket too.
+it.skipIf(process.platform === 'win32')('shows a Codex terminal prompt and its reply once, from idle through reopening', () => withCodexEngine(async engine => {
   const session = await openSession(engine, 'CDXTERM APP control');
   let reopened: Awaited<ReturnType<typeof session.reopen>> | undefined;
   const transcript = (conversation: typeof session) => conversation.readAppTranscriptSources().rows.flatMap(row =>
@@ -1586,7 +1588,7 @@ it('keeps App steers single when the native item follows the reply or the turn e
   }
 }));
 
-it('keeps the first App input single after a fresh Session runtime resumes Codex', () => withCodexEngine(async engine => {
+it.skipIf(process.platform === 'win32')('keeps the first App input single after a fresh Session runtime resumes Codex', () => withCodexEngine(async engine => {
   const { vendor } = engine;
   const session = await openSession(engine, 'Before reopening');
   let reopened: Awaited<ReturnType<typeof session.reopen>> | undefined;
