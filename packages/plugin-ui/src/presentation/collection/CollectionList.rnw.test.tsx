@@ -497,8 +497,9 @@ describe('HappierCollectionList (list presentation)', () => {
     const glyphHost: HappierCollectionListHost = { ...host, useGroupGlyphColor: () => '#000' };
     const label = (held = false) => (
       <HappierCollectionListGroupLabel host={glyphHost} testID="group" title="Leads" count={0}
-        disclosure={{ expanded: true, onToggle: () => {} }}
-        actions={<View testID="group-actions-probe" />} actionsHeld={held} />
+        disclosure={{ expanded: true, onToggle: () => {}, onOpen: () => {} }}
+        actions={<Pressable testID="group-actions-probe" accessibilityRole="button" onPress={() => {}} />}
+        actionsHeld={held} />
     );
     const hiddenFrom = (container: HTMLElement, testID: string) => {
       const target = container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
@@ -516,6 +517,17 @@ describe('HappierCollectionList (list presentation)', () => {
       act(() => { root.dispatchEvent(new Event('pointerover', { bubbles: true })); });
       expect(hiddenFrom(mount.container, 'group-actions-probe')).toBe(false);
       act(() => { root.dispatchEvent(new Event('pointerout', { bubbles: true })); });
+      expect(hiddenFrom(mount.container, 'group-actions-probe')).toBe(true);
+      const target = (testID: string) => mount.container.querySelector<HTMLElement>(`[data-testid="${testID}"]`)!;
+      act(() => target('group:open').focus());
+      expect(hiddenFrom(mount.container, 'group-actions-probe')).toBe(false);
+      act(() => target('group:fold').focus());
+      expect(document.activeElement).toBe(target('group:fold'));
+      expect(hiddenFrom(mount.container, 'group:chevron')).toBe(false);
+      act(() => target('group-actions-probe').focus());
+      expect(document.activeElement).toBe(target('group-actions-probe'));
+      expect(hiddenFrom(mount.container, 'group-actions-probe')).toBe(false);
+      act(() => target('group-actions-probe').blur());
       expect(hiddenFrom(mount.container, 'group-actions-probe')).toBe(true);
       await mount.render(label(true));
       expect(hiddenFrom(mount.container, 'group-actions-probe')).toBe(false);

@@ -1237,6 +1237,13 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
         aria-level={2}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
+        onFocus={() => setFocused(true)}
+        onBlur={(event) => {
+          if (Platform.OS === 'web' && event.currentTarget instanceof HTMLElement
+            && 'relatedTarget' in event && event.relatedTarget instanceof Node
+            && event.currentTarget.contains(event.relatedTarget)) return;
+          setFocused(false);
+        }}
         {...(props.testID === undefined ? {} : { testID: props.testID })}
       >
         <HappierPressable
@@ -1250,7 +1257,6 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
             onKeyDown: disclosure.roving.onKeyDown,
           })}
           onFocusChange={(next: boolean) => {
-            setFocused(next);
             if (next) disclosure.roving?.onFocus?.();
           }}
           {...(disclosure.accessibilityActions ? { accessibilityActions: disclosure.accessibilityActions } : {})}
