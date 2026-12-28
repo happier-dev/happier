@@ -147,6 +147,9 @@ function settingsOf(draft: WorkflowEditorDraft): unknown {
   return JSON.parse(JSON.stringify({ ...settings, inputs: draft.inputs }));
 }
 
+const withoutFailureHandler = (block: WorkflowBlock): WorkflowBlock =>
+  'onFailure' in block ? { ...block, onFailure: undefined } : block;
+
 /** Where two drafts of one Workflow differ, in the editor's own terms (its names, steps and settings). */
 export function listWorkflowDraftDifferences(
   local: WorkflowEditorDraft,
@@ -211,7 +214,7 @@ export function listWorkflowDraftDifferences(
       const ownFieldsEqual = pluginJsonValuesEqual(ownFields(block), ownFields(other));
       // Compare only the leaf's own result. Its failure handler and other child blocks are compared by id.
       const orderChanged = ownFieldsEqual && ('result' in block || block.kind === 'code')
-        && !sameWorkflowResultFieldOrderV1([{ ...block, onFailure: undefined }], [{ ...other, onFailure: undefined }]);
+        && !sameWorkflowResultFieldOrderV1([withoutFailureHandler(block)], [withoutFailureHandler(other)]);
       if (!moved && ownFieldsEqual && !orderChanged) continue;
       const field = moved || orderChanged ? undefined : nameDifference(block, other);
       const fields = contentDifferences(block, other);
