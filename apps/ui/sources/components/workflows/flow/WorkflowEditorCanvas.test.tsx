@@ -165,10 +165,10 @@ describe('workflow canvas authoring', () => {
       && node.props.children?.type === WorkflowFlowView)[0]!;
     const frame = screen.root.findAll((node) => typeof node.props.onLayout === 'function'
       && node.props.children?.props?.children?.type === WorkflowFlowView)[0]!;
-    const viewport = screen.findByTestId('canvas-canvas-surface')!;
+    const viewport = screen.findByTestId('canvas-viewport')!;
     const layout = (width: number, height: number) => ({ nativeEvent: { layout: { width, height, x: 0, y: 0 } } });
     await act(async () => {
-      viewport.props.onLayout?.(layout(800, 945));
+      viewport.props.onLayout?.(layout(800, 900));
       frame.props.onLayout(layout(800, 1300));
       map.props.onLayout(layout(800, 1300));
     });

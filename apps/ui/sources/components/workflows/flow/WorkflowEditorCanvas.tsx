@@ -605,10 +605,12 @@ function WorkflowCanvasScrollViewport({
   };
 
   return (
-    <View style={style} testID={`${testIDPrefix}-canvas-surface`} onLayout={onViewportLayout}>
+    <View style={style} testID={`${testIDPrefix}-canvas-surface`}>
       <ScrollView
         ref={scrollRef}
+        testID={`${testIDPrefix}-viewport`}
         style={styles.canvasScroll}
+        onLayout={onViewportLayout}
         contentContainerStyle={styles.canvasScrollContent}
         keyboardShouldPersistTaps="handled"
       >
@@ -636,7 +638,7 @@ function WorkflowCanvasScrollViewport({
           </View>
         </View>
       </ScrollView>
-      <View style={styles.toolbarLayer} pointerEvents="box-none" testID={`${testIDPrefix}-toolbar`}>
+      <View style={styles.scrollToolbar} pointerEvents="box-none" testID={`${testIDPrefix}-toolbar`}>
         <WorkflowCanvasZoomControls testIDPrefix={testIDPrefix} zoom={zoom} fit={fit} runTitle={runTitle}
           zoomOut={() => setZoom(value => clampZoom(value - ZOOM_STEP))}
           zoomIn={() => setZoom(value => clampZoom(value + ZOOM_STEP))}
@@ -1169,16 +1171,15 @@ const styles = StyleSheet.create((theme) => ({
   canvasScrollContent: {
     flexGrow: 1,
     alignItems: 'center',
-    paddingTop: theme.space.s24,
+    paddingTop: theme.space.s8,
     paddingHorizontal: theme.space.s24,
-    paddingBottom: 80,
+    paddingBottom: theme.space.s24,
   },
-  toolbarLayer: {
-    position: 'absolute',
-    left: theme.space.s16,
-    right: theme.space.s16,
-    bottom: theme.space.s16,
-    zIndex: 6,
+  // Give the zoom controls their own row. Fit measures only the scroll area above it.
+  scrollToolbar: {
+    flexShrink: 0,
+    paddingHorizontal: theme.space.s16,
+    paddingBottom: theme.space.s8,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
