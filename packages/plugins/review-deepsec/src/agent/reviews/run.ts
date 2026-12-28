@@ -90,7 +90,7 @@ export type RunDeepSecReviewParams = Readonly<{
   /** Workspace-relative paths already admitted by the host filesystem. */
   selectedFiles?: readonly string[];
   preferredExecutablePath?: string | null;
-  exec: Pick<ExecService, 'systemTools' | 'run' | 'readEnvironment'>;
+  exec: Pick<ExecService, 'systemTools' | 'run' | 'spawn' | 'readEnvironment'>;
   tempFiles: DeepSecTempFiles;
   openReviewWork?: Extract<AgentExecutionRunOpenRequest, { kind: 'create' }>['openReviewWork'];
   environment?: Readonly<Record<string, string>>;
@@ -109,6 +109,7 @@ export type RunDeepSecReviewParams = Readonly<{
   }>;
   signal?: AbortSignal;
   observeUsage?: (event: DeepSecUsageEvent) => void;
+  onProgress?: (label: string) => void;
   /** Report cleanup separately so it cannot replace the review result. */
   onCleanupFailure?: () => void;
 }>;
@@ -146,17 +147,20 @@ function readMeasuredTokens(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
+const PROCESS_PROJECT = /^(?:Direct process|Processing) project ([A-Za-z0-9][A-Za-z0-9._-]{0,63})\r?$/mu;
+const PROCESS_RUN = /^Processing complete\. Run: (\d{14}-[a-f0-9]{16})\r?$/mu;
+const BATCH_FAILURE = /^[ \t]*Batch \d+\/\d+ failed: (.+)$/mu;
+const DIRECT_FINDING_EXIT = /^\d+ new finding\(s\) \u2014 exiting 1\r?$/mu;
+
 /** DeepSec 2.3.16 identifies the completed process in stdout and writes its
  * measurements to that process's run record, including failed batches.
  * Scan and export have no Usage. */
 async function readProcessUsage(
-  result: PluginProcessResult,
+  projectId: string | undefined,
+  runId: string | undefined,
   dataRoot: string,
   readText: DeepSecTempFiles['readText'],
 ): Promise<DeepSecUsageEvent | DeepSecUsageUnavailable> {
-  const stdout = stripVTControlCharacters(new TextDecoder().decode(result.stdout));
-  const projectId = /^(?:Direct process|Processing) project ([A-Za-z0-9][A-Za-z0-9._-]{0,63})\r?$/mu.exec(stdout)?.[1];
-  const runId = /^Processing complete\. Run: (\d{14}-[a-f0-9]{16})\r?$/mu.exec(stdout)?.[1];
   if (!projectId || !runId) return 'unavailable';
 
   let record: unknown;
@@ -201,6 +205,7 @@ function processFailureDiagnostic(
   result: PluginProcessResult,
   phase: 'scan' | 'process' | 'export',
   severity: 'warning' | 'error' = 'error',
+  streamedBatchFailure?: string,
 ): PluginDiagnosticData {
   if (result.termination.observed.kind === 'failed') return result.termination.observed.diagnostic;
   const termination = readTermination(result);
@@ -208,7 +213,7 @@ function processFailureDiagnostic(
   const stdout = stripVTControlCharacters(decoder.decode(result.stdout)).trim();
   // DeepSec writes failed batches to stdout while the nested Claude SDK can
   // emit a launcher deprecation to stderr during the same process.
-  const batchFailure = phase === 'process' ? /^[ \t]*Batch \d+\/\d+ failed: (.+)$/mu.exec(stdout)?.[1]?.trim() : undefined;
+  const batchFailure = phase === 'process' ? streamedBatchFailure ?? BATCH_FAILURE.exec(stdout)?.[1]?.trim() : undefined;
   const reason = batchFailure || decoder.decode(result.stderr).trim() || stdout;
   const message = reason ? `DeepSec ${phase} failed: ${projectPluginFailureText(new Error(reason))}`
     : termination.signal ? `DeepSec ${phase} stopped with signal ${termination.signal}.`
@@ -354,18 +359,62 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         environment = { ...environment, PATH: `${dirname(process.execPath)}${delimiter}${inheritedPath}` };
       }
     }
-    const run = (args: readonly string[]) => params.exec.run({
+    const launch = (args: readonly string[]) => ({
       executable: grant.executable,
       args,
       cwd: dirname(exportPath),
       env: environment,
-    }, { signal: params.signal });
+    });
+    const run = (args: readonly string[]) => params.exec.run(launch(args), { signal: params.signal });
     const runProcess = async (args: readonly string[]) => {
-      const result = await run(args);
-      const usage = await readProcessUsage(result, dataEnvironment.DEEPSEC_DATA_ROOT, params.tempFiles.readText);
-      if (typeof usage === 'string') return { result, usageUnavailable: usage };
+      const child = await params.exec.spawn({ ...launch(args), stdin: new Uint8Array() }, { signal: params.signal });
+      const decoder = new TextDecoder();
+      let pending = '';
+      let projectId: string | undefined;
+      let runId: string | undefined;
+      let batchFailure: string | undefined;
+      let directFindingExit = false;
+      const consume = (text: string) => {
+        pending += text;
+        let end: number;
+        while ((end = pending.indexOf('\n')) !== -1) {
+          const line = stripVTControlCharacters(pending.slice(0, end));
+          pending = pending.slice(end + 1);
+          projectId ??= PROCESS_PROJECT.exec(line)?.[1];
+          runId ??= PROCESS_RUN.exec(line)?.[1];
+          batchFailure ??= BATCH_FAILURE.exec(line)?.[1]?.trim();
+          directFindingExit ||= DIRECT_FINDING_EXIT.test(line);
+          const batch = /^Batch \d+\/\d+(?=:)/u.exec(line)?.[0];
+          if (batch) params.onProgress?.(batch);
+        }
+      };
+      const subscription = child.onOutput(chunk => {
+        if (chunk.stream === 'stdout') consume(decoder.decode(chunk.data, { stream: true }));
+      });
+      let result: PluginProcessResult;
+      try {
+        result = await child.wait();
+        consume(decoder.decode() + '\n');
+      } finally {
+        subscription.dispose();
+        try { await child.dispose(); }
+        catch { params.onCleanupFailure?.(); }
+      }
+      // A child can emit its initial project line before the subscription is attached.
+      // Capture can restore an early line, while streaming retains the final Run ID.
+      const nativeExit = result.termination.observed;
+      const possibleFindingExit = params.mode !== 'repository_security_audit' && nativeExit.kind === 'exit' && nativeExit.exitCode === 1;
+      if (!projectId || !runId || (possibleFindingExit && !directFindingExit && !result.stdoutTruncated)) {
+        const captured = stripVTControlCharacters(decoder.decode(result.stdout));
+        projectId ??= PROCESS_PROJECT.exec(captured)?.[1];
+        runId ??= PROCESS_RUN.exec(captured)?.[1];
+        directFindingExit ||= !result.stdoutTruncated && DIRECT_FINDING_EXIT.test(captured);
+      }
+      const usage = await readProcessUsage(projectId, runId, dataEnvironment.DEEPSEC_DATA_ROOT, params.tempFiles.readText);
+      const observation = { result, batchFailure, directFindingExit };
+      if (typeof usage === 'string') return { ...observation, usageUnavailable: usage };
       params.observeUsage?.(usage);
-      return { result };
+      return { ...observation, usageUnavailable: undefined };
     };
     const audit = params.mode === 'repository_security_audit';
     if (audit && work?.phase !== 'continue') {
@@ -375,7 +424,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       }
       await work?.markPrepared();
     }
-    const { result: processResult, usageUnavailable } = await runProcess(buildDeepSecCommand({
+    const { result: processResult, usageUnavailable, batchFailure, directFindingExit } = await runProcess(buildDeepSecCommand({
       mode: audit ? 'repository_security_audit_process' : params.mode,
       filesFromPath,
       provider: params.provider,
@@ -390,30 +439,27 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       rootPath: params.cwd,
     }));
     if (processResult.termination.requestedBy.kind !== 'none') {
-      return { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process'), result: processResult, usageUnavailable };
+      return { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process', 'error', batchFailure), result: processResult, usageUnavailable };
     }
     // DeepSec direct mode exits 1 after successful findings as well as on batch
     // failures. It prints this line only after its quota and batch error checks.
-    const directFindingExit = !audit && /^\d+ new finding\(s\) \u2014 exiting 1\r?$/mu.test(
-      stripVTControlCharacters(new TextDecoder().decode(processResult.stdout)),
-    );
-    const processFailed = commandFailed(processResult, directFindingExit);
+    const processFailed = commandFailed(processResult, !audit && directFindingExit);
     const exportResult = await run(buildDeepSecCommand({ mode: 'export', exportPath }));
     if (commandFailed(exportResult)) {
       return processFailed
-        ? { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process'), result: processResult, usageUnavailable }
+        ? { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process', 'error', batchFailure), result: processResult, usageUnavailable }
         : { status: 'failed', diagnostic: processFailureDiagnostic(exportResult, 'export'), result: exportResult, usageUnavailable };
     }
     const exportedEntries = parseDeepSecExport(await params.tempFiles.readText(exportPath));
     const incompletePaths = await readDeepSecIncompleteCoverage(join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID, 'files'));
     if (processFailed) {
       if (!audit && exportedEntries.length === 0) {
-        return { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process'), result: processResult, usageUnavailable };
+        return { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process', 'error', batchFailure), result: processResult, usageUnavailable };
       }
       return {
         status: 'partial',
         stage: 'process',
-        diagnostics: [processFailureDiagnostic(processResult, 'process', 'warning')],
+        diagnostics: [processFailureDiagnostic(processResult, 'process', 'warning', batchFailure)],
         result: processResult,
         exportedEntries,
         usageUnavailable,

@@ -8,9 +8,15 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
-import { runDeepSecReview, type DeepSecTempFiles } from './run.js';
+import { runDeepSecReview as runNativeReview, type DeepSecTempFiles, type RunDeepSecReviewParams } from './run.js';
 import { createDeepSecTempFiles } from './tempFiles.js';
-import { installWithBundledClaude } from './testkit.js';
+import { installWithBundledClaude, spawnFromDeepSecRun } from './testkit.js';
+
+function runDeepSecReview(params: Omit<RunDeepSecReviewParams, 'exec'> & {
+  exec: Omit<RunDeepSecReviewParams['exec'], 'spawn'>;
+}) {
+  return runNativeReview({ ...params, exec: { ...params.exec, spawn: spawnFromDeepSecRun((request, options) => params.exec.run(request, options)) } });
+}
 
 const resolvedTool: PluginResolvedSystemTool = {
   executable: { kind: 'systemTool', id: 'deepsec-cli' },
@@ -279,6 +285,7 @@ describe('runDeepSecReview', () => {
         '--no-ignore',
       ],
       cwd: '/tmp',
+      stdin: new Uint8Array(),
       env: expect.objectContaining({ AI_GATEWAY_API_KEY: 'gateway-key' }),
     }, { signal: undefined });
     expect(createScopedPathListFile).toHaveBeenCalledWith({
@@ -361,6 +368,7 @@ describe('runDeepSecReview', () => {
       executable: resolvedTool.executable,
       args: ['process', '--project-id', 'happier-review', '--root', '/repo'],
       cwd: '/tmp',
+      stdin: new Uint8Array(),
       env: { DEEPSEC_DATA_ROOT: '/tmp/deepsec-findings.json.data' },
     }, { signal: undefined });
     expect(run).toHaveBeenNthCalledWith(3, expect.objectContaining({

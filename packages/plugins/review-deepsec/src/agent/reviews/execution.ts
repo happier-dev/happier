@@ -450,6 +450,10 @@ function createRuntime(
         },
         signal,
         observeUsage: emit,
+        onProgress: label => {
+          emit({ kind: 'run-progress' });
+          emit({ kind: 'output-delta', channel: 'reasoning', text: `${label}\n` });
+        },
         onCleanupFailure: () => emit({ kind: 'output-delta', channel: 'reasoning',
           text: 'DeepSec temporary-file cleanup failed. The original review result is preserved.\n' }),
       });

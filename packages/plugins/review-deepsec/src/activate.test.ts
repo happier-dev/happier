@@ -9,6 +9,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type {
+  ExecService,
   PluginExecSpawnRequest,
   PluginProcessResult,
   ResolvedSystemTool as PluginResolvedSystemTool } from '@happier-dev/plugin-sdk/exec';
@@ -21,7 +22,7 @@ import { PLUGIN_MANIFEST } from './manifest.js';
 import { DEEPSEC_PROVIDER_ENV_KEYS } from './agent/providerBinding.js';
 import { buildGitSnapshot } from '../../scm-git/src/statusSnapshot.js';
 import type { DeepSecReviewMode } from './agent/reviews/command.js';
-import { installWithBundledClaude } from './agent/reviews/testkit.js';
+import { installWithBundledClaude, spawnFromDeepSecRun } from './agent/reviews/testkit.js';
 
 let install: Awaited<ReturnType<typeof installWithBundledClaude>>;
 beforeAll(async () => { install = await installWithBundledClaude(); });
@@ -56,6 +57,7 @@ async function runEmptyReview(request: PluginExecSpawnRequest): Promise<PluginPr
 
 function createRuntimeContext(params?: Readonly<{
   resolvedTool?: PluginResolvedSystemTool;
+  spawn?: ExecService['spawn'];
   run?: (request: PluginExecSpawnRequest & { timeoutMs?: number }, options?: { signal?: AbortSignal }) => Promise<PluginProcessResult>;
   stat?: (path: Readonly<{ root: 'workspace'; relativePath: string }>, options?: { signal?: AbortSignal }) => Promise<Readonly<{
     kind: 'file' | 'directory';
@@ -102,6 +104,7 @@ function createRuntimeContext(params?: Readonly<{
       agentCli: { checkReadiness },
       systemTools: { resolve },
       run,
+      spawn: params?.spawn ?? spawnFromDeepSecRun((request, options) => run(request, options)),
     },
     fs: { stat },
   } as unknown as PluginServices;
@@ -310,6 +313,48 @@ describe('activate', () => {
         expect(overviewMarkdown).not.toContain('0 input tokens');
       }
     } finally { await opened.dispose(); }
+  });
+
+  it('streams audit progress and measures usage after captured output fills', async () => {
+    const { runId } = capturedClaudeProcess;
+    const projectId = 'happier-review';
+    const encoder = new TextEncoder();
+    const captured = { ...processResult(), stdoutTruncated: true, stdout: encoder.encode(`Processing project ${projectId}\n`) };
+    let release!: () => void;
+    const proceed = new Promise<void>(resolve => { release = resolve; });
+    const fixture = createRuntimeContext({
+      async run(request) {
+        return request.args?.[0] === 'process' ? captured : runEmptyReview(request);
+      },
+      spawn: spawnFromDeepSecRun(async (request, _options, output) => {
+        output('stdout', encoder.encode(`Processing project ${projectId}\n\x1b[`));
+        output('stdout', encoder.encode('1mBatch 40/900\x1b[0m: native batch paths\n'));
+        await proceed;
+        const runs = join(request.env!.DEEPSEC_DATA_ROOT!, projectId, 'runs');
+        await mkdir(runs, { recursive: true });
+        await writeFile(join(runs, `${runId}.json`), JSON.stringify({ ...capturedClaudeProcess, projectId }));
+        output('stdout', encoder.encode('Processing complete. Run: '));
+        output('stdout', encoder.encode(runId));
+        return captured;
+      }),
+    });
+    const { runtime } = await createNativeDeepSecRuntime();
+    const opened = await runtime.executionRuns?.open(createOpenRequest({
+      profileLocalId: 'repository-security-audit', includeExplicitMode: false, confirmedCostWarning: true,
+    }), fixture.context);
+    if (!opened) throw new Error('Expected native DeepSec execution run');
+    const events: AgentExecutionRunEvent[] = [];
+    opened.watch(event => events.push(event));
+    try {
+      await vi.waitFor(() => expect(events.some(event =>
+        event.kind === 'output-delta' && event.channel === 'reasoning' && event.text === 'Batch 40/900\n')).toBe(true));
+      expect(events.some(event => event.kind === 'run-complete')).toBe(false);
+      release();
+      await vi.waitFor(() => expect(events.at(-1)?.kind).toBe('run-complete'));
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'usage-observed', observationId: `deepsec:${runId}`, tokens: expect.objectContaining({ input: 14924 }),
+      }));
+    } finally { release(); await opened.dispose(); }
   });
 
   it('reads the admitted working-tree selection in parallel and preserves its order', async () => {
