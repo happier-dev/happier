@@ -4,40 +4,9 @@
   "version": "0.1.0",
   "displayName": "Descriptor-Only Example",
   "description": "Host-rendered declarative settings and list surfaces with no executable UI artifact.",
-  "engines": { "happier": "0.2.10" },
+  "engines": { "happier": "^0.3.0-0" },
   "runtime": { "apiVersion": 1 },
-  "hostAccess": {
-    "required": [{ "id": "project-metadata", "capability": "filesystem", "reason": "Read project metadata for the descriptor preview.", "scope": { "locations": [{ "root": "workspace" }], "access": ["read"] } }],
-    "optional": []
-  },
   "contributes": {
-    "actions": [
-      {
-        "id": "open-preview",
-        "title": "Open preview",
-        "description": "Open the selected descriptor preview.",
-        "scopes": ["session"],
-        "surfaces": ["ui"],
-        "placementBindings": ["rowAction"],
-        "dangerLevel": "safe",
-        "execution": { "target": "daemon" },
-        "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false },
-        "resultSchema": { "type": "object", "properties": { "opened": { "type": "boolean" } }, "required": ["opened"], "additionalProperties": false }
-      },
-      {
-        "id": "discard-previews",
-        "title": "Discard all previews",
-        "description": "Permanently discard every generated descriptor preview.",
-        "scopes": ["session"],
-        "surfaces": ["ui"],
-        "placementBindings": ["secondary"],
-        "dangerLevel": "destructive",
-        "execution": { "target": "daemon" },
-        "confirmation": { "title": "Discard all previews?", "body": "Every generated descriptor preview is removed. This cannot be undone.", "confirmLabel": "Discard" },
-        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-        "resultSchema": { "type": "object", "properties": { "discarded": { "type": "integer" } }, "required": ["discarded"], "additionalProperties": false }
-      }
-    ],
     "settings": [{ "id": "preferences", "title": "Descriptor preferences", "target": { "kind": "plugin" }, "scope": "account", "fields": [
       { "id": "enabled", "title": "Enabled", "schema": { "type": "boolean" }, "default": true },
       { "id": "mode", "title": "Mode", "schema": { "type": "string", "enum": ["quiet", "verbose"] }, "default": "quiet" }
@@ -54,14 +23,14 @@
           { "kind": "status", "label": "Preview cache", "value": "Healthy", "tone": "success" }
         ] } },
         { "id": "preview-list", "kind": "declarative", "root": { "kind": "stack", "children": [
-          { "kind": "markdown", "text": "Descriptor previews are generated from `.happier-plugin/plugin.json` only." },
+          { "kind": "markdown", "text": "This sample collection is declared in `.happier-plugin/plugin.json`." },
           { "kind": "list", "label": "Descriptor previews", "children": [
-            { "kind": "section", "title": "Generated", "footer": "Regenerated whenever the manifest changes.", "children": [
-              { "kind": "item", "title": "plugin.json", "subtitle": "Manifest preview", "detail": "2 KB", "icon": "file", "action": "open-preview", "input": { "id": "manifest" } },
-              { "kind": "item", "title": "settings", "subtitle": "Declarative settings form", "icon": "settings", "action": "open-preview", "input": { "id": "settings" } },
-              { "kind": "item", "title": "stale preview", "subtitle": "Regenerate to refresh", "tone": "warning" }
+            { "kind": "section", "title": "Sample previews", "children": [
+              { "kind": "item", "title": "plugin.json", "subtitle": "Manifest preview", "detail": "2 KB", "icon": "file" },
+              { "kind": "item", "title": "settings", "subtitle": "Declarative settings form", "icon": "settings" },
+              { "kind": "item", "title": "stale preview", "subtitle": "Example warning", "tone": "warning" }
             ] },
-            { "kind": "state", "state": "empty", "title": "No archived previews", "description": "Archived previews appear here once you discard a generated one.", "icon": "info" }
+            { "kind": "state", "state": "empty", "title": "No archived previews", "icon": "info" }
           ] },
           { "kind": "metadata", "title": "Preview details", "entries": [
             { "label": "Source", "value": "plugin.json" },
@@ -69,11 +38,7 @@
             { "label": "Freshness", "value": "Stale", "tone": "warning" }
           ] },
           { "kind": "state", "state": "loading", "title": "Refreshing previews" },
-          { "kind": "state", "state": "error", "title": "Preview generation failed", "description": "Reload the plugin to try again." },
-          { "kind": "actionPanel", "title": "Preview actions", "children": [
-            { "kind": "action", "action": "open-preview", "label": "Open manifest preview", "variant": "primary", "input": { "id": "manifest" } },
-            { "kind": "action", "action": "discard-previews", "label": "Discard all previews", "variant": "destructive" }
-          ] }
+          { "kind": "state", "state": "error", "title": "Preview generation failed" }
         ] } }
       ],
       "settingsGroups": [

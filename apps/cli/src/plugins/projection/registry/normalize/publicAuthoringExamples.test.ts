@@ -370,10 +370,10 @@ describe('plugin SDK public installable examples', () => {
   /**
    * EU-9 gate: the external declarative example is projected through the real
    * manifest normalizer, the real contribution registry and the real declarative
-   * model evaluator — no hand-built model — so the approved §3.11 vocabulary is
-   * proven end to end from an author-shaped package.
+   * model evaluator so the static UI vocabulary is exercised from an
+   * author-shaped package.
    */
-  it('evaluates the external declarative example into app and session declarative models', () => {
+  it('evaluates the external declarative example into app and settings declarative models', () => {
     const loadedPlugins = listInstallableExampleRoots().map(readLoadedExamplePlugin);
     // The declarative evaluator consumes RESOLVED contributions (provenance and
     // source are load-bearing on a renderer), so the example walks the real
@@ -419,24 +419,16 @@ describe('plugin SDK public installable examples', () => {
     expect(settingsNodes.some((node) => node.kind === 'markdown')).toBe(true);
     expect(settingsNodes.some((node) => node.kind === 'status' && node.tone === 'success')).toBe(true);
 
-    // Session context: the whole approved list vocabulary evaluates, including
+    // App context: the static list vocabulary evaluates, including
     // the empty/loading/error states.
     const kinds = new Set(listNodes.map((node) => node.kind));
-    for (const kind of ['list', 'section', 'item', 'metadata', 'state', 'actionPanel', 'markdown', 'action']) {
+    for (const kind of ['list', 'section', 'item', 'metadata', 'state', 'markdown']) {
       expect(kinds.has(kind as never), `declarative example must exercise '${kind}'`).toBe(true);
     }
     expect(listNodes.flatMap((node) => (node.kind === 'state' ? [node.state] : [])).sort())
       .toEqual(['empty', 'error', 'loading']);
 
-    // A row action is qualified by the same owner as a standalone action, and
-    // the destructive affordance keeps its declared variant so the renderer can
-    // present it accessibly rather than by colour alone.
-    const rowAction = listNodes.find((node) => node.kind === 'item' && node.action !== undefined);
-    expect(rowAction).toMatchObject({
-      kind: 'item',
-      action: { qualifiedId: 'examples.descriptor-only/open-preview', occurrenceId: '11' },
-    });
-    expect(listNodes.some((node) => node.kind === 'action' && node.variant === 'destructive')).toBe(true);
+    expect(listNodes).toContainEqual(expect.objectContaining({ kind: 'item', title: 'plugin.json', icon: 'file' }));
 
     // The example stays far inside the node budget (plan §EU-9 bounds disposition).
     expect(listNodes.length).toBeLessThan(64);

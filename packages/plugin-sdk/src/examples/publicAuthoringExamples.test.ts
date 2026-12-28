@@ -161,7 +161,7 @@ const requiredExamples = [
 // external-author contract.
 const copyableExamples = [
     { name: 'background-indexer', sourceEntry: 'src/index.ts', ui: 'none', coldManifest: false },
-    { name: 'descriptor-only', sourceEntry: 'src/index.ts', ui: 'none', coldManifest: true },
+    { name: 'descriptor-only', sourceEntry: 'src/descriptor.ts', ui: 'none', coldManifest: true },
     { name: 'hosted-web', sourceEntry: 'src/index.ts', ui: 'hostedWeb', coldManifest: true },
     { name: 'react-native-installed', sourceEntry: 'src/index.ts', ui: 'reactNative', coldManifest: true },
     { name: 'projects-tasks', sourceEntry: 'src/index.ts', ui: 'reactNative', coldManifest: true },
@@ -175,6 +175,12 @@ const copyableExamples = [
     { name: 'public-authoring', sourceEntry: 'index.ts', ui: 'both', coldManifest: false },
     { name: 'advanced-package-root', sourceEntry: 'index.ts', ui: 'none', coldManifest: false },
 ] as const;
+
+function requiredExampleSourceEntry(name: (typeof requiredExamples)[number]): string {
+    const example = copyableExamples.find((candidate) => candidate.name === name);
+    if (!example) throw new Error(`Missing copyable example ${name}`);
+    return example.sourceEntry;
+}
 
 type ReviewSessionStatusValue = Readonly<{
     id: string;
@@ -1199,7 +1205,11 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
             expect(packageJson.type).toBe('module');
             expect(packageJson.happier?.manifest).toBe('.happier-plugin/plugin.json');
             expect(packageJson.keywords).toContain('happier-plugin');
-            expect(packageJson.files).toContain('dist');
+            if (example.name === 'descriptor-only') {
+                expect(packageJson.files).toEqual(['.happier-plugin']);
+            } else {
+                expect(packageJson.files).toContain('dist');
+            }
             expect(packageJson.scripts).toMatchObject({
                 build: 'happier plugins dev build .',
                 typecheck: 'happier plugins dev typecheck .',
@@ -1371,7 +1381,7 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
                 existsSync(join(examplesRoot, exampleName, 'manifest.ts')),
                 `${exampleName} must not teach an executable TypeScript manifest`,
             ).toBe(false);
-            const sourceEntryPath = join(examplesRoot, exampleName, 'src', 'index.ts');
+            const sourceEntryPath = join(examplesRoot, exampleName, requiredExampleSourceEntry(exampleName));
             if (existsSync(sourceEntryPath)) {
                 expect(readFileSync(sourceEntryPath, 'utf8')).not.toMatch(
                     /\bexport\s+const\s+manifest\b/u,
@@ -3726,7 +3736,7 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
             const files = [
                 'README.md',
                 '.happier-plugin/plugin.json',
-                'src/index.ts',
+                requiredExampleSourceEntry(exampleName),
             ];
             for (const file of files) {
                 try {
@@ -4352,7 +4362,7 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
     it('keeps executable source modules from becoming a second manifest owner', async () => {
         for (const exampleName of requiredExamples) {
             const module = await import(pathToFileURL(
-                join(examplesRoot, exampleName, 'src/index.ts'),
+                join(examplesRoot, exampleName, requiredExampleSourceEntry(exampleName)),
             ).href) as { manifest?: unknown };
             expect(module).not.toHaveProperty('manifest');
         }
