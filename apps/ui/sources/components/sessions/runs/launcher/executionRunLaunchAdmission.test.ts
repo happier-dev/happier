@@ -405,7 +405,7 @@ describe('real execution Run launch admission', () => {
 
     it('keeps the shared launcher quiet for unrelated settings and delivers each consumed live preference', async () => {
         const { input, session } = await launchFixture();
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
             sessions: { [session.id]: { ...session, active: true } },
         });
         const counter = createRenderCommitCounter();
@@ -467,7 +467,7 @@ describe('real execution Run launch admission', () => {
 
     it('rechecks exact Account settings when a retained launch callback runs', async () => {
         const { input, session } = await launchFixture();
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
             sessions: { [session.id]: { ...session, active: true } },
         });
         const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));
@@ -547,7 +547,7 @@ describe('real execution Run launch admission', () => {
             }));
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: launchSettings, sessions: {},
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: launchSettings, sessions: {},
             machines: { [machine.id]: { ...machine, activeAt: Date.now() } },
             machineListByServerId: { [home.id]: [{ ...machine, activeAt: Date.now() }] },
         });
@@ -645,7 +645,7 @@ describe('real execution Run launch admission', () => {
         const session = createSessionFixture({ ...hostSession, active: true, metadataLayoutVersion: 1,
             metadata: MetadataSchema.parse(sharedMetadata),
             ownerMetadataView: MetadataSchema.parse(projectAdmittedSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata })) });
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults, sessions: { [session.id]: session } });
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults, sessions: { [session.id]: session } });
         const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));
         expect(hook.getCurrent().backendTarget).toEqual({ kind: 'agent', identity });
     });
@@ -680,7 +680,7 @@ describe('real execution Run launch admission', () => {
             ? Response.json(ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } }))
             : new Response(null, { status: 404 }));
         applyProviderCatalogSnapshot(input.accountLifetime.scope, { status: 'ready', revision: 1, catalog }, true);
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults, sessions: { [session.id]: session } });
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults, sessions: { [session.id]: session } });
         const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));
         expect(hook.getCurrent().inheritedModelSelection).toEqual(chosen);
         expect(hook.getCurrent().inheritedRoutePresentation?.applied).toMatchObject({
@@ -691,7 +691,7 @@ describe('real execution Run launch admission', () => {
     it('projects the owner-applied draft selection instead of visible pending intent', async () => {
         const { input, session } = await launchFixture();
         const applied = { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'applied-model' };
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
             sessions: { [session.id]: { ...session, active: true, modelMode: 'pending-model',
                 metadataLayoutVersion: 1, ownerMetadataView: { ...session.metadata!, connectedServices: {
                     v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': {
@@ -744,7 +744,7 @@ describe('real execution Run launch admission', () => {
                 adapterVersion: 1 }),
             displaySnapshot: { providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom' } };
         const show = async (active: boolean, owner: Record<string, unknown>) => {
-            storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+            storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
                 sessions: { [session.id]: { ...session, active, metadataLayoutVersion: 1,
                     ownerMetadataView: MetadataSchema.parse({ ...session.metadata!, ...owner }) } } });
         };
@@ -778,7 +778,7 @@ describe('real execution Run launch admission', () => {
             kind: 'team_credential_provider_model', teamId: 'team-applied', resourceId: 'resource-applied',
             expectedResourceRevision: 0, deliveryMode: 'brokered', agentTargetKey, modelId: 'applied-model',
         });
-        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+        storage.setState({ settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
             sessions: { [session.id]: { ...session, active: true, metadataLayoutVersion: 1, ownerMetadataView: {
                 ...session.metadata!, connectedServices: undefined,
                 modelSelectionIntentV2: { v: 2, updatedAt: 3, ref: {
@@ -814,7 +814,7 @@ describe('real execution Run launch admission', () => {
     it('refuses an authored configured ACP Run from a bundled host after the Account catalog starts loading', async () => {
         const { input, session } = await launchFixture();
         storage.setState({
-            settingsScope: input.accountLifetime.scope, settings: settingsDefaults,
+            settingsScope: input.accountLifetime.scope, settingsVersion: 1, settings: settingsDefaults,
             sessions: { [session.id]: { ...session, active: true } },
         });
         const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));

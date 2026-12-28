@@ -218,6 +218,10 @@ const { getStorage } = await import('@/sync/domains/state/storage');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { getScmDiffSummaryState, getScmDiffSummaryOperationState } = await import('@/sync/ops/scmDiffSummary/generate');
 const { getMachineCapabilitiesCacheState } = await import('@/hooks/server/useMachineCapabilitiesCache');
+const { getMachineContributionRegistryProjectionRevision } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+/** What the Run picker reads: a computer's capabilities at the present revision of its plugin registry. */
+const readRunCapabilities = (machineId: string, serverId: string) => getMachineCapabilitiesCacheState(machineId, serverId,
+    getMachineContributionRegistryProjectionRevision({ machineId, serverId }));
 const { getAgentCore, getAgentStaticModels } = await import('@happier-dev/agents');
 const { buildScmDiffSummaryModelProfiles } = await import('@/settings/scmDiffSummary/models');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -1404,7 +1408,7 @@ describe('SessionWalkthroughView START through real generation and model owners'
     it('keeps the reading render idle when an unrelated source-control preference changes', async () => {
         const renderBar = vi.fn((actions: React.ReactNode) => actions);
         const { home, machine } = await mount({ kind: 'workingTree' }, 'settings-locality', null, renderBar);
-        await vi.waitFor(() => expect(getMachineCapabilitiesCacheState(machine.id, home.id)?.status).toBe('loaded'));
+        await vi.waitFor(() => expect(readRunCapabilities(machine.id, home.id)?.status).toBe('loaded'));
         await act(async () => {});
         const before = renderBar.mock.calls.length;
         await act(async () => getStorage().setState((state) => ({ settings: {
@@ -1610,7 +1614,7 @@ describe('SessionWalkthroughView START through real generation and model owners'
                 analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
             } });
         const { screen, home, machine } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, stored);
-        await vi.waitFor(() => expect(getMachineCapabilitiesCacheState(machine.id, home.id)?.status).toBe('loaded'));
+        await vi.waitFor(() => expect(readRunCapabilities(machine.id, home.id)?.status).toBe('loaded'));
         await vi.waitFor(() => expect(screen.findByTestId('walkthrough-notice-stale')).toBeTruthy());
         expect(screen.findAllByType(LlmTaskRunnerPicker)).toHaveLength(0);
         expect(generationCalls()).toEqual([]);
