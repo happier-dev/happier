@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, unlinkSync } from 'node:fs';
 import { access, chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { FilesystemWriteGuardErrorCode } from '@happier-dev/protocol/actions';
@@ -46,7 +46,8 @@ export function checkFileWriteExpectation(path: string, expectation: string | nu
   if (expectation === undefined) return;
   try {
     if (expectation === null) {
-      statSync(path);
+      // A link whose target is missing still occupies the name.
+      lstatSync(path);
       throw new FileWriteGuardError('expected_file_absent', 'File already exists but was expected to be new');
     }
     if (hashFile(path) !== expectation) throw new FileWriteGuardError('hash_mismatch', 'File content changed since it was read');

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -114,6 +114,19 @@ describe('commitGuardedFileReplace', () => {
       .toMatchObject({ success: false, errorCode: 'hash_mismatch' });
     expect(await readFile(path, 'utf8')).toBe('before');
     expect(await readdir(root)).toEqual(['file']);
+  });
+
+  it.each(['move', 'bytes'] as const)('refuses to publish a new file by %s over a link whose target is missing', async kind => {
+    const { root, path } = await fixture();
+    const link = join(root, 'link');
+    await writeFile(path, 'before');
+    await symlink('generated-later', link);
+    expect(await commitGuardedFileReplace({ destPath: link, expectation: null, source: kind === 'move'
+      ? { kind, path, expectedHash: hash('before') } : { kind, bytes: Buffer.from('mine') } }))
+      .toMatchObject({ success: false, errorCode: 'expected_file_absent' });
+    expect(await readlink(link)).toBe('generated-later');
+    expect(await readFile(path, 'utf8')).toBe('before');
+    expect(await readdir(root)).toEqual(['file', 'link']);
   });
 
   it('updates the real target of a symlink, preserving its permission bits', async () => {

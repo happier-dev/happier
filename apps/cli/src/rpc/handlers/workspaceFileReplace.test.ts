@@ -4,7 +4,7 @@ import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createHash } from 'node:crypto';
 import * as filesystem from 'node:fs/promises';
-import { access, chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
@@ -842,6 +842,37 @@ describe('registered workspace replace transport', () => {
     ] }] })).toMatchObject({ results: [{ status: 'changed', reason: 'expected_file_absent' }, { status: 'skipped', reason: 'edit_set_aborted' }] });
     expect(await readFile(join(root, 'renamed.ts'), 'utf8')).toBe('user destination');
     expect(await readFile(join(root, 'b.ts'), 'utf8')).toBe("import './a';\n");
+  });
+
+  it('refuses a semantic rename onto a link whose target is missing before any importer changes', async () => {
+    await writeFile(join(root, 'a.ts'), 'export const value = 1;\n');
+    await writeFile(join(root, 'b.ts'), "import './a';\n");
+    await symlink('generated-later.ts', join(root, 'renamed.ts'));
+    expect(await apply({ kind: 'editSet', files: [
+      { path: 'b.ts', expectedHash: hash(Buffer.from("import './a';\n")), edits: [
+        { range: { start: { line: 0, character: 10 }, end: { line: 0, character: 11 } }, text: 'renamed' }] },
+      { path: 'a.ts', expectedHash: hash(Buffer.from('export const value = 1;\n')), edits: [], renameTo: 'renamed.ts' },
+    ] })).toMatchObject({ results: [{ status: 'skipped', reason: 'edit_set_aborted' }, { status: 'changed', reason: 'expected_file_absent' }] });
+    expect(await readlink(join(root, 'renamed.ts'))).toBe('generated-later.ts');
+    expect(await readFile(join(root, 'a.ts'), 'utf8')).toBe('export const value = 1;\n');
+    expect(await readFile(join(root, 'b.ts'), 'utf8')).toBe("import './a';\n");
+  });
+
+  it.skipIf(process.platform === 'win32')('previews and replaces in the folder whose name ends in a space, not in its sibling', async () => {
+    const chosen = join(root, 'project ');
+    const sibling = join(root, 'project');
+    for (const [folder, text] of [[chosen, 'old chosen'], [sibling, 'old sibling']] as const) {
+      await mkdir(folder);
+      await writeFile(join(folder, 'a.txt'), text);
+    }
+    expect(await preview({ rootPath: chosen })).toMatchObject({ ok: true, files: [{ path: 'a.txt', hash: hash(Buffer.from('old chosen')) }] });
+    const replace = (text: string) => applyWorkspaceFileReplace({ rootPath: chosen, operation: { kind: 'replace', matcher,
+      files: [{ path: 'a.txt', expectedHash: hash(Buffer.from(text)), excludedMatches: [] }] } }, root, { kind: 'osUser' });
+    expect(await replace('old sibling')).toMatchObject({ results: [{ status: 'changed' }] });
+    expect(await readFile(join(sibling, 'a.txt'), 'utf8')).toBe('old sibling');
+    expect(await replace('old chosen')).toMatchObject({ results: [{ status: 'replaced' }] });
+    expect(await readFile(join(chosen, 'a.txt'), 'utf8')).toBe('new chosen');
+    expect(await readFile(join(sibling, 'a.txt'), 'utf8')).toBe('old sibling');
   });
 
   it('renames a file nobody may write and still updates its importer', async () => {
