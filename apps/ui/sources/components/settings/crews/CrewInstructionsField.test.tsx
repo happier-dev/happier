@@ -74,7 +74,7 @@ it('writes a row\u2019s instructions in the Markdown editor and saves them once,
 it('saves what was typed when the row closes with the caret still in it', async () => {
     const row = await openWriter();
     await row.type('Name every change.');
-    await row.view.pressByTestIdAsync('crew.row.writer');
+    await row.view.pressByTestIdAsync('crew.row.writer.close');
     expect(row.field()).toBeUndefined();
     expect(row.saves()).toEqual(['Name every change.']);
 });

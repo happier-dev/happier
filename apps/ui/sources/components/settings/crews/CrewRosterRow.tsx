@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { HAPPIER_DRAG_GRIP_METRICS, HAPPIER_PAGE_METRICS, HappierFieldRow, HappierRoleMark, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { Platform, View } from 'react-native';
+import { HAPPIER_DRAG_GRIP_METRICS, HAPPIER_PAGE_METRICS, HappierFieldRow, HappierRoleMark, happierPageTextMetrics, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -14,10 +14,13 @@ import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { EntityDragGripTrigger, type EntityDragGripKeyEvent } from '@/components/ui/treeDragDrop/ui/EntityReleasePreview';
-import { Item } from '@/components/ui/lists/Item';
+import { Item, ItemTitleQualifier } from '@/components/ui/lists/Item';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
+import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { Text } from '@/components/ui/text/Text';
+import { useCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
+import { Typography } from '@/constants/Typography';
 import { crewRowOwnSetupLabel, crewRowSetupLabel, crewRowTitle } from './crewRowPresentation';
 import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
@@ -143,7 +146,8 @@ export function CrewRosterRow(props: Readonly<{
     const setup = crewRowSetupLabel(row.setup, crewRowOwnSetupLabel(row, role));
     // What the title alone does not say (lab nested:a): the lead, a subagent among Sessions, a renamed row's Role.
     const qualifier = [lead ? title === t('crews.lead') ? null : t('crews.lead') : row.as === 'subagent' && row.parentRowId ? t('crews.subagent') : null,
-        !lead && row.label && role && row.label !== roleDisplayName(role.role) ? roleDisplayName(role.role) : null,
+        // Open, the Role has its own field.
+        !lead && !open && row.label && role && row.label !== roleDisplayName(role.role) ? roleDisplayName(role.role) : null,
     ].filter(Boolean).join(' · ');
     const [addUnder, setAddUnder] = React.useState(false);
     const canNest = !lead && acceptsCrewChildren(row);
@@ -153,6 +157,17 @@ export function CrewRosterRow(props: Readonly<{
     const active = props.dragging || drag.active;
     // The fields stand under the row's title, at any depth; a phone keeps their width instead.
     const titleStart = HAPPIER_PAGE_METRICS.cardPaddingPx + (phone ? 0 : (props.treeGuide ? props.treeGuide.continues.length + 2 : 1) * ROW_LEADING_PX);
+    // An open row's title is its name's own field, so another control closes it; focus goes with that change.
+    const editsTitle = open && editable;
+    const rowRef = React.useRef<React.ComponentRef<typeof View>>(null);
+    const closeRef = React.useRef<Readonly<{ focus: () => void }> | null>(null);
+    const toggled = React.useRef(false);
+    const toggleRow = () => { toggled.current = true; props.onOpen(); };
+    React.useEffect(() => {
+        if (!toggled.current) return;
+        toggled.current = false;
+        if (Platform.OS === 'web') (editsTitle ? closeRef : rowRef).current?.focus();
+    }, [editsTitle, open]);
     const change = <K extends 'label' | 'job' | 'instructions' | 'setup'>(key: K, value: CrewRowV1[K], startedFrom?: string) => {
         void model.commit(row.rowId, crew => updateCrewRow(crew, row.rowId, latest => latest[key] === value ? latest : { ...latest, [key]: value }),
             startedFrom === undefined ? undefined : crew => (projectCrewRows(crew).byId.get(row.rowId)?.row[key] ?? '') === startedFrom);
@@ -214,20 +229,24 @@ export function CrewRosterRow(props: Readonly<{
                 editing={customAgent} onEditingChange={setCustomAgent} inheritedEngine={props.inheritedEngine} startedBySession={props.startedBySession}
                 onSavePreset={async preset => await props.onSavePreset(preset) === null} onSelect={value => change('setup', value)} /> : <Text variant="body">{setup}</Text>}
     </View> : null;
+    // The engine alone says what a Custom agent is.
+    const facts = joinHappierFacts(props.engineLabel,
+        row.setup && !(row.setup.kind === 'custom' && props.engineLabel) ? setup : null) || undefined;
 
     return <View style={open ? styles.openCard : undefined}>
         <View ref={drag.setHostRef} onLayout={drag.onLayout} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
-        <Item testID={id} title={title} subtitle={open ? undefined : row.job || undefined}
-            titleQualifier={qualifier || undefined} titleQualifierWhole={qualifier === t('crews.lead')}
-            // The engine alone says what a Custom agent is.
-            titleMeta={joinHappierFacts(props.engineLabel,
-                row.setup && !(row.setup.kind === 'custom' && props.engineLabel) ? setup : null) || undefined}
+        <Item testID={id} subtitle={open ? undefined : row.job || undefined}
+            {...(editsTitle ? { detail: facts, title: <CrewRowTitleField testID={`${id}.label`} value={row.label ?? ''} qualifier={qualifier}
+                placeholder={props.roleProblem === 'gone' ? t('crews.rowName') : role ? roleDisplayName(role.role) : title}
+                onCommit={(value, startedFrom) => {
+                    if (value.trim()) setRoleNeedsLabel(false);
+                    if (value.trim() || row.roleId) change('label', value.trim() || undefined, startedFrom);
+                }} /> } : { title, titleQualifier: qualifier || undefined, titleQualifierWhole: qualifier === t('crews.lead'), titleMeta: facts,
+                onPress: toggleRow, pressableRef: rowRef, accessibilityState: { expanded: open } })}
             treeGuide={props.treeGuide} treeHasChildren={props.treeHasChildren && !open}
             // The Agent it starts on; a Role that starts on whichever Agent uses the list stands for itself.
             icon={role && !props.agentId ? <CrewRoleGlyph entry={role} size={ICON_SIZE.md} />
                 : <AgentGlyphSlotMark agentId={props.agentId ?? null} slotPx={20} />}
-            accessibilityState={{ expanded: open }}
-            onPress={props.onOpen}
             bottomElement={problem ? <CrewRowProblem testID={problem.testID} text={problem.text} action={editable && !open ? { label: problem.fix, onPress: props.onOpen } : undefined} /> : undefined}
             bottomElementInset="text" bottomElementOutsidePressable
             rightElementOutsidePressable
@@ -265,17 +284,14 @@ export function CrewRosterRow(props: Readonly<{
                 }} trigger={({ toggle }) => <IconButton
                     accessibilityLabel={t('crews.rowActions')} testID={`${id}.menu`}
                     iconName="dots-three" variant="plain" onPress={toggle} />} />
+                {open ? <IconButton testID={`${id}.close`} controlRef={control => { closeRef.current = control; }} accessibilityLabel={t('common.collapse')} expanded
+                    iconName="caret-up" variant="plain" onPress={toggleRow} /> : null}
             </RowActionRevealSlot> : undefined}
         />
         {place ? <View pointerEvents="none" style={[styles.dropPreview, styles[place]]} /> : null}
         </View>
         <CrewSaveNotice model={model} location={row.rowId} testID={`${id}.failure`} />
         {open ? <View style={[styles.fields, { paddingInlineStart: titleStart }]}>
-            <CrewEditField testID={`${id}.label`} label={t('crews.rowName')} value={row.label ?? ''}
-                editable={editable} placeholder={props.roleProblem === 'gone' ? undefined : title} onCommit={(value, startedFrom) => {
-                    if (value.trim()) setRoleNeedsLabel(false);
-                    if (value.trim() || row.roleId) change('label', value.trim() || undefined, startedFrom);
-                }} />
             {customAgent ? <>{roleField}{setupField}</> : <HappierFieldRow testID={`${id}.roleSetup`} stack="narrow">{roleField}{setupField}</HappierFieldRow>}
             {roleNeedsLabel ? <Text variant="meta" accessibilityLiveRegion="polite">{t('crews.labelRepeatedRole')}</Text> : null}
             <CrewEditField testID={`${id}.job`} label={row.as === 'subagent' ? t('crews.useFor') : t('crews.job')}
@@ -291,6 +307,22 @@ export function CrewRosterRow(props: Readonly<{
                 onSelect={as => props.onAddUnder(as === 'subagent' ? 'subagent' : 'session')}
                 trigger={({ toggle }) => <ItemAddRow title={t('crews.addUnder', { name: title })} onPress={toggle} />} /> : null}
         </View> : null}
+    </View>;
+}
+
+/** An open row's name, edited where it stands. Without one of its own it reads as its Role's. */
+function CrewRowTitleField(props: Readonly<{
+    testID: string; value: string; placeholder: string; qualifier: string; onCommit: (value: string, startedFrom: string) => void;
+}>) {
+    const { theme } = useUnistyles();
+    const { draft, onChangeText, onBlur } = useCommitOnBlurDraft(props);
+    // Closing the row with the caret still in its name saves it too.
+    React.useEffect(() => onBlur, [onBlur]);
+    return <View style={styles.title}>
+        <InlineTextField placeholderTone="ink" restingLines={1}
+            style={{ ...Typography.default('medium'), ...happierPageTextMetrics('rowTitle'), color: theme.colors.text.primary }}
+            editor={{ testID: props.testID, value: draft, placeholder: props.placeholder, accessibilityLabel: t('crews.rowName'), onChangeText, onCommit: onBlur }} />
+        {props.qualifier ? <ItemTitleQualifier whole>{props.qualifier}</ItemTitleQualifier> : null}
     </View>;
 }
 
@@ -310,6 +342,7 @@ const styles = StyleSheet.create(theme => ({
     after: { borderBottomWidth: 2, borderColor: theme.colors.border.default },
     inside: { borderWidth: 2, borderColor: theme.colors.border.default },
     openCard: { backgroundColor: theme.colors.surface.inset, borderRadius: theme.borderRadius.md },
+    title: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s8, minWidth: 0 },
     gripRoom: { width: HAPPIER_DRAG_GRIP_METRICS.pointer.box },
     rowActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
     problem: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s6 },

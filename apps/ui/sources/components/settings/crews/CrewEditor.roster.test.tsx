@@ -178,6 +178,40 @@ it('keeps a job being typed when the Crew is saved elsewhere, and asks whose tex
     expect(view.getTextContent()).not.toContain(t('crews.conflict'));
 });
 
+it('edits an open row\u2019s name where it stands, once, and closes by its own control', async () => {
+    const update = vi.fn(async (_id: string, _revision: unknown, _crew: CrewArtifactV1) => ({
+        ok: true as const, value: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 2 } } }));
+    const view = await renderScreen(<CrewEditor api={{ create: vi.fn(), remove: vi.fn(), get: vi.fn(), update }} roleEntries={ROLES} rolesStatus="ready" depthLimit={4}
+        onCreated={() => {}} onClose={() => {}} initial={{ saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' },
+            crew: { ...valid, members: [{ rowId: 'writer', as: 'session', roleId: 'builder', label: 'Writer', job: '' }] } }} />);
+    const heading = () => view.findAllByType(Item).find(item => item.props.testID === 'crew.row.writer')!.props;
+    expect(heading()).toMatchObject({ title: 'Writer', titleQualifier: 'Builder' });
+    await view.pressByTestIdAsync('crew.row.writer');
+    const name = () => view.findHostByTestId('crew.row.writer.label')!.props;
+    // The heading is the field: one name on the page, and typing in it can't close the row.
+    expect(React.isValidElement(heading().title)).toBe(true);
+    expect(heading().onPress).toBeUndefined();
+    expect(name()).toMatchObject({ value: 'Writer', placeholder: 'Builder', accessibilityLabel: t('crews.rowName') });
+    await act(async () => { name().onFocus?.(); });
+    for (const text of ['Writer t', 'Writer two']) await act(async () => { view.changeTextByTestId('crew.row.writer.label', text); });
+    expect(update).not.toHaveBeenCalled();
+    await act(async () => { name().onBlur(); });
+    expect(update.mock.calls.map(([, , saved]) => saved.members[0]?.label)).toEqual(['Writer two']);
+    await view.pressByTestIdAsync('crew.row.writer.close');
+    expect(view.findHostByTestId('crew.row.writer.label')).toBeNull();
+    expect(heading()).toMatchObject({ title: 'Writer two', titleQualifier: 'Builder' });
+    expect(update).toHaveBeenCalledOnce();
+
+    // Without a name of its own the row goes by its Role.
+    await view.pressByTestIdAsync('crew.row.writer');
+    await act(async () => { name().onFocus?.(); });
+    await act(async () => { view.changeTextByTestId('crew.row.writer.label', ''); });
+    await act(async () => { name().onBlur(); });
+    expect(update.mock.calls.at(-1)![2].members[0]?.label).toBeUndefined();
+    await view.pressByTestIdAsync('crew.row.writer.close');
+    expect(heading().title).toBe('Builder');
+});
+
 it('says a refused save in plain words and tries it again', async () => {
     const api = { create: vi.fn(), remove: vi.fn(), get: vi.fn(),
         update: vi.fn().mockResolvedValueOnce({ ok: false, errorCode: 'artifact_update_failed', error: 'Failed to update artifact: 503' })
@@ -255,6 +289,8 @@ it('shows the crew description in the header, editable only with edit access', a
 it('lets a reader who may only view read a row, with no fields to type in', async () => {
     const view = await renderSaved('view');
     await view.pressByTestIdAsync('crew.row.planner');
+    // Nothing to type in, so the heading itself stays what opens and closes the row.
+    expect(view.findByTestId('crew.row.planner.close')).toBeNull();
     expect(view.getTextContent()).toContain('Split the release');
     expect(view.findHostByTestId('crew.row.planner.job')).not.toBeNull();
     expect(view.findHostByTestId('crew.row.planner.instructions')).toBeNull();

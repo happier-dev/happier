@@ -289,7 +289,7 @@ it.each([{ refused: false }, { refused: true }])('finishes saving a Custom agent
     f.state.refusePresets = refused;
     await f.press('crew.row.build.setup.custom.use');
     await vi.waitFor(() => expect(f.presetWrites()).toHaveLength(1));
-    await f.press('crew.row.build');
+    await f.press('crew.row.build.close');
     expect(f.find('crew.row.build.setup.custom')).toBeFalsy();
     release();
     if (refused) {
@@ -512,7 +512,11 @@ it('lets a row take the preset a copied crew brings, and names its engine before
         await vi.waitFor(() => expect(screen.findByTestId(id)).toBeTruthy());
         await screen.pressByTestIdAsync(id);
     };
-    const meta = () => String(screen.findAllByType(Item).find(item => item.props.testID === row)?.props.titleMeta ?? '');
+    // Closed the facts end the title's line; open, where the title is the name's field, they stand beside it.
+    const meta = () => {
+        const heading = screen.findAllByType(Item).find(item => item.props.testID === row)?.props;
+        return String(heading?.titleMeta ?? heading?.detail ?? '');
+    };
     const field = () => String(screen.findByTestId(`${row}.setup.trigger`)?.props.accessibilityLabel ?? '');
 
     await press(row);
