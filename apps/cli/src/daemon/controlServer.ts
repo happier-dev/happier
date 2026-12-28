@@ -2448,7 +2448,7 @@ export function createDaemonControlApp({
         const refusalCode = error instanceof ExternalSessionPersistedTakeoverPreflightError ? error.actionCode
           : error instanceof ExternalSessionTakeoverHomeRefusal ? error.code : undefined;
         const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
-        const errorCode = refusalCode ?? 'persisted_takeover_admission_failed';
+        const errorCode = refusalCode ?? ('persisted_takeover_admission_failed' as const);
         logger.debug('[CONTROL SERVER] Persisted takeover admission failed', {
           ...diagnostic,
           phase: persistedTakeoverAdmission.phase,
