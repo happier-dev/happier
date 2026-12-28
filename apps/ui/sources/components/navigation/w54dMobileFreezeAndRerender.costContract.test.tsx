@@ -250,6 +250,7 @@ describe('W54-D Mobile Freeze, Bridge & Re-Render Cost Contracts', () => {
                         minDistance: () => builder,
                         runOnJS: () => builder,
                         onTouchesDown: () => builder,
+                        onTouchesUp: () => builder,
                         onStart: (cb: typeof handlers.onStart) => { handlers.onStart = cb; return builder; },
                         onUpdate: (cb: typeof handlers.onUpdate) => { handlers.onUpdate = cb; return builder; },
                         onEnd: (cb: typeof handlers.onEnd) => { handlers.onEnd = cb; return builder; },

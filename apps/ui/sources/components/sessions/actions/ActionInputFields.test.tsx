@@ -10,7 +10,7 @@ import {
 import {
     getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
 import { findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
-import type { ReactTestInstance } from 'react-test-renderer';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import type { DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { installSessionActionsCommonModuleMocks } from './sessionActionsTestHelpers';
 
@@ -228,7 +228,7 @@ describe('ActionInputFields', () => {
         expect(connect).toBeDefined();
         await pressTestInstanceAsync(connect);
         // Outside a pane region the opener carries no region to return to.
-        expect(openSurface.mock.calls).toEqual([[{ destination }, undefined, null]]);
+        expect(openSurface.mock.calls).toEqual([[{ destination }, undefined, null, undefined]]);
         expect(onPatch).not.toHaveBeenCalled();
     });
 
@@ -241,7 +241,11 @@ describe('ActionInputFields', () => {
             resolveFieldTestID={() => 'profile-name'} onPatch={onPatch} />);
         await openChoices(screen, 'Profile');
         screen.changeTextByTestId('profile-name', 'new-profile');
-        expect(onPatch).toHaveBeenCalledWith({ profileId: 'new-profile' });
+        // A typed name counts once it is entered, not at every letter.
+        expect(onPatch).not.toHaveBeenCalled();
+        const typed = screen.findAll(node => node.props.testID === 'profile-name' && typeof node.props.onSubmitEditing === 'function')[0];
+        await act(async () => typed!.props.onSubmitEditing());
+        expect(onPatch.mock.calls).toEqual([[{ profileId: 'new-profile' }]]);
     });
     it('chooses Software without replacing prepared target arrays or their other items', async () => {
         const current = { pluginId: 'fixture.software', recipeId: 'fonts', revision: '1' };
