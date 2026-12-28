@@ -1,4 +1,4 @@
-import type { ExternalActionRequesterHttpProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterHttpProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 import type { StoppedScopedSession } from '../sessionRegistry';
@@ -15,4 +15,19 @@ export async function readScopedSessionStartProject(home: Parameters<typeof read
   const read = await readScopedSessionGrants(home, sessionId, requester, { bringsProject: true }, signal);
   if (read && 'grants' in read && read.grants.startProject) return { project: read.grants.startProject, authorization: read.authorization, requester: read.requester };
   throw Object.assign(new Error(startProjectMissing.message), { code: startProjectMissing.code });
+}
+
+/** Bind Account-row reads to the one opened Project that the Session received. */
+export function projectScopedSessionAccountRows({ project, authorization, requester }: Readonly<{
+  project: StartProjectV1; authorization: ExternalActionExecutionAuthorizationV1;
+  requester: ExternalActionRequesterHttpProjectionV1;
+}>): ExternalActionExecutionAuthorizationV1 {
+  return { ...authorization, requesterHttpProjection: requester, requesterAccountProjection: {
+    accountId: requester.accountId, serverId: requester.serverId, isCurrent: requester.isCurrent,
+    accountEncryptionMode: requester.accountEncryptionMode ?? authorization.binding.accountEncryptionMode ?? 'e2ee',
+    projectRequestRows: { sent: project.rows, current: project.rows.workspaceRefs },
+    readArtifact: async () => null,
+    projectAccountRowCipher: { open: () => { throw Object.assign(new Error('requester_account_material_unavailable'),
+      { code: 'requester_account_material_unavailable' }); } },
+  } };
 }

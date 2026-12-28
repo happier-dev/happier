@@ -15,17 +15,21 @@ type ReadingAccount = Account & Pick<LazyActionAccountContext, 'workflowArtifact
 const readArtifactOf = (account: ReadingAccount, signal?: AbortSignal) => (artifactId: string) =>
     account.workflowArtifacts.read(artifactId, { signal, prepareRecipientKeys: false });
 
+const readExecutionSettings = (account: WorkspaceExecutionConfigAccount, signal?: AbortSignal): Parameters<typeof addProjectExecutionSettingsV1>[2] => {
+    let config: ReturnType<typeof openWorkspaceExecutionConfigClient> | undefined;
+    return async folder => {
+        const client = await (config ??= openWorkspaceExecutionConfigClient(account, 'identity', signal));
+        return 'status' in client ? client : await client.getSettings(folder);
+    };
+};
+
 /** This device holds the person's keys, so it opens their rows for work on another person's computer. */
 export async function readProjectRequestRowsOnDevice(account: ReadingAccount & WorkspaceExecutionConfigAccount, machineId: string, request: ProjectRequestV1, signal?: AbortSignal) {
     const trust = createProjectTrustClientForAccount(account);
     const rows = await addWorkflowFileConsentV1(request, await addProjectSetupConsentsV1(request.actionId,
         selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId), () => trust.list(undefined, signal)),
         async project => (await trust.readWorkflowFiles(project, signal)).digestsByPath);
-    let config: ReturnType<typeof openWorkspaceExecutionConfigClient> | undefined;
-    const placed = await addProjectExecutionSettingsV1(request, rows, async folder => {
-        const client = await (config ??= openWorkspaceExecutionConfigClient(account, 'identity', signal));
-        return 'status' in client ? client : await client.getSettings(folder);
-    });
+    const placed = await addProjectExecutionSettingsV1(request, rows, readExecutionSettings(account, signal));
     return await openProjectRequestSetupsV1(request.actionId, placed, readArtifactOf(account, signal), signal);
 }
 
@@ -57,13 +61,17 @@ export async function applyRepositoryWorkflowCatalogConsentOnDevice(account: Laz
 }
 
 /** The person's own Project in the folder where their Session on another person's computer, or on their own Restricted one, starts. */
-export async function readStartProjectOnDevice(account: ReadingAccount & Parameters<typeof readSavedSecretValuesInContext>[0],
+export async function readStartProjectOnDevice(account: ReadingAccount & WorkspaceExecutionConfigAccount & Parameters<typeof readSavedSecretValuesInContext>[0],
     { machineId, computer }: Readonly<{ machineId: string; computer: SavedSecretComputerV1 }>, directory: string,
     signal?: AbortSignal): Promise<PreparedStartProjectV1> {
-    return await prepareStartProjectV1({ rows: await addProjectSetupConsentsV1('session.spawn_new',
+    const prepared = await prepareStartProjectV1({ rows: await addProjectSetupConsentsV1('session.spawn_new',
         selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId),
         () => createProjectTrustClientForAccount(account).list(undefined, signal)), directory, machineId, readArtifact: readArtifactOf(account, signal), signal,
         readSavedSecrets: refs => readSavedSecretValuesInContext(account, refs, computer, signal) });
+    const rows = await addProjectExecutionSettingsV1({ actionId: 'localServices.launcher.start', input: {} },
+        prepared.project.rows, readExecutionSettings(account, signal)).catch(() => prepared.project.rows);
+    signal?.throwIfAborted();
+    return { ...prepared, project: { ...prepared.project, rows } };
 }
 
 /** A started save finishes even when the screen stops waiting: the folder already exists on that computer. */

@@ -13,6 +13,7 @@ import { ProjectServiceRelocateInputV1Schema, type ProjectServiceRelocateInputV1
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { RuntimeActionExecute, RuntimeActionExecuteArgs } from '@happier-dev/protocol';
+import { PROJECT_SERVICE_PLACEMENT_UNAVAILABLE, PROJECT_SERVICE_PLACEMENT_UNAVAILABLE_MESSAGE } from '@/workspaces/execution/projectServicePlacement';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { resolveLocalServicePublicPreviewCreateFailureV1 } from '@happier-dev/protocol/local/services/public/v1';
 
@@ -289,7 +290,14 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
                 return disabledResult('local_services_launcher_start_route_unavailable');
             }
             const request = DaemonLocalServiceLauncherStartRequestV1Schema.safeParse(parsed.input);
-            return request.success ? await routes.startTarget(request.data, input.ingress, args.context, args.executeCanonicalAction) : invalidParametersResult;
+            if (!request.success) return invalidParametersResult;
+            const started = await routes.startTarget(request.data, input.ingress, args.context, args.executeCanonicalAction);
+            if (started.reasonCode === PROJECT_SERVICE_PLACEMENT_UNAVAILABLE) {
+                return carryActionFailureDiagnostic({ ok: false as const, errorCode: started.reasonCode,
+                    error: PROJECT_SERVICE_PLACEMENT_UNAVAILABLE_MESSAGE,
+                    ...(started.failureCause ? { failureCause: started.failureCause } : {}) }, started);
+            }
+            return started;
         }
 
         if (

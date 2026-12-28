@@ -768,6 +768,23 @@ async function execute() {
     return result;
 }
 
+async function answerProjectServicePlacement(secret: Uint8Array, value: 'saved' | 'none' | 'unavailable') {
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { buildWorkspaceExecutionConfigRowIdV1, WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } =
+        await import('@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1');
+    const { sealWorkspaceExecutionConfigContentV1 } = await import('@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1');
+    const { createDefaultWorkspaceExecutionSettingsV1 } = await import('@happier-dev/protocol/workspaces/projectWorkerPreferencesV1');
+    const settings = { ...createDefaultWorkspaceExecutionSettingsV1(), services: { web: { runsOn: { kind: 'primary' as const }, unavailable: 'fail' as const } } };
+    const rowId = buildWorkspaceExecutionConfigRowIdV1({ serverId: binding.serverIdentityId, refId: 'own-folder' });
+    homes.answer(serverId, `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`, value === 'unavailable'
+        ? { status: 503, body: { error: 'unavailable' } }
+        : { body: value === 'none' ? { status: 'absent' } : { status: 'present', revision: 1,
+            content: sealWorkspaceExecutionConfigContentV1({ mode: 'e2ee', material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), rowId, value: settings, randomBytes: getRandomBytes }) } });
+    return { 'own-folder': value === 'none' ? null : settings };
+}
+
 const changedReviewer = { roleId: 'reviewer', instructionsOverride: [{ kind: 'inline' as const, id: 'inline', scope: 'session' as const, text: 'My review rules' }] };
 /** This person's Home holds their Role changes, sealed to their Account; readable without a secret. */
 async function answerChangedReviewer(secret?: Uint8Array) {
@@ -806,7 +823,12 @@ async function answerOwnProject(machineId: string, rootPath: string, secrets: Re
                 kind: 'token', revision: 1, materialStatus: 'ready',
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
             storedContent: { t: 'plain', v: { v: 1, name, kind: 'token', value } } })) }) });
-    return { rows: { workspaceRefs: [folder], setups: [{ key: project, value: {} }] }, secrets };
+    if (!encryptedWith) {
+        const { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } = await import('@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1');
+        homes.answer(serverId, `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`, { body: { status: 'absent' } });
+    }
+    return { rows: { workspaceRefs: [folder], setups: [{ key: project,
+        value: encryptedWith ? {} : { executionSettings: { [folder.id]: null } } }] }, secrets };
 }
 
 /** This person's own Agents on the Home, one of them with somebody else's secret. Returns how `mine` goes to another person's computer. */
@@ -1219,7 +1241,7 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const changedSecret = caller === 'foreground Cloud Computer Setup with a changed secret';
         const foreground = caller === 'foreground Cloud Computer Setup' || changedSecret;
         const unfinishedUpgrade = caller === 'unfinished Account upgrade' || caller === 'Team model, unfinished Account upgrade';
@@ -1328,6 +1350,8 @@ describe('captured Account Action response decoding', () => {
         const sessionId = 'accepted-encrypted-birth';
         let rolesInBox: unknown;
         homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
+        const project = caller === 'caller with an opened Project' ? await answerOwnProject(machineId, '/tmp', { PROJECT_TOKEN: 'own-project-value' }, requesterSecret) : undefined;
+        if (project) project.rows.setups[0]!.value = { executionSettings: await answerProjectServicePlacement(requesterSecret, 'saved') };
         const ownGitName = { name: 'Guest Person', email: 'guest@example.test' };
         const movedKey = new Uint8Array(32).fill(77);
         let reviewedFirstInput: unknown;
@@ -1353,6 +1377,7 @@ describe('captured Account Action response decoding', () => {
             if (approved) expect(opened.invocation?.presentUserConfirmation).toMatchObject({
                 actionId: root.actionId, requestId: root.requestId, target: { kind: 'machine', machineId }, inputDigest: expect.any(String),
             });
+            if (project) expect(opened.startValues?.project).toBe(true);
             sessionDataKey = decodeBase64(opened.restrictedSessionBirth.sessionDataKey);
             if (moves) {
                 // The Session keeps its id and its key, and the computer learns how to write the Agent's recap.
@@ -1475,6 +1500,14 @@ describe('captured Account Action response decoding', () => {
                     installationXWingSeed: new Uint8Array(32).fill(74) })).resolves.toEqual({
                     kind: 'startSkills', skills: [{ skillId: pickedSkillId, files: pickedSkillFiles }],
                 });
+                return { body: { ok: true, grants: [] } };
+            }
+            if (project) {
+                if (grantRequest.operation !== 'set') throw new Error('Expected the sealed Project');
+                expect(grantRequest.grants.map(grant => grant.credential)).toEqual([{ kind: 'startProject' }]);
+                await expect(openMachineSessionSecretGrantV1({ sessionCipher: sessionCipher(), issuer: { homeId, accountId: binding.accountId },
+                    grant: grantRequest.grants[0]!, machineId, installationId, sessionId,
+                    installationXWingSeed: new Uint8Array(32).fill(74) })).resolves.toEqual({ kind: 'startProject', project });
                 return { body: { ok: true, grants: [] } };
             }
             if (!teamPick || teamModel === 'brokered') {
@@ -1912,7 +1945,7 @@ describe('captured Account Action response decoding', () => {
         expect(dispatched, JSON.stringify(dispatched)).toEqual({ ok: true, result });
     });
 
-    it.each(['full', 'full after a new recovery key', 'full with a Project', 'full with a Project that can’t be read', 'only a Project', 'only their sign-in', 'nothing lent', 'a previous start without a computer key', 'the same computer with a different key', 'unverified computer', 'an account the start doesn’t name',
+    it.each(['full', 'full after a new recovery key', 'full with a Project', 'full with a Project that can’t be read', 'only a Project', 'only a Project with no saved placement', 'only a Project whose placement can’t be read', 'only their sign-in', 'nothing lent', 'a previous start without a computer key', 'the same computer with a different key', 'unverified computer', 'an account the start doesn’t name',
         'a computer the start doesn’t name', 'another Session’s start', 'a start without accounts', 'no readable start', 'an unsealed start',
         'a Session key from elsewhere', 'a Home that calls the Session plain', 'a changed secret', 'a changed secret beside one that was deleted', 'a changed secret the start didn’t send', 'a changed secret of a start on another computer',
         'a changed secret of a start before Happier was installed again there', 'a changed secret of a start without a list', 'a changed secret, with a Session key from elsewhere', 'a changed secret that belongs to somebody else'] as const)('seals again the sign-ins a stopped Session on another person’s Machine already has (%s)', async kind => {
@@ -1923,7 +1956,8 @@ describe('captured Account Action response decoding', () => {
         const batch = kind === 'a changed secret beside one that was deleted';
         const renewsSecret = kind === 'a changed secret' || batch;
         const renewsAccount = kind.startsWith('full');
-        const renewsProject = kind === 'full with a Project' || kind === 'only a Project';
+        const failedPlacement = kind === 'only a Project whose placement can’t be read';
+        const renewsProject = kind === 'full with a Project' || kind === 'only a Project' || kind === 'only a Project with no saved placement';
         const renewsSignIn = kind === 'only their sign-in';
         const renews = renewsAccount || renewsProject || renewsSignIn || renewsSecret;
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
@@ -1961,11 +1995,16 @@ describe('captured Account Action response decoding', () => {
                 entry: { ref: 'happier:shared-secret:v1:own-tool-key', source: 'shared_resource', name: 'Tool key', kind: 'apiKey', revision: 2, materialStatus: 'ready',
                     ...(kind === 'a changed secret that belongs to somebody else' ? { relationship: 'recipient', ownerAccountId: 'other-owner' } : { relationship: 'owner' }),
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] } });
-        const project = renewsProject || differentKey
+        const project = renewsProject || differentKey || failedPlacement
             ? await answerOwnProject(target.machineId, '/work', { PROJECT_TOKEN: 'own-project-value' }, requesterSecret) : undefined;
+        if (project) {
+            const executionSettings = await answerProjectServicePlacement(requesterSecret, failedPlacement ? 'unavailable'
+                : kind === 'only a Project with no saved placement' ? 'none' : 'saved');
+            if (renewsProject) project.rows.setups[0]!.value = { executionSettings };
+        }
         const path = `/v1/sessions/${sessionId}/machine-secret-grants`;
         homes.answer(serverId, `GET ${path}/lent`, { body: { lent: kind === 'nothing lent' ? null : { homeId, custodianAccountId: 'custodian',
-            subjects: [...(kind === 'only a Project' || asksSecret && !differentKey || renewsSignIn ? [] : [subject]), ...(asksSecret ? [secretSubject] : []), ...(batch ? [deletedSecretSubject] : []), ...(kind.includes('Project') || differentKey ? [projectSubject] : []),
+            subjects: [...(kind.startsWith('only a Project') || asksSecret && !differentKey || renewsSignIn ? [] : [subject]), ...(asksSecret ? [secretSubject] : []), ...(batch ? [deletedSecretSubject] : []), ...(kind.includes('Project') || differentKey ? [projectSubject] : []),
                 ...(offersSignIn ? [signInSubject] : [])],
             installation: { installationId: target.installationId, accessClass: kind === 'unverified computer' ? 'restricted' : 'full',
                 installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73)).publicKey, 'base64url'),
@@ -1986,7 +2025,7 @@ describe('captured Account Action response decoding', () => {
                 installationId: kind === 'a changed secret of a start before Happier was installed again there' ? 'earlier-installation' : target.installationId,
                 ...(kind === 'a previous start without a computer key' ? {} : { installationXWingPublicKey: encodeBase64(startComputer.publicKey, 'base64url') }),
                 resourceIds: asksSecret ? [kind === 'a changed secret the start didn’t send' ? 'other-key' : 'own-tool-key', ...(batch ? ['deleted-tool-key'] : [])] : [] } }),
-            ...(kind === 'a start without accounts' || kind === 'only a Project' ? {} : { connectedServices: { connectedServices: ownCodex.selection } }) });
+            ...(kind === 'a start without accounts' || kind.startsWith('only a Project') ? {} : { connectedServices: { connectedServices: ownCodex.selection } }) });
         const sealedStart = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey: sessionDataKey }, ownerMetadata, randomBytes: getRandomBytes });
         const dataEncryptionKey = encodeBase64(kind.endsWith('a Session key from elsewhere')
@@ -2007,7 +2046,7 @@ describe('captured Account Action response decoding', () => {
             if (differentKey) expect(homes.requestsFor(PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/list')).toEqual([]);
             // What the person's own record doesn't name isn't even read.
             expect(homes.requests.filter(({ path: read }) => read.startsWith('/v4/connect/')
-                || read.startsWith('/v1/account/saved-secrets/') && kind !== 'a changed secret that belongs to somebody else' && kind !== 'a changed secret, with a Session key from elsewhere').map(({ path: read }) => read)).toEqual([]);
+                || read.startsWith('/v1/account/saved-secrets/') && !failedPlacement && kind !== 'a changed secret that belongs to somebody else' && kind !== 'a changed secret, with a Session key from elsewhere').map(({ path: read }) => read)).toEqual([]);
             return;
         }
         const renewal = SessionSecretGrantRequestV1Schema.parse(renewals[0]?.input);

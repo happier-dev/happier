@@ -1,13 +1,28 @@
+import { randomBytes } from 'node:crypto';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
-import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
+import { buildWorkspaceExecutionConfigRowIdV1, WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
+import { addProjectExecutionSettingsV1, prepareStartProjectV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
+import { sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealWorkspaceExecutionConfigContentV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
+import { createSessionDataKeyCipher } from '@/api/encryption';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { writeSessionMarker } from '@/daemon/sessionRegistry';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import axios from 'axios';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionRequestEnvelopeSchema, projectExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -36,6 +51,7 @@ import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClie
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { logger } from '@/ui/logger';
+import { rememberRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
@@ -47,7 +63,7 @@ vi.mock('@/daemon/controlServer', async importOriginal => ({ ...await importOrig
   return { port: 43129, stop: async () => {} };
 } }));
 
-it.each(['declared Service', 'guest declared Service', 'incomplete native declaration'] as const)('handles Session Agent Start for %s', async scenario => {
+it.each(['declared Service', 'guest declared Service', 'encrypted guest declared Service', 'encrypted guest without placement', 'encrypted guest asks for another Project', 'incomplete native declaration'] as const)('handles Session Agent Start for %s', async scenario => {
   expect(getActionSpec('localServices.launcher.start').surfaces.agent).toBe(true);
   onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null;
     resetServerFeaturesClientForTests(); withdrawActiveProjectAccountRowsSnapshot(); });
@@ -55,7 +71,11 @@ it.each(['declared Service', 'guest declared Service', 'incomplete native declar
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null,
     credentialProvenance: 'stored_session' as const };
-  const guest = scenario === 'guest declared Service';
+  const encryptedGuest = scenario.startsWith('encrypted guest');
+  const missingPlacement = scenario === 'encrypted guest without placement';
+  const otherProject = scenario === 'encrypted guest asks for another Project';
+  const guest = scenario === 'guest declared Service' || encryptedGuest;
+  const accountMode = encryptedGuest ? 'e2ee' as const : 'plain' as const;
   const custodianAccountId = guest ? 'custodian' : 'requester';
   const role = 'manage' as const;
   const personCredentials = { ...credentials, token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
@@ -63,12 +83,36 @@ it.each(['declared Service', 'guest declared Service', 'incomplete native declar
   const custodianCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId, tokenEpoch: 0,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null,
     credentialProvenance: 'stored_session' as const };
+  const ownerSecret = new Uint8Array(32).fill(12);
+  const installedCredentials = encryptedGuest ? { ...custodianCredentials,
+    encryption: { type: 'legacy' as const, secret: ownerSecret },
+  } : custodianCredentials;
+  const directStart = encryptedGuest && !missingPlacement && !otherProject;
+  // The guest App shared the person's Action choices when it started the Session.
+  if (encryptedGuest) {
+    const defaults = { v: 1 as const, actions: {} };
+    rememberRequesterActionChoices('requester', { settingsVersion: 1, settings:
+      setActionApprovalOverride({ settings: defaults, actionId: 'localServices.launcher.start', surface: 'agent', approvalRequired: false }) });
+  }
+  const installedServerId = 'session-home';
   let runtimeActionExecute: ReturnType<ApiClient['createBrowserRuntimeActionExecutor']>;
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
-    ordinaryAccountSession: !guest, freshRequesterCustody: guest,
-    credentials: custodianCredentials, externalActionAccountId: custodianAccountId,
-    accountActionCredentials: credentials, requesterCredentials: credentials,
-    homeServerIdentityId: homeId, machineAccess: { custodianAccountId, role },
+    serverId: installedServerId, ordinaryAccountSession: !guest, freshRequesterCustody: guest,
+    credentials: installedCredentials, externalActionAccountId: custodianAccountId,
+    accountActionCredentials: encryptedGuest ? installedCredentials : credentials, requesterCredentials: credentials,
+    homeServerIdentityId: homeId, machineAccess: { custodianAccountId, role, ...(encryptedGuest ? { admitted: true } : {}) },
+    ...(encryptedGuest ? { readAdditionalHttpResponse: async (url, request) => {
+      const bearer = request?.headers?.Authorization;
+      const isRequester = bearer === `Bearer ${credentials.token}`;
+      const isCustodian = bearer === `Bearer ${installedCredentials.token}`;
+      const path = new URL(url).pathname;
+      if (isRequester && path === '/v2/account/settings') throw new Error('Guest Account Settings are withheld');
+      if (!isRequester && !isCustodian) return undefined;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: accountMode, updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: accountMode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+    } } : {}),
     runtimeActionExecute: request => runtimeActionExecute(request),
     machineRpcMethods: [RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START],
     resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {
@@ -78,7 +122,10 @@ it.each(['declared Service', 'guest declared Service', 'incomplete native declar
     }, capabilities: {} }) }),
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine' }),
   });
-  runtimeActionExecute = (await ApiClient.create(custodianCredentials)).createBrowserRuntimeActionExecutor();
+  runtimeActionExecute = (await ApiClient.create(installedCredentials)).createBrowserRuntimeActionExecutor();
+  if (encryptedGuest) expect(h.f.bootstrap).toMatchObject({
+    attribution: { accountId: 'requester' }, credentials: { encryption: null }, settingsWithheld: true,
+  });
   const serverId = h.f.bootstrap.attribution.serverId;
   const rootPath = join(h.f.directory, 'accepted-project');
   await writeFile(join(rootPath, '.happier', 'project.json'), JSON.stringify({ version: 1, services: { checked: {
@@ -101,8 +148,47 @@ it.each(['declared Service', 'guest declared Service', 'incomplete native declar
     ...registration,
     machineId: 'machine',
     accountId: custodianAccountId,
-  }), serverId);
+    ...(encryptedGuest ? { confirmedByServer: true } : {}),
+  }), installedServerId);
   reloadConfiguration();
+  const placement = { ...createDefaultWorkspaceExecutionSettingsV1(), services: {
+    checked: { runsOn: { kind: 'primary' as const }, unavailable: 'fail' as const },
+  } };
+  const otherRoot = join(h.f.directory, 'another-project');
+  const guestFolder = { serverId, id: 'workspace', machineId: 'machine', rootPath, projectKey: 'project', createdAtMs: 1 };
+  const otherFolder = { ...guestFolder, id: 'another-workspace', projectKey: 'another-project', rootPath: otherRoot };
+  const keptStart = encryptedGuest ? await (async () => {
+    const { installationId, publicKey } = h.f.installation;
+    const installationXWingPk = await readInstallationXWingPublicKey(h.f.installation);
+    const dataKey = randomBytes(32);
+    const machineEnvelope = await sealAdmittedMachineInstallationDataKeyEnvelopeV1({ dataKey, randomBytes,
+      installation: { homeId, accountId: custodianAccountId, machineId: 'machine', installationId,
+        installationEd25519Pk: publicKey, installationXWingPk },
+      scope: { purpose: 'session', sessionId: h.sessionId } });
+    if (!machineEnvelope) throw new Error('The guest device could not seal the Session key');
+    const start = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {
+      actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'e2ee',
+      accountId: 'requester', custodianAccountId, serverIdentityId: homeId, machineId: 'machine', installationId,
+      requestId: 'guest-spawn', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      restrictedSessionSpawnCodec: true,
+    } });
+    const scopedSessionRequester = {
+      start, startValues: { project: true as const }, attribution: { ...h.f.bootstrap.attribution, serverId: homeId },
+      homeServerIdentityId: homeId, sessionKeyDigest: digestScopedSessionKey(h.sessionId, dataKey),
+    };
+    await writeSessionMarker({ trackingKey: h.tracked.trackingKey, pid: h.runner.pid, processStartTimeMs: h.runner.processStartTimeMs,
+      happySessionId: h.sessionId, respawn: { version: 1, directory: rootPath }, scopedSessionRequester });
+    const device = await prepareStartProjectV1({ rows: { workspaceRefs: [guestFolder, otherFolder] }, directory: rootPath,
+      machineId: 'machine', readArtifact: async () => null, readSavedSecrets: async () => new Map() });
+    const rows = await addProjectExecutionSettingsV1({ actionId: 'localServices.launcher.start', input: {} },
+      device.project.rows, async () => missingPlacement ? { status: 'unavailable' } : { status: 'ready', settings: placement });
+    const sessionCipher = createSessionDataKeyCipher(dataKey);
+    const grant = await sealMachineSessionSecretGrantV1({ issuer: { homeId, accountId: 'requester' }, sessionCipher,
+      subject: { v: 1, kind: 'session', sessionId: h.sessionId, machineId: 'machine', installationId, credential: { kind: 'startProject' } },
+      installationXWingPublicKey: decodeBase64(installationXWingPk, 'base64url'), randomBytes,
+      content: { kind: 'startProject', project: { rows } } });
+    return { grant, machineEnvelope: encodeBase64(machineEnvelope) };
+  })() : undefined;
   const owner = h.daemon.externalActionIngressOwner;
   if (!owner) throw new Error('Missing installed external Action owner');
   Reflect.set(h.machine, 'socket', createApiSessionSocketStub({ connected: true }));
@@ -123,8 +209,10 @@ it.each(['declared Service', 'guest declared Service', 'incomplete native declar
   let roots = 0;
   const mintFailures: string[] = [];
   const transportFailures: string[] = [];
+  const grantReads: string[] = [];
   const rowResponses: unknown[] = [];
   let guestWorkspaceConfigRead = false;
+  const privateProjectReads: string[] = [];
   const homeFetch = globalThis.fetch;
   vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
     const input = args[0];
@@ -151,6 +239,12 @@ it.each(['declared Service', 'guest declared Service', 'incomplete native declar
       return { status: 200, data: [{ ...response.data.machine, active: true,
         installationPublicKey }] };
     }
+    if (keptStart && path === `/v2/sessions/${h.sessionId}`
+      && args[1]?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'home-signed-spawn') {
+      grantReads.push('session detail');
+      return { status: 200, data: { session: createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'e2ee', dataEncryptionKey: null, share: null }),
+        accessKey: { machineEnvelope: keptStart.machineEnvelope }, restrictedRuntimeAdmission: { v: 1 } } };
+    }
     let response;
     try { response = await homeRead(...args); }
     catch (error) { transportFailures.push(String(error)); throw error; }
@@ -164,7 +258,24 @@ it.each(['declared Service', 'guest declared Service', 'incomplete native declar
   vi.mocked(axios.post).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
     if (path === '/v1/artifacts/read') return artifactReadResponse(args[1], id => artifact?.id === id ? artifact : null);
+    if (keptStart && path === `/v1/sessions/${h.sessionId}/machine-secret-grants`) {
+      grantReads.push('sealed grant');
+      expect(args[2]?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('home-signed-spawn');
+      expect(args[1]).toMatchObject({ operation: 'read', sessionId: h.sessionId, machineId: 'machine', installationId: h.f.installation.installationId });
+      return { status: 200, data: { ok: true, grants: [keptStart.grant] } };
+    }
+    if (keptStart && path.includes('/project-rows/')) privateProjectReads.push(path);
     if (path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) {
+      if (keptStart) {
+        privateProjectReads.push(path);
+        expect(args[2]?.headers?.Authorization).toBe(`Bearer ${installedCredentials.token}`);
+        return { status: 200, data: { status: 'present', revision: 1, content: sealWorkspaceExecutionConfigContentV1({
+          mode: 'e2ee', material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(ownerSecret) },
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes,
+          rowId: buildWorkspaceExecutionConfigRowIdV1({ serverId, refId: guestFolder.id }),
+          value: { ...placement, services: { checked: { runsOn: { kind: 'machine', machineId: 'owner-saved-computer' }, unavailable: 'fail' } } },
+        }) } };
+      }
       if (guest) guestWorkspaceConfigRead = args[2]?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'project-agent-root';
       return { status: 200, data: { status: 'absent' } };
     }
@@ -218,13 +329,13 @@ it.each(['declared Service', 'guest declared Service', 'incomplete native declar
       : request.envelope.workspaceSyncAdmission;
     return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'project-agent-root', binding: {
       accountId: 'requester', custodianAccountId, serverIdentityId: homeId,
-      authentication: { kind: actionId === 'localServices.launcher.start' ? 'terminal' : 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+      authentication: { kind: actionId === 'localServices.launcher.start' ? 'terminal' : 'account', tokenEpoch: 0 }, accountEncryptionMode: accountMode,
       machineId: 'machine', installationId: h.f.installation.installationId, admittedMachineRole: role,
       actionId, requestId: request.envelope.requestId, target: request.envelope.target,
       ...(request.envelope.idempotencyKey ? { idempotencyKey: request.envelope.idempotencyKey } : {}),
       ...(sync ? { workspaceSyncAdmission: { relationshipId: sync.relationshipId ?? deriveWorkspaceSyncRelationshipId(request.envelope.requestId!),
         sourceWorkspaceRefId: sync.sourceWorkspaceRefId, source: { actorAccountId: 'requester', custodianAccountId,
-          machineId: sync.sourceMachineId, installationId: h.f.installation.installationId, role, encryptionMode: 'plain' } } } : {}),
+          machineId: sync.sourceMachineId, installationId: h.f.installation.installationId, role, encryptionMode: accountMode } } } : {}),
       ...(actionId === 'approval.request.decide' ? { approvalDecisionAdmission: projectExternalActionApprovalDecisionAdmissionV1(request.envelope.v === 1 ? request.envelope.input : {}) } : {}),
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
       sessionActionOrigin: request.sessionActionOrigin, sessionActionSource: request.sessionActionSource,
@@ -243,7 +354,7 @@ it.each(['declared Service', 'guest declared Service', 'incomplete native declar
             ? { sessionActionOrigin: execution.authorization.binding.sessionActionOrigin } : {}),
           ...(packet.originalActionEnvelope ? { originalActionEnvelope: ExternalActionRequestEnvelopeSchema.parse(packet.originalActionEnvelope) } : {}),
           machineAdmission: { actorAccountId: 'requester', custodianAccountId, machineId: 'machine',
-            installationId: h.f.installation.installationId, role, encryptionMode: 'plain' } });
+            installationId: h.f.installation.installationId, role, encryptionMode: accountMode } });
         receiverResults.push({ method: packet.method, result });
         acknowledge({ ok: true, result });
       } catch (error) { acknowledge({ ok: false, error: error instanceof Error ? error.message : String(error) }); }
@@ -258,9 +369,9 @@ it.each(['declared Service', 'guest declared Service', 'incomplete native declar
       declaration: { workspaceRefId: '/tmp/QA-AGENT-TURNS-1107-svc', selection: { kind: 'native',
         source: { kind: 'native', tool: 'package_script', file: 'index.html', target: 'python3 -m http.server 42512 --bind 127.0.0.1' } } },
     } : { machineId: 'machine', sessionId: h.sessionId,
-      targetId: createProjectServiceDeclarationTargetIdV1({ serverId, machineId: 'machine', id: 'workspace' }, { kind: 'manifest', name: 'checked' }),
-      workspace: { serverId, workspaceId: 'workspace', machineId: 'machine', rootPath },
-      declaration: { workspaceRefId: 'workspace', selection: { kind: 'manifest', name: 'checked' } } },
+      targetId: createProjectServiceDeclarationTargetIdV1(otherProject ? otherFolder : guestFolder, { kind: 'manifest', name: 'checked' }),
+      workspace: { serverId, workspaceId: otherProject ? otherFolder.id : guestFolder.id, machineId: 'machine', rootPath: otherProject ? otherRoot : rootPath },
+      declaration: { workspaceRefId: otherProject ? otherFolder.id : guestFolder.id, selection: { kind: 'manifest', name: 'checked' } } },
     witness: { turnId: 'project-turn', inputId: 'project-input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
       agentStartCaller: { kind: 'session', sessionId: h.sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'default' } });
   if (scenario === 'incomplete native declaration') {
@@ -271,32 +382,51 @@ it.each(['declared Service', 'guest declared Service', 'incomplete native declar
     expect(roots).toBe(1);
     return;
   }
-  expect(result, JSON.stringify({ result, roots, mintFailures })).toMatchObject({ ok: true,
-    result: { kind: 'action.execution', outcome: { ok: true, result: { kind: 'approval_request_created' } } } });
-  expect(instances()).toHaveLength(0);
-  if (!artifact || typeof artifact.id !== 'string') throw new Error('Agent request did not create a review card');
-  const store = createCliApprovalsArtifactStore({ credentials, serverHttpBaseUrl: 'https://session-home.test' });
-  const approval = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId: artifact.id }));
-  expect(approval).toMatchObject({ status: 'open' });
-  if (!approval.executionOriginV1?.externalActionExecutionAuthorization || !approval.executionOriginV1.target) throw new Error('Missing retained root');
-  if (guest) {
-    expect(approval.executionOriginV1.externalActionExecutionAuthorization.binding).toMatchObject({
-      accountId: 'requester', custodianAccountId, sessionActionOrigin: { caller: { kind: 'session', sessionId: h.sessionId } },
-    });
-    expect(guestWorkspaceConfigRead).toBe(true);
+  if (missingPlacement || otherProject) {
+    expect(result, JSON.stringify({ result, roots, mintFailures, phases, grantReads })).toMatchObject({ ok: true,
+      result: { kind: 'action.execution', outcome: missingPlacement
+        ? { ok: false, errorCode: 'project_service_placement_unavailable', error: 'Happier couldn’t read where this Project’s services run.' }
+        : { ok: true, result: { status: 'denied', reasonCode: 'wrong_workspace' } } } });
+    expect(grantReads).toEqual(missingPlacement ? ['sealed grant', 'session detail'] : []);
+    expect(privateProjectReads).toEqual([]);
+    expect(artifact).toBeUndefined();
+    expect(instances()).toHaveLength(0);
     return;
   }
-  expect(await verifyExternalActionExecutionAuthorizationCurrent({ authorization: approval.executionOriginV1.externalActionExecutionAuthorization,
-    effectActionId: 'localServices.launcher.start', target: approval.executionOriginV1.target, privateKey: h.f.installation.privateKey,
-    installationId: h.f.installation.installationId, serverHttpBaseUrl: 'https://session-home.test' })).toBe(true);
-  const decided = await createCliActionExecutorFromCredentials({ credentials: personCredentials, serverId,
-    serverApiUrl: 'https://session-home.test', machineId: 'machine', externalActionClient: true,
-    readCredentials: async () => personCredentials,
-  }).execute('approval.request.decide', { artifactId: artifact.id, decision: 'approve', serverIdentityId: homeId },
-    { surface: 'cli', authority: 'present_user' });
-  expect(decided, JSON.stringify({ decided, receiverResults, roots, mintFailures, transportFailures, phases })).toMatchObject({ ok: true });
-  expect(ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId: artifact.id })),
-    JSON.stringify({ decided, receiverResults, roots, mintFailures, transportFailures, phases, rowResponses })).toMatchObject({ execution: { ok: true } });
+  if (directStart) {
+    expect(result, JSON.stringify({ result, roots, mintFailures, phases, grantReads, receiverResults })).toMatchObject({ ok: true,
+      result: { kind: 'action.execution', outcome: { ok: true, result: { status: 'succeeded' } } } });
+    expect(grantReads).toEqual(['sealed grant', 'session detail']);
+    expect(privateProjectReads).toEqual([]);
+    expect(artifact).toBeUndefined();
+  } else {
+    expect(result, JSON.stringify({ result, roots, mintFailures, phases, grantReads })).toMatchObject({ ok: true,
+      result: { kind: 'action.execution', outcome: { ok: true, result: { kind: 'approval_request_created' } } } });
+    expect(instances()).toHaveLength(0);
+    if (!artifact || typeof artifact.id !== 'string') throw new Error('Agent request did not create a review card');
+    const store = createCliApprovalsArtifactStore({ credentials, serverHttpBaseUrl: 'https://session-home.test' });
+    const approval = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId: artifact.id }));
+    expect(approval).toMatchObject({ status: 'open' });
+    if (!approval.executionOriginV1?.externalActionExecutionAuthorization || !approval.executionOriginV1.target) throw new Error('Missing retained root');
+    if (guest) {
+      expect(approval.executionOriginV1.externalActionExecutionAuthorization.binding).toMatchObject({
+        accountId: 'requester', custodianAccountId, sessionActionOrigin: { caller: { kind: 'session', sessionId: h.sessionId } },
+      });
+      expect(guestWorkspaceConfigRead).toBe(true);
+      return;
+    }
+    expect(await verifyExternalActionExecutionAuthorizationCurrent({ authorization: approval.executionOriginV1.externalActionExecutionAuthorization,
+      effectActionId: 'localServices.launcher.start', target: approval.executionOriginV1.target, privateKey: h.f.installation.privateKey,
+      installationId: h.f.installation.installationId, serverHttpBaseUrl: 'https://session-home.test' })).toBe(true);
+    const decided = await createCliActionExecutorFromCredentials({ credentials: personCredentials, serverId,
+      serverApiUrl: 'https://session-home.test', machineId: 'machine', externalActionClient: true,
+      readCredentials: async () => personCredentials,
+    }).execute('approval.request.decide', { artifactId: artifact.id, decision: 'approve', serverIdentityId: homeId },
+      { surface: 'cli', authority: 'present_user' });
+    expect(decided, JSON.stringify({ decided, receiverResults, roots, mintFailures, transportFailures, phases })).toMatchObject({ ok: true });
+    expect(ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId: artifact.id })),
+      JSON.stringify({ decided, receiverResults, roots, mintFailures, transportFailures, phases, rowResponses })).toMatchObject({ execution: { ok: true } });
+  }
   expect(instances()).toHaveLength(1);
   const service = instances()[0];
   expect(service.isServing()).toBe(true);

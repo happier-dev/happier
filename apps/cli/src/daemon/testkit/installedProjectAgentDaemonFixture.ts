@@ -93,6 +93,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       mcpCatalog: requesterOptions?.mcpCatalog,
       homeFeatures: requesterOptions?.homeFeatures, withSessionAccountContext,
       readAdditionalHttpResponse: requesterOptions?.readAdditionalHttpResponse,
+      installedCredentials: requesterOptions?.credentials,
       beforeEnvironmentProduction: requesterOptions?.beforeEnvironmentProduction,
       machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
       resolveCurrentMachineExecutionOriginContext: requesterOptions?.resolveCurrentMachineExecutionOriginContext,
@@ -102,6 +103,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       mcpCatalog: requesterOptions?.mcpCatalog,
       homeFeatures: requesterOptions?.homeFeatures, withSessionAccountContext,
       readAdditionalHttpResponse: requesterOptions?.readAdditionalHttpResponse,
+      installedCredentials: requesterOptions?.credentials,
       beforeEnvironmentProduction: requesterOptions?.beforeEnvironmentProduction,
       machineRpcMethods: requesterOptions?.machineRpcMethods, agentIsolation: requesterOptions?.agentIsolation,
       resolveCurrentMachineExecutionOriginContext: requesterOptions?.resolveCurrentMachineExecutionOriginContext });

@@ -1,3 +1,4 @@
+import type { DaemonLocalServiceLauncherStartRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import type { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
@@ -91,6 +92,12 @@ export type ProjectFiniteActionRuntime = ProjectRuntimeAccountAccess & Readonly<
     resolveWorkspaceExecutionConfig: (context: Parameters<NonNullable<ActionExecutorDeps['projectAction']>>[0]['context'], ingress: RpcHandlerContext,
         actionId: 'projects.script.run' | 'projects.compute.exec' | 'localServices.launcher.start')
         => Promise<(Pick<ReturnType<typeof createWorkspaceExecutionConfigClientV1>, 'get'> & Partial<Pick<ReturnType<typeof createWorkspaceExecutionConfigClientV1>, 'getService'>>) | null>;
+    /** The restricted Session's own Project rows and service placement, bound at Service Start admission. */
+    readSessionServiceProject?: (request: Pick<DaemonLocalServiceLauncherStartRequestV1, 'workspace' | 'sessionId'>,
+        signal: AbortSignal) => Promise<Readonly<{
+        accountAuthorization: NonNullable<ProjectRuntimeAccountAccess['accountAuthorization']>;
+        resolveWorkspaceExecutionConfig: ProjectFiniteActionRuntime['resolveWorkspaceExecutionConfig'];
+    }>>;
     nativeIo: ProjectSetupPreparationInput['nativeIo'];
     environmentIo: ProjectSetupExecutionInput['environmentIo'];
     agentIsolation?: ProjectSetupExecutionInput['agentIsolation'];

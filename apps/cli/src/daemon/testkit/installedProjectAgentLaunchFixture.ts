@@ -34,6 +34,7 @@ import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bund
 /** Installed Project/Account/Trust and native IO composition for cold launch seam tests. */
 export async function createInstalledProjectAgentLaunchFixture(options: Readonly<{
   accountActionCredentials?: StoredCredentials;
+  installedCredentials?: StoredCredentials;
   /** The computer is signed in as `accountActionCredentials` itself, not only acting for that Account. */
   ownAccountMachine?: boolean;
   requesterCredentials?: StoredCredentials;
@@ -202,16 +203,17 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
   };
   const admission = createProjectWorkerAdmission({ machineId: 'machine', admissionDrain: createDaemonAdmissionDrain(),
     readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, source: 'default', metadataVersion: 1 }) });
-  const finite = createInstalledProjectFiniteRuntime({ api: await ApiClient.create(accountActionCredentials ?? f.bootstrap.credentials),
-    credentials: accountActionCredentials ?? { token: 'custodian-token', encryption: null },
-    externalActionAccountId: accountActionCredentials ? readAccountIdFromToken(accountActionCredentials.token) ?? 'requester' : 'custodian',
+  const installed = options.installedCredentials ?? accountActionCredentials;
+  const finite = createInstalledProjectFiniteRuntime({ api: await ApiClient.create(installed ?? f.bootstrap.credentials),
+    credentials: installed ?? { token: 'custodian-token', encryption: null },
+    externalActionAccountId: installed ? readAccountIdFromToken(installed.token) ?? 'requester' : 'custodian',
     finiteServerId: serverId, finiteServerHttpBaseUrl: serverUrl, registeredMachineId: 'machine',
     admission,
     nativeIo: { commandIo: { resolveTool }, environmentIo },
     successHomeDir: join(f.directory, 'success'), isCurrent: async () => true,
     prepareBetween: async () => { throw new Error('No worker routing expected'); },
     resolveCurrentMachineExecutionOriginContext: options.resolveCurrentMachineExecutionOriginContext ?? (async () => null) });
-  const machine = new ApiMachineClient(accountActionCredentials?.token ?? 'custodian-token', { id: 'machine', encryptionMode: 'plain',
+  const machine = new ApiMachineClient(installed?.token ?? 'custodian-token', { id: 'machine', encryptionMode: 'plain',
     dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
     metadata: options.agentIsolationEnabled === undefined ? null : { host: 'host', platform: 'linux', homeDir: '/home/user',
       happyCliVersion: 'test', happyHomeDir: '/home/user/.happier', agentIsolation: { enabled: options.agentIsolationEnabled } },

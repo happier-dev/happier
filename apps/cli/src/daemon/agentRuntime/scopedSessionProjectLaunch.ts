@@ -8,6 +8,8 @@ import { createProjectAgentNativeLaunchOwner, type ProjectSetupAnswers } from '@
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 
+import { projectScopedSessionAccountRows } from '../spawn/readScopedSessionStartProject';
+
 /** What a scoped Session's person brought of their Project in this folder, and this computer's own tools to launch in it. */
 export type ScopedSessionProject = Readonly<{
   host: ProjectFiniteActionRuntime;
@@ -50,14 +52,7 @@ export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProjec
       accountId: requester.accountId, requesterIdentity: input.requesterIdentity,
       resolveWorkspaceExecutionConfig: async () => null,
       // A signed start hides its requester from copies, so the copy names it.
-      accountAuthorization: { ...authorization, requesterHttpProjection: requester, requesterAccountProjection: {
-        accountId: requester.accountId, serverId: requester.serverId, isCurrent: requester.isCurrent,
-        accountEncryptionMode: requester.accountEncryptionMode ?? authorization.binding.accountEncryptionMode ?? 'e2ee',
-        projectRequestRows: { sent: project.rows, current: project.rows.workspaceRefs },
-        readArtifact: async () => null,
-        projectAccountRowCipher: { open: () => { throw Object.assign(new Error('requester_account_material_unavailable'),
-          { code: 'requester_account_material_unavailable' }); } },
-      } },
+      accountAuthorization: projectScopedSessionAccountRows(input),
     },
     async resolveSecretInputs(_references, requirements) {
       const secrets = requirements.filter(isProjectSecretRequirement).flatMap(({ name }) => {

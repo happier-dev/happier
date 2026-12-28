@@ -15,6 +15,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DaemonLocalServiceLauncherStartRequestV1, RuntimeActionExecuteArgs } from '@happier-dev/protocol';
 import type { ProjectCommandSourceV1, ProjectExecutionInputV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readProjectFiniteIngressRefusal, readProjectRuntimeAdmissionRefusal, type ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import { resolveProjectRequesterSecretInputs } from '@/workspaces/projectSetup/projectSetupRequesterInputs';
@@ -27,7 +28,7 @@ import { authorizePreparedProjectCommand, createProjectNativeInvocationCustody, 
 import { readProjectExecutionInputs, resolveProjectNativeCommand } from '@/workspaces/projectSetup/projectNativeResolution';
 import { readProjectDefinitionFileBytes } from '@/workspaces/projectSetup/nativeDefinitionFiles';
 import { readLiteralCommandExecutedFiles, type LiteralCommandFileFactV1 } from '@/workspaces/projectSetup/literalCommandFiles';
-import { resolveProjectServiceStartChoice } from '@/workspaces/execution/projectServicePlacement';
+import { PROJECT_SERVICE_PLACEMENT_UNAVAILABLE, PROJECT_SERVICE_PLACEMENT_UNAVAILABLE_MESSAGE, resolveProjectServiceStartChoice } from '@/workspaces/execution/projectServicePlacement';
 import { validateWorkspacePath } from '@/rpc/handlers/pathSecurity';
 import { buildProjectManagedServiceStartRequest, type ProjectManagedServiceSupervisionInput, type ProjectManagedServiceHandle, type EnvironmentProjectManagedServiceHandle, type createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
@@ -189,8 +190,8 @@ class ServiceStartRefusal extends Error {
         readonly childFailure?: ActionExecuteFailure) { super(code); }
 }
 const digest = (value: unknown) => createHash('sha256').update(createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(value))).digest('hex');
-const codeOf = (error: unknown) => error instanceof ServiceStartRefusal ? error.code
-    : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'project_service_start_unavailable';
+const codeOf = (error: unknown) => readRpcErrorCode(error) ?? (error instanceof ServiceStartRefusal ? error.code
+    : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'project_service_start_unavailable');
 const refusal = (error: unknown, nativeCompose = false): Extract<LocalServiceLauncherStartResolution<SelectedDeclaration>, { ok: false }> => {
     const childFailure = error instanceof ServiceStartRefusal ? error.childFailure : undefined;
     const details = readRecord(childFailure?.details ?? (isPluginError(error) ? error.details : undefined));
@@ -248,7 +249,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         phase: <T>(name: string, read: () => T | Promise<T>) => Promise<T>) {
         const config = await phase('placement_context', () => runtime.resolveWorkspaceExecutionConfig(context, ingress, 'localServices.launcher.start'));
         assertNotCancelled();
-        if (!config?.getService || !request.declaration) throw new ServiceStartRefusal('project_service_placement_unavailable');
+        if (!config?.getService || !request.declaration) throw new ServiceStartRefusal(PROJECT_SERVICE_PLACEMENT_UNAVAILABLE);
         const selection = request.declaration.selection;
         const placement = await phase('placement_read', () => config.getService!({ workspace: { serverId: runtime.serverId, refId: workspaceRefId },
             serviceName: selection.kind === 'manifest' ? selection.name : request.targetId }));
@@ -279,7 +280,9 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         if (!runtime.isCurrent) throw new ServiceStartRefusal('project_requester_credentials_unavailable');
         const refusal = await readProjectRuntimeAdmissionRefusal(runtime, { ...ingress, signal });
         if (refusal) throw new ServiceStartRefusal(refusal.errorCode);
-        return { runtime, originalEnvironment: Object.freeze({ ...(runtime.hostEnvironment ?? process.env) }),
+        const sessionProject = await runtime.readSessionServiceProject?.(request, signal);
+        const serviceRuntime = sessionProject ? { ...runtime, credentials: undefined, ...sessionProject } : runtime;
+        return { runtime: serviceRuntime, originalEnvironment: Object.freeze({ ...(runtime.hostEnvironment ?? process.env) }),
             request: { ...request, workspace: request.workspace, declaration: request.declaration },
             ingress: { ...ingress, machineAdmission: admission, verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent }, context };
     }
@@ -748,7 +751,9 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             uncertain = isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError;
             if (uncertain) throw error;
             const { ok, reasonCode, failureCause, ...details } = refusal(error);
-            return { ok, errorCode: reasonCode, error: reasonCode, failureCause,
+            return { ok, errorCode: reasonCode,
+                error: reasonCode === PROJECT_SERVICE_PLACEMENT_UNAVAILABLE
+                    ? PROJECT_SERVICE_PLACEMENT_UNAVAILABLE_MESSAGE : reasonCode, failureCause,
                 ...(Object.keys(details).length ? { details } : {}) };
         } finally { if (!uncertain) await Promise.all([...nativeInvocations].map(production => production.release())); }
     }

@@ -1,3 +1,4 @@
+import { createSentWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -39,7 +40,16 @@ async function readProjectNow(account: LazyActionAccountContext, { sessionId, st
     if (!directory) return undefined;
     try {
         const { project, missingSecrets } = await readStartProjectOnDevice(account, machine, directory, signal);
-        return missingSecrets.some(({ reason }) => reason === 'unavailable') ? undefined : project;
+        if (missingSecrets.some(({ reason }) => reason === 'unavailable')) return undefined;
+        const folder = project.rows.workspaceRefs[0];
+        if (folder) {
+            const config = createSentWorkspaceExecutionConfigClientV1(project.rows, () => !signal?.aborted);
+            const placement = await config.getSettings({ workspace: { serverId: folder.serverId, refId: folder.id } });
+            throwIfAborted(signal);
+            // Omitting this replacement leaves the last sealed Project grant in place.
+            if (placement.status !== 'ready') return undefined;
+        }
+        return project;
     } catch {
         throwIfAborted(signal);
         return undefined;
