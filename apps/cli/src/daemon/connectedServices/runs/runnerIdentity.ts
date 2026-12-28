@@ -44,16 +44,17 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
     if (runnerPid === process.pid && expectedParentSessionId === undefined && runId !== undefined) {
       const attribution = record?.requesterWorkAttributionV1;
       if (record?.state.runId === runId && record.state.sessionId === null) {
-        const resume = record.state.status !== 'running' && controllerOccurrenceId
-          ? params.getApiMachineForSessions()?.captureExecutionRunResumeMaterialization(runId, controllerOccurrenceId) : null;
-        if (record.state.status === 'running') {
-          const processIdentity = await readProcessIdentityByPid(process.pid);
-          if (record.ownerPid !== process.pid || record.ownerProcessStartTimeMs === undefined
-            || processIdentity?.processStartTimeMs === undefined
-            || !processGenerationMatches(record.ownerProcessStartTimeMs, processIdentity.processStartTimeMs)) return null;
-        } else if (!resume?.isCurrent()) return null;
         // A retained conversation can outlive its original daemon. Its exact
         // admitted resume controller owns current custody on the replacement host.
+        const resumeCandidate = controllerOccurrenceId
+          ? params.getApiMachineForSessions()?.captureExecutionRunResumeMaterialization(runId, controllerOccurrenceId) : null;
+        const resume = resumeCandidate?.isCurrent() ? resumeCandidate : null;
+        if (!resume) {
+          if (record.state.status !== 'running' || record.ownerPid !== process.pid || record.ownerProcessStartTimeMs === undefined) return null;
+          const processIdentity = await readProcessIdentityByPid(process.pid);
+          if (processIdentity?.processStartTimeMs === undefined
+            || !processGenerationMatches(record.ownerProcessStartTimeMs, processIdentity.processStartTimeMs)) return null;
+        }
         // An empty home carries no Account custody, so it needs none.
         const foreign = !requesterHome && attribution !== undefined && attribution.accountId !== params.externalActionAccountId;
         if (attribution && (attribution.serverId !== params.serverId || attribution.machineId !== params.machineId

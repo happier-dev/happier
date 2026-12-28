@@ -1,6 +1,9 @@
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
@@ -10,7 +13,7 @@ import type { ApiMachineClient } from '@/api/apiMachine';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createExecutionRunConnectedServicesRunnerIdentityCapture } from './runnerIdentity';
 import { withPendingRunTeamAccount } from './pendingRunTeamAccount';
@@ -95,6 +98,57 @@ it.each(['running', 'succeeded'] as const)('prepares a home, but no account, for
   expect(home).not.toHaveProperty('requesterSessionBootstrap');
   if (status === 'succeeded') expect(await capture({ ...request, controllerOccurrenceId: 'earlier', requesterHome: true })).toBeNull();
 });
+
+it('reopens a resting detached Run with the replacement controller occurrence', async () => {
+  const priorHost = fork(fileURLToPath(new URL('../../../agent/runtime/bridges/executionRun/testkit/retainedRunHost.fixture.ts', import.meta.url)), {
+    execArgv: ['--import', fileURLToPath(new URL('../../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url))],
+    env: { ...process.env, TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../../tsconfig.runtime.json', import.meta.url)) },
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  const departed = once(priorHost, 'exit');
+  const checkpointMessage = () => Promise.race([
+    once(priorHost, 'message').then(([message]) => message),
+    departed.then(() => { throw new Error('Prior host exited before checkpointing'); }),
+  ]);
+  const checkpoint = { ...run('running'), runClass: 'long_lived', ioMode: 'streaming', turnInFlight: false,
+    inputTurns: { occurrenceId: 'earlier-controller', last: { turnId: 'first-turn', inputIds: ['first-input'], state: 'completed' } },
+  };
+  try {
+    expect(await checkpointMessage()).toBe('ready');
+    const saved = checkpointMessage();
+    priorHost.send(checkpoint);
+    expect(await saved).toBe('retained');
+  } finally {
+    priorHost.kill('SIGKILL');
+    await departed;
+  }
+  expect(await readRetainedExecutionRunRecord(checkpoint.runId)).toMatchObject({
+    ownerPid: priorHost.pid, state: { status: 'running', turnInFlight: false },
+  });
+
+  let current = true;
+  const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({
+    machineId: 'machine', serverId: 'home', externalActionAccountId: 'account-a',
+    trackedSessionsByKey: new Map(), isCurrent: () => true,
+    getApiMachineForSessions: () => ({
+      // Adapts the controller's existing exact-occurrence authority at the process boundary.
+      captureExecutionRunResumeMaterialization: (runId: string, occurrence: string) =>
+        runId === checkpoint.runId && occurrence === 'resuming-controller' && current
+          ? { occurrenceId: occurrence, isCurrent: () => current } : null,
+    }) as unknown as ApiMachineClient,
+  });
+  const request = { runnerPid: process.pid, runId: checkpoint.runId, requesterHome: true };
+  expect(await capture(request)).toBeNull();
+  expect(await capture({ ...request, controllerOccurrenceId: 'earlier-controller' })).toBeNull();
+  const identity = await capture({ ...request, controllerOccurrenceId: 'resuming-controller' });
+  expect(identity).toMatchObject({ parentSessionId: null });
+  expect(identity).not.toHaveProperty('requesterSessionBootstrap');
+  if (!identity || !('identity' in identity)) throw new Error('Replacement Run controller was not captured');
+  expect(identity.isCurrent()).toBe(true);
+  current = false;
+  expect(identity.isCurrent()).toBe(false);
+  expect(await capture({ ...request, controllerOccurrenceId: 'resuming-controller' })).toBeNull();
+}, 90_000);
 
 it.each([true, false])("gives a guest Workflow's background Agent the accounts of its Run and never this computer's (encrypted: %s)", async encrypted => {
   const { originWorkflowRunId, ...running } = { ...run('running'), originWorkflowRunId: 'workflow-1' };
