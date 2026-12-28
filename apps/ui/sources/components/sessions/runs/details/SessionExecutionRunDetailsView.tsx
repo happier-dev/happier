@@ -440,25 +440,25 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 await transcript.source?.history.loadOlder?.().catch(() => null);
                 if (!isCurrentRequest()) return;
             }
-            const daemonFallback = await resolveDaemonExecutionRunFallback({
-                sessionId: props.sessionId,
-                serverId: explicitServerId,
-                runId: props.runId,
-                transcriptFallback: readTranscript().transcriptFallback,
-                signal: controller.signal,
-            }).catch(() => null);
-            if (!isCurrentRequest()) return;
-            const latestTranscript = readTranscript();
-            const fallbackState = resolveExecutionRunGetFailureLoadedState({
+            const sessionId = props.sessionId;
+            const fallbackState = await resolveExecutionRunGetFailureLoadedState({
                 result,
-                transcriptFallback: latestTranscript.transcriptFallback,
-                daemonFallback,
+                readTranscriptFallback: () => readTranscript().transcriptFallback,
+                loadDaemonFallback: (transcriptFallback) => resolveDaemonExecutionRunFallback({
+                    sessionId,
+                    serverId: explicitServerId,
+                    runId: props.runId,
+                    transcriptFallback,
+                    signal: controller.signal,
+                }),
             });
+            if (!isCurrentRequest()) return;
             if (fallbackState) {
+                const { daemonProcessLine: processLine, ...loadedState } = fallbackState;
                 loadedRunAddressRef.current = runAddressKey;
-                setState(fallbackState);
-                if (fallbackState.source === 'daemon_fallback') {
-                    setDaemonProcessLine(daemonFallback?.daemonProcessLine ?? null);
+                setState(loadedState);
+                if (loadedState.source === 'daemon_fallback') {
+                    setDaemonProcessLine(processLine ?? null);
                 }
                 return;
             }
@@ -466,7 +466,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             // The host no longer has the Run and the loaded transcript does not hold it either: say
             // so, instead of a generic failure (or the endless spinner of audit B16). Only a loaded
             // transcript can vouch for that; an unloaded one is still a failure to read.
-            if (result.errorCode === 'execution_run_not_found' && latestTranscript.sessionMessagesLoaded) {
+            if (result.errorCode === 'execution_run_not_found' && readTranscript().sessionMessagesLoaded) {
                 setState({ status: 'gone' });
                 return;
             }

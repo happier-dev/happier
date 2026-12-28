@@ -3027,6 +3027,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             });
             try {
                 if (method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST) {
+                    publishMarker('succeeded');
                     getReply = async () => ({ ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' });
                 }
                 await mount();
@@ -3223,7 +3224,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         if (markerArrival === 'before') publishMarker('succeeded');
         else getStorage().getState().applyMessagesLoaded('s1');
         getReply = async () => ({ ok: false, error: 'Run not found', errorCode: 'execution_run_not_found' });
-        await mount({ serverId: undefined });
+        await mount({ serverId });
         if (markerArrival === 'after') {
             await vi.waitFor(() => expect(screen.findByTestId('session-run-details-gone')).not.toBeNull());
             await act(async () => publishMarker('succeeded'));
@@ -3233,6 +3234,33 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(composer()).toHaveLength(0);
         expect(mutationMethods.flatMap(method => calls(method))).toEqual([]);
         expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toEqual([]);
+    });
+    it.each([
+        { errorCode: 'forbidden', error: 'Forbidden', testId: 'session-run-details-load-error-action' },
+        { errorCode: 'execution_run_not_found', error: 'Run not found', testId: 'session-run-details-gone' },
+    ])('settles an attached Run Get returning $errorCode without querying the known computer', async ({ errorCode, error, testId }) => {
+        getStorage().getState().applyMessagesLoaded('s1');
+        getReply = async () => ({ ok: false, errorCode, error });
+
+        await mount({ serverId });
+        await vi.waitFor(() => expect(screen.findByTestId(testId)).not.toBeNull());
+        expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toHaveLength(0);
+    });
+    it('uses the known computer on the Run Home when an absent host has matching retained evidence', async () => {
+        runState = liveRun();
+        publishMarker('succeeded');
+        getReply = async () => ({ ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' });
+        const original = boundary.call.getMockImplementation()!;
+        boundary.call.mockImplementation(async (method, input) => method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST
+            ? daemonRunListReply()
+            : original(method, input));
+
+        await mount({ serverId });
+        await loaded();
+        expect(info().run).toMatchObject({ runId: 'run_1', status: 'running' });
+        expect(boundary.requests.filter(request => request.method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toEqual([
+            { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method: RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST, payload: {} },
+        ]);
     });
     it('opens retained evidence when an attached Run host is unavailable', async () => {
         runState = liveRun();
