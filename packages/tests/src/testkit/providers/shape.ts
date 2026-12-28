@@ -23,6 +23,12 @@ export function normalizeShapeForBaseline(shape: Shape): Shape {
       // We validate canonical fields via protocol schemas; baselines should focus on stable surface area.
       if (k === '_raw' || k === '_acp') {
         keys[k] = { t: 'string' };
+      } else if (k === '_happier' && v.t === 'object') {
+        // Tool metadata versions carry source identity as either a provider or a qualified agent.
+        const metaKeys = { ...v.keys };
+        delete metaKeys.provider;
+        delete metaKeys.agent;
+        keys[k] = normalizeShapeForBaseline({ t: 'object', keys: metaKeys });
       } else if (k === 'description' && isToolEnvelope) {
         // Human-oriented labels frequently differ (or are omitted) across provider implementations.
         // Baselines should not drift on these.

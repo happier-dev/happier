@@ -1,3 +1,6 @@
+import { getToolTraceFixtureBaseKeys, readToolTraceFixtureKeySuffix } from '../../../../../apps/cli/src/agent/tools/trace/toolTraceFixtureKeys';
+import type { ToolTraceEvent } from '../../../../../apps/cli/src/agent/tools/trace/toolTraceEvent';
+
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -5,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { repoRootDir } from '../paths';
 
 import { normalizeShapeForBaseline, shapeOf, stableStringifyShape, type Shape } from './shape';
-import type { ProviderScenario } from './types';
+import type { ProviderFixtureExamples, ProviderScenario } from './types';
 
 export type ProviderBaselineShapeEntry = string | Shape;
 
@@ -347,4 +350,19 @@ export function diffProviderBaseline(params: {
   }
 
   return { ok: true };
+}
+
+// Scenario definitions and saved baselines use the historical buckets for bundled Agents.
+export function projectProviderFixtureExamples(
+  examples: Record<string, ToolTraceEvent[]>,
+): ProviderFixtureExamples {
+  const projected: ProviderFixtureExamples = {};
+  for (const [key, events] of Object.entries(examples)) {
+    const event = events[0];
+    const [qualified, legacy] = event ? getToolTraceFixtureBaseKeys(event, event.kind) : [];
+    const suffix = qualified && legacy ? readToolTraceFixtureKeySuffix(key, qualified) : null;
+    const bucket = !legacy || suffix === null ? key : suffix === '' ? legacy : `${legacy}/${suffix}`;
+    (projected[bucket] ??= []).push(...events);
+  }
+  return projected;
 }

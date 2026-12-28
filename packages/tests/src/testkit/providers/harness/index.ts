@@ -4,6 +4,9 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 
+import { readToolTraceFixtures } from '../../../../../../apps/cli/src/agent/tools/trace/extractToolTraceFixtures';
+import { readToolTraceEvent } from '../../../../../../apps/cli/src/agent/tools/trace/toolTraceEvent';
+
 import { createRunDirs } from '../../runDir';
 import { startServerLight, type StartedServer } from '../../process/serverLight';
 import { createTestAuth } from '../../auth';
@@ -42,14 +45,12 @@ import {
   launchProviderHarnessSession,
   spawnProviderHarnessDirectProcessWithLaunchSpec,
 } from './launchProviderHarnessSession';
-import { providerTraceProtocolMatches } from './providerTraceProtocolMatcher';
+import { providerTraceSourceMatches } from './providerTraceProtocolMatcher';
 import { resolveProviderCliSpawnSpec } from './resolveProviderCliSpawnSpec';
 import { runDaemonRunnerContinuityAToBToC } from './daemonRunnerContinuity';
 
 import type {
   ProviderContractMatrixResult,
-  ProviderFixtureExamples,
-  ProviderFixtures,
   ProviderScenario,
   ProviderTraceEvent,
   ProviderUnderTest,
@@ -58,6 +59,7 @@ import {
   diffProviderBaseline,
   loadProviderBaseline,
   providerBaselinePath,
+  projectProviderFixtureExamples,
   selectBaselineFixtureKeysFromScenario,
   writeProviderBaseline,
 } from '../baselines';
@@ -162,12 +164,11 @@ export {
   waitForSessionActiveBestEffort,
 } from './harnessSignals';
 
-type ToolTraceEventV1 = ProviderTraceEvent;
 
 const run = createRunDirs({ runLabel: 'providers' });
 const shouldLogProviderProgress = envFlag('HAPPIER_E2E_PROVIDER_LOG_PROGRESS', false);
 
-export function findFirstToolCallIdByName(events: Array<Pick<ToolTraceEventV1, 'kind' | 'payload'>>, toolName: string): string | null {
+export function findFirstToolCallIdByName(events: Array<Pick<ProviderTraceEvent, 'kind' | 'payload'>>, toolName: string): string | null {
   for (const e of events) {
     if (e.kind !== 'tool-call') continue;
     const payload = e.payload && typeof e.payload === 'object' ? (e.payload as Record<string, unknown>) : null;
@@ -179,7 +180,7 @@ export function findFirstToolCallIdByName(events: Array<Pick<ToolTraceEventV1, '
   return null;
 }
 
-function findPermissionRequestIdsFromTrace(events: ToolTraceEventV1[]): Array<{ id: string; toolName: string | null }> {
+function findPermissionRequestIdsFromTrace(events: ProviderTraceEvent[]): Array<{ id: string; toolName: string | null }> {
   const out: Array<{ id: string; toolName: string | null }> = [];
   const seen = new Set<string>();
 
@@ -357,12 +358,13 @@ function resolveModelIdFromMetadataSnapshot(metadata: unknown): string | null {
   return null;
 }
 
-function readJsonlEvents(raw: string): ToolTraceEventV1[] {
+function readJsonlEvents(raw: string): ProviderTraceEvent[] {
   const lines = raw.split('\n').map((l) => l.trim()).filter((l) => l.length > 0);
-  const out: ToolTraceEventV1[] = [];
+  const out: ProviderTraceEvent[] = [];
   for (const line of lines) {
     try {
-      out.push(JSON.parse(line) as ToolTraceEventV1);
+      const event = readToolTraceEvent(JSON.parse(line));
+      if (event) out.push(event);
     } catch {
       // ignore
     }
@@ -699,7 +701,7 @@ async function runOneScenario(params: {
       extraCliArgs?: string[];
       stdoutPath: string;
       stderrPath: string;
-    }): Promise<{ traceRaw: string; traceEvents: ToolTraceEventV1[]; tokenTelemetryEntries: ProviderTokenTelemetryEntryV1[] }> {
+    }): Promise<{ traceRaw: string; traceEvents: ProviderTraceEvent[]; tokenTelemetryEntries: ProviderTokenTelemetryEntryV1[] }> {
       const resolveMeta = (metaLike: ProviderScenario['messageMeta'] | undefined): Record<string, unknown> => {
         if (!metaLike) return {};
         try {
@@ -927,7 +929,7 @@ async function runOneScenario(params: {
         });
 
         const autoResolveFromTrace = async (
-          relevant: ToolTraceEventV1[],
+          relevant: ProviderTraceEvent[],
           rpcTimeoutMs?: number,
         ): Promise<Array<{ id: string; toolName: string | null }>> => {
           if (!uiSocket) return [];
@@ -997,16 +999,7 @@ async function runOneScenario(params: {
             if (existsSync(params.traceFile)) {
               const currentRaw = await readFileText(params.traceFile).catch(() => '');
               const currentEvents = readJsonlEvents(currentRaw);
-              const relevant = currentEvents.filter(
-                (event) =>
-                  event?.v === 1 &&
-                  providerTraceProtocolMatches({
-                    providerId: provider.id,
-                    providerProtocol: provider.protocol,
-                    eventProtocol: event.protocol,
-                  }) &&
-                  (typeof event.provider === 'string' ? event.provider === provider.traceProvider : false),
-              );
+              const relevant = currentEvents.filter(event => providerTraceSourceMatches(event, provider));
               await autoResolveFromTrace(relevant, 5_000);
             }
             await autoResolveFromAgentState();
@@ -1087,7 +1080,7 @@ async function runOneScenario(params: {
 	      let completedTurnIdAtCurrentStepStart = readCompletedTurnId(sessionBeforePrompt);
 
       let traceRaw = '';
-      let traceEvents: ToolTraceEventV1[] = [];
+      let traceEvents: ProviderTraceEvent[] = [];
       const satisfactionScenario = {
         requiredFixtureKeys: scenario.requiredFixtureKeys ?? [],
         requiredAnyFixtureKeys: scenario.requiredAnyFixtureKeys,
@@ -1200,16 +1193,7 @@ async function runOneScenario(params: {
           traceRaw = await readFileText(params.traceFile).catch(() => '');
           traceEvents = readJsonlEvents(traceRaw);
 
-          const relevant = filterImportedTraceEvents(traceEvents).filter(
-            (e) =>
-              e?.v === 1 &&
-              providerTraceProtocolMatches({
-                providerId: provider.id,
-                providerProtocol: provider.protocol,
-                eventProtocol: e.protocol,
-              }) &&
-              (typeof e.provider === 'string' ? e.provider === provider.traceProvider : false),
-          );
+          const relevant = filterImportedTraceEvents(traceEvents).filter(event => providerTraceSourceMatches(event, provider));
           if (traceRaw.length !== lastTraceRawLength || relevant.length !== lastRelevantTraceCount) {
             lastTraceRawLength = traceRaw.length;
             lastRelevantTraceCount = relevant.length;
@@ -1628,53 +1612,25 @@ async function runOneScenario(params: {
   });
 
   const fixturesRaw = await readFileText(fixturesFile);
-  const fixturesUnknown: unknown = JSON.parse(fixturesRaw);
-  const fixturesRecord = fixturesUnknown as { v?: unknown; examples?: unknown; [k: string]: unknown };
-  const examplesUnknown = fixturesRecord.examples;
-  if (
-    fixturesRecord.v !== 1 ||
-    !examplesUnknown ||
-    typeof examplesUnknown !== 'object' ||
-    Array.isArray(examplesUnknown)
-  ) {
-    throw new Error('Invalid fixtures JSON (expected v=1 + examples)');
-  }
-  for (const [key, value] of Object.entries(examplesUnknown as Record<string, unknown>)) {
-    if (!Array.isArray(value)) {
-      throw new Error(`Invalid fixtures JSON (expected examples.${key} to be an array)`);
-    }
-  }
-  const fixtures: ProviderFixtures = { ...fixturesRecord, examples: examplesUnknown as ProviderFixtureExamples };
-  const fixturesExamples = fixtures.examples;
-  if (!fixturesExamples) {
-    throw new Error('Invalid fixtures JSON (expected examples)');
-  }
+  const recordedFixtures = readToolTraceFixtures(JSON.parse(fixturesRaw));
+  if (!recordedFixtures) throw new Error('Invalid tool trace fixtures JSON');
 
   // Optional: cap the amount of provider activity for deterministic scenarios.
   if (scenario.maxTraceEvents) {
-      const relevant = filterImportedTraceEvents(traceEvents).filter(
-        (e) =>
-          e?.v === 1 &&
-          providerTraceProtocolMatches({
-            providerId: provider.id,
-            providerProtocol: provider.protocol,
-            eventProtocol: e.protocol,
-          }) &&
-        (typeof e.provider === 'string' ? e.provider === provider.traceProvider : false),
-    );
-    const cap = checkMaxTraceEvents(relevant as any, scenario.maxTraceEvents);
+    const relevant = filterImportedTraceEvents(traceEvents).filter(event => providerTraceSourceMatches(event, provider));
+    const cap = checkMaxTraceEvents(relevant, scenario.maxTraceEvents);
     if (!cap.ok) {
       throw new Error(`Scenario exceeded maxTraceEvents (${provider.id}.${scenario.id}): ${cap.reason}`);
     }
   }
 
-  // Validate that tool-call/tool-result payloads match the shared normalized V2 schemas.
-  // This is forward-compatible (unknown tool names are allowed as long as `_happier` parses).
-  const schemaValidation = validateNormalizedToolFixturesV2({ fixturesExamples: fixturesExamples });
+  const schemaValidation = validateNormalizedToolFixturesV2({ fixturesExamples: recordedFixtures.examples });
   if (!schemaValidation.ok) {
     throw new Error(`Normalized tool schema validation failed: ${schemaValidation.reason}`);
   }
 
+  const fixturesExamples = projectProviderFixtureExamples(recordedFixtures.examples);
+  const fixtures = { ...recordedFixtures, examples: fixturesExamples };
   const keys = Object.keys(fixturesExamples);
   for (const required of scenario.requiredFixtureKeys ?? []) {
     if (!keys.includes(required)) {

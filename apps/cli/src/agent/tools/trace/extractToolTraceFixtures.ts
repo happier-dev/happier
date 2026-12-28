@@ -43,7 +43,7 @@ function isRecordableKind(kind: string): boolean {
     );
 }
 
-function getToolNameForKey(event: ToolTraceEvent): string | null {
+export function getToolNameForKey(event: Pick<ToolTraceEvent, 'kind' | 'payload'>): string | null {
     if (event.kind === 'tool-call') {
         const payload = event.payload as any;
         const canonical = resolveToolEnvelopeMeta(payload?.input)?.canonicalToolName;
@@ -66,7 +66,7 @@ function getToolNameForKey(event: ToolTraceEvent): string | null {
     return null;
 }
 
-export function getCallIdForIndex(event: ToolTraceEvent): string | null {
+export function getCallIdForIndex(event: Pick<ToolTraceEvent, 'kind' | 'payload'>): string | null {
     const payload: any = event.payload as any;
     if (event.kind === 'tool-call') {
         const callId = payload?.callId ?? payload?.id ?? payload?.toolCallId;

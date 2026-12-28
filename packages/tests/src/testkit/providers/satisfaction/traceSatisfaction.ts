@@ -1,9 +1,12 @@
+import { getCallIdForIndex, getToolNameForKey } from '../../../../../../apps/cli/src/agent/tools/trace/extractToolTraceFixtures';
+import { getToolTraceFixtureBaseKeys, readToolTraceFixtureKeySuffix } from '../../../../../../apps/cli/src/agent/tools/trace/toolTraceFixtureKeys';
+import { getToolTraceSourceKey } from '../../../../../../apps/cli/src/agent/tools/trace/toolTraceEvent';
+
 import type { ProviderTraceEvent } from '../types';
 import { shouldEnqueueNextStepAfterSatisfaction } from '../harness/harnessSignals';
 
 import { payloadContainsSubstring } from './payloadContainsSubstring';
 
-type ToolTraceEventV1 = ProviderTraceEvent;
 type UnknownRecord = Record<string, unknown>;
 
 function asRecord(value: unknown): UnknownRecord | null {
@@ -27,68 +30,29 @@ function normalizeToolName(toolName: unknown): string | null {
   return trimmed.toLowerCase();
 }
 
-function keyParts(key: string): { kind: string; toolName: string | null } | null {
-  // Examples:
-  // - acp/opencode/tool-call/execute
-  // - acp/opencode/tool-result/execute
-  // - acp/opencode/permission-request/edit
-  const parts = key.split('/').filter(Boolean);
-  if (parts.length < 3) return null;
-  const kind = parts[2];
-  const toolName = parts.length >= 4 ? parts[3] : null;
-  return { kind, toolName };
+function callIndexKey(event: ProviderTraceEvent, callId: string): string {
+  return `${getToolTraceSourceKey(event)}/${event.sessionId}/${callId}`;
 }
 
-function getToolNameForEvent(event: ToolTraceEventV1): string | null {
-  const payload = asRecord(event.payload);
-  if (event.kind === 'tool-call') {
-    return normalizeToolName(payload?.name);
-  }
-  if (event.kind === 'permission-request') {
-    return normalizeToolName(payload?.toolName);
-  }
-  return null;
-}
-
-function getCallIdForEvent(event: ToolTraceEventV1): string | null {
-  const payload = asRecord(event.payload);
-  if (event.kind === 'tool-call') {
-    return readStringField(payload, ['callId', 'id', 'toolCallId']);
-  }
-  if (event.kind === 'tool-result' || event.kind === 'tool-call-result') {
-    // `tool_useId` is an old, inconsistent field observed in some legacy tool trace payloads.
-    // Keep it as a compatibility fallback.
-    return readStringField(payload, ['callId', 'tool_use_id', 'toolUseId', 'tool_useId']);
-  }
-  if (event.kind === 'permission-request') {
-    return readStringField(payload, ['permissionId', 'toolCallId']);
-  }
-  return null;
-}
-
-function callIndexKey(event: ToolTraceEventV1, callId: string): string {
-  return `${event.sessionId}/${callId}`;
-}
-
-function buildCallIdToToolNameIndex(events: ToolTraceEventV1[]): Map<string, string> {
+function buildCallIdToToolNameIndex(events: ProviderTraceEvent[]): Map<string, string> {
   const out = new Map<string, string>();
   for (const e of events) {
     if (e.kind !== 'tool-call' && e.kind !== 'permission-request') continue;
-    const callId = getCallIdForEvent(e);
-    const toolName = getToolNameForEvent(e);
+    const callId = getCallIdForIndex(e);
+    const toolName = normalizeToolName(getToolNameForKey(e));
     if (!callId || !toolName) continue;
     out.set(callIndexKey(e, callId), toolName);
   }
   return out;
 }
 
-function resolveToolNameForResultEvent(event: ToolTraceEventV1, index: Map<string, string>): string | null {
-  const callId = getCallIdForEvent(event);
+function resolveToolNameForResultEvent(event: ProviderTraceEvent, index: Map<string, string>): string | null {
+  const callId = getCallIdForIndex(event);
   if (!callId) return null;
   return index.get(callIndexKey(event, callId)) ?? null;
 }
 
-export function isImportedTraceEvent(event: ToolTraceEventV1): boolean {
+export function isImportedTraceEvent(event: ProviderTraceEvent): boolean {
   if (typeof event.localId === 'string' && event.localId.startsWith('acp-import:')) return true;
   const payload = asRecord(event.payload);
   const payloadId = readStringField(payload, ['id', 'eventId']);
@@ -96,42 +60,29 @@ export function isImportedTraceEvent(event: ToolTraceEventV1): boolean {
   return false;
 }
 
-export function filterImportedTraceEvents(events: ToolTraceEventV1[]): ToolTraceEventV1[] {
+export function filterImportedTraceEvents(events: ProviderTraceEvent[]): ProviderTraceEvent[] {
   return events.filter((event) => !isImportedTraceEvent(event));
 }
 
-export function hasTraceForKey(events: ToolTraceEventV1[], key: string): boolean {
-  const p = keyParts(key);
-  if (!p) return false;
-  const kind = p.kind;
-  const toolName = normalizeToolName(p.toolName);
-
+export function hasTraceForKey(events: ProviderTraceEvent[], key: string): boolean {
   const callIdIndex = buildCallIdToToolNameIndex(events);
 
-  if (kind === 'tool-call') {
-    if (!toolName) return events.some((e) => e.kind === 'tool-call');
-    return events.some((e) => e.kind === 'tool-call' && getToolNameForEvent(e) === toolName);
-  }
+  return events.some(event => {
+    const isResult = event.kind === 'tool-result' || event.kind === 'tool-call-result';
+    if (!isResult && event.kind !== 'tool-call' && event.kind !== 'permission-request') return false;
 
-  if (kind === 'permission-request') {
-    if (!toolName) return events.some((e) => e.kind === 'permission-request');
-    return events.some((e) => e.kind === 'permission-request' && getToolNameForEvent(e) === toolName);
-  }
-
-  if (kind === 'tool-result') {
-    const resultKinds = new Set(['tool-result', 'tool-call-result']);
-    const hasAnyResult = events.some((e) => resultKinds.has(e.kind));
-    if (!hasAnyResult) return false;
-    if (!toolName) return true;
-
-    // Correlate results to tool names via callId/tool_use_id mapping rather than assuming the presence of a tool-call is enough.
-    return events.some((e) => resultKinds.has(e.kind) && resolveToolNameForResultEvent(e, callIdIndex) === toolName);
-  }
-
-  return false;
+    const kinds = event.kind === 'tool-call-result' ? [event.kind, 'tool-result'] : [event.kind];
+    const observedName = normalizeToolName(getToolNameForKey(event))
+      ?? (isResult ? resolveToolNameForResultEvent(event, callIdIndex) : null);
+    return kinds.some(kind => getToolTraceFixtureBaseKeys(event, kind).some(base => {
+      if (!base) return false;
+      const suffix = readToolTraceFixtureKeySuffix(key, base);
+      return suffix === '' || (observedName !== null && normalizeToolName(suffix) === observedName);
+    }));
+  });
 }
 
-export function scenarioSatisfiedByTrace(events: ToolTraceEventV1[], scenario: {
+export function scenarioSatisfiedByTrace(events: ProviderTraceEvent[], scenario: {
   requiredFixtureKeys?: string[];
   requiredAnyFixtureKeys?: string[][];
   requiredTraceSubstrings?: string[];
@@ -150,7 +101,7 @@ export function scenarioSatisfiedByTrace(events: ToolTraceEventV1[], scenario: {
 }
 
 export function checkMaxTraceEvents(
-  events: ToolTraceEventV1[],
+  events: ProviderTraceEvent[],
   limits: { toolCalls?: number; toolResults?: number; permissionRequests?: number },
 ): { ok: true } | { ok: false; reason: string } {
   // These traces are based on "UI tool events" (tool-call/tool-result) and may include streaming updates
@@ -160,7 +111,7 @@ export function checkMaxTraceEvents(
   let toolCallsWithoutId = 0;
   for (const e of events) {
     if (e.kind !== 'tool-call') continue;
-    const callId = getCallIdForEvent(e);
+    const callId = getCallIdForIndex(e);
     if (!callId) {
       toolCallsWithoutId++;
       continue;
@@ -172,7 +123,7 @@ export function checkMaxTraceEvents(
   let toolResultsWithoutId = 0;
   for (const e of events) {
     if (e.kind !== 'tool-result' && e.kind !== 'tool-call-result') continue;
-    const callId = getCallIdForEvent(e);
+    const callId = getCallIdForIndex(e);
     if (!callId) {
       toolResultsWithoutId++;
       continue;
@@ -184,7 +135,7 @@ export function checkMaxTraceEvents(
   let permissionRequestsWithoutId = 0;
   for (const e of events) {
     if (e.kind !== 'permission-request') continue;
-    const callId = getCallIdForEvent(e);
+    const callId = getCallIdForIndex(e);
     if (!callId) {
       permissionRequestsWithoutId++;
       continue;

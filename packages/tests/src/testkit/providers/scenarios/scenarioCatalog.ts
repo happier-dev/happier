@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
+import { providerTraceSourceMatches } from '../harness/providerTraceProtocolMatcher';
 import type { AcpPermissionMode, ProviderScenario, ProviderUnderTest } from '../types';
 import { assertDurableToolCardinality, decryptSessionMessageLegacy, hasStringSubstring, waitForAcpSidechainMessages } from '../assertions';
 import { shapeOf, stableStringifyShape } from '../shape';
@@ -354,7 +355,7 @@ export const scenarioCatalog: Record<string, ScenarioFactory> = {
   // --------------------
   // Claude (local/remote)
   // --------------------
-  mcp_merge_preserves_user_tools: () => {
+  mcp_merge_preserves_user_tools: (provider) => {
     const sentinel = `FIXTURE_MCP_PONG_${randomUUID()}`;
     // This fixture script uses ESM + top-level await, so it must be .mjs for Node.
     const scriptFilename = 'fixture-mcp-server.mjs';
@@ -459,9 +460,7 @@ await server.connect(new StdioServerTransport());
 	    verify: async ({ traceEvents }) => {
 	      const relevant = traceEvents.filter(
 	        (e) =>
-	          e?.v === 1
-	          && e.protocol === 'claude'
-	          && e.provider === 'claude'
+	          providerTraceSourceMatches(e, provider)
 	          && (e.kind === 'tool-call' || e.kind === 'tool-result'),
 	      ) as Array<{ kind: string; payload?: any }>;
 
@@ -770,9 +769,7 @@ await server.connect(new StdioServerTransport());
 
           const relevant = traceEvents.filter(
             (e) =>
-              e?.v === 1
-              && e.protocol === 'claude'
-              && e.provider === 'claude'
+              providerTraceSourceMatches(e, provider)
               && e.kind === 'tool-call',
           ) as Array<{ payload?: any }>;
           const toolNames = relevant.map((e) => String(e.payload?.name ?? '')).filter(Boolean);

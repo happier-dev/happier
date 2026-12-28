@@ -1,3 +1,7 @@
+import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
+
+import { getLegacyToolTraceSource } from '../../../../../../apps/cli/src/agent/tools/trace/toolTraceFixtureKeys';
+import type { ProviderTraceEvent, ProviderUnderTest } from '../types';
 import type { ProviderId, ProviderProtocol } from '../types';
 
 type ProviderTraceProtocolMatcherInput = {
@@ -13,8 +17,22 @@ export function providerTraceProtocolMatches(params: ProviderTraceProtocolMatche
     if (params.eventProtocol === params.providerProtocol) {
         return true;
     }
-    if (params.providerId === 'codex') {
+    if (areSameAgentRoutingIdentityV1(params.providerId, 'codex')) {
         return params.eventProtocol === 'acp' || params.eventProtocol === 'codex';
     }
     return false;
+}
+
+export function providerTraceSourceMatches(
+    event: ProviderTraceEvent,
+    provider: Pick<ProviderUnderTest, 'id' | 'traceProvider' | 'protocol'>,
+): boolean {
+    const source = getLegacyToolTraceSource(event);
+    return !!source?.provider
+        && areSameAgentRoutingIdentityV1(source.provider, provider.traceProvider)
+        && providerTraceProtocolMatches({
+            providerId: provider.id,
+            providerProtocol: provider.protocol,
+            eventProtocol: source.protocol,
+        });
 }
