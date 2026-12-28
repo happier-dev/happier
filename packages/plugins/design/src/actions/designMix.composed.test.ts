@@ -590,9 +590,12 @@ it.each([false, true])('copies a scoped library field and its source definition 
     try {
         const source = f.rows.get('first')!;
         const definition = { kind: 'text' as const, label: 'Headline', key: 'headline' };
+        const appearance = { kind: 'mode' as const, label: 'Appearance', key: 'appearance' };
+        source.themeModes = [...source.themeModes, { id: 'only-there', name: 'Only there', kind: 'dark', tokens: {} }];
         const placed = placeDesignBlock({
-            id: 'hero', title: 'Hero', revision: 2, layerTree: importDesignHtml('<h1 data-design-param="headline">Example</h1>'),
-            parameters: [definition],
+            id: 'hero', title: 'Hero', revision: 2,
+            layerTree: importDesignHtml('<section data-design-param="appearance"><h1 data-design-param="headline">Example</h1></section>'),
+            parameters: [definition, { ...appearance, defaultModeId: 'only-there' }],
         }, 'system', () => crypto.randomUUID());
         source.frames[frameId]!.layerTree = placed.layerTree;
         source.parameters = placed.parameters;
@@ -616,7 +619,8 @@ it.each([false, true])('copies a scoped library field and its source definition 
         if (inserted?.kind !== 'element') throw new Error('Missing copied placement');
         const key = inserted.attributes['data-design-param'];
         expect(key).not.toBe(placed.parameters[0]!.key);
-        expect(saved.parameters).toEqual([{ ...definition, key }]);
+        // The source's own mode isn't in the destination, so the copied field arrives without it.
+        expect(saved.parameters).toEqual([{ ...definition, key }, { ...appearance, key: expect.any(String) }]);
     } finally { await f.dispose(); }
 });
 

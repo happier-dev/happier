@@ -216,7 +216,12 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
             refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.', part);
         }
         const { layerTree: copied, parameterCopies } = remapDesignLayerCopy(subtree, copyIndex => `mix-${stem}-${index}-${copyIndex}`);
-        const copiedParameters = copyDesignLayerParameters(source.work.parameters, parameterCopies);
+        const copiedParameters = copyDesignLayerParameters(source.work.parameters, parameterCopies).map(parameter => {
+            if (parameter.kind !== 'mode' || destination.work.themeModes.some(mode => mode.id === parameter.defaultModeId)) return parameter;
+            // The source's own mode stays behind; the field then follows the destination's modes.
+            const { defaultModeId: _sourceMode, ...field } = parameter;
+            return field;
+        });
         if (source.work !== destination.work && copiedParameters.some(parameter =>
             parameter.kind === 'image' && parameter.defaultAssetId !== undefined)) {
             refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.', part);

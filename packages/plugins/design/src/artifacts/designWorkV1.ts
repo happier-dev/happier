@@ -32,6 +32,25 @@ export const DesignFrameV1Schema = z.strictObject({
 });
 export type DesignFrameV1 = z.infer<typeof DesignFrameV1Schema>;
 
+/** Parameter defaults that name an image or a mode the Work doesn't have. */
+export function findMissingDesignParameterDefaults(work: Readonly<{
+    parameters?: readonly DesignParameterV1[] | undefined; assets: readonly string[]; themeModes: readonly Readonly<{ id: string }>[];
+}>) {
+    const missing: { index: number; field: 'defaultAssetId' | 'defaultModeId'; message: string }[] = [];
+    if (!work.parameters) return missing;
+    const assets = new Set(work.assets);
+    const modes = new Set(work.themeModes.map(mode => mode.id));
+    for (const [index, parameter] of work.parameters.entries()) {
+        if (parameter.kind === 'image' && parameter.defaultAssetId !== undefined && !assets.has(parameter.defaultAssetId)) {
+            missing.push({ index, field: 'defaultAssetId', message: 'The default Design asset is missing.' });
+        }
+        if (parameter.kind === 'mode' && parameter.defaultModeId !== undefined && !modes.has(parameter.defaultModeId)) {
+            missing.push({ index, field: 'defaultModeId', message: 'The default Design mode is missing.' });
+        }
+    }
+    return missing;
+}
+
 export const DesignWorkV1Schema = z.strictObject({
     v: z.literal(1), kind: z.literal(DESIGN_WORK_ARTIFACT_KIND_V1),
     roots: z.array(designId), nodes: z.record(designId, DesignPageNodeV1Schema),
@@ -52,16 +71,8 @@ export const DesignWorkV1Schema = z.strictObject({
             && Object.values(frame.layerTree.nodes).every(node =>
                 node.kind === 'text' || node.assetId === undefined || assetIds.has(node.assetId)));
 }, { message: 'Invalid Design scene tree or frame references' }).superRefine((work, context) => {
-    if (!work.parameters) return;
-    const assets = new Set(work.assets);
-    const modes = new Set(work.themeModes.map(mode => mode.id));
-    for (const [index, parameter] of work.parameters.entries()) {
-        if (parameter.kind === 'image' && parameter.defaultAssetId !== undefined && !assets.has(parameter.defaultAssetId)) {
-            context.addIssue({ code: 'custom', path: ['parameters', index, 'defaultAssetId'], message: 'The default Design asset is missing.' });
-        }
-        if (parameter.kind === 'mode' && parameter.defaultModeId !== undefined && !modes.has(parameter.defaultModeId)) {
-            context.addIssue({ code: 'custom', path: ['parameters', index, 'defaultModeId'], message: 'The default Design mode is missing.' });
-        }
+    for (const { index, field, message } of findMissingDesignParameterDefaults(work)) {
+        context.addIssue({ code: 'custom', path: ['parameters', index, field], message });
     }
 });
 export type DesignWorkV1 = z.infer<typeof DesignWorkV1Schema>;
