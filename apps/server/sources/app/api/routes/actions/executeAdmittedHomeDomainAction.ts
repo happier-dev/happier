@@ -1,6 +1,6 @@
-import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import type { FastifyRequest } from "fastify";
-import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { isSessionOrganizationTagDisplayActionIdV1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from "@happier-dev/protocol/actions/actionIdsReviewHumanV1";
 import { ListAccountSessionFollowsResponseV1Schema } from "@happier-dev/protocol/sessions/follow/api";
 import { parseSessionFollowActionResponse } from "@happier-dev/protocol/sessions/follow/actionTransport";
@@ -58,13 +58,14 @@ export async function executeAdmittedHomeDomainAction(
     if (!spec.serverTransport) {
         return null;
     }
+    // Home can't open Folder names or encrypt a tag's name; a Machine of the person can.
+    if (execution?.encryptionMode === "e2ee" && (isSessionSectionActionIdV1(actionId)
+        || isSessionOrganizationTagDisplayActionIdV1(actionId) && spec.requesterAccountContentDemandForInput?.(input, {}))) {
+        return { ok: false, errorCode: "e2ee_machine_required",
+            error: request.apiTokenPrincipal ? API_TOKEN_ENCRYPTED_CONTENT_REFUSAL : "e2ee_machine_required" };
+    }
     if (isSessionSectionActionIdV1(actionId)) {
         if (!execution) return null;
-        if (execution.encryptionMode !== "plain") {
-            return request.apiTokenPrincipal
-                ? { ok: false, errorCode: "present_user_required", error: API_TOKEN_PRESENT_USER_REFUSAL }
-                : { ok: false, errorCode: "e2ee_machine_required", error: "e2ee_machine_required" };
-        }
         return executeAdmittedSessionSectionAction({
             request, actionId, input, signal: execution.signal,
             archiveSession: async (sessionId, authentication) => {

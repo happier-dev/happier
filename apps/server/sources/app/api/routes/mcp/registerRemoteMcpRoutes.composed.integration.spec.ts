@@ -11,7 +11,7 @@ import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent,
 import { ACCOUNT_PLAN_GET_ACTION_ID, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol/discussions/api";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
-import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { ApiTokenGrantV1Schema, isActionWithheldFromApiTokensV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { normalizeAccountFollowNotificationChoiceV1 } from "@happier-dev/protocol/sessions/follow/accountFollow";
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1 } from "@happier-dev/protocol/plugins/availability/actions";
 import { getActionSpec, listActionSpecMcpToolBindings, PublicActionIdSchema } from "@happier-dev/protocol/actions/actionSpecs";
@@ -603,6 +603,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 expect(isActionExecutableFromStandaloneMcp(spec), spec.id).toBe(true);
                 expect(spec.surfaces.mcp, spec.id).toBe(true);
                 expect(PublicActionIdSchema.safeParse(spec.id).success, spec.id).toBe(true);
+                expect(isActionWithheldFromApiTokensV1(spec.id), spec.id).toBe(false);
                 expect(tool.inputSchema).toMatchObject({ type: "object" });
                 expect(tool.annotations).toMatchObject({
                     readOnlyHint: spec.sideEffectClass === "none" || spec.sideEffectClass === "read",
@@ -1047,7 +1048,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         }
     });
 
-    it("preserves the native Home route's PAT authority decision for an E2EE Account", async () => {
+    it("says that only a Machine can answer a Folder Action for an E2EE Account", async () => {
         const { accountId } = await createRotatedE2eeAccount({ seed: 37 });
         const tokenId = crypto.randomUUID();
         const pat = await auth.createApiToken({
@@ -1057,25 +1058,25 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         });
         const app = createTestApp();
         registerSessionOrganizationRoutes(app);
-        try {
+        const call = async (params: object) => {
             const response = await app.inject(remoteMcpTestRequest({
                 method: "POST",
                 url: "/mcp",
                 headers: { authorization: `Bearer ${pat.token}` },
-                payload: {
-                    jsonrpc: "2.0",
-                    id: 31,
-                    method: "tools/call",
-                    params: { name: findMcpToolNameForActionId("session.folders.list"), arguments: {} },
-                },
+                payload: { jsonrpc: "2.0", id: 31, method: "tools/call", params },
             }));
             expect(response.statusCode).toBe(200);
             const { result } = response.json();
             expect(result.isError).toBe(true);
-            expect(JSON.parse(result.content[0].text)).toMatchObject({
-                errorCode: "present_user_required",
-                message: expect.stringMatching(/API token can’t complete this request.*signed-in Happier app/u),
-            });
+            return JSON.parse(result.content[0].text);
+        };
+        try {
+            const named = await call({ name: findMcpToolNameForActionId("session.folders.list"), arguments: {} });
+            expect(named).toMatchObject({ errorCode: "e2ee_machine_required" });
+            expect(named).not.toHaveProperty("retryWith");
+            // action_execute has a field for the Machine, so it says so.
+            expect(await call({ name: "action_execute", arguments: { actionId: "session.folders.list", input: {} } }))
+                .toMatchObject({ errorCode: "e2ee_machine_required", retryWith: "machineId" });
         } finally {
             await app.close();
         }
@@ -1273,25 +1274,31 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 input: { assigned: true, direct: true, team: false, group: false } });
             const tag = (bearer: string) => call(bearer, false, { actionId: "session.tags.set", input: { sessionIds: [followed.id], tagIds: [] } });
             for (const change of [defaults, tag]) expect.soft(await change(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            // Folder names and a new tag's name are encrypted, so their computer handles those too.
+            const folders = (bearer: string) => call(bearer, false, { actionId: "session.folders.list", input: {} });
+            const newTag = (bearer: string) => call(bearer, false, { actionId: "session.tags.create",
+                input: { tagKey: "repairs", sortKey: null, display: { t: "plain", v: { name: "Repairs" } } } });
+            for (const act of [folders, newTag]) expect.soft(await act(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
             // The computer can't carry this one to Home, so it isn't sent there.
             expect.soft(await call(consented, false, { actionId: "account.machineDriveReach.set", input: { rule: null } }))
                 .toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect.soft(received.slice(10).map(({ actionId: sent }) => sent)).toEqual(["follow.preferences.set", "session.tags.set"]);
+            expect.soft(received.slice(10).map(({ actionId: sent }) => sent))
+                .toEqual(["follow.preferences.set", "session.tags.set", "session.folders.list", "session.tags.create"]);
             // A connection limited to another Machine doesn't reach Home either.
             expect.soft(await follow(elsewhere)).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
-            for (const bearer of [guestConsented, await oauthToken(accountId)]) {
-                expect.soft(await follow(bearer)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            for (const bearer of [guestConsented, await oauthToken(accountId)]) for (const act of [follow, folders, newTag]) {
+                expect.soft(await act(bearer)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             }
-            expect(received).toHaveLength(12);
+            expect(received).toHaveLength(14);
             daemon.disconnect();
             await disconnected;
             await db.machine.update({ where: { id: machine.id }, data: { active: false } });
             expect(await call(token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             expect(await listArtifacts(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            for (const change of [follow, defaults, tag]) {
+            for (const change of [follow, defaults, tag, folders, newTag]) {
                 expect(await change(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             }
-            expect(received).toHaveLength(12);
+            expect(received).toHaveLength(14);
         } finally {
             daemon?.disconnect();
             await new Promise<void>(resolve => io.close(() => resolve()));
