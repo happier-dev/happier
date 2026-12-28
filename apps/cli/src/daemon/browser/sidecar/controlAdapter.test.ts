@@ -136,7 +136,7 @@ describe('browser sidecar CDP control adapter', () => {
                 browserSessionId: command.browserSessionId, sidecarId: 'sidecar', transport,
             });
             let settled = false;
-            const opening = adapter.dispatchCommand(command, { signal: lifetime.signal }).then(result => {
+            const opening = Promise.resolve(adapter.dispatchCommand(command, { signal: lifetime.signal })).then(result => {
                 settled = true;
                 return result;
             });
