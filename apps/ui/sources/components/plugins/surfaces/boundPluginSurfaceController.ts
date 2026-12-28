@@ -1090,13 +1090,20 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     };
     // Whose turn last ran each Action here. An edit keeps its Session when another Action settles before the surface publishes it.
     const lastCallerByAction = new Map<string, string | null>();
-    let agentEdit: Readonly<{ published: PublishedAgentEdit; offer: CurrentUiContextAgentEdit }> | undefined;
-    // The surface's own Action reverses its edit, run as this person; the Action's revision check is the
-    // only judge of a newer change. Its settlement returns the way the agent's own edit did.
-    const runAgentEdit = async (direction: 'undo' | 'redo'): Promise<CurrentUiContextAgentEditOutcome> => {
+    type AgentEditHandler = () => Promise<CurrentUiContextAgentEditOutcome>;
+    let agentEdit: Readonly<{
+        published: PublishedAgentEdit;
+        offer: CurrentUiContextAgentEdit;
+        subscription: NonNullable<typeof currentUiActionSubscription>;
+        undoSettled: boolean;
+    }> | undefined;
+    // The surface's own Action reverses the offered edit, run as this person. It still owns revision checks.
+    const runAgentEdit = async (direction: 'undo' | 'redo', handler: AgentEditHandler): Promise<CurrentUiContextAgentEditOutcome> => {
+        const selected = agentEdit;
+        if (!selected || selected.offer[direction] !== handler || selected.subscription !== currentUiActionSubscription) return 'stale';
         const deliver = currentUiContextEnrichment?.onActionResult;
-        if (!agentEdit || !deliver || agentEdit.published.state !== (direction === 'undo' ? 'applied' : 'undone')) return 'unavailable';
-        const { published, offer: { sessionId } } = agentEdit;
+        if (!deliver || selected.published.state !== (direction === 'undo' ? 'applied' : 'undone')) return 'unavailable';
+        const { published, offer: { sessionId } } = selected;
         const result = await dispatchStructuredAction({ pluginId: surfaceContext.pluginId, localId: published.action }, published.input, { activeMountedUi: true });
         const failure = readPluginSurfaceActionFailure(result);
         if (failure?.errorCode === 'version_mismatch') return 'stale';
@@ -1106,19 +1113,36 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 t('artifacts.browser.proposal.actionFailed'), { pluginId: surfaceContext.pluginId }).reason };
         }
         if (ActionApprovalRequestCreatedResultSchema.safeParse(result).success) return 'approvalRequested';
+        if (direction === 'undo' && agentEdit === selected) agentEdit = { ...selected, undoSettled: true };
         deliver({ action: published.action, input: published.input, result }, sessionId);
         return 'done';
     };
-    const offerAgentEdit = (published: PublishedAgentEdit | undefined): CurrentUiContextAgentEdit | undefined => {
+    const offerAgentEdit = (
+        published: PublishedAgentEdit | undefined,
+        subscription: NonNullable<typeof currentUiActionSubscription>,
+    ): CurrentUiContextAgentEdit | undefined => {
+        const previous = agentEdit?.subscription === subscription ? agentEdit : undefined;
         // Selection and tool changes republish the same edit; it keeps its offer and its Session.
-        if (published && agentEdit && sameStrictJsonValue(agentEdit.published, published)) return agentEdit.offer;
+        if (published && previous && sameStrictJsonValue(previous.published, published)) return previous.offer;
         const sessionId = published ? lastCallerByAction.get(published.action) ?? null : null;
-        agentEdit = published && sessionId !== null ? { published, offer: Object.freeze({
+        if (!published || sessionId === null) {
+            agentEdit = undefined;
+            return undefined;
+        }
+        // The surface publishes the new inverse after settling Undo. Keep that Undo's notice
+        // attached to the inverse; any intervening offer retires the notice's callback.
+        const followsUndo = previous?.undoSettled && published.state === 'undone'
+            && previous.published.action === published.action && previous.offer.title === published.title
+            && previous.offer.sessionId === sessionId;
+        const undo: AgentEditHandler = () => runAgentEdit('undo', undo);
+        const redo: AgentEditHandler = followsUndo ? previous.offer.redo : () => runAgentEdit('redo', redo);
+        const offer = Object.freeze({
             sessionId, state: published.state, title: published.title,
             ...(published.detail === undefined ? {} : { detail: published.detail }),
-            undo: () => runAgentEdit('undo'), redo: () => runAgentEdit('redo'),
-        }) } : undefined;
-        return agentEdit?.offer;
+            undo, redo,
+        });
+        agentEdit = { published, offer, subscription, undoSettled: false };
+        return offer;
     };
     const publishCurrentUiContext = (request: PluginUiHostApiRequestEnvelopeV1): PluginUiJsonValueV1 => {
         const normalized = normalizeCurrentUiContextPublication({
@@ -1132,7 +1156,9 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         }
         const record = normalized.enrichment?.recordRef;
         const subscription = currentUiActionSubscription;
-        const offeredEdit = record && subscription ? offerAgentEdit(normalized.agentEdit) : undefined;
+        const previousRecord = currentUiContextEnrichment?.recordRef;
+        if (!record || record.kind !== previousRecord?.kind || record.id !== previousRecord.id || !subscription) agentEdit = undefined;
+        const offeredEdit = record && subscription ? offerAgentEdit(normalized.agentEdit, subscription) : undefined;
         const enrichment = normalized.enrichment && record && subscription ? {
             ...normalized.enrichment,
             ...(offeredEdit ? { agentEdit: offeredEdit } : {}),
@@ -1197,6 +1223,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         if (isInteractionCurrent()) mountedHandlerBundle?.setCurrentUiContextEligibility?.(eligible);
     };
     const clearCurrentUiContext = (): void => {
+        agentEdit = undefined;
         currentUiContextEnrichment = null;
         if (isCurrent()) mountedHandlerBundle?.currentUiContext?.clear();
     };

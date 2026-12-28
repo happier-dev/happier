@@ -2067,25 +2067,36 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             .toMatchObject({ qualifiedActionId: `${FACTS.pluginId}/layers-edit`, input, executionSurface: 'ui', mountedHostedUiAction: true });
         expect(delivered).toHaveBeenLastCalledWith({ action: 'layers-edit', input, result: { frameRevision: 6 } });
         // The undone edit still belongs to the Session that made it.
-        const undone = (await publish({ ...agentEdit, state: 'undone' })).agentEdit!;
+        const redoInput = { ...input, expectedFrameRevision: 6 };
+        const undone = (await publish({ ...agentEdit, state: 'undone', input: redoInput })).agentEdit!;
         expect(undone).toMatchObject({ sessionId: 'chat-a', state: 'undone' });
-        await expect(undone.redo()).resolves.toBe('done');
+        await expect(offer.redo()).resolves.toBe('done');
         expect.soft(executeContributedAction.mock.calls[1]?.[1], 'Redo uses the active page’s present-person admission')
-            .toMatchObject({ qualifiedActionId: `${FACTS.pluginId}/layers-edit`, input, executionSurface: 'ui', mountedHostedUiAction: true });
-        await publish(agentEdit);
+            .toMatchObject({ qualifiedActionId: `${FACTS.pluginId}/layers-edit`, input: redoInput, executionSurface: 'ui', mountedHostedUiAction: true });
+        // Keep the original callback as the Side Chat notice does. A later canvas edit
+        // has the same Action and title but a different, currently valid inverse.
+        const newer = (await publish({ ...agentEdit, input: { ...input, expectedFrameRevision: 7 } })).agentEdit!;
+        await expect(newer.undo()).resolves.toBe('done');
+        const undoneNewer = (await publish({ ...agentEdit, state: 'undone',
+            input: { ...input, expectedFrameRevision: 8 } })).agentEdit!;
+        const beforeStaleRedo = executeContributedAction.mock.calls.length;
+        await expect.soft(offer.redo()).resolves.toBe('stale');
+        expect.soft(executeContributedAction).toHaveBeenCalledTimes(beforeStaleRedo);
+        await expect(undoneNewer.redo()).resolves.toBe('done');
+        const current = (await publish(agentEdit)).agentEdit!;
 
         // The Action is the one judge of a newer change; its other refusals keep their own words.
         settlement = { ok: false, code: 'version_mismatch', message: 'The Design work changed.' };
-        await expect(offer.undo()).resolves.toBe('stale');
+        await expect(current.undo()).resolves.toBe('stale');
         settlement = { ok: false, code: 'design_layer_locked', message: 'Design layer "Logo" is locked.' };
-        await expect(offer.undo()).resolves.toEqual({ refused: 'Design layer "Logo" is locked.' });
+        await expect(current.undo()).resolves.toEqual({ refused: 'Design layer "Logo" is locked.' });
         // A lost reply may have saved the Undo, so it never reads as "nothing changed".
         lostReply = true;
-        await expect(offer.undo()).resolves.toEqual({ refused: t('ui.pluginUi.actionNoAnswer') });
+        await expect(current.undo()).resolves.toEqual({ refused: t('ui.pluginUi.actionNoAnswer') });
         lostReply = false;
         settlement = { ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'layers-edit' } };
         const deliveries = delivered.mock.calls.length;
-        await expect(offer.undo()).resolves.toBe('approvalRequested');
+        await expect(current.undo()).resolves.toBe('approvalRequested');
         expect(delivered).toHaveBeenCalledTimes(deliveries);
         // Voice and other callers without a Session own no Side Chat, so their edit is offered in none.
         mounted.onActionResult!(event, null);
