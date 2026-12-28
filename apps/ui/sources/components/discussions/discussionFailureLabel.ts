@@ -59,6 +59,7 @@ export function discussionFailureLabel(errorCode: string | undefined, inSession 
         case 'discussion_archived': return t('session.collaboration.discussion.archivedNotice');
         case 'discussion_encryption_mode_mismatch': return t('session.collaboration.discussion.locked');
         case 'discussion_idempotency_conflict': return t('session.collaboration.discussion.idempotencyConflict');
+        case 'discussion_not_found':
         case 'discussions_unavailable': return t('session.collaboration.discussion.unavailable');
         case 'doc_passage_mismatch':
         case 'server_target_mismatch':
