@@ -87,6 +87,7 @@ import { resolveSettingsRouteTitleKey } from '@/components/settings/navigation/s
 import { readSessionDisplayTitle, sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { readDiscussionTitle, useDiscussionTitleProjections } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import { readSessionBoardItemTabPresentation, useSessionBoardItemTabPresentations, type SessionBoardItemTitleAddress } from '@/components/sessions/board/useSessionBoardItemTitles';
+import { PROFILE_SETTINGS_CHILD_ROUTES } from '@/components/settings/navigation/settingsRouteDefinitions';
 import { matchWorkspaceDestinationRoute, registeredWorkspaceRoutes, workspacePluginAppPageRouteKey, workspaceRouteHref } from '@/components/appShell/workspace/workspaceRoutes';
 import { useWorkspaceDestinationTitles, useWorkspaceFocusedRouteSelector, type WorkspaceDestinationTitle, type WorkspaceFocusedRoute } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -1457,7 +1458,10 @@ function readSettingsEntityTitleDemand(ref: DestinationRef) {
     if (ref.kind !== 'settings') return null;
     const route = matchWorkspaceDestinationRoute(`/settings/${ref.params.pageId ?? ''}`);
     if (route?.routeKey === 'settings/providers/[connectionId]') return { kind: 'provider' as const, id: route.params.connectionId!, serverId: ref.params.serverId };
-    if (route?.routeKey === 'settings/profiles/[profileId]') return { kind: 'profile' as const, id: route.params.profileId!, serverId: ref.params.serverId };
+    if (route?.routeKey === `settings/profiles/${PROFILE_SETTINGS_CHILD_ROUTES.profile}`
+        || route?.routeKey === `settings/profiles/${PROFILE_SETTINGS_CHILD_ROUTES.qualifiedProfile}`) {
+        return { kind: 'profile' as const, id: route.params.profileId!, serverId: ref.params.serverId };
+    }
     // This route's serverId is the MCP entity, not a Home qualifier.
     if (route?.routeKey === 'settings/mcp/[serverId]') return { kind: 'mcp' as const, id: route.params.serverId!, serverId: undefined };
     return null;

@@ -743,6 +743,64 @@ describe('Profile editor acknowledged save', () => {
         expect(rail.tree.findByType(CollectionList).props.count).toBe(1 + builtInPresets.length);
     });
 
+    it('opens and restores Action-created Presets whose IDs also name static Settings pages', async () => {
+        const { PROFILE_CREATE_ACTION_ID_V1 } = await import('@happier-dev/protocol/profiles/profileActionIdsV1');
+        const { resolveCompactAppDestinations, resolveDestinationRefFromHref, hrefForDestinationRef } =
+            await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const { matchWorkspaceDestinationRoute } = await import('@/components/appShell/workspace/workspaceRoutes');
+        const { WorkspaceRouteBody: QualifiedProfileDetailRoute } = await import('@/app/(app)/settings/profiles/detail/[profileId]');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { profileRoute, resolveProfileCollectionSelection } = await import('./profileCollectionRoutes');
+        const { router } = await import('expo-router');
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: true, workflows: false, friends: false,
+        } });
+        const save = await setupAcknowledgedSave({ teams: true });
+        const execute = createFrontDoorActionExecute();
+        const rail = await renderScreen(<ProfileCollectionRail />);
+        for (const [id, name, staticSelection] of [
+            ['new', 'Release review', { kind: 'draft' }],
+            ['default-environment', 'Documentation review', { kind: 'defaultEnvironment' }],
+        ] as const) {
+            const profile = { ...createEmptyCustomProfile(), id, name };
+            const created = execute(PROFILE_CREATE_ACTION_ID_V1, { profile, expectedRevision: 'absent' }, {
+                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: save.scope.serverId, expectedAccountId: save.scope.accountId,
+            });
+            await vi.waitFor(() => expect(save.writtenId()).toBe(id));
+            await act(async () => { save.acknowledge(); });
+            expect(await created).toMatchObject({ ok: true, result: { status: 'updated', id } });
+            await act(async () => { await refreshProfileCatalog(save.scope); });
+            await rail.pressByTestIdAsync(`settings.profiles.row.${id}`);
+            const href = navigation.push.mock.lastCall?.[0] as string;
+            expect(matchWorkspaceDestinationRoute(href)?.params.profileId).toBe(id);
+            expect(resolveProfileCollectionSelection(href)).toEqual({ kind: 'profile', profileId: id });
+
+            const ref = resolveDestinationRefFromHref(catalog, href);
+            expect(ref).not.toBeNull();
+            const restoredRef = JSON.parse(JSON.stringify(ref));
+            const restored = hrefForDestinationRef(catalog, restoredRef);
+            expect(restored).toBe(href);
+            const detail = await renderScreen(
+                <DestinationInstanceHost tabId={id} ref={restoredRef} pathname={restored!} navigation={router} focused visible>
+                    <QualifiedProfileDetailRoute />
+                </DestinationInstanceHost>,
+            );
+            expect(detail.findByTestId('profile-slim-name')?.props.value).toBe(name);
+
+            const staticHref = `/settings/profiles/${id}`;
+            expect(resolveProfileCollectionSelection(staticHref)).toEqual(staticSelection);
+            expect(matchWorkspaceDestinationRoute(staticHref)?.routeKey).toBe(`settings/profiles/${id}`);
+        }
+
+        for (const id of ['detail', 'release review']) {
+            const href = `/settings/profiles/${encodeURIComponent(id)}`;
+            expect(profileRoute(id)).toBe(href);
+            expect(resolveProfileCollectionSelection(href)).toEqual({ kind: 'profile', profileId: id });
+            expect(hrefForDestinationRef(catalog, { kind: 'settings', params: { pageId: `profiles/${id}` } })).toBe(href);
+        }
+    });
+
     it('opens a favorite from both Settings layouts with its only Agent disabled', async () => {
         const { readAgentUniverseBackendTargetKey } = await import('@/agents/catalog/agentUniverse');
         const { listSelectableBundledAgentExecutionTargets } = await import('@happier-dev/agents/definitions');

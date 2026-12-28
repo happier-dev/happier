@@ -564,6 +564,7 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
                 && content.includes(t('workflows.triggers.guided.profile.notFoundTitle'))
                 && content.includes(t('workflows.triggers.guided.profile.notFoundDescription'));
         case 'settings/profiles/[profileId]':
+        case 'settings/profiles/detail/[profileId]':
             return params.profileId === missingRecordId
                 && body.querySelector('[data-testid="settings.profiles.detail.notFound"]') !== null
                 && content.includes(t('profilesPage.notFoundTitle'));

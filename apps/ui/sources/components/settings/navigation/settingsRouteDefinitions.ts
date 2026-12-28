@@ -11,6 +11,14 @@ type SettingsRouteChromeDefinition = Readonly<{
     titleKey?: TranslationKeyNoParams;
 }>;
 
+export const PROFILE_QUALIFIED_DETAIL_SEGMENT = 'detail';
+export const PROFILE_SETTINGS_CHILD_ROUTES = {
+    draft: 'new',
+    defaultEnvironment: 'default-environment',
+    profile: '[profileId]',
+    qualifiedProfile: `${PROFILE_QUALIFIED_DETAIL_SEGMENT}/[profileId]`,
+} as const;
+
 export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefinition[] = [
     { name: 'index', titleKey: 'settings.title', headerBackTitleKey: 'common.home' },
     { name: 'account', titleKey: 'settings.account' },
@@ -168,9 +176,10 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'plugins/diagnostics', titleKey: 'settingsPlugins.views.diagnostics' },
     { name: 'profiles', titleKey: 'settings.profiles' },
     { name: 'index', navigator: 'profiles', titleKey: 'settings.profiles' },
-    { name: 'new', navigator: 'profiles', titleKey: 'profiles.addProfile' },
-    { name: 'default-environment', navigator: 'profiles', titleKey: 'profiles.noProfile' },
-    { name: '[profileId]', navigator: 'profiles', titleKey: 'profiles.editProfile' },
+    { name: PROFILE_SETTINGS_CHILD_ROUTES.draft, navigator: 'profiles', titleKey: 'profiles.addProfile' },
+    { name: PROFILE_SETTINGS_CHILD_ROUTES.defaultEnvironment, navigator: 'profiles', titleKey: 'profiles.noProfile' },
+    { name: PROFILE_SETTINGS_CHILD_ROUTES.profile, navigator: 'profiles', titleKey: 'profiles.editProfile' },
+    { name: PROFILE_SETTINGS_CHILD_ROUTES.qualifiedProfile, navigator: 'profiles', titleKey: 'profiles.editProfile' },
     { name: 'crews', titleKey: 'crews.title' },
     { name: 'index', navigator: 'crews', titleKey: 'crews.title' },
     { name: 'new', navigator: 'crews', titleKey: 'crews.newCrew' },
