@@ -247,6 +247,15 @@ export function showTranscriptRewindSheet(
   return new Promise((resolve) => {
     let finished = false;
     let modalId = '';
+    let pending: Promise<TranscriptRewindOutcome> | undefined;
+    const run = async (selection: RewindScopeSelection) => {
+      pending = params.run(selection);
+      try {
+        return await pending;
+      } finally {
+        pending = undefined;
+      }
+    };
     const finish = () => {
       if (finished) return;
       finished = true;
@@ -263,7 +272,8 @@ export function showTranscriptRewindSheet(
         dimensions: { size: 'md' },
         testID: 'transcript-rewind-sheet',
       },
-      props: { ...params, onFinish: finish },
+      props: { ...params, run, onFinish: finish },
+      onDismissRequest: () => !pending,
       onRequestClose: finish,
     });
   });
