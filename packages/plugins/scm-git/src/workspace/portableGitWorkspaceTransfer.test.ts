@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { assertPortableGitWorkspaceEntries } from '../workspaceIntegration.js';
 
 import {
@@ -283,13 +283,19 @@ describe('portable Git workspace transfer', () => {
         }
     }
 
-    it.each(['branch', 'detached', 'linked'] as const)('copies local branch tips from a %s checkout', async checkout => {
+    it.each([
+        { checkout: 'branch', objectFormat: 'sha1' },
+        { checkout: 'detached', objectFormat: 'sha1' },
+        { checkout: 'linked', objectFormat: 'sha1' },
+        { checkout: 'branch', objectFormat: 'sha256' },
+    ] as const)('copies local branch tips from a $objectFormat $checkout checkout', async ({ checkout, objectFormat }) => {
         const fixture = await mkdtemp(join(tmpdir(), 'portable-git-branches-'));
         const repositoryRoot = join(fixture, 'source');
         const targetPath = join(fixture, 'destination');
+        vi.stubEnv('GIT_DEFAULT_HASH', 'sha1');
         try {
             await mkdir(repositoryRoot);
-            await runGit(repositoryRoot, ['init', '-b', 'main']);
+            await runGit(repositoryRoot, ['init', '-b', 'main', `--object-format=${objectFormat}`]);
             await runGit(repositoryRoot, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'base']);
             const behind = await runGit(repositoryRoot, ['rev-parse', 'HEAD']);
             await runGit(repositoryRoot, ['branch', 'topic/behind']);
@@ -329,7 +335,9 @@ describe('portable Git workspace transfer', () => {
             await expect(runGit(targetPath, ['for-each-ref', '--format=%(objectname) %(refname)'])).resolves.toBe(
                 `${head} refs/heads/main\n${topicTip} refs/heads/topic/behind`,
             );
+            await expect(runGit(targetPath, ['rev-parse', '--show-object-format'])).resolves.toBe(objectFormat);
             await expect(runGit(targetPath, ['rev-parse', 'HEAD'])).resolves.toBe(openedRevision);
+            await expect(runGit(targetPath, ['rev-list', 'HEAD'])).resolves.toBe(await runGit(sourcePath, ['rev-list', 'HEAD']));
             await expect(runGit(targetPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).resolves.toBe(
                 checkout === 'linked' ? 'topic/behind' : checkout === 'detached' ? 'HEAD' : 'main',
             );
@@ -337,6 +345,7 @@ describe('portable Git workspace transfer', () => {
             await expect(runGit(targetPath, ['diff', '--cached', '--quiet'])).resolves.toBe('');
             await expect(readFile(join(targetPath, 'working.txt'), 'utf8')).resolves.toBe('copy me\n');
         } finally {
+            vi.unstubAllEnvs();
             await rm(fixture, { recursive: true, force: true });
         }
     });
