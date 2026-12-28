@@ -149,7 +149,7 @@ async function reportFailure(
     return true;
   }
   if (isActionApprovalDeclinedErrorCode(result.errorCode)) return false;
-  await Modal.alertAsync(t('roles.settings.saveFailed'), presentActionExecutionFailure(result).reason);
+  await Modal.alertAsync(t('roles.settings.saveFailed'), presentActionExecutionFailure(result, undefined, { transportTarget: 'home' }).reason);
   return false;
 }
 

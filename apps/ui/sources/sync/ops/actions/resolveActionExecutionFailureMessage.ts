@@ -164,6 +164,8 @@ export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAp
     outcomeUnknownMessage?: string;
     reviewStart?: boolean;
     retryIntent?: 'send-question-answer';
+    /** The caller knows where a fetch without a typed refusal was sent. */
+    transportTarget?: 'home';
     discussionInSession?: boolean;
     /** Replaces the generic "selected target is unavailable" sentence when the refusal names no more exact reason. */
     targetUnavailableMessage?: string;
@@ -608,7 +610,14 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1) return t('artifacts.storageUnavailable');
     if (code === 'public_share_not_found') return t('shareSheet.publicLink.gone');
     if (typeof code === 'string' && code.startsWith('project_account_')) return t('widgetAdd.refusals.areaUnavailable');
-    if (isHomeUnreachableFailureCode(code)) {
+    // A raw fetch rejection only identifies a Home when the caller supplied that context.
+    const fetchMessage = code == null || code === 'action_failed'
+        ? record instanceof TypeError ? record.message
+            : cause?.errorClass === 'TypeError' && cause.errorCode == null && cause.httpStatus == null && typeof record.error === 'string'
+                ? record.error : null
+        : null;
+    const fetchTransportFailed = fetchMessage !== null && isFetchTransportFailure(fetchMessage, true);
+    if (isHomeUnreachableFailureCode(code) || (fetchTransportFailed && options?.transportTarget === 'home')) {
         return options?.retryIntent === 'send-question-answer'
             ? t('tools.askUserQuestion.offlineRetry')
             : t('settingsPlugins.targetSelection.unreachableThisHome');
@@ -712,10 +721,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'network_error' || code === 'http_error') return t('server.homes.unavailableDescription');
     // The Action executor wraps a fetch rejection in a generic failure and carries its original error class.
     if (code == null || code === 'action_failed') {
-        const fetchMessage = record instanceof TypeError ? record.message
-            : cause?.errorClass === 'TypeError' && cause.errorCode == null && cause.httpStatus == null && typeof record.error === 'string'
-                ? record.error : null;
-        if (fetchMessage !== null && isFetchTransportFailure(fetchMessage, true)) return t('errors.networkError');
+        if (fetchTransportFailed) return t('errors.networkError');
         const httpStatus = cause?.httpStatus ?? record.status;
         if (httpStatus === 502 || httpStatus === 503 || httpStatus === 504) return t('server.homes.unavailableDescription');
         if (cause?.errorClass === 'AbortError') return t('common.requestFailed');

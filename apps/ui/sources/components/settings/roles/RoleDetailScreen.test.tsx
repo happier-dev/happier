@@ -719,6 +719,20 @@ describe('Settings › Roles detail', () => {
         await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(`/settings/roles/${created.id}`));
         expect(storedRole(created.id).name).toBe('Payments reviewer');
     });
+    it('names the unreachable Home when the instructions write loses its connection', async () => {
+        const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
+        const screen = await renderRole();
+        await screen.pressByTestIdAsync('settings.roles.detail.instructions.read');
+        const field = () => screen.findByTestId('settings.roles.detail.instructions')!.props;
+        const write = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+        beforeRoleWrite = write;
+        await act(async () => { field().onChangeText('Instructions edited offline'); });
+        await act(async () => { field().onBlur(); });
+        await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+        expect(write).toHaveBeenCalled();
+        expect(alert).toHaveBeenCalledWith('roles.settings.saveFailed', 'settingsPlugins.targetSelection.unreachableThisHome');
+        expect(storedRole().instructions).toEqual(ownRole.instructions);
+    });
     it('says the Home cannot be reached when a new role is not saved, and keeps the draft', async () => {
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
         const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
