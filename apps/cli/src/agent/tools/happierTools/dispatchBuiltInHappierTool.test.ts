@@ -756,6 +756,66 @@ describe('built-in Happier tools', () => {
     expect(startExecutionRun).not.toHaveBeenCalled();
   });
 
+  it('forwards notifyParentOnCompletion on both action-backed and fallback execution_run_start paths', async () => {
+    for (const value of [true, false, undefined] as const) {
+      const executeActionByToolName = vi.fn(
+        async (toolName: string, args: unknown, defaultSessionId: string): Promise<HappierBuiltInToolDispatchResult> =>
+          ok({ toolName, args, defaultSessionId }),
+      );
+      const startExecutionRun = vi.fn(async (_sessionId: string, request: unknown) => ok(request));
+
+      const actionBacked = await dispatchBuiltInHappierTool({
+        toolName: 'execution_run_start',
+        args: {
+          intent: 'delegate',
+          backendTarget: { kind: 'builtInAgent', agentId: 'cursor' },
+          instructions: 'Delegate task.',
+          ...(value === undefined ? {} : { notifyParentOnCompletion: value }),
+        },
+        sessionId: 'sess-1',
+        surface: 'mcp',
+        deps: {
+          changeTitle: async () => ({ success: true }),
+          startExecutionRun,
+          executeActionByToolName,
+        },
+      });
+      expect(actionBacked.ok).toBe(true);
+      expect(startExecutionRun).not.toHaveBeenCalled();
+      const actionCallInput = (executeActionByToolName.mock.calls[0]?.[1] as { input: Record<string, unknown> }).input;
+      if (value === undefined) {
+        expect(Object.prototype.hasOwnProperty.call(actionCallInput, 'notifyParentOnCompletion')).toBe(false);
+      } else {
+        expect(actionCallInput.notifyParentOnCompletion).toBe(value);
+      }
+
+      const fallbackStartExecutionRun = vi.fn(async (_sessionId: string, request: unknown) => ok(request));
+      const fallback = await dispatchBuiltInHappierTool({
+        toolName: 'execution_run_start',
+        args: {
+          intent: 'review',
+          backendTarget: { kind: 'builtInAgent', agentId: 'cursor' },
+          instructions: 'Review task.',
+          ...(value === undefined ? {} : { notifyParentOnCompletion: value }),
+        },
+        sessionId: 'sess-1',
+        surface: 'mcp',
+        deps: {
+          changeTitle: async () => ({ success: true }),
+          startExecutionRun: fallbackStartExecutionRun,
+          executeActionByToolName: async () => unsupported(),
+        },
+      });
+      expect(fallback.ok).toBe(true);
+      const fallbackRequest = fallbackStartExecutionRun.mock.calls[0]?.[1] as Record<string, unknown>;
+      if (value === undefined) {
+        expect(Object.prototype.hasOwnProperty.call(fallbackRequest, 'notifyParentOnCompletion')).toBe(false);
+      } else {
+        expect(fallbackRequest.notifyParentOnCompletion).toBe(value);
+      }
+    }
+  });
+
   it('dispatches action-backed tools that are direct on the external MCP surface', async () => {
     const executeActionByToolName = vi.fn(async () => ok({ ok: true }));
 

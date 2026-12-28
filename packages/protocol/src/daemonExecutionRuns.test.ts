@@ -89,4 +89,44 @@ describe('DaemonExecutionRunMarkerSchema', () => {
       vendorSessionId: 'vendor-session-123',
     });
   });
+
+  it('validates optional boolean notifyParentOnCompletion in daemon execution-run markers', () => {
+    const baseMarker = {
+      happyHomeDir: '/tmp/happy',
+      pid: 123,
+      happySessionId: 'session_1',
+      runId: 'run_1',
+      callId: 'call_1',
+      sidechainId: 'side_1',
+      intent: 'plan',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      runClass: 'bounded',
+      ioMode: 'request_response',
+      retentionPolicy: 'resumable',
+      status: 'running',
+      startedAtMs: 0,
+      updatedAtMs: 1,
+    };
+
+    const omitted = DaemonExecutionRunMarkerSchema.safeParse(baseMarker);
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.notifyParentOnCompletion).toBeUndefined();
+    }
+
+    const enabled = DaemonExecutionRunMarkerSchema.safeParse({ ...baseMarker, notifyParentOnCompletion: true });
+    expect(enabled.success).toBe(true);
+    if (enabled.success) {
+      expect(enabled.data.notifyParentOnCompletion).toBe(true);
+    }
+
+    const disabled = DaemonExecutionRunMarkerSchema.safeParse({ ...baseMarker, notifyParentOnCompletion: false });
+    expect(disabled.success).toBe(true);
+    if (disabled.success) {
+      expect(disabled.data.notifyParentOnCompletion).toBe(false);
+    }
+
+    expect(DaemonExecutionRunMarkerSchema.safeParse({ ...baseMarker, notifyParentOnCompletion: 'true' }).success).toBe(false);
+    expect(DaemonExecutionRunMarkerSchema.safeParse({ ...baseMarker, notifyParentOnCompletion: 1 }).success).toBe(false);
+  });
 });

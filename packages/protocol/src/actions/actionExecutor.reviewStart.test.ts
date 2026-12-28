@@ -187,4 +187,58 @@ describe('createActionExecutor (review.start)', () => {
     });
     expect(executionRunStart).not.toHaveBeenCalled();
   });
+
+  it('forwards notifyParentOnCompletion to executionRunStart without leaking it into intentInput', async () => {
+    for (const value of [true, false, undefined] as const) {
+      const executionRunStart = vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
+      const executor = createActionExecutor(createDeps({ executionRunStart }));
+
+      const res = await executor.execute(
+        'review.start',
+        {
+          sessionId: 's1',
+          engineIds: ['codex'],
+          instructions: 'Review this.',
+          ...(value === undefined ? {} : { notifyParentOnCompletion: value }),
+        },
+        { defaultSessionId: 's1' },
+      );
+
+      expect(res.ok).toBe(true);
+      const [, request] = executionRunStart.mock.calls[0] as [string, Record<string, unknown>];
+      if (value === undefined) {
+        expect(Object.prototype.hasOwnProperty.call(request, 'notifyParentOnCompletion')).toBe(false);
+      } else {
+        expect(request.notifyParentOnCompletion).toBe(value);
+      }
+      const intentInput = request.intentInput as Record<string, unknown>;
+      expect(Object.prototype.hasOwnProperty.call(intentInput, 'notifyParentOnCompletion')).toBe(false);
+    }
+  });
+
+  it('does not leak notifyParentOnCompletion into inline review input for current_session reviews', async () => {
+    for (const value of [true, false, undefined] as const) {
+      const executionRunStart = vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
+      const reviewStartInline = vi.fn(async () => ({ ok: true, reviewTurnId: 'turn_1' }));
+      const executor = createActionExecutor(createDeps({ executionRunStart, reviewStartInline }));
+
+      const res = await executor.execute(
+        'review.start',
+        {
+          sessionId: 's1',
+          engineIds: ['codex'],
+          instructions: 'Review inline.',
+          runLocation: 'current_session',
+          ...(value === undefined ? {} : { notifyParentOnCompletion: value }),
+        },
+        { defaultSessionId: 's1' },
+      );
+
+      expect(res.ok).toBe(true);
+      expect(executionRunStart).not.toHaveBeenCalled();
+      const [inlineParams] = reviewStartInline.mock.calls[0] as [Record<string, unknown>];
+      const inlineInput = inlineParams.input as Record<string, unknown>;
+      expect(Object.prototype.hasOwnProperty.call(inlineInput, 'notifyParentOnCompletion')).toBe(false);
+    }
+  });
 });
