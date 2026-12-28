@@ -49,7 +49,7 @@ export function deriveWorkflowPlanRunId(runId: string, invocationId: string, nor
 export function readWorkflowPlanResult(value: JsonValue): Readonly<{ document: string; proposal?: JsonValue }> | null {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
     const record = value as Readonly<{ [key: string]: JsonValue }>;
-    if (typeof record.document !== 'string') return null;
+    if (typeof record.document !== 'string' || Object.keys(record).some((key) => key !== 'document' && key !== 'proposal')) return null;
     return {
         document: record.document,
         ...(record.proposal === undefined ? {} : { proposal: record.proposal }),

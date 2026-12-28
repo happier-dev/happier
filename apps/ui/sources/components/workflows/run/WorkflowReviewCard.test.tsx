@@ -585,6 +585,26 @@ describe('WorkflowReviewCard', () => {
         await screen.pressByTestIdAsync('review-use');
         expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7', value });
     });
+    it('shows every structured result field before approving a result with a document', async () => {
+        const value = { document: 'Release notes', status: 'Verified on staging' };
+        const { screen, onComplete } = await mount({
+            lifecycle: 'waiting_for_review',
+            contract: { kind: 'json', schema: { type: 'object', properties: {
+                document: { type: 'string' }, status: { type: 'string' },
+            }, required: ['document', 'status'] } },
+            progress: progress({ result: value }),
+            onEditPlan: vi.fn(async () => {}),
+        });
+        expect(screen.getTextContent()).toContain(value.document);
+        expect(screen.getTextContent()).toContain(value.status);
+        expect(screen.findHostByTestId('review-plan-edit')).toBeNull();
+        await screen.pressByTestIdAsync('review-show-full');
+        const full = screen.findByTestId('review-full-value');
+        expect(full?.findAll((node) => node.props.children === value.document).length).toBeGreaterThan(0);
+        expect(full?.findAll((node) => node.props.children === value.status).length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync('review-use');
+        expect(onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7' });
+    });
     it('detects Plan from shown JSON, gates Run on proposal validity, and retains completed Plan actions', async () => {
         const onEditPlan = vi.fn(async () => {});
         const onRunPlan = vi.fn(async () => {});
