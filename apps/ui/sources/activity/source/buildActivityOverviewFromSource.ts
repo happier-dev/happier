@@ -50,7 +50,7 @@ import {
     projectSessionContextPresentation,
 } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { resolveSessionWorkspaceDisplayPresentation } from '@/sync/domains/session/listing/sessionWorkspaceDisplayPresentation';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { sessionFollowSourceRuntimeStateLabel } from '@/components/sessions/follow/sessionFollowSourcePresentation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
@@ -309,7 +309,7 @@ function enrichCandidateWithSourceFacts(params: Readonly<{
         serverId && (params.source.activeServer?.serverId ?? params.source.activeServerId) === serverId ? params.source.activeServer?.serverUrl ?? null : null
     );
     const currentServerId = params.source.activeServer?.serverId ?? params.source.activeServerId ?? undefined;
-    const serverName = resolveHomeDisplayLabel(profile, serverId, currentServerId);
+    const serverName = resolveHomeListDisplayLabel(profile, serverId, currentServerId);
     const route = createActivitySurfaceSessionRoute(sessionId, serverId);
     const target = createActivitySurfaceSessionTarget(sessionId, serverId);
     const isKnown = Boolean(serverId);

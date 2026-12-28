@@ -617,7 +617,7 @@ describe('buildActivityOverviewFromSource', () => {
     });
     it.each([
         { name: 'Studio', expected: 'Studio' },
-        { name: 'peer.example.test', expected: 'https://peer.example.test' },
+        { name: 'peer.example.test', expected: 'peer.example.test' },
     ])('keeps a non-active Home distinct from the source Home ($name)', ({ name, expected }) => {
         const source = createSource({ sessions: [createSessionFixture({ id: 'peer-permission', serverId: 'server-b',
             agentState: pendingAgentState('permission') })] });

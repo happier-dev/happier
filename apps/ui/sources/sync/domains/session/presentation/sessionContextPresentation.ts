@@ -19,7 +19,7 @@ import type {
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { t } from '@/text';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 
 export type SessionAudiencePresentation = Readonly<{
     kind: 'direct' | 'team' | 'group';
@@ -237,7 +237,7 @@ export function buildSessionContextFacts(params: Readonly<{
     nowMs?: number;
 }>): SessionContextFacts {
     const homeName = params.serverProfile
-        ? resolveHomeDisplayLabel(params.serverProfile, params.address.serverId, params.currentServerId)
+        ? resolveHomeListDisplayLabel(params.serverProfile, params.address.serverId, params.currentServerId)
         : normalizeLabel(params.homeName);
     const encryption = params.awareness?.encryption ?? null;
     // Both workspace inputs are already filtered by their canonical owners: Lane 09A omits

@@ -183,6 +183,47 @@ describe('Inbox Work row stability', () => {
         } finally { await screen.unmount(); tablet.mockRestore(); }
     });
 
+    it('shows distinct compact Home labels in narrow Session Updates', async () => {
+        const { buildActivityOverviewFromSource } = await import('@/activity/source/buildActivityOverviewFromSource');
+        const responsive = await import('@/utils/platform/responsive');
+        const tablet = vi.spyOn(responsive, 'useIsTablet').mockReturnValue(false);
+        const host = 'nldw3-5-36-32.long-shared-tailnet.example.test:8443';
+        const homes = ['north', 'south'].map((suffix) => ({
+            id: 'home-' + suffix, name: '', serverUrl: `https://${host}/${suffix}/`,
+            createdAt: 1, updatedAt: 1, lastUsedAt: 1, source: 'manual' as const,
+        }));
+        const sessions = homes.map((home) => createSessionFixture({ id: 'session-' + home.id, serverId: home.id,
+            metadata: { path: '/home/alice/garden', displayName: 'Session ' + home.id, host: 'dev-machine' } }));
+        const overview = buildActivityOverviewFromSource({
+            source: {
+                isDataReady: true, activeServerId: 'current-home',
+                sessionsById: Object.fromEntries(sessions.map(session => [session.id, session])),
+                serverProfilesById: Object.fromEntries(homes.map(home => [home.id, home])),
+                sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {},
+                sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {},
+            },
+            addresses: sessions.map((session, index) => ({ sessionId: session.id, serverId: homes[index]!.id })),
+            nowMs: 1000,
+        });
+        expect(overview.candidates).toHaveLength(2);
+        const screen = await renderScreen(<>{overview.candidates.map((candidate) => (
+            <InboxWorkItemRow key={candidate.sessionId}
+                item={{ kind: 'session', key: candidate.sessionId, foldedUnderRunId: null,
+                    entry: { candidate, pendingPermissions: [], pendingUserActions: [] } }}
+                spansHomes workflowServerId="current-home" identityDisplay="none" presentation="screen"
+                navigate={vi.fn()} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />
+        ))}</>);
+        try {
+            expect(screen.getTextContent()).not.toContain('https://');
+            for (const suffix of ['north', 'south']) {
+                const shownHome = `${host}/${suffix}`;
+                expect(screen.getTextContent()).toContain(shownHome);
+                expect(screen.getTextContent()).not.toContain(shownHome + '/');
+                expect(screen.findByTestId(`inbox.session.session-home-${suffix}`)?.props.accessibilityLabel).toContain(shownHome);
+            }
+        } finally { await screen.unmount(); tablet.mockRestore(); }
+    });
+
     it('opens failed Run updates directly from the run row', async () => {
         const row = workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'failed', state: 'failed', failureUnseen: true }), null);
         const groups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [row], automationRuns: [], automationServerId: null,
