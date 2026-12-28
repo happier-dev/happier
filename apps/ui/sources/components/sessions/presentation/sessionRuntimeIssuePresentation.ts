@@ -792,6 +792,16 @@ export function isSessionProviderCreditExhausted(issue: SessionRuntimeIssueV1 | 
     return issue?.source === 'usage_limit' && issue.failureCause?.providerErrorCode === 'billing_error';
 }
 
+function presentAttachmentRefusalRecovery(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
+    const cause = issue?.failureCause;
+    if (issue?.status !== 'failed' || issue.source !== 'agent_session_error'
+        || issue.inputRejected || cause?.phase !== 'turn' || !cause.providerErrorMessage) return null;
+    const message = cause.providerErrorMessage.trim();
+    const refusedMedia = /^Invalid (?:image|audio) in your last message\./i.test(message)
+        || (cause.httpStatus === 400 && /^messages\.\d+\.content\.\d+\.(?:image|audio)\./i.test(message));
+    return refusedMedia ? t('session.rollback.rewind.refusedAttachmentRecovery') : null;
+}
+
 /** What the provider refused, from the same facts as the CLI's closed line (`presentSessionRuntimeIssueSourcePreview`). */
 function presentProviderRefusal(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
     if (isSessionProviderCreditExhausted(issue)) return t('session.runtimeFailure.providerCreditExhausted');
@@ -840,6 +850,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     summary: string | null;
     /** When present, replaces the stored diagnostic preview in Session history. */
     transcriptSummary: string | null;
+    /** A next step for a failed Session turn that keeps the original diagnosis visible. */
+    transcriptRecovery: string | null;
     /** A named-model diagnostic left inline by the original provider refusal. */
     transcriptModelDetail: string | null;
     /** True when no known cause explains the failure, so `summary` is only the plain fallback line. */
@@ -955,6 +967,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ...(keyRefusal ? { providerKeyError: keyRefusal.error } : {}),
         summary,
         transcriptSummary: teamAccountNotRestored ? null : keyRefusal?.message ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        transcriptRecovery: context?.sessionRestart === 'unavailable' ? null : presentAttachmentRefusalRecovery(issue),
         transcriptModelDetail: !rejectedTurnModel && issue?.code === 'provider_model_not_found'
             ? issue.failureCause?.providerErrorMessage ?? null : null,
         unexplained: summary === t('errors.agentStoppedWithError'),

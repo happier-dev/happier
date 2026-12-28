@@ -117,6 +117,8 @@ export function prepareTranscriptMessageBody(
             ? formatSessionFailureLine([message.text])
             : formatSessionFailureLine([usageLimitIssue.summary,
                 isAgentsAtOnceLimitIssue(runtimeIssue) ? t('planSurface.quotaLive.agents') : usageLimitIssue.reset])
+        : presentedIssue?.transcriptRecovery
+        ? formatSessionFailureLine([message.text, presentedIssue.transcriptRecovery])
         : runtimeIssue && (presentedIssue?.transcriptSummary
             || (presentedIssue?.unexplained && message.meta?.runtimeIssueHasNativeReason))
         ? formatSessionFailureLine([showNativeReason ? message.text : presentedIssue.transcriptSummary])

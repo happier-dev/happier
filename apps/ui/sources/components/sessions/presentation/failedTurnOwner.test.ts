@@ -27,6 +27,32 @@ describe('a failed turn in the owner\'s app', () => {
         expect(presentExecutionRunFailureSummary(runError)?.summary).toBe(row.text);
     });
 
+    it.each([
+        { agentId: 'codex', code: 'codex_app_server_turn_failed', failureReason: 'unclassified_provider_error',
+            providerErrorMessage: 'Invalid image in your last message. Please remove it and try again.' },
+        { agentId: 'pi', code: 'pi_provider_session_error', failureReason: 'unknown', httpStatus: 400,
+            providerErrorMessage: 'messages.2.content.1.image.source.base64: The image was refused' },
+        { agentId: 'opencode', code: 'opencode_provider_session_error', failureReason: 'unknown', httpStatus: 400,
+            providerErrorCode: 'invalid_request_error',
+            providerErrorMessage: 'messages.2.content.1.image.source.base64: The image was refused' },
+    ])('offers a way back after a $agentId attachment refusal', ({ agentId, code, ...failureCause }) => {
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 1_000,
+            agentId, agentTurnId: 'turn-1', code, failureCause: { phase: 'turn', retryable: false, ...failureCause },
+        });
+        const row = {
+            kind: 'agent-text' as const, id: 'a', localId: null, createdAt: 1, text: failureCause.providerErrorMessage,
+            meta: { source: 'runtime' as const, runtimeIssueHasNativeReason: true as const, runtimeIssueV1: issue },
+        };
+        const displayed = resolveTranscriptMessageDisplayText(row).text;
+        expect(displayed).toContain(failureCause.providerErrorMessage);
+        expect(displayed).toContain('Conversation only');
+        expect(displayed).toContain('start a new Session');
+        expect(displayed).toContain('without the attachment');
+        expect(resolveTranscriptMessageDisplayText(row, { sessionRestart: 'unavailable' }).text)
+            .not.toContain('Conversation only');
+    });
+
     it('explains when a shared connection cannot apply its reasoning limits in the transcript row', () => {
         const code = 'request_constraint_unsupported';
         const meta = { source: 'runtime' as const, runtimeIssueV1: SessionRuntimeIssueV1Schema.parse({
