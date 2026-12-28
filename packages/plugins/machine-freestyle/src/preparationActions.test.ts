@@ -123,15 +123,22 @@ describe('Freestyle preparation through public Actions', () => {
     try {
       const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', v.input, { surface: 'plugin' }));
       expect(result).toMatchObject({ kind: 'unknown', nativeOperationRef: { value: { name: v.name } } });
+      const beforeInspect = v.calls.length;
       const recovered = MachineProvisionerPreparationInspectResultV1Schema.parse(await kit.invokeAction('prepare-inspect',
         phase === 'create' && result.kind === 'unknown' ? { nativeOperation: result.nativeOperationRef }
           : { operationId: v.input.operationId, launch: v.input.input.launch.choices }, { surface: 'plugin' }));
-      expect(recovered).toMatchObject({ kind: phase === 'create' ? 'failed' : 'ready' });
+      expect(v.calls.slice(beforeInspect).filter(call => call.method !== 'GET')).toEqual([]);
+      expect(recovered).toMatchObject({ kind: 'failed', ...(phase === 'capture' ? {
+        code: 'freestyle_preparation_cleanup_required',
+        nativeOperationRef: { value: { vmId: 'vm-builder', snapshotId: 'sh-prepared' } },
+      } : {}) });
       expect(v.calls.filter(call => call.method === 'POST' && call.path === '/v5/vms')).toHaveLength(1);
-      const reference = recovered.kind === 'ready' ? { artifact: recovered.artifact }
-        : recovered.kind === 'failed' ? { nativeOperation: recovered.nativeOperationRef } : null;
-      if (!reference) throw new Error('Missing retained cleanup identity');
-      expect(await kit.invokeAction('prepare-destroy', reference, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+      if (recovered.kind !== 'failed') throw new Error('Missing retained cleanup identity');
+      const beforeCleanup = v.calls.length;
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: recovered.nativeOperationRef }, { surface: 'plugin' }))
+        .toEqual({ kind: 'confirmed' });
+      if (phase === 'capture') expect(v.calls.slice(beforeCleanup).filter(call => call.method === 'DELETE').map(call => call.path))
+        .toEqual(['/v5/snapshots/sh-prepared', '/v5/vms/vm-builder']);
       expect(JSON.stringify(result)).not.toContain('private-');
     } finally { await kit.dispose(); v.cleanup(); }
   });

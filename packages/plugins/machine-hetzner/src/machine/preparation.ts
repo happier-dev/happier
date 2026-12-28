@@ -200,12 +200,15 @@ export function createHetznerPreparationClient(options: HetznerNativeClientOptio
     } catch (error) { return failure(error, operation); }
   }
   async function destroy(input: { artifact?: Artifact; nativeOperation?: Operation }, waitForObservation: () => Promise<void>): Promise<DestroyResult> {
-    let operation = input.artifact ? HetznerPreparedArtifactSchema.parse(input.artifact) : HetznerPreparationOperationSchema.parse(input.nativeOperation);
+    const { imageId, ...initial } = input.artifact
+      ? HetznerPreparedArtifactSchema.parse(input.artifact)
+      : { ...HetznerPreparationOperationSchema.parse(input.nativeOperation), imageId: undefined };
+    let operation = initial;
     try {
       const found = await discover(operation);
-      operation = { ...operation, ...found.operation };
-      if (input.artifact && found.image && input.artifact.imageId !== found.image.id) throw new HetznerNativeError('native_identity_mismatch');
-      const nativeImage = input.artifact ? await image(input.artifact.imageId, operation) : found.image;
+      operation = found.operation;
+      if (imageId !== undefined && found.image && imageId !== found.image.id) throw new HetznerNativeError('native_identity_mismatch');
+      const nativeImage = imageId === undefined ? found.image : await image(imageId, operation);
       if (nativeImage) {
         await request('/images/' + nativeImage.id, 'DELETE', undefined, true);
         if (await image(nativeImage.id, operation) !== null) return { kind: 'pending', nativeOperationRef: reference(operation) };

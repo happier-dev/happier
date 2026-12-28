@@ -237,8 +237,9 @@ export function createFlyPreparationClient(request: typeof fetch, organizationSl
     }
   }
   async function destroy(input: { artifact?: Artifact; nativeOperation?: Operation }): Promise<DestroyResult> {
-    const artifact = input.artifact && FlyPreparedArtifactSchema.parse(input.artifact);
-    const operation = artifact ?? FlyPreparationOperationSchema.parse(input.nativeOperation);
+    const { imageDigest, ...operation } = input.artifact
+      ? FlyPreparedArtifactSchema.parse(input.artifact)
+      : { ...FlyPreparationOperationSchema.parse(input.nativeOperation), imageDigest: undefined };
     let deletionAccepted = false;
     try {
       const current = await app(operation);
@@ -254,7 +255,7 @@ export function createFlyPreparationClient(request: typeof fetch, organizationSl
       // App deletion acceptance alone is never image-absence evidence. A 401,
       // 403 or transport failure keeps cleanup unknown, never confirmed.
       deletionAccepted = true;
-      if (await image(operation, artifact?.imageDigest)) return { kind: 'pending', nativeOperationRef: reference(operation) };
+      if (await image(operation, imageDigest)) return { kind: 'pending', nativeOperationRef: reference(operation) };
       return { kind: 'confirmed' };
     } catch (error) {
       const result = await failure(error, operation);

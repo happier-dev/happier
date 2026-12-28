@@ -235,15 +235,21 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
     let operation: Operation = artifact ? { operationTag: artifact.operationTag, launch: artifact.launch,
       dropletId: artifact.dropletId, snapshotId: artifact.snapshotId } : DigitalOceanPreparationOperationSchema.parse(input.nativeOperation);
     try {
-      const found = await locate(operation); operation = found.operation;
-      const { source, snapshot } = found;
-      if (source) {
+      let found = await locate(operation); operation = found.operation;
+      if (found.source) {
+        const source = found.source;
         const actions = await collection('/droplets/' + source.id + '/actions', 'actions', nativeActionSchema);
         if (actions.some(action => action.resource_id !== source.id)) throw new PreparationError('digitalocean_preparation_identity_mismatch');
         // A snapshot still being produced must settle before its source is removed,
         // or a newly materialized image could escape this cleanup operation.
         if (actions.some(action => action.type === 'snapshot' && action.status === 'in-progress')) return { kind: 'pending', nativeOperationRef: reference(operation) };
+        // The capture may have completed after the first read of the source's snapshot IDs.
+        if (!found.snapshot && !operation.snapshotId && actions.some(action => action.type === 'snapshot' && action.status === 'completed')) {
+          found = await locate(operation);
+          operation = found.operation;
+        }
       }
+      const { source, snapshot } = found;
       async function removeSnapshot(image: Snapshot) {
         await http('/snapshots/' + encodeURIComponent(image.id), 'DELETE', undefined, true);
         return await snapshotFor(image.id) === null;

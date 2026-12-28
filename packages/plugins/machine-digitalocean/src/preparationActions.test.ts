@@ -24,7 +24,7 @@ function services(request: (request: Request) => Promise<ReturnType<typeof respo
   } as unknown as PluginTestServicesFixture;
 }
 function fixture(options: { lostCreate?: boolean; lostSnapshot?: boolean; mismatch?: boolean; delayedDelete?: boolean;
-  sourceStatus?: string; snapshotInProgress?: boolean; firstSnapshotDelete?: 'failed' | 'pending' } = {}) {
+  sourceStatus?: string; snapshotInProgress?: boolean; snapshotCompletesDuringCleanup?: boolean; firstSnapshotDelete?: 'failed' | 'pending' } = {}) {
   let present = false, snapshotPresent = false, tagged = false, deletionAccepted = false;
   let firstSnapshotDelete = options.firstSnapshotDelete;
   const calls: Request[] = [];
@@ -48,6 +48,10 @@ function fixture(options: { lostCreate?: boolean; lostSnapshot?: boolean; mismat
         snapshotPresent = true;
         if (options.lostSnapshot) throw new TypeError('lost connection');
         return response(201, { action: { id: 9, status: 'completed', type: 'snapshot', resource_id: 42, resource_type: 'droplet' } });
+      }
+      if (path === '/v2/droplets/42/actions' && options.snapshotCompletesDuringCleanup) {
+        snapshotPresent = true;
+        return response(200, { actions: [{ id: 9, status: 'completed', type: 'snapshot', resource_id: 42, resource_type: 'droplet' }], links: {} });
       }
       if (path === '/v2/droplets/42/actions') return response(200, { actions: options.snapshotInProgress
         ? [{ id: 9, status: 'in-progress', type: 'snapshot', resource_id: 42, resource_type: 'droplet' }] : [], links: {} });
@@ -221,6 +225,19 @@ describe('DigitalOcean preparation through public Actions', () => {
       if (pending.kind !== 'pending') throw new Error('Expected retained build');
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: pending.nativeOperationRef }, { surface: 'plugin' })).toMatchObject({ kind: 'pending' });
       expect(native.calls.some(call => call.method === 'DELETE')).toBe(false);
+    } finally { await kit.dispose(); }
+  });
+
+  it('cleans a snapshot that completes between reading its source and reading the actions', async () => {
+    const native = fixture({ snapshotCompletesDuringCleanup: true }), kit = await kitFor(native);
+    native.setPresent(true);
+    try {
+      const before = await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' });
+      if (before.kind !== 'pending') throw new Error('Expected retained build');
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: before.nativeOperationRef }, { surface: 'plugin' }))
+        .toEqual({ kind: 'confirmed' });
+      expect(native.isSnapshotPresent()).toBe(false);
+      expect(native.isPresent()).toBe(false);
     } finally { await kit.dispose(); }
   });
 

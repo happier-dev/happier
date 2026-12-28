@@ -163,9 +163,15 @@ describe('Fly prepared image public native boundary', () => {
     const built = await f.run('prepare-build', buildInput); f.finish();
     const ready = await f.run('prepare-inspect', { nativeOperation: built.nativeOperationRef });
     f.retainImage();
-    expect(await f.run('prepare-destroy', { artifact: ready.artifact })).toMatchObject({ kind: 'pending' });
+    const cleanup = await f.run('prepare-destroy', { artifact: ready.artifact });
+    expect(cleanup).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { appName } } });
     expect(f.appPresent).toBe(false);
     expect(f.calls.at(-1)?.request.url).toContain(encodeURIComponent(digest));
+    f.denyRegistry();
+    expect(await f.run('prepare-destroy', { artifact: ready.artifact, nativeOperation: cleanup.nativeOperationRef }))
+      .toMatchObject({ kind: 'unknown', code: 'fly_preparation_http_401', nativeOperationRef: cleanup.nativeOperationRef });
+    expect(await f.run('prepare-destroy', { nativeOperation: cleanup.nativeOperationRef }))
+      .toMatchObject({ kind: 'unknown', code: 'fly_preparation_http_401', nativeOperationRef: cleanup.nativeOperationRef });
   });
 
   it('uses the existing credential owner for private registry stdin and Basic manifest reads', async () => {
