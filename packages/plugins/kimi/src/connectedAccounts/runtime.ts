@@ -78,6 +78,9 @@ const regions = {
   cn: { apiBase: 'https://api.kimi.com/coding/v1', authBase: 'https://auth.kimi.com' },
   global: { apiBase: 'https://api.kimi.ai/coding/v1', authBase: 'https://auth.kimi.ai' },
 } as const;
+function isGlobalKimiCodeBase(apiBase: string): boolean {
+  return apiBase.replace(/\/+$/u, '') === regions.global.apiBase;
+}
 function diagnostic(code: string) {
   return { code, message: 'Kimi account operation could not complete.', severity: 'error' as const };
 }
@@ -161,7 +164,7 @@ export async function materializeKimiCredentials(request: ConnectedAccountMateri
     });
   }
   // The gateway declares the CN origin for both regions; selected facts retain the actual regional base.
-  const declaredGlobalCode = apiKind === 'code' && apiBase === regions.global.apiBase
+  const declaredGlobalCode = apiKind === 'code' && isGlobalKimiCodeBase(apiBase)
     && request.origin === new URL(regions.cn.apiBase).origin;
   if (new URL(apiBase).origin !== request.origin && !declaredGlobalCode) throw new Error('Kimi selected account origin does not match');
   const headers: Record<string, string> = {};
@@ -254,7 +257,7 @@ export function createKimiConnectedAccountRuntime(): ConnectedAccountRuntime {
         ]);
         const interval = Number(rawInterval);
         if (!code || !deviceId || !apiBase || !interval) return { status: 'unavailable', diagnostic: diagnostic('kimi_device_attempt_unavailable') };
-        const authBase = apiBase === regions.global.apiBase ? regions.global.authBase : regions.cn.authBase;
+        const authBase = isGlobalKimiCodeBase(apiBase) ? regions.global.authBase : regions.cn.authBase;
         const result = await requestDeviceGrantStep<ConnectedAccountAuthCompletionResult>({ http: context.services.http, headers: { 'X-Msh-Device-Id': deviceId }, url: `${authBase}/api/oauth/token`,
           fields: { grant_type: 'urn:ietf:params:oauth:grant-type:device_code', client_id: KIMI_OAUTH_CLIENT_ID, device_code: code }, pollIntervalMs: interval,
           async parseSuccess(body) {
@@ -315,7 +318,7 @@ export function createKimiConnectedAccountRuntime(): ConnectedAccountRuntime {
       ]);
       if (credentialKind !== 'oauth') return health(context);
       if (!refreshToken) return { status: 'unavailable', diagnostic: diagnostic('kimi_refresh_unavailable') };
-      const authBase = oauthHost ?? (apiBase === regions.global.apiBase ? regions.global.authBase : regions.cn.authBase);
+      const authBase = oauthHost ?? (isGlobalKimiCodeBase(apiBase) ? regions.global.authBase : regions.cn.authBase);
       let response;
       try {
         response = await context.services.http.request({ url: `${authBase}/api/oauth/token`, method: 'POST',
