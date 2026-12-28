@@ -147,11 +147,12 @@ export function createAccountEncryptionCurrentnessObservation(options: Readonly<
                 admitReportedAccountMode({ reported: next.mode, custody: options.accountE2eeCustody() });
             } catch (error) {
                 // Settled like any non-retryable verdict until real invalidation. A push carries no statement of the
-                // person's choice; the Home's answer to one fresh read does, and that read decides.
+                // person's choice; the Home's answer to one fresh read does, and that read decides, also by its own failure.
                 invalidate();
                 readError = error;
                 const captured = lifetime;
-                pending = readFresh(captured, true).then(() => undefined, () => undefined)
+                pending = readFresh(captured, true).then(() => undefined)
+                    .catch(failure => { if (lifetime === captured) readError = failure; })
                     .finally(() => { if (lifetime === captured) pending = null; });
                 return true;
             }
