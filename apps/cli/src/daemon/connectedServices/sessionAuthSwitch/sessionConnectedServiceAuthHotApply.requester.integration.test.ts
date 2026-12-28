@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import credentialAxios from '@/api/client/credentialAxios';
 import tweetnacl from 'tweetnacl';
 import { createPersistentTokenGenerator } from 'privacy-kit';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
@@ -416,7 +417,7 @@ describe('requester native subscription hot apply', () => {
     }
     });
   });
-  it('preserves the admitted native subscription after requester admission is retired', async () => {
+  it('inspects the admitted native subscription without reopening requester authority', async () => {
     const runtime = pluginRuntime;
     try {
       const root = join(runtime.happyHomeDir, 'requester-native');
@@ -430,32 +431,7 @@ describe('requester native subscription hot apply', () => {
       const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
       // Real Claude health/codec requires these declared native OAuth scopes.
       const scopes = ['user:inference', 'user:profile', 'user:sessions:claude_code'];
-      const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'bob-group' },
-        incarnation: 'bob-group-incarnation', displayName: 'Bob subscription',
-        policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, activeConnectedAccountId: 'bob-subscription',
-        generation: 7, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
-        members: [{ v: 1, connectedAccountId: 'bob-subscription', priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }],
-      });
-      let groupGeneration = group.generation;
-      const requests: string[] = [];
-      // Only genuine Home HTTP is replaced: group currentness, credential
-      // resolution, admitted Claude codec and native-file writes remain real.
-      vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
-        requests.push(String(config?.headers?.Authorization));
-        const path = new URL(String(url)).pathname;
-        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-        if (path === '/v4/connect/qualified/group') return { status: 200, data: { group: { ...group, generation: groupGeneration } } };
-        if (path === '/v4/connect/qualified/credential') return { status: 200,
-          data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
-            ref: { service, accountId: 'bob-subscription' }, authenticationModeId: 'oauth',
-            revisionSemantics: 'revisioned', credentialRevision: revision, configurationRevision: null,
-            metadata: { scopes }, content: { t: 'plain', v: { v: 1, values: {
-              accessToken: 'bob-admitted', refreshToken: 'bob-refresh', providerAccountId: 'bob', scope: scopes.join(' '),
-            } } },
-          }),
-        };
-        throw new Error(`Unexpected Home path: ${path}`);
-      });
+      const readHome = vi.spyOn(credentialAxios, 'get').mockRejectedValue(new Error('Requester admission retired'));
       const api = await ApiClient.create(credentials);
       const bindings: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
         [serviceId]: { source: 'connected', selection: 'group', groupId: 'bob-group', profileId: 'bob-subscription' },
@@ -493,13 +469,16 @@ describe('requester native subscription hot apply', () => {
       })).toMatchObject({ ok: true });
       const admittedNativeBytes = await readFile(join(root, '.credentials.json'));
       expect(admittedNativeBytes.toString()).toContain('bob-admitted');
-      expect(requests.length).toBeGreaterThan(0);
-      expect(requests.every(bearer => bearer === `Bearer ${credentials.token}`)).toBe(true);
-      groupGeneration += 1;
-      await expect(apply(input('superseded-must-not-apply'))).resolves.toMatchObject({ ok: false });
+      expect(readHome).not.toHaveBeenCalled();
+      await expect(apply(input('unexpected-subscription'))).resolves.toMatchObject({
+        ok: false, errorCode: 'hot_apply_restart_required',
+        serviceResultsByServiceId: {
+          [serviceId]: { status: 'failed', errorCode: 'hot_apply_restart_required' },
+        },
+      });
       await expect(readFile(join(root, '.credentials.json'))).resolves.toEqual(admittedNativeBytes);
-      groupGeneration = group.generation;
       await expect(apply(admittedInput)).resolves.toMatchObject({ ok: true });
+      expect(readHome).not.toHaveBeenCalled();
       await expect(readFile(join(root, '.credentials.json'))).resolves.toEqual(admittedNativeBytes);
     } finally {
       vi.restoreAllMocks();
