@@ -80,7 +80,7 @@ export function useProfilesListModel(params: Readonly<{
             customProfiles: params.customProfiles,
             builtInProfiles,
             favoriteProfileIds: params.favoriteProfileIds,
-            backendEntries: resolvedBackendEntries,
+            backendEntries: params.includeDisabledProfiles ? undefined : resolvedBackendEntries,
             profileEnabledById,
             includeDisabledProfiles: params.includeDisabledProfiles,
         });

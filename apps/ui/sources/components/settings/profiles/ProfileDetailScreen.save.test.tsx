@@ -670,6 +670,50 @@ describe('Profile editor acknowledged save', () => {
         expect(rail.tree.findByType(CollectionList).props.count).toBe(1 + builtInPresets.length);
     });
 
+    it('opens a favorite from both Settings layouts with its only Agent disabled', async () => {
+        const { readAgentUniverseBackendTargetKey } = await import('@/agents/catalog/agentUniverse');
+        const { listSelectableBundledAgentExecutionTargets } = await import('@happier-dev/agents/definitions');
+        const { profileRoute } = await import('./profileCollectionRoutes');
+        const gemini = readAgentUniverseBackendTargetKey('gemini')!;
+        const compatibilityByTargetKey = Object.fromEntries(listSelectableBundledAgentExecutionTargets().flatMap(({ agentId }) => {
+            const key = readAgentUniverseBackendTargetKey(agentId);
+            return key ? [[key, key === gemini]] : [];
+        }));
+        const source = { ...createEmptyCustomProfile(), name: 'Gemini review', compatibilityByTargetKey };
+        const { scope } = await setupAcknowledgedSave({ initialRecord: { v: 1, id: source.id,
+            definition: { kind: 'inline', profile: source }, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} } });
+        storage.setState(state => ({ settings: { ...state.settings,
+            backendEnabledByTargetKey: { [gemini]: false }, favoriteProfiles: [source.id],
+        } }));
+        const page = await renderScreen(<ProfileSettingsIndex />);
+        const rail = await renderScreen(<ProfileCollectionRail />);
+        await vi.waitFor(() => expect(page.findByTestId(`profiles-list-row:${source.id}`), page.getTextContent()).not.toBeNull());
+        await page.pressByTestIdAsync(`profiles-list-row:${source.id}`);
+        expect(navigation.push).toHaveBeenLastCalledWith(profileRoute(source.id));
+        navigation.push.mockClear();
+        await rail.pressByTestIdAsync(`settings.profiles.row.${source.id}`);
+        expect(navigation.push).toHaveBeenLastCalledWith(profileRoute(source.id));
+
+        const detail = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: source.id }} />);
+        expect(detail.findByTestId('profile-slim-name')).not.toBeNull();
+
+        const { renderHook } = await import('@/dev/testkit');
+        const { useStartAsPresetSource } = await import('@/components/sessions/new/startAs/useStartAsPresetSource');
+        const { DEFAULT_SESSION_PRESET_ID } = await import('@happier-dev/protocol/profiles/visibilityV1');
+        const { projectAiLaunchProfileForLegacyUi } = await import('@/sync/domains/profiles/aiLaunchProfileCollection');
+        const picker = await renderHook(() => useStartAsPresetSource({
+            profiles: [projectAiLaunchProfileForLegacyUi(source)], favoriteProfileIds: [source.id], machineId: null,
+            serverId: scope.serverId, defaultPresetId: DEFAULT_SESSION_PRESET_ID,
+        }));
+        await vi.waitFor(() => {
+            const launch = picker.getCurrent().source;
+            expect(launch.status).toBe('ready');
+            const ids = launch.rows?.map(row => row.id);
+            expect(ids).toContain(DEFAULT_SESSION_PRESET_ID);
+            expect(ids).not.toContain(source.id);
+        });
+    });
+
     it('keeps the header to Save and the menu: whether pickers offer the profile is a menu action', async () => {
         const source = { ...createEmptyCustomProfile(), name: 'Research' };
         const record: ProfileRecordV1 = { v: 1, id: source.id, definition: { kind: 'inline', profile: source },

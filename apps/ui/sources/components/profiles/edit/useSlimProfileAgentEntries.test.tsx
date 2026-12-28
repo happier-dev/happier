@@ -103,7 +103,7 @@ describe('useSlimProfileAgentEntries', () => {
         } finally { await hook.unmount(); }
     });
 
-    it.each(['configured', 'installed'] as const)('shows Code and compatible Presets in Start as and Settings with the %s Agent alone', async (targetKind) => {
+    it.each(['configured', 'installed'] as const)('filters Start as and keeps incompatible Presets in Settings with the %s Agent alone', async (targetKind) => {
         await connectHome(targetKind);
         const { ProfilesList } = await import('@/components/profiles/ProfilesList');
         const { useStartAsPresetSource } = await import('@/components/sessions/new/startAs/useStartAsPresetSource');
@@ -139,7 +139,7 @@ describe('useSlimProfileAgentEntries', () => {
                 expect(rowIds).not.toContain('refused');
                 expect(settings.findByTestId(`profiles-list-row:${DEFAULT_SESSION_PRESET_ID}`)).not.toBeNull();
                 expect(settings.findByTestId('profiles-list-row:eligible')).not.toBeNull();
-                expect(settings.findByTestId('profiles-list-row:refused')).toBeNull();
+                expect(settings.findByTestId('profiles-list-row:refused')).not.toBeNull();
             });
         } finally {
             standardCleanup();
