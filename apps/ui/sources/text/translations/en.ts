@@ -10263,7 +10263,7 @@ const enSessionHandoff = {
     subtitle: "Copies this session's conversation history to the other machine. Turn off if it's already there.",
     checking: "Checking both machines for support…",
     updateRequired: "Update Happier on both machines to turn this off.",
-    sessionMissing: "This session's conversation history isn't on the target machine. Turn on “Transfer session data” and try again.",
+    resumeWithTransfer: "Turn on “Transfer session data” and try again.",
     workspaceRequiresTransfer: "Turn on “Transfer session data” to copy or sync workspace files.",
     alwaysOnForNewMachine: "Always on for a new machine: it has nothing to resume from.",
   },

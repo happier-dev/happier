@@ -1283,7 +1283,7 @@ const sessionHandoffTranslationExtensions = {
       subtitle: "Kopiuje historię rozmowy tej sesji na drugi komputer. Wyłącz, jeśli już tam jest.",
       checking: "Sprawdzanie obsługi na obu komputerach…",
       updateRequired: "Zaktualizuj Happier na obu komputerach, aby wyłączyć tę opcję.",
-      sessionMissing: "Na komputerze docelowym nie ma historii tej sesji. Włącz „Przenieś dane sesji” i spróbuj ponownie.",
+      resumeWithTransfer: "Włącz „Przenieś dane sesji” i spróbuj ponownie.",
       workspaceRequiresTransfer: "Włącz „Przenieś dane sesji”, aby kopiować lub synchronizować pliki obszaru roboczego.",
       alwaysOnForNewMachine: "Zawsze włączone dla nowej maszyny: nie ma z czego wznowić.",
     },

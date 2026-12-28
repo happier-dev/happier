@@ -1290,7 +1290,7 @@ const sessionHandoffTranslationExtensions = {
       subtitle: "このセッションの会話履歴を別のマシンにコピーします。すでにある場合はオフにしてください。",
       checking: "両方のマシンで対応状況を確認中…",
       updateRequired: "オフにするには両方のマシンのHappierを更新してください。",
-      sessionMissing: "転送先のマシンにこのセッションの会話履歴がありません。「セッションデータを転送」をオンにして再試行してください。",
+      resumeWithTransfer: "「セッションデータを転送」をオンにして再試行してください。",
       workspaceRequiresTransfer: "ワークスペースのファイルをコピーまたは同期するには「セッションデータを転送」をオンにしてください。",
       alwaysOnForNewMachine: "新しいマシンでは常にオンです。再開元がないためです。",
     },

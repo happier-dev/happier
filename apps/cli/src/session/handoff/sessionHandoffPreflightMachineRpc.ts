@@ -156,5 +156,8 @@ export async function admitSessionHandoffExistingState(input: Readonly<{
     error: 'The target could not verify existing session state. Turn session data transfer on.' };
   if (checked.data.ok) return null;
   if (checked.data.errorCode === 'handoff_existing_state_update_required' && !checked.data.error) return updateRequired();
+  if (checked.data.errorCode === 'existing_session_state_unsupported') {
+    return { ...checked.data, error: 'The destination cannot resume this Session from existing data. Turn on Transfer session data and try again.' };
+  }
   return { ...checked.data, error: checked.data.error ?? checked.data.errorCode };
 }

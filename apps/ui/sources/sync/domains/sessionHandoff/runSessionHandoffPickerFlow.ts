@@ -26,6 +26,7 @@ import {
 
 import {
     executeSessionHandoffAction,
+    isSessionHandoffExistingStateRefusal,
     SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED,
     SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED,
     type ExecuteSessionHandoffActionResult,
@@ -245,7 +246,7 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
             },
         });
         setAwaitingAdmission(false);
-        if (!result.ok && selection.stateTransfer === 'existing' && result.errorCode === 'existing_session_state_unavailable') {
+        if (!result.ok && selection.stateTransfer === 'existing' && isSessionHandoffExistingStateRefusal(result.errorCode)) {
             if (isPickerOpen()) setInlineError(result.errorCode);
             return result;
         }

@@ -1283,7 +1283,7 @@ const sessionHandoffTranslationExtensions = {
       subtitle: "Copia l’historial de conversa d’aquesta sessió a l’altra màquina. Desactiva-ho si ja hi és.",
       checking: "Comprovant la compatibilitat de totes dues màquines…",
       updateRequired: "Actualitza Happier a totes dues màquines per desactivar aquesta opció.",
-      sessionMissing: "L’historial d’aquesta sessió no és a la màquina de destinació. Activa «Transfereix les dades de la sessió» i torna-ho a provar.",
+      resumeWithTransfer: "Activa «Transfereix les dades de la sessió» i torna-ho a provar.",
       workspaceRequiresTransfer: "Activa «Transfereix les dades de la sessió» per copiar o sincronitzar fitxers de l’espai de treball.",
       alwaysOnForNewMachine: "Sempre activat per a una màquina nova: no té res des d’on reprendre.",
     },

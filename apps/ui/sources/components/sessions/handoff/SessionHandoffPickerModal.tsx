@@ -91,7 +91,7 @@ import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/server
 import { readManagedMachineSelectionName, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { isForeignMachineRestricted, readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { movesSessionByRecap } from '@/sync/domains/sessionHandoff/moveSessionByRecap';
-import { SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED, SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
+import { isSessionHandoffExistingStateRefusal, SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED, SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED } from '@/sync/domains/sessionHandoff/executeSessionHandoffAction';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
 import { ModalBackButton } from '@/modal/components/card/ModalBackButton';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -816,7 +816,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                             onPress={toggleTransferSessionData}
                             showChevron={false}
                         />
-                        {inlineErrorCode === 'existing_session_state_unavailable' ? <Text testID="session-handoff-session-data-error" accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: theme.colors.text.destructive }}>{t('sessionHandoff.transferSessionData.sessionMissing')}</Text> : null}
+                        {isSessionHandoffExistingStateRefusal(inlineErrorCode) ? <Text testID="session-handoff-session-data-error" accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: theme.colors.text.destructive }}>{t('sessionHandoff.transferSessionData.resumeWithTransfer')}</Text> : null}
                     </ItemGroup> : null}
                     {!sourceWithoutFolder && !movesByRecap ? <ItemGroup
                         title={t('settingsSession.handoff.groupTitle')}

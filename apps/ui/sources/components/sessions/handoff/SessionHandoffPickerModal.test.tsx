@@ -369,11 +369,11 @@ describe('SessionHandoffPickerModal', () => {
         expect(control.props.accessibilityHint).toBe('sessionHandoff.transferSessionData.updateRequired');
     });
 
-    it('shows the native-state recovery inline and hides the transfer choice for same-machine moves', async () => {
+    it.each(['existing_session_state_unavailable', 'existing_session_state_unsupported'])('shows recovery for %s and hides the transfer choice for same-machine moves', async (errorCode) => {
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
-        const screen = await renderScreen(<SessionHandoffPickerModal onClose={vi.fn()} setChrome={vi.fn()} onResolve={vi.fn()} sessionId="sess_1" serverId={homeA.id} inlineErrorCode="existing_session_state_unavailable" />);
+        const screen = await renderScreen(<SessionHandoffPickerModal onClose={vi.fn()} setChrome={vi.fn()} onResolve={vi.fn()} sessionId="sess_1" serverId={homeA.id} inlineErrorCode={errorCode} />);
         await act(async () => { invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState[0]); });
-        expect(screen.tree.findByProps({ testID: 'session-handoff-session-data-error' }).props.children).toBe('sessionHandoff.transferSessionData.sessionMissing');
+        expect(screen.tree.findByProps({ testID: 'session-handoff-session-data-error' }).props.children).toBe('sessionHandoff.transferSessionData.resumeWithTransfer');
         await act(async () => { invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState[1]); });
         expect(screen.tree.findAll((node) => node.props.testID === 'session-handoff-transfer-session-data')).toHaveLength(0);
     });
@@ -411,7 +411,7 @@ describe('SessionHandoffPickerModal', () => {
             ? [call.machineId] : []).sort()).toEqual(['machine_old', 'machine_source', 'machine_target']);
     });
 
-    it('retains the real picker flow after native-state rejection and retries only the corrected choice', async () => {
+    it.each(['existing_session_state_unavailable', 'existing_session_state_unsupported'])('retains the picker after %s and retries only the corrected choice', async (errorCode) => {
         await applyFixtureState();
         storage.setState({ machines: Object.fromEntries(Object.values(storage.getState().machines).map(machine => [
             machine.id, createHydratedPlainMachineFixture({ id: machine.id, accountId: 'account-a', machine }),
@@ -420,7 +420,7 @@ describe('SessionHandoffPickerModal', () => {
         modalMock.spies.hide.mockClear();
         modalMock.spies.update.mockClear();
         handoffCapabilityRpc.mockImplementation(async ({ method }: { method: string }) => method === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3
-            ? { ok: false, errorCode: 'existing_session_state_unavailable', error: 'Native session is unavailable' }
+            ? { ok: false, errorCode, error: 'Native session could not be resumed' }
             : { protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: true });
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const executor = createDefaultActionExecutor();
@@ -430,9 +430,9 @@ describe('SessionHandoffPickerModal', () => {
         // The modal presentation boundary exposes the real picker's submitted values.
         const config = modalMock.spies.show.mock.calls[0]?.[0] as { props: Omit<SessionHandoffPickerModalProps, 'onClose' | 'setChrome'> };
         config.props.onResolve({ targetMachineId: 'machine_target', stateTransfer: 'existing', workspaceAction: { kind: 'none' } });
-        await expect(flow).resolves.toMatchObject({ ok: false, errorCode: 'existing_session_state_unavailable' });
+        await expect(flow).resolves.toMatchObject({ ok: false, errorCode });
         expect(handoffCapabilityRpc).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, payload: expect.objectContaining({ stateTransfer: 'existing' }) }));
-        expect(modalMock.spies.update).toHaveBeenCalledWith('modal-id', { inlineErrorCode: 'existing_session_state_unavailable' });
+        expect(modalMock.spies.update).toHaveBeenCalledWith('modal-id', { inlineErrorCode: errorCode });
         expect(modalMock.spies.hide).not.toHaveBeenCalled();
         config.props.onResolve({ targetMachineId: 'machine_target', stateTransfer: 'transfer', workspaceAction: { kind: 'none' } });
         await vi.waitFor(() => expect(handoffCapabilityRpc).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, payload: expect.objectContaining({ stateTransfer: 'transfer' }) })));

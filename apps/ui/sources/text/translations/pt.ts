@@ -1317,7 +1317,7 @@ const sessionHandoffTranslationExtensions = {
       subtitle: "Copia o histórico de conversa desta sessão para a outra máquina. Desative se já estiver lá.",
       checking: "Verificando o suporte nas duas máquinas…",
       updateRequired: "Atualize o Happier nas duas máquinas para desativar esta opção.",
-      sessionMissing: "O histórico desta sessão não está na máquina de destino. Ative “Transferir dados da sessão” e tente novamente.",
+      resumeWithTransfer: "Ative “Transferir dados da sessão” e tente novamente.",
       workspaceRequiresTransfer: "Ative “Transferir dados da sessão” para copiar ou sincronizar arquivos do espaço de trabalho.",
       alwaysOnForNewMachine: "Sempre ativado para uma máquina nova: ela não tem de onde retomar.",
     },

@@ -13,6 +13,12 @@ export const SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED = 'handoff_target_requires_
 /** The receiving Machine's Agent can't open what this Session would send. Decided before anything starts. */
 export const SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED = 'handoff_target_agent_version_unsupported';
 
+export function isSessionHandoffExistingStateRefusal(
+  errorCode: string | null | undefined,
+): errorCode is 'existing_session_state_unavailable' | 'existing_session_state_unsupported' {
+  return errorCode === 'existing_session_state_unavailable' || errorCode === 'existing_session_state_unsupported';
+}
+
 type ExecuteAction = (actionId: 'session.handoff', input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
 
 type ExecuteSessionHandoffActionArgs = Readonly<{
