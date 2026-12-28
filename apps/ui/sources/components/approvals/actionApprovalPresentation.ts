@@ -42,6 +42,7 @@ import { describeApprovalActionFields, getApprovalFieldValues, readMaintenanceAp
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveApprovalPhrase, resolveBotDraftActionTitle } from '@/text/actionTitles';
 import { formatFieldChoice } from './approvalFieldValues';
+import { literalApprovalValue, readApprovalFieldLabel } from './approvalFieldRows';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { getTranslationValue, t } from '@/text';
 import { describeBrowserAction } from '@/components/sessions/transcript/references/browserActionPhrase';
@@ -202,6 +203,7 @@ export function readApprovalLead(request: Pick<ApprovalRequest, 'actionId' | 'ac
         // A group (a Workflow's inputs) leads with its values; a member of a shown group is read from the request itself.
         const text = row.path !== path ? getApprovalFieldValues(request.actionArgs, path)[0]
             : row.entries ? joinHappierFacts(...row.entries.map(entry => entry.technical || entry.reference ? null : entry.value))
+            : row.valueFormat === 'clear' ? literalApprovalValue(row, readApprovalFieldLabel(row.title))
             : row.value;
         const line = readFirstPlainLine(text);
         if (line) return line;

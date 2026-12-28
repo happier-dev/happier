@@ -331,7 +331,7 @@ function readTeamPolicyChoice(row: ApprovalValueRow): string | undefined {
  * A declared confidential input is held by the original request and never shown: it reads as supplied under
  * its declared title, not as a missing or unavailable value.
  */
-function literalApprovalValue(row: Pick<ApprovalValueRow, 'value' | 'valueFormat' | 'selectedOptions'>, label = ''): string {
+export function literalApprovalValue(row: Pick<ApprovalValueRow, 'value' | 'valueFormat' | 'selectedOptions'>, label = ''): string {
     return row.valueFormat === 'clear' ? t('approvals.clearsField', { field: label })
         : row.valueFormat === 'unavailable' ? t('common.unavailable')
         : row.valueFormat === 'confidential' ? t('approvals.confidentialSupplied')
