@@ -24,6 +24,8 @@ import { WorkflowRunReadStateSetRequestV1Schema, WorkflowRunReadStateSetResultV1
  */
 
 type ActionExecute = WorkflowActionExecute;
+/** An interface keeps its name in inferred declarations instead of expanding the whole Action context. */
+interface WorkflowRunActionContext extends Omit<ActionExecutorContext, 'surface' | 'signal'> {}
 
 export function createWorkflowRunDetailActions(dependencies: Readonly<{
     execute?: ActionExecute;
@@ -34,7 +36,7 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
         input: unknown,
         parse: (value: unknown) => TResult,
         signal?: AbortSignal,
-        context?: Omit<ActionExecutorContext, 'surface' | 'signal'>,
+        context?: WorkflowRunActionContext,
     ): Promise<TResult> {
         // Dispatch and failure mapping stay at the one shared workflow Action
         // seam; this client only supplies its optional injected executor.
@@ -56,7 +58,7 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
         runId: string,
         signal?: AbortSignal,
         options?: Readonly<{ includeUsage?: boolean }>,
-        context?: Omit<ActionExecutorContext, 'surface' | 'signal'>,
+        context?: WorkflowRunActionContext,
     ) =>
         call('workflow.run.get', WorkflowRunGetRequestV1Schema.parse({ runId, ...options, includeTriggerEventValues: true }),
             (value) => dependencies.execute === undefined
@@ -121,7 +123,7 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
         getInvocation: (
             input: Readonly<{ runId: string; invocationId: string }>,
             signal?: AbortSignal,
-            context?: Omit<ActionExecutorContext, 'surface' | 'signal'>,
+            context?: WorkflowRunActionContext,
         ) =>
             call('workflow.run.invocations.get', input,
                 (value) => dependencies.execute === undefined
