@@ -1026,7 +1026,7 @@ describe('Profile catalog captured Account transport', () => {
         expect(sourceRaw.secrets ?? []).toEqual([]);
         expect(getSavedSecretCatalogSnapshot(signedInScope)?.unreadableOlderSecrets).toMatchObject([]);
     });
-    it('uses the bundled Provider declaration to open a released DeepSeek Profile with its Saved Secret', async () => {
+    it('keeps a released DeepSeek Preset whole with its Saved Secret while the computer values are unknown', async () => {
         const { committed } = await openLegacySecretHome('plain', {
             secretBindingsByProfileId: { deepseek: { DEEPSEEK_AUTH_TOKEN: 'legacy-token' } },
             favoriteProfiles: ['deepseek'],
@@ -1035,12 +1035,17 @@ describe('Profile catalog captured Account transport', () => {
         await vi.waitFor(() => expect(committed).toHaveLength(1));
         const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId,
             source: { kind: 'personal-saved-secret', secretId: 'legacy-token' } });
-        expect(committed[0]).toMatchObject({ operation: 'settings-upgrade', savedSecrets: [{ resourceId }],
-            catalogMutations: { providerConnections: { content: { t: 'plain', v: {
-                connections: [expect.objectContaining({ id: 'legacy-profile-deepseek',
-                    source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
-                })],
-            } }, savedSecretRevisions: [{ resourceId, expectedRevision: 1 }] } } });
+        expect(committed[0]).toMatchObject({ operation: 'settings-upgrade', savedSecrets: [{ resourceId }], catalogMutations: {} });
+        expect(await readProfileCatalogProjection(scope)).toMatchObject({ catalog: { records: [{ record: {
+            id: 'deepseek', enabled: true,
+            secretBindings: { DEEPSEEK_AUTH_TOKEN: formatSharedSavedSecretRefV1(resourceId) },
+            definition: { kind: 'legacy', profile: { defaultBackendTargetKey: 'agent:happier.agent.claude/claude',
+                environmentVariables: expect.arrayContaining([
+                    { name: 'ANTHROPIC_BASE_URL', value: '${DEEPSEEK_BASE_URL:-https://api.deepseek.com/anthropic}' },
+                    { name: 'ANTHROPIC_AUTH_TOKEN', value: '${DEEPSEEK_AUTH_TOKEN}' },
+                    { name: 'ANTHROPIC_MODEL', value: '${DEEPSEEK_MODEL:-deepseek-reasoner}' },
+                ]) } },
+        } }] } });
         expect(sourceRaw.secretBindingsByProfileId).toBeUndefined();
     });
     it('converts the released Machine reach rule at Account open without reading any catalogs', async () => {

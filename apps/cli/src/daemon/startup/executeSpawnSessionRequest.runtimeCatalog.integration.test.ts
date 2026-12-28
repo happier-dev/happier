@@ -4259,6 +4259,42 @@ describe('executeSpawnSessionRequest', () => {
     expect(runnerEnvironment).not.toHaveProperty('MOONSHOT_API_KEY');
   });
 
+  it.each([
+    ['the released address and model', {}, 'https://api.deepseek.com/anthropic', 'deepseek-reasoner'],
+    ['the address and model of this computer', { DEEPSEEK_BASE_URL: 'https://gateway.example.test/anthropic', DEEPSEEK_MODEL: 'own-model' },
+      'https://gateway.example.test/anthropic', 'own-model'],
+  ])('starts a DeepSeek Preset kept from 0.2 with its Saved Secret and %s', async (_name, machineEnvironment, address, model) => {
+    await setAccountSnapshot({ settings: { favoriteProfiles: ['deepseek'] } });
+    const { input, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart('claude', 'claude-deepseek-preset');
+    const { readLegacyProviderBuiltInProfilesV1 } = await import('@happier-dev/protocol/profiles/read');
+    const [profile] = readLegacyProviderBuiltInProfilesV1(new Set(['deepseek']), new Set());
+    const secretRef = 'happier:shared-secret:v1:spawn-fixture';
+    profileRows = [{ id: 'deepseek', revision: 1, content: { t: 'plain', v: { v: 1, id: 'deepseek', enabled: true,
+      promptStack: [], skillSeeds: [], secretBindings: { DEEPSEEK_AUTH_TOKEN: secretRef }, definition: { kind: 'legacy', profile } } } }];
+    await serveSpawnFixtureSecret('synthetic-saved-token');
+    const cli = await writeExecutableShim({ dir: input.options.directory, fileName: process.platform === 'win32' ? 'claude.cmd' : 'claude',
+      contents: process.platform === 'win32' ? '@echo off\r\necho 2.1.0\r\n' : "#!/bin/sh\necho '2.1.0'\n" });
+    const processEnv = { ...input.processEnv, HAPPIER_CLAUDE_PATH: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath, ...machineEnvironment };
+    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+    const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+    const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+    vi.mocked(routeSpawnModeAndWaitForWebhook).mockClear();
+    await vi.mocked(backendTargets.resolveConcreteBackendTargetRefV2).withImplementation(
+      actualBackendTargets.resolveConcreteBackendTargetRefV2,
+      async () => {
+        const result = await executeSpawnSessionRequest({ ...input, processEnv, options: { ...input.options, profileId: 'deepseek',
+          spawnActionContext: { admittedPresetSecretBindingsV1: { requirements: [{ name: 'DEEPSEEK_AUTH_TOKEN', required: true }],
+            bindings: { DEEPSEEK_AUTH_TOKEN: { ref: secretRef } } } } } });
+        expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
+      },
+    );
+    const launch = vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls.at(-1)?.[0];
+    if (!launch) throw new Error('Expected the Session runner to launch');
+    const { buildSpawnChildProcessEnv } = await import('../spawn/buildSpawnChildProcessEnv');
+    expect(buildSpawnChildProcessEnv({ processEnv, extraEnv: launch.extraEnvForChildWithMessage, unsetEnvKeys: launch.unsetEnvKeys }))
+      .toMatchObject({ ANTHROPIC_BASE_URL: address, ANTHROPIC_AUTH_TOKEN: 'synthetic-saved-token', ANTHROPIC_MODEL: model });
+  });
+
   // An Agent's Action, a Workflow and the terminal choose no mode, so the Account's own setting has to decide at the start.
   it.each([
     ['opencode', 'opencodeBackendMode', 'server', ['HAPPIER_OPENCODE_PATH']],
