@@ -1,9 +1,11 @@
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import { isIPv6, type Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
 
 import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
 import { HttpsProxyAgent } from 'https-proxy-agent';
+import { forgetSavedHttpHomeAnswersAtOrigin } from '@/api/client/savedHttpHomeAnswer';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { HomeClientCertificateUnavailableError, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 
@@ -77,6 +79,12 @@ export function assertHomeAgentTarget(origin: string, host: string | null | unde
   }
 }
 
+/** A plain http address may lead to another machine on the next connection, so a closed one makes signed requests ask again. */
+function forgetHomeAnswerOnClose(socket: Duplex, host: string | null | undefined, port: string | number | null | undefined): void {
+  const domain = host && isIPv6(host) ? `[${host}]` : host;
+  if (domain) socket.once('close', () => forgetSavedHttpHomeAnswersAtOrigin(`http://${domain}:${port || 80}`));
+}
+
 function createHttpAgentPool(identity?: HomeAgentIdentity) {
   let direct: DirectHttpAgents | undefined;
   const proxies = new Map<string, HttpsProxyAgent<string>>();
@@ -103,7 +111,14 @@ function createHttpAgentPool(identity?: HomeAgentIdentity) {
           return createConnection({ ...options, ...tls }, callback);
         };
       }
-      return direct = { httpAgent: new HttpAgent(clientKeepAliveAgentOptions), httpsAgent };
+      const httpAgent = new HttpAgent(clientKeepAliveAgentOptions);
+      const createHttpConnection = httpAgent.createConnection.bind(httpAgent);
+      httpAgent.createConnection = (options, callback) => {
+        const socket = createHttpConnection(options, callback);
+        if (socket) forgetHomeAnswerOnClose(socket, options.host, options.port);
+        return socket;
+      };
+      return direct = { httpAgent, httpsAgent };
     },
     proxy(url: string) {
       const existing = proxies.get(url);
@@ -122,6 +137,13 @@ function createHttpAgentPool(identity?: HomeAgentIdentity) {
           if (!options.secureEndpoint) throw new HomeClientCertificateUnavailableError('invalid_configuration');
           assertHomeAgentTarget(identity.origin, options.host, options.port);
           return await connect(request, { ...options, ...tls });
+        };
+      } else {
+        const connect = agent.connect.bind(agent);
+        agent.connect = async (request, options) => {
+          const socket = await connect(request, options);
+          if (!options.secureEndpoint) forgetHomeAnswerOnClose(socket, options.host, options.port);
+          return socket;
         };
       }
       proxies.set(url, agent);

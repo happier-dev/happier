@@ -8,7 +8,7 @@ import { isPublishedIrohOrigin, normalizeServerHttpBaseUrl, resolveActiveHomeHtt
 /** `descriptorIdentityId`: the Home this entry's descriptor names. It counts for this entry's own sign-in and for no other entry. */
 type SavedEntry = Readonly<{ serverId: string; identityId: string | null; descriptorIdentityId: string | null }>;
 
-/** Who answered each address on the current connection; null when no Home is saved to compare, or the person signs in there. */
+/** Who answered each address on the current connection; null when the person signs in there. */
 const answered = new Map<string, string | null>();
 /** For each origin, the entries saved for every Home address on it, read once per connection. */
 const savedAddresses = new Map<string, ReadonlyMap<string, readonly SavedEntry[]>>();
@@ -61,6 +61,18 @@ export function forgetSavedHttpHomeAnswer(serverUrl: string): void {
   const address = readAddress(serverUrl);
   answered.delete(address);
   savedAddresses.delete(new URL(address).origin);
+}
+
+/**
+ * A pooled connection to this origin closed, so every Home address on it is asked again. A person who signs in there can
+ * take longer than an idle connection lives, so their Home stays accepted.
+ */
+export function forgetSavedHttpHomeAnswersAtOrigin(requestUrl: string): void {
+  const { origin } = new URL(readAddress(requestUrl));
+  for (const [address, identityId] of answered) {
+    if (identityId !== null && new URL(address).origin === origin) answered.delete(address);
+  }
+  savedAddresses.delete(origin);
 }
 
 function readAddresses(urls: readonly (string | undefined)[]): string[] {
@@ -170,13 +182,9 @@ export async function assertSavedHttpHomeAnswering(
   if (answered.get(address) === null) return;
   const entries = saved.get(address) ?? [];
   const identityIds = await selectIdentityIdsForSignIn(address, entries, options);
-  if (identityIds.length === 0) {
-    // Another entry here may still have a Home to compare.
-    if (entries.every(entry => !entry.identityId && !entry.descriptorIdentityId)) answered.set(address, null);
-    return;
-  }
+  if (identityIds.length === 0) return;
   const answering = answered.get(address);
-  if (answering === null || (answering && identityIds.includes(answering))) return;
+  if (answering && identityIds.includes(answering)) return;
   const key = [address, ...identityIds].join('\0');
   let comparison = comparing.get(key);
   if (!comparison) {
