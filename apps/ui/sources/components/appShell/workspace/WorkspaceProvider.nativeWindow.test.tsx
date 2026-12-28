@@ -5,9 +5,15 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { Modal } from '@/modal';
+import { resolveKeyboardPlatform } from '@/keyboard/runtime';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { registerDesktopAppWindowReturnHandler } from '@/sync/ops/actions/desktopAppWindowActionDispatch';
 import { hrefForDestinationRef, resolveCompactAppDestinations } from '../destinations/compactAppDestinationCatalog';
+import { useCurrentRouteParams, useCurrentRoutePathname, useCurrentRouteSegments } from './currentRouteLocation';
 import { AppWindowWorkspace } from '@/desktop/window/AppWindowWorkspace';
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 
@@ -42,8 +48,13 @@ const initialStorage = storage.getState();
 function WorkspaceRecordProbe() {
     return React.createElement('WorkspaceOwner', { navigation: useOptionalWorkspaceNavigation() });
 }
+function AppRouteProbe() {
+    return React.createElement('AppRoute', {
+        pathname: useCurrentRoutePathname(), segments: useCurrentRouteSegments(), params: useCurrentRouteParams(),
+    });
+}
 function installBrowserBoundary(input: Record<string, unknown> & { history: object }) {
-    const events = new EventTarget();
+    const events = window;
     vi.stubGlobal('window', { ...input,
         addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
         dispatchEvent: events.dispatchEvent.bind(events),
@@ -81,9 +92,10 @@ describe('native workspace metadata admission', () => {
             if (command === 'desktop_app_window_open') return { windowId: 'native', windowLabel: 'destination_native', ready: true, reused: true };
             return await secureStorage.invoke(command, args) ?? null;
         });
+        const history = { state: null, pushState: vi.fn(), replaceState: vi.fn(), go: vi.fn() };
         installBrowserBoundary({ location: { href: 'https://app.test/desktop/window', pathname: '/desktop/window', search: '', hash: '' },
             sessionStorage: globalThis.sessionStorage,
-            history: { state: null, pushState() {}, replaceState() {}, go() {} },
+            history,
             __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (event: string) => nativeWindow.handlers.delete(event) },
             __TAURI_INTERNALS__: { invoke, metadata: { currentWindow: { label: 'destination_native' } },
                 transformCallback: (callback: (event: { payload: unknown }) => void) => {
@@ -91,7 +103,44 @@ describe('native workspace metadata admission', () => {
                 } } });
         storage.setState({ settings: { ...storage.getState().settings, workspaceTabsSyncEnabled: false } });
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
-        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><AppWindowWorkspace catalog={catalog}><WorkspaceRecordProbe /></AppWindowWorkspace></InjectedAuthProvider>);
+        const { CommandPaletteProvider } = await import('../commandPalette/CommandPaletteProvider');
+        await import('../search/UniversalSearchModal');
+        const machine = createMachineFixture({ id: 'checkout-machine' });
+        storage.getState().applyMachines([machine], false, { sourceServerId: home.id, sourceAccountId: 'alice' });
+        const fresh = createSessionFixture({ id: 'fresh-session', serverId: home.id, metadata: { machineId: machine.id, host: 'checkout.test', path: '/fresh' } });
+        const next = createSessionFixture({ id: 'next-session', serverId: home.id, metadata: { machineId: machine.id, host: 'checkout.test', path: '/next' } });
+        storage.setState({ sessions: { [fresh.id]: fresh, [next.id]: next } });
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [fresh, next].map(session => ({
+            id: 'checkout-' + session.id, serverId: home.id, machineId: machine.id, rootPath: session.metadata!.path!, createdAtMs: 1,
+        })) });
+        const compose = document.createElement('textarea');
+        document.body.append(compose);
+        onTestFinished(() => compose.remove());
+        const showModal = vi.fn<Parameters<typeof Modal.registerProvider>[0]['showModal']>(() => 'search');
+        const unregisterModal = Modal.registerProvider({ showModal, hideModal: () => {}, hideAllModals: () => {}, updateCustomModalProps: () => {} });
+        onTestFinished(unregisterModal);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><CommandPaletteProvider>
+            <AppRouteProbe /><AppWindowWorkspace catalog={catalog}><WorkspaceRecordProbe /></AppWindowWorkspace>
+        </CommandPaletteProvider></InjectedAuthProvider>);
+        const expectComposerSearch = async (sessionId: string, rootPath: string) => {
+            compose.focus();
+            const metaKey = ['macos', 'ios'].includes(resolveKeyboardPlatform());
+            await act(async () => { compose.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'k', code: 'KeyK', ctrlKey: !metaKey, metaKey, bubbles: true, cancelable: true,
+            })); });
+            await vi.waitFor(() => expect(showModal).toHaveBeenCalledOnce());
+            const modal = showModal.mock.lastCall?.[0];
+            if (modal?.type !== 'custom') throw new Error('Expected the Search modal');
+            expect(modal.props).toMatchObject({
+                activeSessionId: sessionId,
+                initialScope: { sessionId, serverId: home.id, accountId: 'alice', machineId: machine.id, rootPath },
+                commands: expect.arrayContaining([
+                    expect.objectContaining({ id: 'project.script.pick' }), expect.objectContaining({ id: 'project.script.runLast' }),
+                ]),
+            });
+            await act(async () => { modal.onHostUnmount?.(); });
+            showModal.mockClear();
+        };
         try {
         expect(screen.root.findAllByType('WorkspaceOwner')).toHaveLength(0);
         await vi.waitFor(() => expect(nativeWindow.handlers.has('desktopAppWindow://record')).toBe(true));
@@ -99,6 +148,12 @@ describe('native workspace metadata admission', () => {
         const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
         const selected = () => navigation().state.tabs[navigation().state.groups[navigation().state.focusedGroupId].activeTabId]?.target;
         expect(selected()?.params).toMatchObject({ id: 'fresh-session', serverId: home.id, accountId: 'alice' });
+        const route = () => screen.root.findByType('AppRoute').props;
+        expect(route()).toMatchObject({
+            pathname: '/session/fresh-session', segments: ['session', '[id]'],
+            params: { id: 'fresh-session', serverId: home.id, accountId: 'alice' },
+        });
+        await expectComposerSearch('fresh-session', '/fresh');
         await act(async () => { completeRead({ ...record, selectedAddress: { kind: 'session', sessionId: 'stale-session' } }); });
         expect(selected()?.params.id).toBe('fresh-session');
         const stopReturn = registerDesktopAppWindowReturnHandler(async () => true);
@@ -114,6 +169,8 @@ describe('native workspace metadata admission', () => {
             ...record, selectedAddress: { kind: 'session', sessionId: 'next-session' },
         } }); });
         expect(selected()?.params.id).toBe('next-session');
+        expect(route()).toMatchObject({ pathname: '/session/next-session', params: { id: 'next-session' } });
+        await expectComposerSearch('next-session', '/next');
         const shows = (destination: unknown) => act(async () => { nativeWindow.handlers.get('desktopAppWindow://record')?.({ payload: {
             ...record, selectedAddress: { kind: 'session', sessionId: 'next-session', destination },
         } }); });
@@ -122,7 +179,11 @@ describe('native workspace metadata admission', () => {
         await shows({ kind: 'run', runId: 'run-1' });
         expect(hrefForDestinationRef(catalog, selected()!)).toMatch(/^\/session\/next-session\/runs\/run-1\?/);
         expect(selected()?.params).toMatchObject({ serverId: home.id, accountId: 'alice' });
+        expect(route()).toMatchObject({ pathname: '/session/next-session/runs/run-1', params: { id: 'next-session', runId: 'run-1' } });
         expect(boundary.mirrors).toEqual([]);
+        expect(history.pushState).not.toHaveBeenCalled();
+        expect(history.replaceState).not.toHaveBeenCalled();
+        expect(window.location.pathname).toBe('/desktop/window');
         await act(async () => { nativeWindow.handlers.get('desktopAppWindow://record')?.({ payload: { invalid: true } }); });
         await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('desktop_app_window_ready', { failure: 'metadata_unavailable' }));
         expect(screen.root.findAllByType('WorkspaceOwner')).toHaveLength(0);

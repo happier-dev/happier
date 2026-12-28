@@ -31,7 +31,7 @@ import { dispatchBrowserBackToLayerStack, hasBrowserBackLayer } from '@/keyboard
 import type { WorkspaceNavigationEntry } from './workspaceNavigationHistory';
 import { useWorkspaceDisplayLayout, useWorkspaceState } from './useWorkspaceState';
 import { useWorkspaceTabSync } from './useWorkspaceTabSync';
-import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue, type WorkspacePhoneControls, type WorkspaceDestinationTitle } from './WorkspaceNavigationContext';
+import { useWorkspaceFocusedRoute, WorkspaceNavigationProvider, type WorkspaceNavigationContextValue, type WorkspacePhoneControls, type WorkspaceDestinationTitle } from './WorkspaceNavigationContext';
 import type { DestinationNavigation } from './DestinationInstanceHost';
 import type { SplitCanvasHostControls } from '../splitCanvas/components/SplitCanvasHost';
 import { createWorkspaceActionAdapter, selectWorkspaceTabsToClose, workspaceActionFailure, type WorkspaceActionOutcome } from './workspaceActions';
@@ -98,6 +98,17 @@ const isSessionViewRoute = (path: string) => matchWorkspaceDestinationRoute(path
 function hostedRouteParams(path: string): Record<string, string> | null {
     const match = matchWorkspaceDestinationRoute(path);
     return match ? { ...match.params } : null;
+}
+
+function AppWindowCurrentRouteLocation({ children }: React.PropsWithChildren): React.ReactElement {
+    const route = useWorkspaceFocusedRoute();
+    const location = React.useMemo(() => {
+        if (!route) return null;
+        const href = hrefForDestinationRef(route.catalog, route.target);
+        if (!href) return null;
+        return readCurrentRouteLocation(href, hostedRouteParams(href.split(/[?#]/, 1)[0]!) ?? {});
+    }, [route]);
+    return <CurrentRouteLocationProvider value={location}>{children}</CurrentRouteLocationProvider>;
 }
 
 export function WorkspaceProvider(props: Readonly<{
@@ -993,9 +1004,11 @@ export function WorkspaceProvider(props: Readonly<{
         closeTab, closeTabs: closeTabsTogether, dispatch, back, forward,
     }), [activateTab, back, closeTab, closeTabsTogether, dispatch, findOpenHref, forward, registerBackStep, readDestinationTitles, publishDestinationTitle, eligible, historyVersion, hostsRoute, navigationForTab, openHref, overlayRoute, newSessionOverlay, ownsRoute, launchPathname, phoneControls, owner.isRestored, displayedState, inputPending, owner.tabSyncStatus, localOwner.windowId, props.appWindow?.record.layoutId, props.appWindow?.record.windowId, renderCatalog, runtime, scope]);
     hostsActiveRoute.current = navigation.active;
+    const content = <><WorkspaceWindowTitle />{typeof props.children === 'function' ? props.children(navigation) : props.children}</>;
     return <WorkspaceRouteHostingContext.Provider value={ownsHref}>
-        <CurrentRouteLocationProvider value={currentRouteLocation}>
-            <WorkspaceNavigationProvider value={navigation} routePathname={pathname} destinationTitles={destinationTitles}><WorkspaceWindowTitle />{typeof props.children === 'function' ? props.children(navigation) : props.children}</WorkspaceNavigationProvider>
-        </CurrentRouteLocationProvider>
+        <WorkspaceNavigationProvider value={navigation} routePathname={pathname} destinationTitles={destinationTitles}>
+            {props.appWindow ? <AppWindowCurrentRouteLocation>{content}</AppWindowCurrentRouteLocation>
+                : <CurrentRouteLocationProvider value={currentRouteLocation}>{content}</CurrentRouteLocationProvider>}
+        </WorkspaceNavigationProvider>
     </WorkspaceRouteHostingContext.Provider>;
 }
