@@ -556,7 +556,7 @@ type HomePublisherClose = Readonly<{
     host: "home";
     binding: HomeSessionPublisherAuthority;
     authority: Extract<PublisherCloseAuthority, { kind: "generation" }>;
-    settleLatestTurn: false;
+    settleLatestTurn: boolean;
     requireCurrentRunner?: never;
     deletedPlacement?: never;
     installedMachineCustody?: never;
