@@ -1153,8 +1153,11 @@ describe('Board shared Run filter membership', () => {
         const laterPage = await boardRunStoragePage([later]);
         runAnswer.mockImplementation(input => runPageCursor(input) === 'page-two'
             ? { body: laterPage, respondAfter: pending.promise } : { body: firstPage, respondAfter: retryPending.promise });
+        const readsBeforeRetry = runAnswer.mock.calls.length;
         await act(async () => { hook.getCurrent().window.retry(); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent().window.loadMoreFailed).toBe(false));
+        await waitForHomeGovernance(() => expect(runAnswer.mock.calls.length).toBeGreaterThan(readsBeforeRetry));
+        // The list keeps saying that it could not be read until a read succeeds.
+        expect(hook.getCurrent().window.loadMoreFailed).toBe(true);
         expect(hook.getCurrent().membership.complete).toBe(false);
         await act(async () => { retryPending.resolve(); await retryPending.promise; });
         await waitForHomeGovernance(() => expect(hook.getCurrent().window.loadingMore).toBe(true));
@@ -1162,6 +1165,7 @@ describe('Board shared Run filter membership', () => {
         await act(async () => { pending.resolve(); await pending.promise; });
         await waitForHomeGovernance(() => expect(hook.getCurrent().membership.members.map(member => member.ref.qualifiedId.id)).toEqual(['later']));
         expect(hook.getCurrent().membership.complete).toBe(true);
+        expect(hook.getCurrent().window.loadMoreFailed).toBe(false);
     });
 
     it('preserves placed Runs from a mounted Home not served by the active Home window', async () => {

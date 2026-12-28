@@ -141,6 +141,8 @@ describe('useSessionSubagentSourceMessages', () => {
                 ...useSessionSubagents({ sessionId: SESSION_ID, session, messages }),
             };
         });
+        // The first answer about the Run list may derive the list once more; streamed text must not.
+        await flushHookEffects();
         const first = hook.getCurrent();
         const initialSourceVersion = storage.getState().sessionMessages[SESSION_ID].subagentSourceVersion;
         const initialMessagesVersion = storage.getState().sessionMessages[SESSION_ID].messagesVersion;
