@@ -107,6 +107,44 @@ it.each([[390, 322, 'Analytics view', 'Studio Mac for Product Analytics'], [390,
     }
 });
 
+// A Project page's side column on a desktop: the range and the Machine left "Heap used" no room at all.
+it.each([[272, 'Heap used'], [272, 'p95 request time'], [360, 'Heap used']])('keeps a desktop card\'s name when its body lends a range and a Machine choice (%i px card, %s)', async (cardWidth, name) => {
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 844, scale: 1, fontScale: 1 });
+    const { WidgetFrameHeaderAction } = await import('./widgetFrameHeaderBinding');
+    const { SelectionListFilterChip } = await import('@/components/ui/selectionList');
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const render = (picker: boolean) => root.render(<View style={{ width: cardWidth }}><WidgetFrame testID="metric" placement="home" frameStyle="card" mark="chart-line"
+        title={name} source="Liveapp Walk 4 · Production" meta="last 24 h" menu={<View testID="metric-menu" style={{ width: 32, height: 28 }} />}
+        body={{ kind: 'content', children: picker ? <WidgetFrameHeaderAction>{() => <SelectionListFilterChip filter={{
+            id: 'run-on', label: 'Run on', valueLabel: 'NLDW6-3-11-20', testID: 'metric-machine',
+            options: [{ id: 'one', label: 'NLDW6-3-11-20' }], onChange: () => {},
+        }} />}</WidgetFrameHeaderAction> : <View /> }} /></View>);
+    const measure = () => measureWebLayout(container, { viewport: { width: 1440, height: 844 }, settle: replay => act(replay) });
+    try {
+        await act(async () => render(true));
+        const layout = await measure();
+        const card = layout.rect('metric');
+        const title = layout.rect('metric.title');
+        expect(title.width).toBeGreaterThan(40);
+        expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth! + 1);
+        for (const id of ['metric-machine', 'metric.meta']) expect(layout.rect(id).top, id).toBeGreaterThanOrEqual(title.bottom);
+        expect(layout.rect('metric-machine').right).toBeLessThanOrEqual(card.right);
+        const menu = layout.rect('metric-menu');
+        expect(menu.right).toBeLessThanOrEqual(card.right);
+        expect(menu.top).toBeLessThan(title.bottom);
+        // The range alone leaves the name its room, so it stays on the title's line.
+        await act(async () => render(false));
+        const words = await measure();
+        expect(words.rect('metric.meta').top).toBeLessThan(words.rect('metric.title').bottom);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        dimensions.mockRestore();
+    }
+});
+
 it.each([[408, false], [700, true]])('shows the name beside a desktop title whole or not at all (%i px card)', async (cardWidth, shown) => {
     const name = 'Conversation Channels';
     const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 844, scale: 1, fontScale: 1 });
