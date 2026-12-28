@@ -340,6 +340,7 @@ function settleSep3415Renewal(params: Readonly<{
             ...(expiresAt ? { expiresAt } : {}),
             renewedAt: now.toISOString(),
         },
+        observedReplayCursor: readStoredSep3415ReplayCursor(endpoint.routingPolicy),
         replayCursor: grant.cursor,
         historyGap: Boolean(grant.truncated),
         ...(warningCode || newAttention ? { healthChangedForAccount: endpoint.accountId } : {}),
@@ -351,6 +352,8 @@ type Sep3415SubscriptionPolicyUpdate = Readonly<{
     expected: Readonly<{ subscriptionId: string; expiresAt: string }>;
     healthChangedForAccount?: string;
     metadata: Sep3415StoredSubscriptionMetadataV1;
+    /** The position this renewal started from; a delivery accepted meanwhile has moved it on. */
+    observedReplayCursor?: string;
     replayCursor?: string;
     historyGap?: boolean;
 }>;
@@ -363,10 +366,13 @@ async function updateSep3415SubscriptionPolicies(updates: readonly Sep3415Subscr
     return await inTx(async tx => {
         let updatedCount = 0;
         const healthChanges = new Set<string>();
-        for (const chunk of portableQueryChunks({ values: updates, bindingsPerValue: 14, fixedBindings: 2 })) {
+        for (const chunk of portableQueryChunks({ values: updates, bindingsPerValue: 18, fixedBindings: 2 })) {
             const cases = join(chunk.map(item => {
                 const policy = withPolicyField("sep3415Subscription", item.metadata);
-                const withCursor = item.replayCursor === undefined ? policy : withPolicyField("sep3415ReplayCursor", item.replayCursor, policy);
+                const storedCursor = readPolicyText("sep3415ReplayCursor");
+                const withCursor = item.replayCursor === undefined ? policy : sql`CASE WHEN ${item.observedReplayCursor === undefined
+                    ? sql`${storedCursor} IS NULL` : sql`${storedCursor} = ${item.observedReplayCursor}`}
+                    THEN ${withPolicyField("sep3415ReplayCursor", item.replayCursor, policy)} ELSE ${policy} END`;
                 const updated = item.historyGap ? withPolicyField("sep3415DeliveryAttention", "historyGap", withCursor) : withCursor;
                 return sql`WHEN ${item.id} THEN ${updated}`;
             }), " ");

@@ -1668,6 +1668,63 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         }
     });
 
+    it.each([undefined, "setup-cursor"])("keeps the position of a delivery accepted while its grant is being renewed (from %s)", async setupCursor => {
+        const fixture = await seedOfflineAutomationTriggerFixture();
+        const now = new Date();
+        const refreshedExpiry = new Date(now.getTime() + 60_000).toISOString();
+        let secret = "";
+        const { endpointId, callbackUrl } = await setupSep3415WebhookSubscriptionV1({
+            accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId, triggerRevision: 1,
+            serverId: "linear-server", eventName: "issues.opened", publicBaseUrl: "https://home.happier.example",
+            subscribe: async ({ signingSecret }) => {
+                secret = signingSecret;
+                return { subscription: { id: "held-renewal", refreshBefore: new Date(now.getTime() + 30_000).toISOString(),
+                    ...(setupCursor ? { cursor: setupCursor } : {}) }, requiresMachineOnlySecret: false };
+            },
+        });
+        const app = createAuthenticatedTestApp();
+        registerPluginWebhookIngressRoute(app as never, {
+            env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" } as NodeJS.ProcessEnv,
+            processAdmission: createPluginWebhookProcessAdmissionV1({
+                maxRequests: 4, maxWorkingBytes: chargePluginWebhookWorkingBytesV1(4_096),
+            }),
+            distributedAdmission: { acquire: async () => ({ ok: true as const, release: async () => {} }) },
+        });
+        const deliver = async () => {
+            const body = Buffer.from(JSON.stringify({ eventId: `evt_${randomUUID()}`, name: "issues.opened",
+                timestamp: new Date().toISOString(), data: {}, cursor: "delivered-cursor" }));
+            const webhookId = `msg_${randomUUID()}`;
+            const webhookTimestamp = String(Math.floor(Date.now() / 1_000));
+            return await app.inject({ method: "POST", url: new URL(callbackUrl).pathname, payload: body, headers: {
+                "content-type": "application/json", "content-length": String(body.byteLength), "webhook-id": webhookId,
+                "webhook-timestamp": webhookTimestamp,
+                "webhook-signature": signStandardWebhook({ keyBytes: Buffer.from(secret.slice("whsec_".length), "base64"), webhookId, webhookTimestamp, rawBody: body }),
+            } });
+        };
+        const startedFrom: Array<string | undefined> = [];
+        const sweep = () => sweepSep3415WebhookSubscriptionRenewalsV1({ batchSize: 500, now, renewSubscription: async input => {
+            if (input.endpointId !== endpointId) return { skipped: true };
+            startedFrom.push(input.cursor);
+            if (startedFrom.length > 1) return { expiresAt: new Date(now.getTime() + 24 * 60 * 60_000).toISOString(), cursor: "renewed-cursor" };
+            const delivered = await deliver();
+            expect(delivered.statusCode, delivered.body).toBe(202);
+            return { expiresAt: refreshedExpiry, cursor: "older-provider-cursor" };
+        } });
+        const readPolicy = async () => (await db.pluginWebhookEndpoint.findUniqueOrThrow({
+            where: { id: endpointId }, select: { routingPolicy: true } })).routingPolicy;
+        try {
+            await app.ready();
+            await sweep();
+            expect(await readPolicy()).toMatchObject({ sep3415ReplayCursor: "delivered-cursor",
+                sep3415Subscription: { expiresAt: refreshedExpiry } });
+            await sweep();
+            expect(startedFrom).toEqual([setupCursor, "delivered-cursor"]);
+            expect(await readPolicy()).toHaveProperty("sep3415ReplayCursor", "renewed-cursor");
+        } finally {
+            await app.close();
+        }
+    });
+
     it("MCP round two: reconnect forwards independent due Machine grants together and preserves each result", async () => {
         const first = await seedOfflineAutomationTriggerFixture();
         const second = await seedOfflineAutomationTriggerFixture(null, first.account);
