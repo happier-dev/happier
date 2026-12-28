@@ -464,11 +464,11 @@ it('preserves a known encrypted Session across a plain list observation', async 
     const request = vi.fn(async () => Response.json({
         sessions: [createCompactSessionListRowFixture(row)], hasNext: false,
     }));
-    const openKey = vi.fn(async () => null);
+    const openKeys = vi.fn(async (values: readonly string[]) => values.map(() => null));
     await fetchAndApplySessions({
         serverId, credentials, accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
         contentDemand: 'list-projection', request,
-        encryption: { decryptEncryptionKey: openKey, initializeSessions: async () => {}, getSessionEncryption: () => null },
+        encryption: { decryptEncryptionKeys: openKeys, initializeSessions: async () => {}, removeSessionEncryption: () => {}, getSessionEncryption: () => null },
         sessionDataKeys: new Map(),
         getCurrentSessionListRenderable: id => storage.getState().sessionListRowsByServerId[serverId]?.[id],
         applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'rowOnly', mode: 'replace' }),
@@ -476,7 +476,7 @@ it('preserves a known encrypted Session across a plain list observation', async 
     });
     expect(storage.getState().sessionListRowsByServerId[serverId]?.[row.id]?.encryptionMode).toBe('e2ee');
     expect(request).toHaveBeenCalledTimes(1);
-    expect(openKey).not.toHaveBeenCalled();
+    expect(openKeys).not.toHaveBeenCalled();
 });
 
 it('withdraws retained owner display at the real store when a compact row changes key', () => {
