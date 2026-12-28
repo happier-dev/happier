@@ -17,11 +17,13 @@ import {
     VENDOR_PERMISSION_MODE_CONFIG_CATEGORY,
     type AgentSessionModeDescriptor,
 } from '@happier-dev/agents';
+import { applySessionModePermissionCeiling, resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { computeSessionModePickerControl } from '@/sync/domains/sessionControl/sessionModeControl';
 import { t } from '@/text';
 
 export type EffectivePermissionModeDescription = Readonly<{
     effectiveMode: PermissionMode;
+    nextPromptMode?: PermissionMode;
     /** Provider-reported approval preset; host permission enforcement remains separate. */
     nativeModeLabel?: string;
     reasons: EffectivePermissionModeReason[];
@@ -95,6 +97,7 @@ function noteForReason(reason: EffectivePermissionModeReason): string {
 export function describeEffectivePermissionMode(_params: {
     agentType: AgentType;
     selectedMode: PermissionMode;
+    nextPromptMode?: PermissionMode;
     metadata: Metadata | null;
     applyTiming: 'immediate' | 'next_prompt';
     sessionModeDescriptor?: AgentSessionModeDescriptor | null;
@@ -126,7 +129,7 @@ export function describeEffectivePermissionMode(_params: {
             reasons.push({ code: 'applies_on_next_message' });
         }
         const notes = reasons.map(noteForReason).filter(Boolean);
-        return { effectiveMode, reasons, notes };
+        return { effectiveMode, nextPromptMode: _params.nextPromptMode, reasons, notes };
     }
 
     const permissionMapping = core.permissions.permissionModeMapping;
@@ -134,8 +137,16 @@ export function describeEffectivePermissionMode(_params: {
         ? computeSessionModePickerControl({ agentId, metadata: _params.metadata, permissionMode: selected })
         : null;
     if (permissionMapping?.[selected]) effectiveMode = selected;
+    const sessionModeKind = resolveSessionModeKind(_params.metadata,
+        (id) => areSameAgentRoutingIdentity(id, agentId) ? descriptor : undefined);
+    const askFirst = sessionModeKind === 'ask-first';
+    effectiveMode = applySessionModePermissionCeiling(effectiveMode, sessionModeKind);
+    const nextPromptMode = _params.nextPromptMode === undefined ? undefined
+        : applySessionModePermissionCeiling(_params.nextPromptMode, sessionModeKind);
     const nativeModeLabel = nativePolicy?.currentModeId != null ? nativePolicy.currentModeName : null;
-    if (nativePolicy?.isExplicitOverride && nativePolicy.requestedModeId) {
+    if (askFirst) {
+        reasons.push({ code: 'native_mode_overrides_permissions', params: { mode: t('settingsActions.modes.askFirst') } });
+    } else if (nativePolicy?.isExplicitOverride && nativePolicy.requestedModeId) {
         reasons.push({ code: 'native_mode_overrides_permissions', params: { mode: nativePolicy.requestedModeName ?? nativePolicy.requestedModeId } });
         if (nativePolicy.isPending) {
             reasons.push({ code: 'native_mode_pending', params: {
@@ -155,7 +166,7 @@ export function describeEffectivePermissionMode(_params: {
         reasons.push({ code: 'vendor_permission_mode_read_only', params: { agent: t(core.displayNameKey), mode } });
     }
 
-    if (selected === 'default' && !nativeModeLabel && !nativePolicy?.isExplicitOverride && vendorMode?.currentValue == null) {
+    if (selected === 'default' && !askFirst && !nativeModeLabel && !nativePolicy?.isExplicitOverride && vendorMode?.currentValue == null) {
         reasons.push({ code: 'agent_default_permissions', params: { agent: t(core.displayNameKey) } });
     }
 
@@ -166,7 +177,7 @@ export function describeEffectivePermissionMode(_params: {
     // A candidate list selects its first advertised id; describe the preferred candidate.
     const mapped = permissionMapping?.[parsePermissionIntentAlias(effectiveMode) ?? 'default'];
     const providerNative = (Array.isArray(mapped) ? mapped[0] : mapped) ?? resolveProviderNativePermissionModeForAgent({ agentId, mode: _params.selectedMode });
-    if (!nativePolicy?.isExplicitOverride && providerNative !== effectiveMode) {
+    if (!askFirst && !nativePolicy?.isExplicitOverride && providerNative !== effectiveMode) {
         reasons.push({ code: 'mode_mapped_for_provider', params: { providerMode: providerNative } });
     }
 
@@ -183,5 +194,5 @@ export function describeEffectivePermissionMode(_params: {
     }
 
     const notes = reasons.map(noteForReason).filter(Boolean);
-    return { effectiveMode, ...(nativeModeLabel !== null ? { nativeModeLabel } : {}), reasons, notes };
+    return { effectiveMode, nextPromptMode, ...(nativeModeLabel !== null ? { nativeModeLabel } : {}), reasons, notes };
 }

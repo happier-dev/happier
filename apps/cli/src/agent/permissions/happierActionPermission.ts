@@ -1,4 +1,5 @@
 import type { SessionModeKind } from '@happier-dev/agents';
+import { applySessionModePermissionCeiling } from '@happier-dev/agents/sessionModes';
 import type { ActionId, ActionExecutorContext, ActionExecuteResult } from '@happier-dev/protocol';
 import { SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
@@ -11,7 +12,7 @@ import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/
 import type { PermissionMode } from '@/api/types';
 import { matchesAdmittedReviewVerificationSuggestion, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
-import { applySessionModePermissionCeiling, resolveCausalPermissionMode } from './causalPermissionMode';
+import { resolveCausalPermissionMode } from './causalPermissionMode';
 import { isActionOpenInToolList } from './toolListActions';
 
 const PLAN_REVERSIBLE_SESSION_ACTION_IDS: ReadonlySet<string> = new Set([

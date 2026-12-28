@@ -180,14 +180,13 @@ export function useSessionAuthoringControls(
             agentType: permissionAgentId,
             sessionModeDescriptor: input.sessionModeDescriptor,
             selectedMode: input.livePermissionMode ?? input.permissionMode ?? 'default',
+            nextPromptMode: input.livePermissionMode === undefined ? undefined : input.permissionMode ?? undefined,
             nativeSandbox: input.nativeSandbox,
             metadata: permissionMetadata,
             applyTiming: input.livePermissionMode === undefined ? sessionPermissionModeApplyTiming ?? 'immediate' : 'next_prompt',
         });
     }, [permissionAgentId, input.livePermissionMode, input.permissionMode, input.nativeSandbox, input.sessionModeDescriptor, permissionMetadata, sessionPermissionModeApplyTiming]);
-    const permissionModeSelection = input.livePermissionMode === undefined
-        ? effectivePermissionPolicy.effectiveMode
-        : input.permissionMode ?? effectivePermissionPolicy.effectiveMode;
+    const permissionModeSelection = effectivePermissionPolicy.nextPromptMode ?? effectivePermissionPolicy.effectiveMode;
 
     const effectivePermissionLabel = React.useMemo(() => {
         return effectivePermissionPolicy.nativeModeLabel ?? getPermissionModeLabelForAgentType(permissionAgentId, effectivePermissionPolicy.effectiveMode);

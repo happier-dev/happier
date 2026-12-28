@@ -17,7 +17,8 @@ import { isManagedMcpTransportTool, isMcpToolOutsideCatalog, resolveMcpToolIdent
 
 import { applyAllowedToolsToAllowlist } from '../applyPermissionAllowlistUpdates';
 import type { PermissionResult } from '../BasePermissionHandler';
-import { applySessionModePermissionCeiling, resolveCausalPermissionMode } from '../causalPermissionMode';
+import { applySessionModePermissionCeiling } from '@happier-dev/agents/sessionModes';
+import { resolveCausalPermissionMode } from '../causalPermissionMode';
 import { filterAutomaticPermissionDecision, isNativeSessionAnswerRecorded, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
 import { isToolAllowedForSession } from '../permissionToolIdentifier';
 import { isPermissionGuardToolName, isSharedPermissionSafeToolName, isSharedPermissionWriteLikeToolName } from '../permissionTaxonomy';

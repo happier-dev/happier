@@ -94,6 +94,38 @@ describe('PermissionModePicker', () => {
         await screen.unmount();
     });
 
+    it.each([
+        { livePermissionMode: undefined },
+        { livePermissionMode: 'safe-yolo' as const },
+    ])('shows the effective permissions in explicit Ask first (live permission: $livePermissionMode)', async ({ livePermissionMode }) => {
+        function AskFirstPermissionPicker() {
+            const controls = useSessionAuthoringControls({
+                agentId: 'claude', permissionMode: 'yolo', livePermissionMode,
+                metadata: {
+                    path: '/drafts', host: 'dev', homeDir: '/home/dev', flavor: 'claude',
+                    permissionMode: 'yolo', permissionModeUpdatedAt: 1,
+                    sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 2 },
+                },
+                canChangeModel: false, canChangeSessionMode: false, canChangeConfigOption: false,
+            });
+            return <PermissionModePicker title="Permissions" options={controls.permissionModeOptions}
+                selected={controls.permissionModeSelection}
+                onSelect={() => {}} styles={buildStyles()} effectivePermissionLabel={controls.effectivePermissionLabel}
+                effectivePermissionPolicy={controls.effectivePermissionPolicy} />;
+        }
+
+        const screen = await renderScreen(<AskFirstPermissionPicker />);
+        expect(screen.getTextContent()).toContain(t('agentInput.permissionMode.effectiveLabel', {
+            label: getPermissionModeLabelForAgentType('claude', 'default'),
+        }));
+        expect(screen.getTextContent()).toContain(t('agentInput.permissionMode.nativeModeOverrides', {
+            mode: t('settingsActions.modes.askFirst'),
+        }));
+        expect(screen.findHostByTestId('permission-mode-yolo')?.props.accessibilityState?.checked).toBe(false);
+        expect(screen.findHostByTestId('permission-mode-default')?.props.accessibilityState?.checked).toBe(true);
+        await screen.unmount();
+    });
+
     it('shows the resolved unavailable sandbox reason while retaining the selected approval option', async () => {
         const { screen } = await renderPicker({
             selected: 'default',
