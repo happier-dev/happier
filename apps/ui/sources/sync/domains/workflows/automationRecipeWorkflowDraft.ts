@@ -39,12 +39,16 @@ function legacyProject(
 function oneShotExecutionSelection(
     target: OneShotSessionTarget,
     machineId: string | null,
-): WorkflowStepExecutionSelection {
+): WorkflowStepExecutionSelection | null {
     if (target.kind === 'existingSession') {
         return machineId === null ? {} : { conversation: { kind: 'existing_session', sessionId: target.sessionId, machineId } };
     }
+    const checkout = target.spawn.checkoutCreationDraft;
+    if (checkout?.branchMode === 'existing') return null;
     return {
         ...buildWorkflowSelectionFromServerStartSpawnDraftV1(target.spawn),
+        ...(checkout ? { workspace: { kind: 'new_worktree', source: { kind: 'original' },
+            displayName: checkout.displayName, baseRef: checkout.baseRef } } : {}),
         conversation: { kind: 'fresh', ...(target.spawn.directory.kind === 'managed' ? { directory: target.spawn.directory } : {}) },
     };
 }
@@ -57,12 +61,14 @@ export function projectLegacyAutomationRecipeToEditorDraft(params: Readonly<{
     target: OneShotSessionTarget;
     /** The Automation's enabled assignment, used only where the target omits one. */
     machineId: string | null;
-}>): AutomationWorkflowEditorProjection {
+}>): AutomationWorkflowEditorProjection | null {
+    const defaults = oneShotExecutionSelection(params.target, params.machineId);
+    if (defaults === null) return null;
     return {
         draft: buildWorkflowEditorDraftFromDefinition({
             draftId: params.draftId,
             name: params.name,
-            definition: { version: 1, inputs: [], defaults: oneShotExecutionSelection(params.target, params.machineId),
+            definition: { version: 1, inputs: [], defaults,
                 blocks: [{ kind: 'step', id: LEGACY_AUTOMATION_WORKFLOW_STEP_ID,
                     document: { text: params.program.prompt, references: [...(params.program.mentions ?? [])], attachments: [] },
                     input: [], result: { kind: 'text' } }] },

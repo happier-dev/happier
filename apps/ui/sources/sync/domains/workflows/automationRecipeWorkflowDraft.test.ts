@@ -52,13 +52,15 @@ function spawnTarget(overrides?: Record<string, unknown>) {
 }
 
 function legacyDraft(target: Parameters<typeof projectLegacyAutomationRecipeToEditorDraft>[0]['target'], machineId: string | null = 'machine-1') {
-    return projectLegacyAutomationRecipeToEditorDraft({
+    const projection = projectLegacyAutomationRecipeToEditorDraft({
         draftId: 'draft-1',
         name: 'Nightly check',
         program: { v: 1, prompt: 'Review the release' },
         target,
         machineId,
     });
+    if (!projection) throw new Error('Expected a representable Automation recipe');
+    return projection;
 }
 
 describe('legacy Automation recipe → shared Workflow draft', () => {
