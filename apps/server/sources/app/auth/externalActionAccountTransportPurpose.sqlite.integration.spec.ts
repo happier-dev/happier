@@ -946,7 +946,8 @@ describe('signed Account Action transport purpose', () => {
       // The token's own Action list and target scope still decide first.
       await expect(listOnly('crews.update')).rejects.toMatchObject({ code: 'credential_scope_denied' });
       const scopedMint = await minter(CREW_ACTION_IDS_V1, true);
-      const scopedRead = await send(await scopedMint('crews.list'), 'artifact.list', 'GET', crewsPage);
+      await expect(scopedMint('crews.list')).rejects.toMatchObject({ code: 'credential_scope_denied', grantReason: 'target_not_granted' });
+      const scopedRead = await send(await scopedMint('crews.get'), 'artifact.get', 'GET', `/v1/artifacts/${crewId}`);
       expect(scopedRead.statusCode, scopedRead.body).toBe(403);
 
       // The Artifact routes still decide whose Crew it is.
@@ -1020,9 +1021,8 @@ describe('signed Account Action transport purpose', () => {
       .toMatchObject({ effectActionId: 'growth.social.post.delete', principal: { accountId: account.id } });
     expect(await verify(untargeted, 'growth.social.post.delete', 'DELETE', deletePath, foreign)).toBeNull();
     expect(await verify(untargeted, 'artifact.delete', 'DELETE', `/v1/artifacts/${crypto.randomUUID()}`)).toBeNull();
-    // A Machine-scoped Account-wide read keeps today's refusal.
-    const scopedRead = await mintMachineScoped('mcp.servers.list');
-    expect(await verify(scopedRead, 'mcp.servers.list', 'GET', '/v1/account/entity-rows/mcp')).toBeNull();
+    // So are its reads that answer for the whole Account.
+    await expect(mintMachineScoped('mcp.servers.list')).rejects.toMatchObject({ code: 'credential_scope_denied', grantReason: 'target_not_granted' });
   });
 
   it('reopens the saved Account MCP catalog for its admitted Agent Session read', async () => {
@@ -2501,7 +2501,7 @@ describe('signed Account Action transport purpose', () => {
 
     it('admits a full token settings-read root only its own Account settings and approval-profile reads', async () => {
       const full = await createRequesterMachine({ fullGrant: true });
-      const scoped = await createRequesterMachine({ extraActionIds: ['actions.policy.get'] });
+      const scoped = await createRequesterMachine({ extraActionIds: ['actions.policy.get', 'settings.get'] });
       const profileList = `/v1/artifacts?limit=500&kinds=${encodeURIComponent(JSON.stringify([APPROVAL_PROFILE_ARTIFACT_KIND_V1]))}`;
       const policy = full.verifier(await full.mint('actions.policy.get', { profiles: true }));
       expect(await policy('GET', '/v2/account/settings')).toBe(true);
@@ -2511,10 +2511,9 @@ describe('signed Account Action transport purpose', () => {
       const settings = full.verifier(await full.mint('settings.get', { anchor: 'appearance.atmospherePlanetDigits' }));
       expect(await settings('GET', '/v2/account/settings')).toBe(true);
       // Account-wide settings stay outside a target-restricted grant: Home answers the typed scope refusal.
-      const scopedPolicy = scoped.verifier(await scoped.mint('actions.policy.get', { actionId: 'deployments.deploy', audience: 'agent' }));
-      expect(await scopedPolicy('GET', '/v2/account/settings')).toBe('credential_action_admission');
-      expect(await scopedPolicy('GET', profileList)).toBe('credential_action_admission');
-      expect(await scopedPolicy('POST', '/v1/artifacts/read', { artifactIds: ['profile-a'] })).toBe('credential_action_admission');
+      await expect(scoped.mint('actions.policy.get', { profiles: true })).rejects.toMatchObject({ code: 'credential_scope_denied', grantReason: 'target_not_granted' });
+      const scopedSettings = await scoped.mint('settings.get', { anchor: 'appearance.atmospherePlanetDigits' });
+      expect(await scoped.verifier(scopedSettings)('GET', '/v2/account/settings')).toBe('credential_action_admission');
 
       // The real route serves the full token its own Account settings and the scoped one the typed cause.
       const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
@@ -2528,7 +2527,7 @@ describe('signed Account Action transport purpose', () => {
           headers: { ...currentAccountStoredContentCompatibilityHeaders, ...requester.signedHeaders(root, 'GET', '/v2/account/settings', undefined) } });
         const admitted = await read(full, await full.mint('actions.policy.get', { profiles: true }));
         expect(admitted.statusCode, admitted.body).toBe(200);
-        const refused = await read(scoped, await scoped.mint('actions.policy.get', { profiles: true }));
+        const refused = await read(scoped, scopedSettings);
         expect(refused.statusCode, refused.body).toBe(403);
         expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
       } finally { await app.close(); }

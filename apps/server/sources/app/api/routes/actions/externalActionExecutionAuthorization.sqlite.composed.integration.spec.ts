@@ -14694,8 +14694,11 @@ describe("external Action execution authorization", () => {
                 ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['follow.preview'] },
                 targets: { sessions: [session.id], machines: [fixture.machine.id] },
             } } });
-            const finiteTargets = await mintPreview();
-            expect((await request(finiteTargets, 'POST', '/v2/sessions/query', query)).statusCode).toBe(401);
+            const finiteTargets = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('follow.preview'),
+                headers: { authorization: `Bearer ${fixture.pat.token}` }, payload: { v: 1, machineId: fixture.machine.id,
+                    envelope: { ...fixture.envelope, requestId: crypto.randomUUID(), input } } });
+            expect(finiteTargets.statusCode).toBe(403);
+            expect(finiteTargets.json()).toMatchObject({ error: 'credential_scope_denied' });
         } finally { await app.close(); }
     });
 
@@ -26325,9 +26328,10 @@ describe("external Action execution authorization", () => {
             expect(shared.body).not.toContain(withheld!.id);
             await db.machine.update({ where: { id: second!.id }, data: { revokedAt: new Date() } });
             expect((await read()).ids).toEqual([fixture.machine.id]);
-            // Lists of every Workflow and Run need a token without this limit, and Sessions alone give no computer.
+            // Lists that answer for the whole Account need a token without this limit, and Sessions alone give no computer.
             for (const [targets, actionId] of [[{ sessions: [], machines: [fixture.machine.id] }, "workflow.run.list"],
-                [{ sessions: [], machines: [fixture.machine.id] }, "workflow.definition.list"], [{ sessions: ["any"], machines: [] }, "machines.list"]] as const) {
+                [{ sessions: [], machines: [fixture.machine.id] }, "workflow.definition.list"], [{ sessions: [], machines: [fixture.machine.id] }, "workflow.trigger.list"],
+                [{ sessions: [], machines: [fixture.machine.id] }, "secrets.list"], [{ sessions: ["any"], machines: [] }, "machines.list"]] as const) {
                 await limit(targets, [actionId]);
                 const refused = await app.inject({ method: "POST", url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                     headers: { authorization: `Bearer ${fixture.pat.token}` }, payload: { v: 1, machineId: fixture.machine.id, envelope: envelope() } });

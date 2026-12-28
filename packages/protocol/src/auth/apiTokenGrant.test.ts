@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '../actions/actionIds.js';
 import { listActionSpecs, projectSessionSpawnNewApiRequest } from '../actions/actionSpecs.js';
 import { DECISION_ACTION_IDS } from '../actions/actionIds.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -17,6 +17,7 @@ import {
   type ApiTokenGrantV1,
   projectApiTokenSessionSpawnAdmissionV1,
   ApiTokenSessionSpawnAdmissionV1Schema,
+  isApiTokenActionEffectWithinTargetV1,
 } from './apiTokenGrant.js';
 
 const modelA = { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'a' };
@@ -447,15 +448,30 @@ describe('API token grant admission', () => {
       .toEqual({ ok: false, reason: 'target_required' });
   });
 
-  it('keeps the lists of every Workflow and Run from a limited token on its own computer', () => {
-    for (const actionId of ['workflow.run.list', 'workflow.definition.list']) {
-      expect(evaluate({ grant: grant({ targets: { sessions: [], machines: ['m1'] } }), actionId, target: machine }), actionId).toEqual({ ok: false, reason: 'target_not_granted' });
-      expect(evaluate({ grant: grant(), actionId, target: machine }), actionId).toEqual({ ok: true });
-    }
-    // A computer it was given, a Run it can name and a Workflow it may start stay open to it.
-    for (const actionId of ['machines.list', 'workflow.run.get', 'workflow.run.start']) {
-      expect(evaluate({ grant: grant({ targets: { sessions: [], machines: ['m1'] } }), actionId, target: machine }), actionId).toEqual({ ok: true });
-    }
+  it('keeps every read that answers for the whole Account from a limited token on its own computer', () => {
+    const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const reads = listActionSpecs().filter(spec => spec.executionPlacement === 'account' && spec.sideEffectClass === 'read' && !spec.serverTransport
+      // Approvals have their own switch in the grant.
+      && !isApprovalRequestObservationActionIdV1(spec.id));
+    expect(reads.filter(spec => !evaluate({ grant: limited, actionId: spec.id, target: machine }).ok).map(spec => spec.id).sort()).toEqual([
+      'actions.policy.get', 'artifact.folders.list', 'artifact.list', 'automation.conversation.targets.list', 'automation.event.sources.list',
+      'boards.list', 'connectedServices.accounts.list', 'crews.list', 'deployments.suggestions.catalog', 'discussion.candidates.list',
+      'follow.preview', 'home.hub.layout.get', 'launch_profiles.search', 'machines.activity.list', 'machines.resources.outcomes.read',
+      'machines.vitals.summaries.list', 'mcp.servers.list', 'memory.list', 'notifications.webhooks.list', 'plugins.permissions.grants.list',
+      'projects.list', 'projects.sessionDefaults.get', 'projects.trust.list', 'prompts.invocations.list', 'prompts.library.list',
+      'registries.items.list', 'registries.sources.list', 'remote_hosts.list', 'reviews.comments.list', 'roles.list', 'secrets.list',
+      'skills.list', 'storage.inventory.read', 'tasks.internal.list', 'usage.export', 'usage.query', 'usage.recap.compose',
+      'usage.recap.private.compose', 'workflow.activity.list', 'workflow.definition.list', 'workflow.run.list', 'workflow.subjects.list',
+      'workflow.trigger.list', 'workspace.sync.relationships.list',
+    ]);
+    for (const spec of reads) expect(evaluate({ grant: grant(), actionId: spec.id, target: machine }), spec.id).toEqual({ ok: true });
+    expect(evaluate({ grant: limited, actionId: 'secrets.list', target: session })).toEqual({ ok: false, reason: 'target_not_granted' });
+    // Usage answers a token limited to Environments with those Environments only.
+    expect(evaluate({ grant: grant({ targets: { sessions: [], machines: ['m1'], environments: ['staging'] } }), actionId: 'usage.query', target: machine })).toEqual({ ok: true });
+    // The computer that opens the list of Provider connections answers for itself, never with the Account's.
+    expect(isApiTokenActionEffectWithinTargetV1(limited, 'providers.connections.describe', machine, 'machine')).toBe(true);
+    expect(isApiTokenActionEffectWithinTargetV1(limited, 'providers.connections.describe', machine, 'account')).toBe(false);
+    expect(evaluate({ grant: limited, actionId: 'workflow.run.start', target: machine })).toEqual({ ok: true });
   });
 
   it('admits opaque contributed requests only at the pre-open stage and still requires exact resolved identity', () => {

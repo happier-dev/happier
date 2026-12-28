@@ -1142,10 +1142,10 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 expect(token.statusCode).toBe(200);
                 return token.json().access_token as string;
             };
-            const listArtifacts = async (bearer: string) => {
+            const listArtifacts = async (bearer: string, actionId = "artifact.list", input: object = {}) => {
                 const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
                     headers: { authorization: `Bearer ${bearer}` }, payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
-                        params: { name: "action_execute", arguments: { actionId: "artifact.list", input: {} } } } }));
+                        params: { name: "action_execute", arguments: { actionId, input } } } }));
                 expect(response.statusCode, response.body).toBe(200);
                 const { result } = response.json();
                 return { isError: result.isError, payload: JSON.parse(result.content[0].text) };
@@ -1207,8 +1207,10 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             }
             expect(received).toHaveLength(7);
 
-            // `token` is limited to this one Machine, so the list runs there, as if it named it (act464).
-            expect(await listArtifacts(token)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            // `token` is limited to this one Machine, so one document opens there, as if it named it (act464). The list of
+            // all documents isn't in its limits.
+            expect(await listArtifacts(token)).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
+            expect(await listArtifacts(token, "artifact.get", { artifactId: "document" })).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
             expect(received).toHaveLength(8);
             // Without the person's consent and without one granted Machine, Home still refuses their encrypted
             // list and no Machine is asked.

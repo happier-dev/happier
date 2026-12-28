@@ -1111,6 +1111,28 @@ it('lists exactly the Sessions a limited remote assistant was given, and opens w
   });
 }, 90_000);
 
+it('gives a limited remote assistant none of the lists that answer for the whole Account', async () => {
+  await withRemoteAssistantHome(async ({ token, machineId, artifactId, connect, saveWorkflow, seedSavedSecret }) => {
+    const [automationId, { resourceId: secretId }] = [await saveWorkflow(), await seedSavedSecret()];
+    const lists: readonly [string, object, string?][] = [['workflow.trigger.list', { scope: 'account_all' }, automationId], ['secrets.list', {}, secretId],
+      ['roles.list', {}], ['boards.list', {}], ['connectedServices.accounts.list', {}], ['usage.query', { queries: [{ period: { relative: 'all' }, metric: 'tokens' }] }]];
+    const limited = await connect(token, true, { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [machineId] } });
+    const full = await connect(token, true);
+    for (const [actionId, input, saved] of lists) {
+      const answered = await full(actionId, input);
+      expect(JSON.parse(answered).result.isError, answered).toBeFalsy();
+      if (saved) expect(answered).toContain(saved);
+      const refused = await limited(actionId, input);
+      expect.soft(refused, actionId).toContain('credential_scope_denied');
+      expect.soft(refused, actionId).toContain('This connection is not allowed to use that Action.');
+      if (saved) expect.soft(refused, actionId).not.toContain(saved);
+    }
+    // One thing it can name, and what Happier itself offers, stay open to it.
+    expect(await limited('artifact.get', { artifactId })).toContain(ARTIFACT_CANARY);
+    for (const actionId of ['connectedServices.catalog.list', 'workflow.starters.list', 'settings.list']) expect(JSON.parse(await limited(actionId, {})).result.isError, actionId).toBeFalsy();
+  });
+}, 90_000);
+
 it('lists exactly the computers a limited remote assistant was given, and no Workflows', async () => {
   await withRemoteAssistantHome(async ({ accountId, token, machineId, sessionId, connect, own, saveWorkflow }) => {
     const other = await db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(), metadata: 'opaque', active: true } });

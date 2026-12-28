@@ -3,13 +3,13 @@ import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmission
   readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1,
   isApiTokenGrantCreationMachineCoveredV1, isApiTokenGrantTargetMemberV1, isApiTokenPlacementWithinTargetsV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
 export * from './apiTokenGrantSchemaV1.js';
-import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1, API_TOKEN_DISCOVERY_ACTION_IDS_V1, API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
+import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1, API_TOKEN_DISCOVERY_ACTION_IDS_V1, API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1, API_TOKEN_PRODUCT_CATALOG_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
 export { API_TOKEN_CI_DEPLOY_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
 import type { ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 export { ApiTokenGrantDenialReasonV1Schema, type ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 import type { CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 export { CallerInputConstraintsV1Schema, type CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
-import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, isWorkflowAccountListActionIdV1, type ActionIdFamilyV1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, MACHINE_LIST_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, type ActionIdFamilyV1 } from '../actions/actionIds.js';
 import type { ActionSurfaceKey } from '../actions/actionSettings.js';
 import type { AccountApiTokenApprovalProfileUpdateV1 } from './accountApiTokens.js';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
@@ -40,6 +40,7 @@ import { usageAppCallsSourceId } from '../usage/usageVocabularyV1.js';
 import { isUsagePrivateRecapActionIdV1, USAGE_EXPORT_ACTION_ID_V1, USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 import { getBuiltInApprovalProfileV1, resolveApprovalProfileActionDefaultV1, type ReadableApprovalProfileV1 } from '../actions/approvalProfiles.js';
 import { isActionAllowedByProfileDefaultV1, type ReadOnlyActionDefinitionV1 } from '../actions/actionReadOnlyProfile.js';
+import type { z } from 'zod/mini';
 
 export function projectApiTokenSessionSpawnAdmissionV1(input: unknown,
   options: Readonly<{ managedPresetAcquisition?: ManagedAcquireInputV1 }> = {}): ApiTokenSessionSpawnAdmissionV1 {
@@ -393,7 +394,7 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   if (target ? target.kind === 'machine' && isApiTokenSessionListOpenOnAnyMachineV1(grant, actionId)
     : isSessionListActionId(actionId) && hasApiTokenListableSessionTargetsV1(grant)) return { ok: true };
   if (grant.targets !== null && !target) return { ok: false, reason: 'target_required' };
-  if (target && grant.targets !== null && !isApiTokenActionEffectWithinTargetV1(actionId, input.admittedTarget ?? target)) return { ok: false, reason: 'target_not_granted' };
+  if (target && grant.targets !== null && !isApiTokenActionEffectWithinTargetV1(grant, actionId, input.admittedTarget ?? target)) return { ok: false, reason: 'target_not_granted' };
   return isApiTokenGrantTargetMemberV1(grant, target, input.targetMachineId) ? { ok: true } : { ok: false, reason: 'target_not_granted' };
 }
 
@@ -411,22 +412,51 @@ export function hasApiTokenEncryptedContentConsentV1(grant: ApiTokenGrantV1): bo
  * declared variant decides. The Machine that opens the input passes the placement it resolved.
  * Session- and Machine-placed Actions run inside their target, and server transports are target-checked per
  * request at Home. Decisions keep their own target membership through the decision authority.
- * The Workflow lists only read, but answer for the whole Account and carry no target of their own.
+ * A read that names nothing answers for the whole Account, so it stays inside only where Home narrows it to the
+ * grant or it runs on the named Machine.
  */
-export function isApiTokenActionEffectWithinTargetV1(actionId: string, target: ExternalActionTargetV1,
+export function isApiTokenActionEffectWithinTargetV1(grant: ApiTokenGrantV1, actionId: string, target: ExternalActionTargetV1,
   placement?: ActionExecutionPlacement): boolean {
-  if (isWorkflowAccountListActionIdV1(actionId)) return false;
   const findSpec = readLoadedActionSpecLookup();
   // Without the loaded catalog the effect is unknown, so the target-restricted token is refused.
   if (!findSpec) return false;
   const spec = findSpec(actionId);
-  if (!spec || spec.executionPlacement !== 'account' || spec.sideEffectClass !== 'write' || spec.serverTransport
+  if (!spec || spec.executionPlacement !== 'account' || spec.serverTransport
     || (DECISION_ACTION_IDS as readonly string[]).includes(actionId)) return true;
+  if (spec.sideEffectClass === 'read') {
+    return READS_WITHIN_ANY_TARGET.has(actionId) || inputNamesSubject(spec.inputSchema, spec.invocationServerIdForInput !== undefined)
+      // Environments narrow Usage to their own (`projectApiTokenUsageQueryV1`).
+      || !!grant.targets?.environments?.length && ACTION_ID_FAMILIES_V1.usage.some(id => id === actionId)
+      || target.kind === 'machine' && (placement ? placement === 'machine' : !!spec.executionPlacements?.includes('machine'));
+  }
+  if (spec.sideEffectClass !== 'write') return true;
   return target.kind === 'session'
     ? isSessionStateFieldActionId(actionId) || isWidgetSessionBoardRootActionIdV1(actionId)
     : isBotTemplateCopyOrUpdateActionIdV1(actionId)
       || (placement ? placement === 'machine'
         : spec.executionPlacements?.includes('machine') ?? spec.executionPlacementForInput !== undefined);
+}
+
+/** Reads without a subject that stay open: Home narrows both lists to the grant; the others tell nothing about the Account or follow the decision authority. */
+const READS_WITHIN_ANY_TARGET: ReadonlySet<string> = new Set([SESSION_LIST_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1,
+  ...API_TOKEN_DISCOVERY_ACTION_IDS_V1, ...API_TOKEN_PRODUCT_CATALOG_ACTION_IDS_V1, ...API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1]);
+
+/** Whether every form of this input must say what to read, or bring it. A choice, a number or the Home itself is only a filter. */
+function inputNamesSubject(schema: z.core.$ZodType, namesHome: boolean): boolean {
+  const { def } = (schema as z.core.$ZodTypes)._zod;
+  const inner = (value: z.core.$ZodType) => inputNamesSubject(value, namesHome);
+  switch (def.type) {
+    case 'string': case 'template_literal': case 'custom': case 'record': case 'any': case 'unknown': return true;
+    case 'object': return Object.entries(def.shape).some(([key, value]) => value._zod.optin !== 'optional'
+      && !(namesHome && key === 'serverId') && inner(value));
+    case 'union': return def.options.every(inner);
+    case 'intersection': return inner(def.left) || inner(def.right);
+    case 'array': return inner(def.element);
+    case 'nullable': case 'readonly': case 'nonoptional': return inner(def.innerType);
+    case 'pipe': return inner((def.in as z.core.$ZodTypes)._zod.def.type === 'transform' ? def.out : def.in);
+    case 'lazy': return inner(def.getter());
+    default: return false;
+  }
 }
 
 export function isApiTokenGrantWithinV1(child: ApiTokenGrantV1, parent: ApiTokenGrantV1): boolean {

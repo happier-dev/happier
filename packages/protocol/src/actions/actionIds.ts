@@ -599,10 +599,6 @@ export const WORKFLOW_READ_ACTION_IDS: ReadonlySet<WorkflowActionIdV1> = new Set
   WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, 'workflow.definition.import', 'workflow.definition.export', 'workflow.definition.capture',
   WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1, 'workflow.trigger.list',
 ]);
-/** Lists that answer with every saved Workflow or Run of the Account, whichever computer opens them. */
-export function isWorkflowAccountListActionIdV1(actionId: string): boolean {
-  return actionId === 'workflow.run.list' || actionId === WORKFLOW_DEFINITION_LIST_ACTION_ID_V1;
-}
 export function isWorkflowProjectTrustReadActionIdV1(actionId: string): boolean {
   return actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || actionId === WORKFLOW_VALIDATE_ACTION_ID_V1
     || actionId === WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 || actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1

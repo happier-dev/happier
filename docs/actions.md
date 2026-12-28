@@ -2240,6 +2240,11 @@ For an Account write with an input-selected Machine placement, Home admits the
 sealed request against the declared placement. The daemon passes the placement
 it resolves from the opened input to the same target-scope policy. The Account
 form returns `credential_scope_denied` with `target_not_granted` before dispatch.
+An Account read without a server transport whose input doesn't have to name what it reads (`secrets.list`,
+`workflow.trigger.list`, `usage.query`) answers for the whole Account, so the same policy refuses it for a grant that
+names targets. This follows from the input schema, not from a list. Session and Machine lists stay open because Home
+narrows them to the grant, Usage stays open to a grant that names Environments, and lists of what Happier itself offers
+stay open. A read that names one thing keeps its own checks.
 A plugin-composed Review's in-process Machine transport retains its requester's
 private ingress proof through the reviewed-child issuer, including comparison
 capture. It does not classify capture as a local repository read to obtain that
