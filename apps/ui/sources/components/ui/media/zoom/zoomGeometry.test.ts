@@ -1,4 +1,8 @@
+import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+
+import { loadWorkletModule } from '@/dev/testkit/mocks/reanimatedMappers';
 
 import {
     clampPan, dismissPresentation, focalZoom, galleryDirection, panBounds,
@@ -46,6 +50,15 @@ describe('media zoom geometry', () => {
         expect(values).toEqual([...values].sort((a, b) => a - b));
         expect(values[3]).toBeLessThan(1000);
         expect(rubberBandPan(-100, 0, 500)).toBe(-values[2]);
+    });
+
+    it('projects a release on the phone\'s own animation runtime', async () => {
+        type Worklet = Readonly<{ __closure: object; __initData: Readonly<{ code: string }> }>;
+        const compiled = await loadWorkletModule<{ projectRelease: Worklet }>(fileURLToPath(new URL('./zoomGeometry.ts', import.meta.url)));
+        const { __closure, __initData } = compiled.projectRelease;
+        // That runtime sees only what the compiler carried over, none of this module's constants.
+        const release = runInNewContext(`(${__initData.code})`) as (this: object, position: number, velocity: number) => number;
+        expect(release.call({ __closure }, 10, 1000)).toBeCloseTo(509);
     });
 
     it('uses projected release position for dismiss and gallery decisions', () => {

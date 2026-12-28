@@ -53,9 +53,10 @@ export function rubberBandPan(value: number, bound: number, viewportExtent: numb
     return Math.sign(value) * (bound + excess / (1 + excess / viewportExtent));
 }
 
-export function projectRelease(position: number, velocity: number, rate: number = STAGE_DECELERATION_RATE): number {
+export function projectRelease(position: number, velocity: number): number {
     'worklet';
-    return position + (velocity / 1000) * rate / (1 - rate);
+    // Read here, not as a default argument: a phone's animation runtime gets only the constants used inside the body.
+    return position + (velocity / 1000) * STAGE_DECELERATION_RATE / (1 - STAGE_DECELERATION_RATE);
 }
 
 export function dismissPresentation(dy: number, viewportHeight: number): Readonly<{ progress: number; scale: number; backdrop: number }> {
