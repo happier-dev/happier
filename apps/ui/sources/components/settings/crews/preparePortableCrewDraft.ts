@@ -78,14 +78,26 @@ export function preparePortableCrewDraft(
         if (refused) return refused;
         const created = roles.filter(({ roleId }) => roleIds.has(roleId));
         if (created.length) addCreatedRoles(scope, created);
-        for (const id of presetIds) {
+        async function savePresetCopy(id: string) {
             const profile = presetsById.get(id);
-            if (!profile || savedPresetIds.has(id)) continue;
+            if (!profile || savedPresetIds.has(id)) return null;
             const result = await savePreset(profile, owner);
             if (!result.ok) return result;
             presetsById.set(id, result.profile);
             savedDestination ??= { owner };
             savedPresetIds.add(id);
+            return null;
+        }
+        // Team copies create independent Artifacts. Personal copies share the catalog that assigns duplicate names.
+        if (owner) {
+            const presetResults = await Promise.all([...presetIds].map(savePresetCopy));
+            const refusedPreset = presetResults.find(result => result !== null);
+            if (refusedPreset) return refusedPreset;
+        } else {
+            for (const id of presetIds) {
+                const refusedPreset = await savePresetCopy(id);
+                if (refusedPreset) return refusedPreset;
+            }
         }
         const useSavedPresetName = (row: CrewRowV1): CrewRowV1 => {
             if (row.setup?.kind !== 'preset') return row;
