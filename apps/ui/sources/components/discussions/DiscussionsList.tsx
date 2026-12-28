@@ -454,8 +454,11 @@ function DiscussionsListContent(props: DiscussionsListReadyProps & Readonly<{
                     ? kept.map((discussion) => ({ kind: 'archived_discussion' as const, discussion }))
                     : [...buildDiscussionColumnItems({ discussions: kept, humanListPending: false, now: new Date(), attention })];
             if (!isUnreadable(searched.status)) {
-                if (searched.incomplete) rows.push({ kind: 'search_more' });
-                else if (kept.length === 0) rows.push({ kind: 'search_empty' });
+                if (searched.status === 'idle' || searched.status === 'loading' || searched.nextCursor !== null) {
+                    rows.push({ kind: 'search_more' });
+                } else if (kept.length === 0) {
+                    rows.push({ kind: 'search_empty' });
+                }
             }
             return rows;
         }

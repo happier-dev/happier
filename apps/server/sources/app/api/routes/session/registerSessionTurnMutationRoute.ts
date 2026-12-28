@@ -130,7 +130,9 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
             response: {
                 200: SessionTurnsProjectionV1Schema,
                 304: z.undefined(),
+                403: z.strictObject({ error: z.literal("team_authentication_required") }),
                 404: z.object({ error: z.literal("Session not found") }),
+                503: z.strictObject({ error: z.literal("team_authentication_unavailable") }),
             },
         },
     }, async (request, reply) => {

@@ -110,6 +110,7 @@ describe('useHomeAccountRoster shared resource', () => {
         const scope = { serverId, accountId: 'actor' };
         const first = homeAccountRowFixture('first');
         const second = homeAccountRowFixture('second');
+        const renamed = homeAccountRowFixture(first.accountId, { profile: { ...first.profile, name: 'Renamed' } });
         harness.answer(serverId, PATH, { body: { items: [first], nextCursor: 'page-2' } });
         const pair = await renderHook(() => [useHomeAccountRoster(scope, true), useHomeAccountRoster(scope, true)]);
         await waitForHomeGovernance(() => expect(pair.getCurrent()[0].status).toBe('ready'));
@@ -123,7 +124,7 @@ describe('useHomeAccountRoster shared resource', () => {
         expect(pair.getCurrent()[1].hasMore).toBe(true);
         const continuation = createDeferred<void>();
         harness.answer(serverId, PATH, { select: input => typeof input === 'object' && input !== null && 'cursor' in input && input.cursor === 'page-2'
-            ? { body: { items: [second], nextCursor: null }, respondAfter: continuation.promise }
+            ? { body: { items: [second, renamed], nextCursor: null }, respondAfter: continuation.promise }
             : { body: { items: [first], nextCursor: 'page-2' } } });
         await act(async () => { pair.getCurrent()[0].loadMore(); pair.getCurrent()[1].loadMore(); });
         await waitForHomeGovernance(() => { expect(harness.requestsFor(PATH).length).toBeGreaterThan(initialRequests + 1); });
@@ -131,7 +132,7 @@ describe('useHomeAccountRoster shared resource', () => {
         expect(pair.getCurrent()[0].rows).toEqual([first]);
         await act(async () => { continuation.resolve(); });
         await waitForHomeGovernance(() => expect(pair.getCurrent()[0].status).toBe('ready'));
-        expect(pair.getCurrent().map(roster => roster.rows)).toEqual([[first, second], [first, second]]);
+        expect(pair.getCurrent().map(roster => roster.rows)).toEqual([[renamed, second], [renamed, second]]);
         expect(pair.getCurrent()[0].hasMore).toBe(false);
         expect(pair.getCurrent()[0].total).toBe(2);
 
@@ -140,7 +141,7 @@ describe('useHomeAccountRoster shared resource', () => {
         await waitForHomeGovernance(() => expect(pair.getCurrent()[0].status).toBe('error'));
         expect(harness.requestsFor(PATH)).toHaveLength(initialRequests + 3);
         expect(pair.getCurrent().map(roster => roster.status)).toEqual(['error', 'error']);
-        expect(pair.getCurrent()[1].rows).toEqual([first, second]);
+        expect(pair.getCurrent()[1].rows).toEqual([renamed, second]);
         expect(pair.getCurrent()[1].total).toBe(2);
     });
 

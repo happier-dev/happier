@@ -2,7 +2,7 @@ import type { z } from 'zod/mini';
 import type { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
-import { readSessionTranscriptRowsInTx, type SessionTranscriptAccessWitness, type SessionTranscriptHeader } from '@/app/session/access/readSessionTranscriptRows';
+import { readSessionTranscriptRowsInTx, sessionTranscriptReadDenial, type SessionTranscriptAccessWitness, type SessionTranscriptHeader } from '@/app/session/access/readSessionTranscriptRows';
 import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, isSessionTurnVisibleWithinPublication, resolveSessionTranscriptNonOwnerRecencyMs, resolveSessionTurnPublicationCeiling, hasSessionTranscriptPublicationLiveFacts } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { parseStoredSessionTurns, parseStoredSessionTurnUsageWaits, readStoredSessionTurnAuthorityInput, type SessionTurnStoredRow } from '@/app/session/turns/parseSessionTurnState';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -16,12 +16,7 @@ type TurnsInput = Readonly<{
 export type SessionTurnsReadResponse = {
     status: 200;
     body: z.infer<typeof SessionTurnsProjectionV1Schema>;
-} | {
-    status: 404;
-    body: {
-        error: 'Session not found';
-    };
-};
+} | ReturnType<typeof sessionTranscriptReadDenial>;
 type TranscriptRows = ReadonlyMap<string, SessionTranscriptHeader>;
 type TranscriptRow = Awaited<ReturnType<typeof readSessionTranscriptRowsInTx>>['rows'] extends ReadonlyMap<string, infer Row> ? Row : never;
 
@@ -154,15 +149,16 @@ export function projectSessionTurnsBody(
 }
 
 function projectTurns(sessionIds: readonly string[], access: Readonly<{
-    rows: TranscriptRows; decisions: ReadonlyMap<string, { status: string }>;
+    rows: TranscriptRows; decisions: ReadonlyMap<string, SessionAccessOperationDecision>;
 }>, bySession: Awaited<ReturnType<typeof readTurnRowsInTx>>, recentCommittedTurns?: number,
     usageWaitSessionIds?: ReadonlySet<string>) {
     const results = new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>();
     for (const sessionId of sessionIds) {
         try {
             const session = access.rows.get(sessionId);
-            if (!session || access.decisions.get(sessionId)?.status !== 'allowed') {
-                results.set(sessionId, { status: 'fulfilled', value: { status: 404, body: { error: 'Session not found' } } });
+            const decision = access.decisions.get(sessionId);
+            if (!session || decision?.status !== 'allowed') {
+                results.set(sessionId, { status: 'fulfilled', value: sessionTranscriptReadDenial(decision) });
                 continue;
             }
             const rows = bySession.get(sessionId) ?? [];

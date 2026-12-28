@@ -13,6 +13,7 @@ import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/p
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { DiscussionsList } from '@/components/discussions/DiscussionsList';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -769,6 +770,44 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         const cleared = pages();
         console.info('DISCUSSION_SEARCH_PAGE_COST', JSON.stringify({ idle, active, cleared }));
         expect({ idle, active, cleared }).toEqual({ idle: 0, active: 1, cleared: 1 });
+    });
+
+    it.each([true, false])('stops loading at the last page with an unreadable preview (readable match: %s)', async matches => {
+        const first = summary('search-first', { title: 'Planning', anchorSessionId: null });
+        const base = summary('search-last', { title: 'Release notes', anchorSessionId: null });
+        const last = { ...base, latestMessage: { ...base.latestMessage, content: null } };
+        const page = createDeferred<void>();
+        discussionApi.list.mockImplementation(async input => {
+            if (input.state === 'archived') return succeededList([], null);
+            if (!input.cursor) return succeededList([first], 'final-page');
+            await page.promise;
+            const result = await succeededList([last], null);
+            return { ...result, value: { ...result.value, incomplete: true } };
+        });
+        const { profile, screen } = await renderConversations({ homeList: true, column: true });
+        await vi.waitFor(() => expect(screen.findByTestId(`session-discussion-row-${first.id}`)).not.toBeNull());
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId: profile.id, runtimeAccountId: credentials.accountId };
+        const target = { serverId: profile.id, accountId: credentials.accountId };
+        const spinner = () => screen.findAllByType(ActivitySpinner).some(node =>
+            node.props.accessibilityLabel === t('session.collaboration.discussion.loading'));
+        try {
+            await act(async () => {
+                expect(await executor.execute('discussion.list.view.set', { ...target,
+                    filters: { state: 'active', attention: 'any', unreadOnly: false }, searchQuery: matches ? 'release' : 'missing',
+                }, context)).toMatchObject({ ok: true });
+            });
+            expect(spinner()).toBe(true);
+        } finally {
+            await act(async () => { page.resolve(); });
+        }
+        await vi.waitFor(() => expect(spinner()).toBe(false));
+        expect(Boolean(screen.findByTestId(`session-discussion-row-${last.id}`))).toBe(matches);
+        expect(Boolean(screen.findByTestId('discussions-column-search-empty'))).toBe(!matches);
+        expect(await executor.execute('discussion.list.view.get', target, context)).toMatchObject({
+            ok: true, result: { coverage: 'partial' },
+        });
     });
 
     it.each([false, true])('reports and retries an Archived search failure (retained match: %s)', async retained => {

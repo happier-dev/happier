@@ -316,6 +316,55 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
         }
     });
 
+    it('returns typed Team sign-in denials on the turns route while hiding the Session from outsiders', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1' });
+        const fixture = await createSharedSessionFixture();
+        await revokeShare(fixture);
+        const team = await db.team.create({ data: { name: crypto.randomUUID(),
+            authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+        } });
+        await db.teamMembership.create({ data: {
+            teamId: team.id, accountId: fixture.collaboratorId, role: 'member', sessionAccessStartsAt: null,
+        } });
+        const grant = await db.sessionGrant.create({ data: { principalKind: 'team',
+            sessionId: fixture.sessionId, teamId: team.id, accessLevel: 'view', effectiveAt: new Date() } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        try {
+            await withAuthenticatedTestApp(sessionRoutes, async app => {
+                const readTurns = (accountId: string, sessionId: string, evidence?: string) => app.inject({
+                    method: 'GET', url: `/v1/sessions/${sessionId}/turns`,
+                    headers: { 'x-test-user-id': accountId,
+                        ...(evidence ? { 'x-test-authentication-evidence': evidence } : {}) },
+                });
+                const required = await readTurns(fixture.collaboratorId, fixture.sessionId);
+                const signedIn = await readTurns(fixture.collaboratorId, fixture.sessionId,
+                    JSON.stringify([{ kind: 'home_method', methodId: 'key_challenge' }]));
+                expect(signedIn.statusCode, signedIn.body).toBe(200);
+                expect(signedIn.json()).toMatchObject({
+                    v: 1, sessionId: fixture.sessionId, turns: [expect.objectContaining({ turnId: 'turn-1' })],
+                });
+
+                await db.team.update({ where: { id: team.id }, data: {
+                    authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'missing-method' }] },
+                } });
+                const unavailable = await readTurns(fixture.collaboratorId, fixture.sessionId);
+                const hidden = await readTurns(outsider.id, fixture.sessionId);
+                const missing = await readTurns(outsider.id, crypto.randomUUID());
+                expect(hidden.statusCode).toBe(404);
+                expect(missing.statusCode).toBe(404);
+                expect(hidden.json()).toEqual({ error: 'Session not found' });
+                expect(missing.json()).toEqual(hidden.json());
+
+                expect.soft(required.statusCode, required.body).toBe(403);
+                expect.soft(required.json()).toEqual({ error: 'team_authentication_required' });
+                expect.soft(unavailable.statusCode, unavailable.body).toBe(503);
+                expect.soft(unavailable.json()).toEqual({ error: 'team_authentication_unavailable' });
+            });
+        } finally {
+            await db.sessionGrant.delete({ where: { id: grant.id } });
+        }
+    });
+
     it.each([
         { methodId: 'key_challenge', statusCode: 403, error: 'team_authentication_required' },
         { methodId: 'missing-method', statusCode: 503, error: 'team_authentication_unavailable' },

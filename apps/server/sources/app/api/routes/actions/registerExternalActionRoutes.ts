@@ -1676,7 +1676,7 @@ export function registerExternalActionRoutes(
                 return;
             }
             const committed = admission ? admission.admissionCommitted : dispatchedRequests.has(request) ? null : false;
-            sendExternalActionHttpError(reply, projectUnexpectedActionFailureV1(committed, requestId).errorCode, requestId);
+            sendExternalActionHttpError(reply, projectUnexpectedActionFailureV1(committed, actionRequestId).errorCode, actionRequestId);
         },
         onRequest: async (request, reply) => {
             reply.header("cache-control", "no-store");
