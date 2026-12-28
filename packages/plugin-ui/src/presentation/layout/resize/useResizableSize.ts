@@ -30,17 +30,18 @@ export type ResizableSizeInput = Readonly<{
     readClientPoint?: typeof resolvePointerClientPoint;
 }>;
 
-type ResizableEdgeHandle = Readonly<{
-    /** Opaque platform responder props, consumed by HappierResizeHandle. */
-    panHandlers: Readonly<Record<string, unknown>>;
-    webHandleProps: Readonly<{
+type ResizableWebHandleProps = Readonly<{
         onKeyDown: (event: unknown) => void;
-        onPressIn: (event: unknown) => void;
         onPointerDown: (event: unknown) => void;
         onMouseDown: (event: unknown) => void;
         onTouchStart: (event: unknown) => void;
         onDoubleClick: () => void;
     }>;
+
+type ResizableEdgeHandle = Readonly<{
+    /** Opaque platform responder props, consumed by HappierResizeHandle. */
+    panHandlers: Readonly<Record<string, unknown>>;
+    webHandleProps: ResizableWebHandleProps;
 }>;
 
 export type ResizableSizeResult = Readonly<{
@@ -50,14 +51,7 @@ export type ResizableSizeResult = Readonly<{
     canResize: boolean;
     /** Opaque platform responder props, consumed by HappierResizeHandle. */
     panHandlers: Readonly<Record<string, unknown>>;
-    webHandleProps: Readonly<{
-        onKeyDown: (event: unknown) => void;
-        onPressIn: (event: unknown) => void;
-        onPointerDown: (event: unknown) => void;
-        onMouseDown: (event: unknown) => void;
-        onTouchStart: (event: unknown) => void;
-        onDoubleClick: () => void;
-    }>;
+    webHandleProps: ResizableWebHandleProps;
     accessibilityHandleProps: Readonly<{
         accessibilityValue: Readonly<{ min: number; max: number; now: number }>;
         accessibilityActions: ReadonlyArray<Readonly<{ name: 'increment' | 'decrement' }>>;
@@ -71,6 +65,12 @@ function resolveAxisDelta(gesture: Readonly<{ dx?: number; dy?: number }>, axis:
     const raw = axis === 'x' ? gesture.dx : gesture.dy;
     return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
 }
+
+const WEB_RESIZE_EVENTS = {
+    pointer: { move: 'pointermove', up: 'pointerup', cancel: 'pointercancel' },
+    mouse: { move: 'mousemove', up: 'mouseup', cancel: null },
+    touch: { move: 'touchmove', up: 'touchend', cancel: 'touchcancel' },
+} as const;
 
 function readRecord(value: unknown): Readonly<Record<string, unknown>> {
     return value !== null && typeof value === 'object' ? value as Readonly<Record<string, unknown>> : {};
@@ -261,11 +261,29 @@ export function useResizableSize(input: ResizableSizeInput): ResizableSizeResult
     const endPanResponder = React.useMemo(() => resizeEdge === 'both' ? createPanResponder(endSign) : null,
         [createPanResponder, endSign, resizeEdge]);
 
-    const beginWebDrag = React.useCallback((event: unknown, sign: number) => {
+    const beginWebDrag = React.useCallback((event: unknown, sign: number, family: keyof typeof WEB_RESIZE_EVENTS) => {
         if (Platform.OS !== 'web') return;
         if (dragStartSizeRef.current !== null) return;
+        const eventRecord = readRecord(event);
+        const nativeEvent = readRecord(eventRecord.nativeEvent ?? event);
+        const initialTouch = readRecord(readRecord(nativeEvent.changedTouches)[0]);
+        const touchId = initialTouch.identifier;
+        if (family === 'touch' && typeof touchId !== 'number') return;
+        const pointerId = nativeEvent.pointerId;
+        const events = WEB_RESIZE_EVENTS[family];
+        const ownedEvent = (next: unknown) => {
+            const record = readRecord(next);
+            if (family === 'mouse') return record;
+            if (family === 'pointer') return record.pointerId === pointerId ? record : null;
+            const touches = readRecord(record.changedTouches);
+            for (let index = 0; typeof touches.length === 'number' && index < touches.length; index += 1) {
+                const touch = readRecord(touches[index]);
+                if (touch.identifier === touchId) return touch;
+            }
+            return null;
+        };
         webDragCleanupRef.current?.();
-        const point = (inputRef.current.readClientPoint ?? resolvePointerClientPoint)(event);
+        const point = (inputRef.current.readClientPoint ?? resolvePointerClientPoint)(family === 'touch' ? initialTouch : event);
         let clientCoord = axis === 'x' ? point.x : point.y;
         if (clientCoord == null) {
             clientCoord = resolveWebFallbackCoord(event, axis);
@@ -285,7 +303,9 @@ export function useResizableSize(input: ResizableSizeInput): ResizableSizeResult
         if (!win?.addEventListener) return;
 
         const onMove = (moveEvent: unknown) => {
-            const point = (inputRef.current.readClientPoint ?? resolvePointerClientPoint)(moveEvent);
+            const contact = ownedEvent(moveEvent);
+            if (contact === null) return;
+            const point = (inputRef.current.readClientPoint ?? resolvePointerClientPoint)(contact);
             const nextClient = axis === 'x' ? point.x : point.y;
             if (nextClient == null) return;
 
@@ -305,21 +325,17 @@ export function useResizableSize(input: ResizableSizeInput): ResizableSizeResult
         };
 
         const cleanup = () => {
-            win.removeEventListener?.('pointermove', onMove);
-            win.removeEventListener?.('mousemove', onMove);
-            win.removeEventListener?.('touchmove', onMove);
-            win.removeEventListener?.('pointerup', onUp);
-            win.removeEventListener?.('mouseup', onUp);
-            win.removeEventListener?.('touchend', onUp);
-            win.removeEventListener?.('pointercancel', onCancel);
-            win.removeEventListener?.('touchcancel', onCancel);
+            win.removeEventListener(events.move, onMove);
+            win.removeEventListener(events.up, onUp);
+            if (events.cancel !== null) win.removeEventListener(events.cancel, onCancel);
             if (webDragCleanupRef.current === cleanup) {
                 webDragCleanupRef.current = null;
             }
         };
         webDragCleanupRef.current = cleanup;
 
-        const onUp = () => {
+        const onUp = (upEvent: Event) => {
+            if (ownedEvent(upEvent) === null) return;
             cleanup();
             const next = clampLatest(dragLatestAttemptedSizeRef.current ?? effectiveSizeRef.current);
             const commitMeta = createCommitMeta(dragLatestAttemptedSizeRef.current, next);
@@ -328,25 +344,19 @@ export function useResizableSize(input: ResizableSizeInput): ResizableSizeResult
             else onCommitSizePxRef.current(next, commitMeta);
             onDragSizePxRef.current?.(null, null);
         };
-        const onCancel = () => {
+        const onCancel = (cancelEvent: Event) => {
+            if (ownedEvent(cancelEvent) === null) return;
             cleanup();
             resetDragTracking();
             onDragSizePxRef.current?.(null, null);
         };
 
-        win.addEventListener('pointermove', onMove);
-        win.addEventListener('mousemove', onMove);
-        win.addEventListener('touchmove', onMove);
-        win.addEventListener('pointerup', onUp);
-        win.addEventListener('mouseup', onUp);
-        win.addEventListener('touchend', onUp);
-        win.addEventListener('pointercancel', onCancel);
-        win.addEventListener('touchcancel', onCancel);
+        win.addEventListener(events.move, onMove);
+        win.addEventListener(events.up, onUp);
+        if (events.cancel !== null) win.addEventListener(events.cancel, onCancel);
 
-        const eventRecord = readRecord(event);
         const target = readRecord(eventRecord.currentTarget ?? eventRecord.target);
-        const pointerId = readRecord(eventRecord.nativeEvent).pointerId ?? eventRecord.pointerId;
-        if (typeof target?.setPointerCapture === 'function' && typeof pointerId === 'number') {
+        if (family === 'pointer' && typeof target.setPointerCapture === 'function' && typeof pointerId === 'number') {
             try {
                 target.setPointerCapture(pointerId);
             } catch {
@@ -354,8 +364,13 @@ export function useResizableSize(input: ResizableSizeInput): ResizableSizeResult
             }
         }
     }, [axis, clampLatest, createCommitMeta, publishDrag, resetDragTracking]);
-    const handleWebPointerDown = React.useCallback((event: unknown) => beginWebDrag(event, edgeSign), [beginWebDrag, edgeSign]);
-    const handleEndWebPointerDown = React.useCallback((event: unknown) => beginWebDrag(event, endSign), [beginWebDrag, endSign]);
+    const webStartHandlers = React.useCallback((sign: number) => ({
+        onPointerDown: (event: unknown) => beginWebDrag(event, sign, 'pointer'),
+        onMouseDown: (event: unknown) => beginWebDrag(event, sign, 'mouse'),
+        onTouchStart: (event: unknown) => beginWebDrag(event, sign, 'touch'),
+    }), [beginWebDrag]);
+    const startHandlers = React.useMemo(() => webStartHandlers(edgeSign), [webStartHandlers, edgeSign]);
+    const endHandlers = React.useMemo(() => webStartHandlers(endSign), [webStartHandlers, endSign]);
 
     React.useEffect(() => {
         return () => {
@@ -414,10 +429,7 @@ export function useResizableSize(input: ResizableSizeInput): ResizableSizeResult
         panHandlers: { ...panResponder.panHandlers },
         webHandleProps: {
             onKeyDown: handleKeyDown,
-            onPressIn: handleWebPointerDown,
-            onPointerDown: handleWebPointerDown,
-            onMouseDown: handleWebPointerDown,
-            onTouchStart: handleWebPointerDown,
+            ...startHandlers,
             onDoubleClick: requestReset,
         },
         accessibilityHandleProps: {
@@ -437,10 +449,7 @@ export function useResizableSize(input: ResizableSizeInput): ResizableSizeResult
                 panHandlers: { ...endPanResponder.panHandlers },
                 webHandleProps: {
                     onKeyDown: handleEndKeyDown,
-                    onPressIn: handleEndWebPointerDown,
-                    onPointerDown: handleEndWebPointerDown,
-                    onMouseDown: handleEndWebPointerDown,
-                    onTouchStart: handleEndWebPointerDown,
+                    ...endHandlers,
                     onDoubleClick: requestReset,
                 },
             },

@@ -589,7 +589,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     tree = (await renderActionSidebar(<SidebarNavigator />)).tree;
 
     const handle = getResizableSidebarPane(tree).findByProps({ accessibilityRole: 'adjustable' });
-    await act(async () => { handle.props.onPressIn({ clientX: 320 }); });
+    await act(async () => { handle.props.onPointerDown({ clientX: 320 }); });
     await act(async () => { pointer('pointermove', Math.floor(SIDEBAR_DOCK_MIN_WIDTH_PX / 2) - 1); });
     expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false);
     await act(async () => { pointer('pointerup', 0); });
@@ -750,7 +750,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     tree = (await renderScreen(<SidebarNavigator />)).tree;
 
     const handle = getResizableSidebarPane(tree).findByProps({ accessibilityRole: 'adjustable' });
-    await act(async () => { handle.props.onPressIn({ clientX: 320 }); });
+    await act(async () => { handle.props.onPointerDown({ clientX: 320 }); });
     await act(async () => { pointer('pointermove', 0); });
     await act(async () => { pointer('pointermove', SIDEBAR_DOCK_MIN_WIDTH_PX - 1); });
     await act(async () => { pointer('pointerup', SIDEBAR_DOCK_MIN_WIDTH_PX - 1); });

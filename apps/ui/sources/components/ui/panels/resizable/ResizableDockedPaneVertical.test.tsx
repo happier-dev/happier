@@ -45,7 +45,7 @@ describe('ResizableDockedPaneVertical (web pointer drag)', () => {
 
         const webHandle = findFirstByType(tree!, 'Pressable');
         await act(async () => {
-            invokeTestInstanceHandler(webHandle, 'onPressIn', {
+            invokeTestInstanceHandler(webHandle, 'onPointerDown', {
                 clientY: 100,
                 preventDefault: vi.fn(),
                 stopPropagation: vi.fn(),
@@ -101,7 +101,7 @@ describe('ResizableDockedPaneVertical (web pointer drag)', () => {
 
         const webHandle = findFirstByType(tree!, 'Pressable');
         await act(async () => {
-            invokeTestInstanceHandler(webHandle, 'onPressIn', {
+            invokeTestInstanceHandler(webHandle, 'onPointerDown', {
                 clientY: 100,
                 preventDefault: vi.fn(),
                 stopPropagation: vi.fn(),
@@ -170,7 +170,7 @@ describe('ResizableDockedPaneVertical (web pointer drag)', () => {
 
         const webHandle = findFirstByType(tree!, 'Pressable');
         await act(async () => {
-            invokeTestInstanceHandler(webHandle, 'onPressIn', {
+            invokeTestInstanceHandler(webHandle, 'onPointerDown', {
                 clientY: 100,
                 preventDefault: vi.fn(),
                 stopPropagation: vi.fn(),

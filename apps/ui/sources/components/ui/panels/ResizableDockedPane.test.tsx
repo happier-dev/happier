@@ -52,11 +52,11 @@ describe('ResizableDockedPane (web pointer drag)', () => {
 
         const webHandle = findFirstByType(tree!, 'Pressable');
         expect(webHandle).toBeTruthy();
-        expect(typeof webHandle!.props.onPressIn).toBe('function');
+        expect(typeof webHandle!.props.onPointerDown).toBe('function');
         expect(flattenStyle(webHandle!.props.style).zIndex).toBeGreaterThanOrEqual(100);
 
         await act(async () => {
-            invokeTestInstanceHandler(webHandle!, 'onPressIn', {
+            invokeTestInstanceHandler(webHandle!, 'onPointerDown', {
                 clientX: 100,
                 preventDefault: vi.fn(),
                 stopPropagation: vi.fn(),
@@ -114,7 +114,7 @@ describe('ResizableDockedPane (web pointer drag)', () => {
         await act(async () => {
             const webHandle = findFirstByType(tree!, 'Pressable');
             expect(webHandle).toBeTruthy();
-            invokeTestInstanceHandler(webHandle!, 'onPressIn', {
+            invokeTestInstanceHandler(webHandle!, 'onPointerDown', {
                 clientX: 100,
                 preventDefault: vi.fn(),
                 stopPropagation: vi.fn(),
@@ -167,7 +167,7 @@ describe('ResizableDockedPane (web pointer drag)', () => {
         await act(async () => {
             const webHandle = findFirstByType(tree!, 'Pressable');
             expect(webHandle).toBeTruthy();
-            invokeTestInstanceHandler(webHandle!, 'onPressIn', {
+            invokeTestInstanceHandler(webHandle!, 'onPointerDown', {
                 nativeEvent: { locationX: 5 },
                 target: { getBoundingClientRect: () => ({ left: 200 }) },
                 preventDefault: vi.fn(),
@@ -223,7 +223,7 @@ describe('ResizableDockedPane (web pointer drag)', () => {
         await act(async () => {
             const webHandle = findFirstByType(tree!, 'Pressable');
             expect(webHandle).toBeTruthy();
-            invokeTestInstanceHandler(webHandle!, 'onPressIn', {
+            invokeTestInstanceHandler(webHandle!, 'onPointerDown', {
                 nativeEvent: { locationX: 5 },
                 currentTarget: { getBoundingClientRect: () => ({ left: 200 }) },
                 // Simulate RN Web: the event target can be a nested element that lacks a rect helper.
@@ -376,8 +376,8 @@ describe('ResizableDockedPane (web pointer drag)', () => {
         await act(async () => {
             const webHandle = findFirstByType(tree!, 'Pressable');
             expect(webHandle).toBeTruthy();
-            // Some RN Web builds pass a press event without `clientX` / `pageX` on onPressIn.
-            invokeTestInstanceHandler(webHandle!, 'onPressIn', { preventDefault: vi.fn(), stopPropagation: vi.fn() });
+            // Some RN Web builds pass a press event without `clientX` / `pageX` on onPointerDown.
+            invokeTestInstanceHandler(webHandle!, 'onPointerDown', { preventDefault: vi.fn(), stopPropagation: vi.fn() });
         });
 
         await act(async () => {
@@ -435,7 +435,7 @@ describe('ResizableDockedPane (web pointer drag)', () => {
         await act(async () => {
             const webHandle = findFirstByType(tree!, 'Pressable');
             expect(webHandle).toBeTruthy();
-            invokeTestInstanceHandler(webHandle!, 'onPressIn', {
+            invokeTestInstanceHandler(webHandle!, 'onPointerDown', {
                 clientX: 320,
                 preventDefault: vi.fn(),
                 stopPropagation: vi.fn(),
@@ -502,7 +502,7 @@ describe('ResizableDockedPane (web pointer drag)', () => {
         await act(async () => {
             const webHandle = findFirstByType(tree!, 'Pressable');
             expect(webHandle).toBeTruthy();
-            invokeTestInstanceHandler(webHandle!, 'onPressIn', {
+            invokeTestInstanceHandler(webHandle!, 'onPointerDown', {
                 clientX: 320,
                 preventDefault: vi.fn(),
                 stopPropagation: vi.fn(),
