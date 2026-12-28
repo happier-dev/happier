@@ -2001,16 +2001,14 @@ export async function commitMachineRecipientKeyEnvelopesInTx(tx: Tx, input: Mach
     const accounts = await readExplicitResourceRecipientAccountsInTx(tx, recipientIds,
         {});
     const recipientsById = new Map(accounts.map(account => [account.id, account]));
-    const roles = requiresDirectMachineContentGrant(encryptionMode)
-        ? buildDirectGrantRoles(contributions(row))
-        : (await machineRolesInTx(tx, [row], recipientIds)).get(row.id);
+    const roles = buildDirectGrantRoles(contributions(row));
     const prepared = input.recipientKeyEnvelopes.map(envelope => ({ ...envelope,
         encryptedDataKey: new Uint8Array(decodeBase64(envelope.encryptedDataKey)) }));
     const requiredTag = ENCRYPTED_DATA_KEY_OTHER_TAG;
     if (prepared.some(envelope => readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) !== requiredTag)) {
         return refusal('invalid_recipient_envelope');
     }
-    if (prepared.some(envelope => envelope.recipientAccountId === row.accountId || !roles?.get(envelope.recipientAccountId))) {
+    if (prepared.some(envelope => envelope.recipientAccountId === row.accountId || !roles.get(envelope.recipientAccountId))) {
         return refusal('access_denied');
     }
     const rejection = readResourceRecipientEnvelopeRejectionV1({ recipientsById, envelopes: prepared.map(envelope => ({
@@ -2019,6 +2017,10 @@ export async function commitMachineRecipientKeyEnvelopesInTx(tx: Tx, input: Mach
     if (rejection) return refusal(rejection === 'malformed_envelope' || rejection === 'duplicate_recipient'
         ? 'invalid_recipient_envelope' : 'recipient_binding_changed');
     await writeMachineRecipientEnvelopesInTx(tx, row.id, fingerprint, prepared);
-    await markAccountsChanged(tx, { accountIds: prepared.map(envelope => envelope.recipientAccountId), kind: 'machine', entityId: row.id });
-    return { appliedRecipientAccountIds: prepared.map(envelope => envelope.recipientAccountId), skippedRecipientAccountIds: [] };
+    if (prepared.length > 0) {
+        const managers = [...roles].flatMap(([accountId, role]) => role === 'manage' ? [accountId] : []);
+        if (readMachineCustodianRole(row, row.accountId)) managers.push(row.accountId);
+        await markAccountsChanged(tx, { accountIds: [...recipientIds, ...managers], kind: 'machine', entityId: row.id });
+    }
+    return { appliedRecipientAccountIds: recipientIds, skippedRecipientAccountIds: [] };
 }

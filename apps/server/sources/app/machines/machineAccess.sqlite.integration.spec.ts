@@ -2485,7 +2485,16 @@ describe('Machine current access (real SQLite)', () => {
         const input = { actorAccountId: f.owner.id, machineId: f.machine.id, expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
             expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!, expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
             recipientKeyEnvelopes: [await sealCurrentRecipientEnvelope(recipient.id, f.key)] };
+        const machineChange = (accountId: string) => db.accountChange.findFirst({
+            where: { accountId, kind: 'machine', entityId: f.machine.id }, select: { cursor: true },
+        });
+        const ownerChangeBeforeCommit = await machineChange(f.owner.id);
+        const guestChangeBeforeCommit = await machineChange(recipient.id);
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, input))).toMatchObject({ appliedRecipientAccountIds: [recipient.id] });
+        expect(await machineChange(f.owner.id)).not.toEqual(ownerChangeBeforeCommit);
+        expect(await machineChange(recipient.id)).not.toEqual(guestChangeBeforeCommit);
+        expect(await inTx(tx => access.listMachineAccessGrantsInTx(tx, { actorAccountId: f.owner.id, machineId: f.machine.id })))
+            .toMatchObject({ grants: [{ audience: [{ accountId: recipient.id, readiness: 'ready' }] }] });
         expect(await access.resolveMachineAdmission({ actorAccountId: recipient.id, machineId: f.machine.id })).toMatchObject({ kind: 'admitted', role: 'manage' });
         const opening = await admittedOpening();
         expect(opening?.access).toMatchObject({ role: 'use', accessState: 'ready' });
