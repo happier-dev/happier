@@ -98,6 +98,49 @@ it.each(['runtime', 'service'] as const)('preserves a completed portable native 
     expect(requests).toBe(1);
 });
 
+it.each([403, 200])('preserves the acknowledged stream result for status %s when cancellation fails', async status => {
+    const cleanupFailure = new Error('private response detail');
+    const row = new TextEncoder().encode('{"message":"first log row"}\n');
+    const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+            if (status === 403) controller.error(cleanupFailure);
+            else controller.enqueue(row);
+        },
+        cancel() { throw cleanupFailure; },
+    });
+    const runtime = createFetchPluginHttpRuntime(async () => new Response(body, { status }));
+    const service = createPluginHttpService({ adapter: runtime });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+        const response = await service.requestStream({ url: 'https://fixture.example.test', redirect: 'error' });
+        async function readResult() {
+            if (response.status === 403) {
+                await response.dispose();
+                return { status: response.status };
+            }
+            for await (const chunk of response.chunks) return { status: response.status, chunk };
+            throw new Error('Missing first log row');
+        }
+        await expect(readResult()).resolves.toEqual(status === 403 ? { status } : { status, chunk: row });
+        expect(body.locked).toBe(false);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(cleanupFailure.message);
+    } finally { warn.mockRestore(); }
+});
+
+it('preserves status when discarding an errored finite response body', async () => {
+    const body = new ReadableStream({
+        start(controller) { controller.error(new Error('private response detail')); },
+    });
+    const runtime = createFetchPluginHttpRuntime(async () => new Response(body, { status: 403 }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+        const response = await runtime.request({ url: 'https://fixture.example.test', redirect: 'error', responseBody: 'discard' });
+        expect(response).toMatchObject({ status: 403, body: new Uint8Array() });
+        expect(warn).toHaveBeenCalledTimes(1);
+    } finally { warn.mockRestore(); }
+});
+
 // Only the Fetch platform boundary is substituted: browsers hide manual redirect
 // responses. HTTP admission, redirect policy, transport and real HTTP stay intact.
 const browserFetch: typeof fetch = async (input, init) => {
