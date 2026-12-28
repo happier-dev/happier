@@ -294,7 +294,7 @@ export type PluginGitSourcePreviewResult =
     | PluginGitPreviewFailure;
 
 type PluginListingActionExecution = Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
-export type PluginListingPaneState = Pick<PluginSettingsScreenState, 'discoverEntries' | 'loadingDiscover' | 'unresolvedListing'
+export type PluginListingPaneState = Pick<PluginSettingsScreenState, 'discoverEntries' | 'loadingDiscover' | 'discoverError' | 'unresolvedListing'
     | 'refreshDiscover' | 'canRunDiscoverActions' | 'canChooseDiscoverInstallMachines'> & Readonly<{
     runCatalogAction: (request: PluginMarketplaceActionRequest, execution: PluginListingActionExecution) => Promise<PluginRoutineOperationSettlement | null>;
     runCatalogInstallOnMachines: (listing: Parameters<PluginSettingsScreenState['runCatalogInstallOnMachines']>[0],

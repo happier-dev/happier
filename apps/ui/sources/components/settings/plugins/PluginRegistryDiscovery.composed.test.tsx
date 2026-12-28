@@ -7,7 +7,13 @@ import { installTimerCensus, renderHook, standardCleanup } from '@/dev/testkit';
 import { createRegistryPluginCatalogFixture, createRegistryNpmPackageFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
-installPromptRegistriesCommonModuleMocks({ storage: original => original(), modal: async () =>
+const discoveryRoute = vi.hoisted(() => ({ pathname: '/', reset: undefined as (() => void) | undefined }));
+installPromptRegistriesCommonModuleMocks({ storage: original => original(), router: async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    const router = createExpoRouterMock({ pathname: () => discoveryRoute.pathname });
+    discoveryRoute.reset = router.resetParams;
+    return router.module;
+}, modal: async () =>
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module });
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
@@ -290,6 +296,13 @@ it('keeps closed catalogs idle and settles cold legacy npm links as unresolved w
     await waitForHomeGovernance(() => expect(legacy.getCurrent().unresolvedListing).toBe(true));
     expect(legacy.getCurrent().loadingDiscover).toBe(false);
     expect(legacy.getCurrent().discoverEntries).toEqual([]);
+    const screen = await renderSettingsView(<AppPaneProvider><PluginListingScreen
+        sourceId={COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1} pluginId="sample.one" /></AppPaneProvider>);
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('settings.plugins.listing.missing-action')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('settingsPlugins.catalog.browse');
+    });
+    await screen.unmount();
     expect(reads).toHaveLength(0);
 });
 
@@ -523,6 +536,80 @@ it('renders current registry listings and a single polite status region through 
     await waitForHomeGovernance(() => expect(screen.findByTestId('settings.plugins.marketplace.discover.clearSearch')).not.toBeNull());
     await act(async () => { screen.pressByTestId('settings.plugins.marketplace.discover.clearSearch'); });
     await waitForHomeGovernance(() => expect(screen.findByTestId(`settings.plugins.marketplace.entry.${sourceId}.sample.plugin`)).not.toBeNull());
+});
+
+it.each(['catalog', 'npm'] as const)('retries the selected Browse listing after a %s registry outage', async registry => {
+    const npm = npmBoundary();
+    let npmUnavailable = false;
+    const { sourceId, fail, recover } = await setupCatalog(`browse-detail-retry-${registry}`, {
+        handleExternalRequest: async url => {
+            if (registry !== 'npm') return null;
+            if (npmUnavailable && decodeURIComponent(new URL(url).pathname) === '/@sample/one') {
+                return new Response(null, { status: 503 });
+            }
+            return npm(url);
+        },
+    });
+    discoveryRoute.pathname = '/plugins';
+    const restoreWindow = vi.spyOn((await import('react-native')).Dimensions, 'get')
+        .mockReturnValue({ width: 1440, height: 900, scale: 2, fontScale: 1 });
+    onTestFinished(() => {
+        discoveryRoute.pathname = '/';
+        discoveryRoute.reset?.();
+        restoreWindow.mockRestore();
+    });
+    const reads = observeRegistryReads();
+    const listing = registry === 'npm'
+        ? { sourceId: COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, itemId: '@sample/one', version: '1.0.0' }
+        : { sourceId, itemId: 'sample.plugin', version: '1.2.3' };
+    const pluginId = registry === 'npm' ? 'sample.one' : 'sample.plugin';
+    const title = registry === 'npm' ? 'First Plugin' : 'Sample Plugin';
+    const row = `settings.plugins.marketplace.entry.${listing.sourceId}.${pluginId}`;
+    const screen = await renderSettingsView(<AppPaneProvider><PluginSettingsHomeScreen /></AppPaneProvider>);
+    await screen.pressByTestIdAsync('settings.plugins.management.view:discover');
+    await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+    const query = registry === 'npm' ? '@sample/one' : 'Sample Plugin';
+    const search = (handler: 'onChangeText' | 'onSubmitEditing') => screen.findAll(node =>
+        node.props.testID === 'settings.plugins.marketplace.search' && typeof node.props[handler] === 'function')[0]!;
+    await act(async () => { search('onChangeText').props.onChangeText(query); });
+    await act(async () => { search('onSubmitEditing').props.onSubmitEditing(); });
+    await waitForHomeGovernance(() => {
+        expect(reads).toContainEqual({ action: 'registries.items.list', input: expect.objectContaining({
+            query,
+        }) });
+        expect(screen.findByTestId(row)).not.toBeNull();
+    });
+
+    if (registry === 'npm') npmUnavailable = true;
+    else fail();
+    const listsBeforeOpen = reads.filter(read => read.action === 'registries.items.list').length;
+    await screen.pressByTestIdAsync(row);
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const missing = () => screen.findAll(node => node.type === SurfaceStateCard
+        && node.props.testID === 'settings.plugins.listing.missing')[0];
+    await waitForHomeGovernance(() => expect(missing()).not.toBeNull());
+    expect(reads.filter(read => read.action === 'registries.items.read')).toEqual([
+        { action: 'registries.items.read', input: { kind: 'plugin', ...listing } },
+    ]);
+    expect.soft(missing()?.props.kind).toBe('error');
+    expect.soft(screen.getTextContent()).toContain('errors.networkError');
+    expect(missing()?.props.action?.label).toBe('common.retry');
+
+    npmUnavailable = false;
+    recover();
+    await screen.pressByTestIdAsync('settings.plugins.listing.missing-action');
+    await waitForHomeGovernance(() => {
+        expect(missing()).toBeUndefined();
+        expect(screen.findAll(node => node.props.testID === 'settings.plugins.listing.header'
+            && node.props.title === title).length).toBeGreaterThan(0);
+    });
+    expect(reads.filter(read => read.action === 'registries.items.read')).toEqual([
+        { action: 'registries.items.read', input: { kind: 'plugin', ...listing } },
+        { action: 'registries.items.read', input: { kind: 'plugin', ...listing } },
+    ]);
+    expect(reads.filter(read => read.action === 'registries.items.list')).toHaveLength(listsBeforeOpen);
+    expect(screen.findByTestId(row)).not.toBeNull();
+    await screen.unmount();
 });
 
 it('reads a source-qualified listing page without installing or writing Account state', async () => {

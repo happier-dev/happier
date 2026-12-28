@@ -96,7 +96,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     version?: string;
     state: PluginSettingsScreenState;
     presentation: 'page' | 'pane';
-    /** The page has asked its source for this listing (a pane shows the page's loaded results). */
+    /** The surface has requested the exact listing from its source. */
     listingRequested?: boolean;
 }>) {
     const router = useRouter();
@@ -294,21 +294,6 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
                         <PluginListingFacts entry={entry} />
                     </ItemGroupColumn>
                 </ItemGroupColumns>
-            ) : pane && state.loadingDiscover ? (
-                <ItemGroup>
-                    <Item testID="settings.plugins.listing.loading" title={t('common.loading')} loading mode="info" showChevron={false} />
-                </ItemGroup>
-            ) : pane ? (
-                // Beside Browse the listing comes from the page's own results; when they no longer
-                // carry it (a new search, another source), say so rather than wait for it.
-                <SurfaceStateCard
-                    testID="settings.plugins.listing.missing"
-                    kind="unavailable"
-                    title={t('settingsPlugins.surfaces.listingNotFoundTitle')}
-                    reason={t('settingsPlugins.surfaces.listingNotFoundBody')}
-                    action={{ label: t('settingsPlugins.catalog.browse'),
-                        onPress: () => router.dismissTo(buildPluginsHomeRoute(host, { view: 'browse', sourceId: props.sourceId })) }}
-                />
             ) : state.loadingDiscover || !listingRequested ? (
                 <ItemGroup>
                     <Item testID="settings.plugins.listing.loading" title={t('common.loading')} loading mode="info" showChevron={false} />
@@ -316,9 +301,9 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             ) : (
                 <SurfaceStateCard
                     testID="settings.plugins.listing.missing"
-                    kind="unavailable"
-                    title={t('settingsPlugins.surfaces.listingNotFoundTitle')}
-                    reason={t('settingsPlugins.surfaces.listingNotFoundBody')}
+                    kind={state.discoverError ? 'error' : 'unavailable'}
+                    title={state.discoverError ?? t('settingsPlugins.surfaces.listingNotFoundTitle')}
+                    reason={state.discoverError ? undefined : t('settingsPlugins.surfaces.listingNotFoundBody')}
                     action={{
                         label: state.unresolvedListing ? t('settingsPlugins.catalog.browse') : t('common.retry'),
                         onPress: state.unresolvedListing

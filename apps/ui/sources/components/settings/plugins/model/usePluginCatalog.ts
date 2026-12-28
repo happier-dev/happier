@@ -28,6 +28,7 @@ export type PluginCatalogState = Readonly<{
     paneListing: Readonly<{
         discoverEntries: PluginMarketplaceDiscoverPage['entries'];
         loadingDiscover: boolean;
+        discoverError: string | null;
         unresolvedListing: boolean;
         current: boolean;
         refreshDiscover: () => void;
@@ -165,6 +166,7 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
         if (enabled && params.browse && execution.ready && accountKey && desired === null) refreshDiscover();
     }, [enabled, params.browse, execution.ready, accountKey, desired, refreshDiscover]);
     const listingLoading = !execution.ready || sources.loading || itemId !== undefined && selected.loading;
+    const listingError = unresolvedListing ? null : selected.error;
     const listingCurrent = enabled && execution.ready && selectedItem !== null;
     const loading = enabled && desired !== null && (!execution.ready || (primaryListing ? listingLoading : browse.loading));
     const current = enabled && execution.ready && desired !== null && (primaryListing ? listingCurrent : !browse.stale);
@@ -179,7 +181,7 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
     }), [sources.sources]);
     return { execution, accountKey, current, selectedItem, unresolvedListing: !!primaryListing && unresolvedListing, resolveInstallEntry,
         paneListing: params.paneSelection ? { current: listingCurrent, discoverEntries: paneEntries,
-            loadingDiscover: enabled && listingLoading, unresolvedListing, refreshDiscover: selected.refresh } : null,
+            loadingDiscover: enabled && listingLoading, discoverError: listingError, unresolvedListing, refreshDiscover: selected.refresh } : null,
         discoverEntries: page.entries, discoverNextCursor: page.nextCursor, discoverSources,
         discoverSourceStatuses: page.sources, discoverDiagnostics: page.diagnostics, discoverNonInstallable: page.nonInstallable,
         discoverSourceFailures: browse.sourceFailures,
@@ -188,7 +190,7 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
         discoverStale: !primaryListing && (browse.stale || !params.query && desired !== null
             && (desired.text.trim() !== searchText.trim() || desired.sourceId !== sourceId)),
         loadingDiscover: loading, loadingMoreDiscover: loadingMore,
-        discoverError: pagingError ?? (primaryListing ? selected.error : browse.error),
+        discoverError: pagingError ?? (primaryListing ? listingError : browse.error),
         discoverFailureStatus: primaryListing ? selected.status : browse.status,
         canRefreshDiscover: execution.ready && !loading && !loadingMore,
         refreshDiscover, clearDiscoverSearch, setSelectedDiscoverSourceId, openDiscoverListing, loadMoreDiscover,
