@@ -511,7 +511,9 @@ describe('SSH trust for remote Relay operations', () => {
         writeFileSync(join(payloadRoot, 'happier'), '', { mode: 0o755 });
         vi.stubEnv('HAPPIER_HOME_DIR', home);
         preparePayloadMock.mockResolvedValue({ versionId: '1.2.3', payloadRoot, source: null, cleanup: async () => {} });
-        const ssh = { target: 'dev@example.test', auth: 'agent' as const };
+        const sshConfigFile = join(home, 'selected ssh config');
+        writeFileSync(sshConfigFile, 'Host home-alias\n HostName example.test\n');
+        const ssh = { target: 'dev@home-alias', auth: 'agent' as const, sshConfigFile };
         const auth = { mode: 'agent' as const };
         const knownHostsMode = 'app' as const;
         try {
@@ -533,6 +535,13 @@ describe('SSH trust for remote Relay operations', () => {
             const installCommands = fakeSsh.readInvocations().filter((args) => args.at(-1)?.includes('relay host install'));
             expect(installCommands).toHaveLength(2);
             expect(installCommands[1]?.at(-1)).toContain('HAPPIER_CANONICAL_SERVER_URL');
+            const uploadCommands = fakeSsh.readInvocations().filter((args) => args[0] === 'scp');
+            expect(uploadCommands.length).toBeGreaterThan(0);
+            for (const args of uploadCommands) {
+                expect(args.slice(args.indexOf('-F'), args.indexOf('-F') + 2)).toEqual(['-F', sshConfigFile]);
+                expect(args).toContain('-r');
+                expect(args.at(-1)).toMatch(/^dev@home-alias:\.happier\//u);
+            }
             for (const args of fakeSsh.readInvocations()) {
                 expect(args).toContain(`UserKnownHostsFile=${join(home, 'ssh', 'known_hosts')}`);
             }

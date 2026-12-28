@@ -1,7 +1,7 @@
-import { runOpenSshCommand } from '@happier-dev/cli-common/ssh';
+import { runOpenSshCommand } from '../../ssh/openSshRunner.js';
 import { buildSshTarget, parseSshTarget, splitSshHostPort } from '@happier-dev/protocol/ssh/sshTarget';
 
-import { sshCommandFailure } from './sshCommandFailure';
+import { sshCommandFailure } from './sshCommandFailure.js';
 
 export async function resolveSshEndpoint(params: Readonly<{
   ssh: Readonly<{ target: string; port?: number; sshConfigFile?: string }>;

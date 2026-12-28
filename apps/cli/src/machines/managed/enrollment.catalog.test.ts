@@ -16,6 +16,7 @@ import { readBundledPluginManifest } from '@/plugins/projection/registry/builtIn
 import { MachineEffectInternalRequestSchema } from '@/machines/setup/effectInternalProtocol';
 // Collect the real, broad SSH task graph before the per-case execution budget.
 import '@/capabilities/systemTasks/ssh/liveRemoteSshBootstrap';
+import { sshConfigArguments } from './sshConfigArguments.testkit';
 import { configuration } from '@/configuration';
 import { PLUGIN_MANIFEST as devcontainerManifest } from '../../../../../packages/plugins/devcontainer/src/manifest';
 import { runManagedMachineEnrollment, type ManagedNativeBootstrapIO } from './enrollment';
@@ -41,8 +42,6 @@ vi.mock('@happier-dev/cli-common/ssh', async importOriginal => ({
   transferOpenSshFile: async () => {},
   runOpenSshCommand: async (request: Parameters<SshBoundary['runOpenSshCommand']>[0]) => request.command === 'ssh-keyscan'
     ? { status: 0, stdout: hostKey + '\n', stderr: '' }
-    // The SSH program's own reading of its configuration: no alias, the default port.
-    : request.command === 'ssh' && request.args[0] === '-G' ? { status: 0, stdout: 'hostname catalog.example.test\nport 22\n', stderr: '' }
     : (await importOriginal<SshBoundary>()).runOpenSshCommand(request),
 }));
 const dedicated = { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
@@ -86,6 +85,19 @@ async function runOnDarwin(root: string, command: string): Promise<CommandResult
   const { status, stdout, stderr } = spawnSync('/bin/sh', ['-c', command], { env: { PATH: root }, encoding: 'utf8' });
   return { status: status ?? 1, stdout, stderr };
 }
+
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawn: (...args: Parameters<typeof actual.spawn>) => {
+      const [command, argv, options] = args;
+      return command === 'ssh' && argv?.[0] === '-G'
+        ? actual.spawn(process.execPath, sshConfigArguments(argv), options)
+        : actual.spawn(...args);
+    },
+  };
+});
 
 beforeEach(() => {
   const fetch = globalThis.fetch;

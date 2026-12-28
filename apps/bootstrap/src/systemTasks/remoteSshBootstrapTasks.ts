@@ -2,6 +2,7 @@ import {
   extractFirstScannedSshKnownHostLine,
   persistSshKnownHostTrust,
   resolveSshKnownHostTrust,
+  resolveSshEndpoint,
   RemoteBootstrapMachineParams,
   type RemoteSshBootstrapMachineDeps,
   RemoteHostTrustResolution,
@@ -27,7 +28,7 @@ import {
 
 import { runLocalHappierJsonCommand } from './happierCli.js';
 import { redactSshText } from '../ssh/index.js';
-import { extractSshHost, normalizeBootstrapChannel, parseFirstJsonObject, resolveBootstrapSshKnownHosts, runCommandCapture } from './taskRuntime.js';
+import { normalizeBootstrapChannel, parseFirstJsonObject, resolveBootstrapSshKnownHosts, runCommandCapture } from './taskRuntime.js';
 import { installOrUpdateRelayRuntimeDefault } from './relayRuntimeTasks.js';
 
 type SshConnectionConfig = SystemTaskSshConnectionConfig;
@@ -44,12 +45,12 @@ export async function resolveRemoteSshHostTrustDefault(params: Readonly<{
   }
 
   const knownHostsPath = knownHosts.path;
-  const host = extractSshHost(params.ssh.target);
+  const { host, port } = await resolveSshEndpoint(params);
   const existingText = await readKnownHostsText(knownHostsPath);
 
   const keyscanInvocation = buildSshKeyscanInvocation({
     host,
-    port: params.ssh.port,
+    port,
     timeoutSec: 5,
     keyType: 'ed25519',
   });

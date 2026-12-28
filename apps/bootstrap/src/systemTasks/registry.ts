@@ -7,8 +7,6 @@ import type { RelayAccessExecutionContext } from '@happier-dev/cli-common/relayA
 import { runOpenSshRemoteCommand, safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { SystemTaskJsonValueSchema, type SystemTaskJsonObject, type SystemTaskJsonValue } from '@happier-dev/protocol';
 
-import { buildScpCommand, redactSshText } from '../ssh/index.js';
-
 import { createSecureAccessTailscaleHandler } from './kinds/secureAccessTailscale.js';
 import { createTailscaleEnsureReadyHandler } from './kinds/tailscaleEnsureReady.js';
 import {
@@ -45,7 +43,7 @@ import {
   readRelayRuntimeStatusDefault,
 } from './relayRuntimeTasks.js';
 import { createRelayAccessConfigStore } from './relayAccessConfigStore.js';
-import { runCommandCapture } from './taskRuntime.js';
+import { runCommandCapture, uploadBootstrapSshFile } from './taskRuntime.js';
 
 function stableStringify(value: SystemTaskJsonValue): string {
   if (value === null) return 'null';
@@ -489,32 +487,10 @@ function createRelayAccessDeps(overrides?: Partial<RelayAccessDeps>): RelayAcces
           knownHostsMode: ssh.knownHostsPath ? 'app' : 'system',
           knownHostsPath: ssh.knownHostsPath,
           remoteCommand: ['bash', '-lc', safeBashSingleQuote(remoteCommand)],
-          rejectOnNonZero: false,
           errorPrefix: `Relay access SSH command failed for ${ssh.target}`,
         });
       },
-      copyLocalFileToRemote: async ({ ssh, localPath, remotePath }) => {
-        const invocation = buildScpCommand({
-          target: ssh.target,
-          port: ssh.port,
-          auth: {
-            kind: ssh.auth,
-            identityFile: ssh.identityFile,
-            ...(ssh.auth === 'password' ? { password: ssh.password } : {}),
-          },
-          knownHosts: ssh.knownHostsPath ? { mode: 'app', path: ssh.knownHostsPath } : { mode: 'system' },
-          localPath,
-          remotePath,
-        });
-        const result = await runCommandCapture({
-          command: invocation.command,
-          args: invocation.args,
-          ...(invocation.env ? { env: invocation.env } : {}),
-        });
-        if (result.status !== 0) {
-          throw new Error(redactSshText(result.stderr || result.stdout || `SCP command failed for ${ssh.target}.`));
-        }
-      },
+      copyLocalFileToRemote: uploadBootstrapSshFile,
     },
   });
 

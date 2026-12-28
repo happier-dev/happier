@@ -7,6 +7,8 @@ import {
   type OpenSshKnownHostsMode,
 } from '@happier-dev/cli-common/ssh';
 
+import { normalizeScpRemotePath } from '@happier-dev/cli-common/systemTasks';
+
 export interface SshAuthConfig {
   kind: 'agent' | 'keyfile' | 'password';
   identityFile?: string;
@@ -69,18 +71,6 @@ function resolveKnownHosts(params: Readonly<{ knownHosts: SshKnownHostsConfig }>
     knownHostsMode: 'app',
     knownHostsPath: String(params.knownHosts.path ?? ''),
   };
-}
-
-function normalizeScpRemotePath(remotePath: string): string {
-  const trimmed = String(remotePath ?? '').trim();
-  if (!trimmed) return trimmed;
-  if (trimmed.startsWith('$HOME/')) {
-    return trimmed.slice('$HOME/'.length);
-  }
-  if (trimmed === '$HOME') {
-    return '.';
-  }
-  return trimmed;
 }
 
 export function buildSshCommand(params: BuildSshCommandParams): SshCommandInvocation {

@@ -31,7 +31,9 @@ vi.mock('node:child_process', async importOriginal => {
     spawnSync: (...args: Parameters<typeof actual.spawnSync>) => args[0] === 'ssh-keyscan'
       ? { status: 0, stdout: 'example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n', stderr: '' }
       : actual.spawnSync(...args),
-    spawn: (...args: Parameters<typeof actual.spawn>) => args[0] === 'ssh-keyscan'
+    spawn: (...args: Parameters<typeof actual.spawn>) => args[0] === 'ssh' && args[1]?.includes('-G')
+    ? actual.spawn(process.execPath, ['-e', 'process.stdout.write("hostname example.test\\nport 22\\n")'])
+    : args[0] === 'ssh-keyscan'
     ? actual.spawn(process.execPath, ['-e', 'process.stdout.write(' + JSON.stringify('example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n') + ')'])
     : actual.spawn(...args) };
 });

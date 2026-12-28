@@ -25,23 +25,27 @@ vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
   isInteractiveTerminal: () => true,
   promptInput,
 }));
-vi.mock('node:child_process', async importOriginal => ({
-  ...await importOriginal<typeof import('node:child_process')>(),
-  spawnSync: (command: string, args: readonly string[]) => {
-    if (command !== 'ssh-keyscan') throw new Error('Unexpected process');
-    return { status: 0, stdout: `${args.at(-1)} ssh-ed25519 AAAATEST\n`, stderr: '' };
-  },
-}));
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawn: (...args: Parameters<typeof import('node:child_process').spawn>) => {
+      expect(args[0]).toBe('ssh');
+      expect(args[1]).toContain('-G');
+      const target = args[1]?.at(-1)?.split('@').at(-1);
+      const host = target === 'home-alias' ? 'home.example.test' : target;
+      const stdout = `hostname ${host}\nport 22\n`;
+      return actual.spawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(stdout)})`]);
+    },
+    spawnSync: (command: string, args: readonly string[]) => {
+      if (command !== 'ssh-keyscan') throw new Error('Unexpected process');
+      return { status: 0, stdout: `${args.at(-1)} ssh-ed25519 AAAATEST\n`, stderr: '' };
+    },
+  };
+});
 vi.mock('@happier-dev/cli-common/ssh', async importOriginal => ({
   ...await importOriginal<typeof import('@happier-dev/cli-common/ssh')>(),
   runOpenSshRemoteCommand: remoteCommand,
-  runOpenSshCommand: async ({ command, args }: { command: string; args: readonly string[] }) => {
-    expect(command).toBe('ssh');
-    expect(args).toContain('-G');
-    const target = args.at(-1)?.split('@').at(-1);
-    const host = target === 'home-alias' ? 'home.example.test' : target;
-    return { status: 0, stdout: `hostname ${host}\nport 22\n`, stderr: '' };
-  },
 }));
 
 import { runRelayAccessSubcommand } from './relay/access';

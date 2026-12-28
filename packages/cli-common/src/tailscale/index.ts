@@ -9,6 +9,7 @@ export {
   tailscaleServeHttpsUrlForInternalServerUrlFromStatus,
 } from './serveStatus.js';
 export type { TailscaleServeRootSlot } from './serveStatus.js';
+export { isTailscaleExecutableMissing } from './commandError.js';
 export {
   extractTailscaleInstallerDownloadUrl,
   resolveTailscaleInstallStrategy,

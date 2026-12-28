@@ -40,7 +40,6 @@ import { createLivePersonalHomeOperations } from '../relayRuntime/liveRelayRunti
 import { getRestoreOutcomeFailure } from '../relayRuntime/personalHomeRestoreOutcome';
 
 import { buildRemoteBootstrapCommand } from './remoteBootstrapCommandBuilder';
-import { resolveSshEndpoint } from './resolveSshEndpoint';
 import { sshCommandError, sshCommandFailure } from './sshCommandFailure';
 import {
   parseJsonLinesBestEffort,
@@ -516,7 +515,7 @@ export async function resolveLiveRemoteHostTrust(params: Readonly<{
   if (params.knownHostsMode === 'system' && !params.ssh.hostKeyEvidence) return { status: 'trusted' };
   const knownHostsPath = resolveKnownHostsPath(params.ssh, params.knownHostsMode);
   const existingKnownHostsText = readKnownHostsText(knownHostsPath);
-  const parsedTarget = await resolveSshEndpoint({ ssh: params.ssh, signal: params.signal });
+  const parsedTarget = await systemTasks.resolveSshEndpoint({ ssh: params.ssh, signal: params.signal });
   let scanned: ReturnType<typeof systemTasks.extractFirstScannedSshKnownHostLine>;
   const unavailable = (resultClass: Extract<MachineProvisionerNativeCauseV1, { localCause: 'ssh_keyscan_failed' }>['resultClass']) =>
     Object.assign(new ManagedMachineControllerError('native_ssh_host_key_unavailable', undefined,

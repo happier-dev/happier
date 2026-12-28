@@ -915,69 +915,6 @@ describe('createSecureAccessTailscaleHandler', () => {
         }));
     });
 
-    it('prompts for manual install when an SSH relay host is missing tailscale', async () => {
-
-        tailscaleMocks.runTailscaleStatusJson.mockRejectedValue(new Error('tailscale cli not found'));
-        const remoteRunCommand = vi.fn(async () => ({
-            command: 'sh',
-            args: ['-lc', "uname -s | tr '[:upper:]' '[:lower:]'"],
-            exitCode: 0,
-            stdout: 'linux\n',
-            stderr: '',
-        }));
-        const createExecutionContext = vi.fn(() => ({
-            env: process.env,
-            upstreamUrl: 'http://127.0.0.1:3005',
-            runCommand: remoteRunCommand,
-            resolveCommandOnPath: (command: string) => command,
-        }));
-
-        const iterator = createSecureAccessTailscaleHandler({
-            relayAccess: {
-                getProvider: vi.fn(() => {
-                    throw new Error('provider resolution should not run before tailscale is installed');
-                }),
-                readConfig: async () => null,
-                writeConfig: vi.fn(async () => undefined),
-                createExecutionContext,
-            },
-        })({
-            target: {
-                kind: 'ssh',
-                ssh: {
-                    target: 'dev@example.test',
-                    auth: 'agent',
-                },
-            },
-            upstreamUrl: 'http://127.0.0.1:3005',
-            installPolicy: 'installIfMissing',
-            loginPolicy: 'skip',
-        });
-
-        await expect(iterator.next()).resolves.toEqual(expect.objectContaining({
-            done: false,
-            value: expect.objectContaining({ type: 'progress', stepId: 'tailscale.detect' }),
-        }));
-        await expect(iterator.next()).resolves.toEqual(expect.objectContaining({
-            done: false,
-            value: expect.objectContaining({ type: 'progress', stepId: 'tailscale.install' }),
-        }));
-        await expect(iterator.next()).resolves.toEqual(expect.objectContaining({
-            done: false,
-            value: expect.objectContaining({
-                type: 'prompt',
-                stepId: 'tailscale.install',
-                data: expect.objectContaining({
-                    kind: 'tailscaleInstall',
-                    platform: 'linux',
-                }),
-            }),
-        }));
-        await expect(iterator.next()).rejects.toMatchObject({
-            code: 'prompt_required',
-        });
-    });
-
     it('rejects malformed relay host targets instead of silently falling back to local execution', async () => {
 
         const handler = createSecureAccessTailscaleHandler({

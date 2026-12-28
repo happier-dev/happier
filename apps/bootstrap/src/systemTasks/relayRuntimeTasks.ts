@@ -23,9 +23,9 @@ import {
 } from '@happier-dev/cli-common/relayHost';
 import { runOpenSshRemoteCommand, safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 
-import { buildScpCommand, redactSshText } from '../ssh/index.js';
+import { redactSshText } from '../ssh/index.js';
 import { getReleaseRingPublicLabel } from '@happier-dev/release-runtime/releaseRings';
-import { parseFirstJsonObject, resolveBootstrapSshKnownHosts, runCommandCapture, type CommandExecutionResult } from './taskRuntime.js';
+import { parseFirstJsonObject, resolveBootstrapSshKnownHosts, uploadBootstrapSshFile, type CommandExecutionResult } from './taskRuntime.js';
 import { loadOrganizationPolicy } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
 
 const organizationPolicy = loadOrganizationPolicy();
@@ -183,37 +183,6 @@ async function runRemoteTextCapture(
   });
 }
 
-async function copyLocalDirectoryToRemoteCapture(params: Readonly<{
-  ssh: SshConnectionConfig;
-  localPath: string;
-  remotePath: string;
-  knownHostsMode?: 'app' | 'system';
-  signal?: AbortSignal;
-}>): Promise<void> {
-  const ssh = params.ssh as SshConnectionWithPasswordConfig;
-  const invocation = buildScpCommand({
-    target: ssh.target,
-    remotePath: params.remotePath,
-    localPath: params.localPath,
-    port: ssh.port,
-    auth: {
-      kind: ssh.auth,
-      identityFile: ssh.identityFile,
-      ...(ssh.auth === 'password' ? { password: ssh.password } : {}),
-    },
-    knownHosts: resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode),
-  });
-  const result = await runCommandCapture({
-    command: invocation.command,
-    args: invocation.args,
-    ...(invocation.env ? { env: invocation.env } : {}),
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
-  if (result.status !== 0) {
-    throw new Error(redactSshText(result.stderr || result.stdout || `SCP command failed for ${params.ssh.target}.`));
-  }
-}
-
 function buildRelayHostEngineDeps(params: Readonly<{
   installRemoteFirstPartyComponent?: (params: Readonly<{
     componentId: 'happier-cli' | 'happier-server';
@@ -254,7 +223,7 @@ function buildRelayHostEngineDeps(params: Readonly<{
         return result;
       },
       copyLocalDirectoryToRemote: async ({ ssh, localPath, remotePath, knownHostsMode, signal }) => {
-        await copyLocalDirectoryToRemoteCapture({ ssh, localPath, remotePath, knownHostsMode, signal });
+        await uploadBootstrapSshFile({ ssh, localPath, remotePath, knownHostsMode, signal, recursive: true });
       },
     }));
 
@@ -281,7 +250,7 @@ function buildRelayHostEngineDeps(params: Readonly<{
     },
     runRemoteText: async ({ ssh, remoteCommand, knownHostsMode, signal, timeoutMs, onStderrChunk }) =>
       await runRemoteTextCapture(ssh, remoteCommand, knownHostsMode, signal, timeoutMs, onStderrChunk),
-    copyLocalDirectoryToRemote: async ({ ssh, localPath, remotePath, knownHostsMode, signal }) => await copyLocalDirectoryToRemoteCapture({ ssh, localPath, remotePath, knownHostsMode, signal }),
+    copyLocalDirectoryToRemote: async ({ ssh, localPath, remotePath, knownHostsMode, signal }) => await uploadBootstrapSshFile({ ssh, localPath, remotePath, knownHostsMode, signal, recursive: true }),
     installRemoteComponent: async ({ componentId, channel, ssh, knownHostsMode, installerBinaryPath, remoteHomeDir, signal }) => {
       const result = await installRemoteFirstPartyComponent({
         componentId,

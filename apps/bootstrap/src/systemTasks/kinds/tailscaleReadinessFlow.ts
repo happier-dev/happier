@@ -4,6 +4,7 @@ import {
   type RelayAccessDeadlineV1,
 } from '@happier-dev/cli-common/relayAccess';
 import {
+  isTailscaleExecutableMissing,
   resolveTailscaleInstallStrategy,
   runTailscaleLogin,
   runTailscaleStatusJson,
@@ -331,7 +332,7 @@ export async function inspectLocalTailscaleReadinessState(
       shareableHttpsUrl: null,
     };
   } catch (error) {
-    if (isUnavailableTailscaleError(error)) {
+    if (isTailscaleExecutableMissing(error)) {
       return {
         installed: false,
         loggedIn: false,
@@ -391,11 +392,4 @@ export async function defaultSleep(ms: number, signal?: AbortSignal): Promise<vo
       signal.addEventListener('abort', onAbort, { once: true });
     }
   });
-}
-
-export function isUnavailableTailscaleError(error: unknown): boolean {
-  const message = error instanceof Error && error.message.trim()
-    ? error.message.trim()
-    : String(error ?? '');
-  return /(enoent|cli not found|not found|cannot find)/i.test(message);
 }

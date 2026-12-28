@@ -35,7 +35,6 @@ function loadRelayAccessRuntime() {
 }
 
 let relayAccessSshRuntimePromise: Promise<Readonly<{
-    sshEndpoint: typeof import('@/capabilities/systemTasks/ssh/resolveSshEndpoint');
     sshTransport: typeof import('@/capabilities/systemTasks/ssh/sshTransport');
     sshHostTrustPrompt: typeof import('@/cli/commands/sshHostTrustPrompt');
     promptInput: typeof import('@/terminal/prompts/promptInput');
@@ -44,13 +43,11 @@ let relayAccessSshRuntimePromise: Promise<Readonly<{
 
 function loadRelayAccessSshRuntime() {
     relayAccessSshRuntimePromise ??= Promise.all([
-        import('@/capabilities/systemTasks/ssh/resolveSshEndpoint'),
         import('@/capabilities/systemTasks/ssh/sshTransport'),
         import('@/cli/commands/sshHostTrustPrompt'),
         import('@/terminal/prompts/promptInput'),
         import('@happier-dev/cli-common/ssh'),
-    ]).then(([sshEndpoint, sshTransport, sshHostTrustPrompt, promptInput, ssh]) => ({
-        sshEndpoint,
+    ]).then(([sshTransport, sshHostTrustPrompt, promptInput, ssh]) => ({
         sshTransport,
         sshHostTrustPrompt,
         promptInput,
@@ -381,7 +378,7 @@ async function createRelayAccessSshRunner(params: Readonly<{
                 return;
             }
 
-            const endpoint = await sshRuntime.sshEndpoint.resolveSshEndpoint({ ssh });
+            const endpoint = await systemTasksMod.resolveSshEndpoint({ ssh });
             const scannedOutput = sshRuntime.ssh.sshKeyscanSync({
                 host: endpoint.host,
                 ...(typeof endpoint.port === 'number' ? { port: endpoint.port } : {}),
