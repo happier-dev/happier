@@ -4,6 +4,8 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { createGitTurnFile, gitTurnIdentityFile } from '@/scm/gitTurnIdentity';
 import { createSessionTargetGitTurn, readSessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { logger } from '@/ui/logger';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { runCleanupSteps } from '@/agent/runtime/cleanupBackendRunResources';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { repositoryCheckpointPhaseUnavailable, type RepositoryCheckpointPhaseRunner } from '@/scm/checkpoints/repositoryCheckpointPhase';
 import { readMcpRequestAuthDispatchCause, type McpRequestAuthPort } from '@/mcp/runtime/mcpRequestAuth';
@@ -145,6 +147,10 @@ function createRunnerSourceUnavailableError(message: string): Error {
     const error = new Error(message) as Error & { code: string };
     error.code = 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING';
     return error;
+}
+
+function reportRunnerSourceCleanupFailure(error: unknown): void {
+    logger.warn('[agent-session] Runner Agent source cleanup failed', readUnexpectedActionErrorDiagnosticV1(error));
 }
 
 function requireClaimedRunnerSource(
@@ -715,13 +721,12 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                         );
                     }
                     if (signal.aborted) {
-                        await source.retire?.();
+                        await source.retire?.().catch(reportRunnerSourceCleanupFailure);
                         signal.throwIfAborted();
                     }
                 } catch (error) {
                     if (!assigned) {
-                        await source.retire?.()
-                            .catch(() => undefined);
+                        await source.retire?.().catch(reportRunnerSourceCleanupFailure);
                     }
                     throw error;
                 }
@@ -1233,7 +1238,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
         return trackedAttempt;
     };
     const retireSourceOnAbort = () => {
-        void retireSource().catch(() => undefined);
+        void retireSource().catch(reportRunnerSourceCleanupFailure);
     };
     let hasSessionTeamCredentialBinding = false;
     let managedGatewayEvidence: SessionBrokerApplicationEvidence | undefined;
@@ -1621,7 +1626,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 { once: true },
             );
             if (signal.aborted) {
-                await retireSource();
+                await retireSource().catch(reportRunnerSourceCleanupFailure);
                 signal.throwIfAborted();
             }
             runtimePromise ??= (async () => {
@@ -1781,6 +1786,11 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                         const cleanupHostMaterialization = 'cleanup' in hostMaterialization
                             && typeof hostMaterialization.cleanup === 'function'
                             ? hostMaterialization.cleanup : null;
+                        let disposeComposed: (() => void) | null = null;
+                        const cleanupMaterialization = () => runCleanupSteps([
+                            () => disposeComposed?.(),
+                            () => cleanupHostMaterialization?.(),
+                        ]);
                         try {
                             registerLaunchEnvironmentTransformer(
                                 hostMaterialization
@@ -1825,6 +1835,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                                     sessionId: params.sessionId,
                                     nativeHome,
                                 });
+                            disposeComposed = composed.takeCleanupOwnership();
                             const sessionBindingMetadata = 'scope' in bootstrap ? bootstrap.sessionBindingMetadata : undefined;
                             const handoff = 'connectedAccount' in bootstrap
                                 ? projectRunnerConnectedAccountProviderHandoff(bootstrap.connectedAccount.admission, composed.launchMaterialization)
@@ -1845,17 +1856,11 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                                 transformAgentChildLaunchEnvironment:
                                     hostMaterialization
                                         .transformLaunchEnvironment,
-                                cleanup: (() => {
-                                    const disposeComposed = composed.takeCleanupOwnership();
-                                    return async () => {
-                                        try { await disposeComposed?.(); }
-                                        finally { await cleanupHostMaterialization?.(); }
-                                    };
-                                })(),
+                                cleanup: cleanupMaterialization,
                             });
                             managedGatewayEvidence = brokerEvidence;
                         } catch (error) {
-                            await cleanupHostMaterialization?.();
+                            await cleanupMaterialization().catch(reportRunnerSourceCleanupFailure);
                             throw error;
                         }
                     },
@@ -2180,7 +2185,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
         try {
             assertBootstrapIdentityMatchesClaim(input.executionRunSnapshot.agent.descriptor, source);
         } catch (error) {
-            await source.retire?.();
+            await source.retire?.().catch(reportRunnerSourceCleanupFailure);
             throw error;
         }
     }

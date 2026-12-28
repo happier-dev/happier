@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 import type { ProviderCredentialTransportV1 } from '@happier-dev/protocol';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 
 import {
@@ -11,6 +11,7 @@ import {
     managedProviderRequestOutages,
     type ManagedProviderRequestOutageReport,
 } from '@/plugins/runtime/invocation/services/managedProviderRequestOutage';
+import { logger } from '@/ui/logger';
 import { openPinnedHttpStream } from '@/network/pinnedHttp';
 import { resolveUrlConnectionIdentity } from '@/network/urlConnectionIdentity';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
@@ -250,7 +251,9 @@ export async function createRunnerManagedProviderConsumerAccess(input: Readonly<
             cleanup: consumer.cleanup,
         });
     } catch (error) {
-        await consumer.cleanup();
+        await consumer.cleanup().catch(cleanupError => {
+            logger.warn('[agent-session] Runner Provider consumer cleanup failed', readUnexpectedActionErrorDiagnosticV1(cleanupError));
+        });
         throw error;
     }
 }
