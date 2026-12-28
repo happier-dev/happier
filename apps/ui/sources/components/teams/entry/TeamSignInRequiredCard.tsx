@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { readCurrentRouteAddress } from '@/components/appShell/workspace/currentRouteLocation';
+import { useCurrentRouteHref } from '@/components/appShell/workspace/currentRouteLocation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -23,6 +23,7 @@ export function TeamSignInRequiredCard(props: Readonly<{
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const router = useRouter();
+    const routeHref = useCurrentRouteHref();
     const { teamId, serverId } = props;
     const presentation = presentTeamEntryUnavailableReason('sso_required');
     return <SurfaceStateCard
@@ -34,7 +35,8 @@ export function TeamSignInRequiredCard(props: Readonly<{
         accessibilitySemantics="status"
         icon={<Icon name={presentation?.glyph ?? 'key'} size={32} color={theme.colors.state.warning.foreground} />}
         action={teamId ? { label: t('teams.entry.signInToTeam'), onPress: () => {
-            const returnTo = props.returnTo ?? teamSignInOrigin(readCurrentRouteAddress());
+            const route = new URL(routeHref, 'https://route.invalid');
+            const returnTo = props.returnTo ?? teamSignInOrigin(route.pathname === '/' ? null : route);
             router.push(teamSignInReturnPath({ teamId, serverId, returnTo }));
         } } : undefined}
     />;
