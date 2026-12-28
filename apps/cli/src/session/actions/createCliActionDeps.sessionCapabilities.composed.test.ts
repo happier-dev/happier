@@ -148,7 +148,7 @@ describe('Session capabilities composed Account and Machine seam', () => {
         }
         else if (path.startsWith('/v1/artifacts/')) {
           const artifact = skillArtifacts.find(item => path === `/v1/artifacts/${item.id}`);
-          if (addressedSkillUnavailable) { status = 503; result = { error: 'artifact_content_unavailable' }; }
+          if (addressedSkillUnavailable && path === '/v1/artifacts/happier') { status = 503; result = { error: 'artifact_content_unavailable' }; }
           else if (artifact) { skillReads.bodies++; result = artifact; }
           else { status = 404; result = { error: 'not_found' }; }
         }
@@ -472,8 +472,8 @@ describe('Session capabilities composed Account and Machine seam', () => {
         }
         // Names still require the complete catalog; ambiguous and missing names never write.
         addressedSkillUnavailable = true;
-        expect(await executor.execute('session.capabilities.set', { sessionId, kind: 'skill', id: 'happier', state: 'off' }, context))
-          .toMatchObject({ ok: true, result: { ok: true } });
+        const byName = await executor.execute('session.capabilities.set', { sessionId, kind: 'skill', id: 'happier', state: 'off' }, context);
+        expect(byName, JSON.stringify(byName)).toMatchObject({ ok: true, result: { ok: true } });
         addressedSkillUnavailable = false;
         const beforeNameRefusal = persistedMetadata();
         for (const id of ['review', 'missing-skill']) {

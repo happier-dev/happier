@@ -6,7 +6,7 @@ import axios from 'axios';
 import { expect, it, vi } from 'vitest';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginAccountBundledSelectionV1, resolvePluginAccountExecutionSelectionV1 } from '@happier-dev/protocol/plugins/availability';
-import { computeSha256HexDigest, type PluginApi } from '@happier-dev/plugin-sdk';
+import type { PluginApi } from '@happier-dev/plugin-sdk';
 import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonPluginStructuredMessageActionExecuteResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -22,7 +22,7 @@ import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } f
 import { DESIGN_ACTION_IDS } from '@happier-dev/plugins-design/action-ids';
 import { manifest } from '@happier-dev/plugins-design/manifest';
 import { designRepoActions } from '../../../../../packages/plugins/design/src/actions/designRepoActions';
-import { DesignRepoAssetChunkResultSchema, DesignRepoReadResultSchema } from '../../../../../packages/plugins/design/src/actions/designRepoContracts';
+import { decodeDesignRepoActionMedia, DesignRepoReadResultSchema } from '../../../../../packages/plugins/design/src/actions/designRepoContracts';
 import { copyDesignWorkToRepo } from '../../../../../packages/plugins/design/src/actions/designRepoWork';
 import { createDesignPackageAssetV1 } from '../../../../../packages/plugins/design/src/artifacts/designPackageV1';
 import { DesignWorkV1Schema } from '../../../../../packages/plugins/design/src/artifacts/designWorkV1';
@@ -147,16 +147,12 @@ it('reopens and saves a two-picture repository Design through Home Machine admis
         };
         const open = async () => {
             const opened = DesignRepoReadResultSchema.parse(await run(DESIGN_ACTION_IDS.repoRead, { ref, includeAssets: 'scene' }));
-            const transfer = opened.media?.transfer;
-            if (!transfer) throw new Error('Expected repository media custody');
+            if (!opened.media) throw new Error('Expected repository media');
+            expect(opened.media.transfer).toBeUndefined();
+            const { assets } = decodeDesignRepoActionMedia(opened.media);
             for (const picture of pictures) {
-                const chunk = DesignRepoAssetChunkResultSchema.parse(await run(DESIGN_ACTION_IDS.repoRead, {
-                    ref, assetChunk: { transferId: transfer.id, path: transfer.paths[picture.assetId], assetId: picture.assetId,
-                        mime: picture.mime, offset: 0, length: picture.bytes.byteLength, expectedHash: computeSha256HexDigest(picture.bytes) },
-                }));
-                expect(Buffer.from(chunk.base64, 'base64')).toEqual(Buffer.from(picture.bytes));
+                expect(assets.get(picture.assetId)).toEqual({ ...picture, bytes: Uint8Array.from(picture.bytes) });
             }
-            await run(DESIGN_ACTION_IDS.repoRead, { ref, assetTransferClose: transfer.id });
             return opened;
         };
 

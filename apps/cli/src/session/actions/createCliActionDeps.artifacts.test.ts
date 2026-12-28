@@ -841,7 +841,10 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       coverage: { sources: expect.arrayContaining([{ source: 'notices', status: 'partial', reason: 'content_unavailable' }]) } } });
     row.header = currentHeader;
     row.body = currentBody;
-    expect(await executor.execute('artifact.list', { kind: 'account_notice.v1' }, context)).toMatchObject({ ok: true, result: { items: [] } });
+    expect(await executor.execute('artifact.list', {}, context))
+      .toMatchObject({ ok: true, result: { items: [{ artifactId: ordinary.id }] } });
+    expect(await executor.execute('artifact.list', { kind: 'account_notice.v1' }, context))
+      .toMatchObject({ ok: true, result: { items: [{ artifactId, header }] } });
     expect(await executor.execute('artifact.get', { artifactId }, context)).toMatchObject({ ok: true, result: { artifact: { artifactId, header } } });
     expect(await executor.execute('inbox.get', {}, { ...context, expectedAccountId: 'foreign' }))
       .toMatchObject({ ok: false, errorCode: 'forbidden' });
