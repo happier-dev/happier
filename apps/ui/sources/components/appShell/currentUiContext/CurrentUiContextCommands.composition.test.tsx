@@ -616,6 +616,69 @@ describe('mounted current-context descendant commands', () => {
         }
         expect(changes).toEqual(origin === 'unavailable' || origin === 'missing' ? [] : ['session-b']);
     });
+    it('opens the highlighted occurrence and keeps the selected Sessions available for triage', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://list-open.test', accountId: 'account-a', currentAccount: true }],
+            route: () => undefined });
+        const serverId = home.homes.a!.id;
+        const { useSessionListActionCommands } = await import('@/components/sessions/shell/selection/useSessionListActionCommands');
+        const { readFocusedSessionActionCommandSource } = await import('@/components/sessions/actions/focusedSessionActionTargets');
+        const { HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT } = await import('@happier-dev/plugin-ui/presentation');
+        const { buildVisibleSessionNavigationEntries } = await import('@/sync/domains/session/navigation/sessionNavigationOrder');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { SideChatContext } = await import('@/components/sessions/sideChat/SideChatProvider');
+        const { registerSideChatActionOwner } = await import('@/components/sessions/sideChat/sideChatActionOwner');
+        const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
+        publishAppliedActiveServerSnapshot({ serverId, serverUrl: home.homes.a!.serverUrl, generation: 0 });
+        const sessions = ['first', 'highlighted'].map(id => createSessionFixture({ id, serverId, encryptionMode: 'plain' }));
+        getStorage().setState({
+            sessions: Object.fromEntries(sessions.map(session => [session.id, session])),
+            sessionListRowsByServerId: {
+                [serverId]: Object.fromEntries(sessions.map(session => [session.id, buildSessionListRenderableFromSession(session)])),
+            },
+        });
+        const items = sessions.map(session => ({ type: 'session' as const, serverId, sessionId: session.id }));
+        const entries = buildVisibleSessionNavigationEntries(items);
+        const navigate = vi.fn();
+        const selection = { ...HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT, selectedKeys: new Set(entries.map(entry => entry.sessionKey)) };
+        const pinnedKeys = new Set<string>();
+        const sideChat = { serverId, open: vi.fn(), openDraft: () => false, toggleSwitcher: () => {} };
+        function List({ present }: { present: boolean }) {
+            return useSessionListActionCommands({
+                focused: true, entries, items, selection, pinnedKeys, navigate,
+                visibleEntries: present ? entries : entries.slice(0, 1),
+                currentKey: entries[1]!.occurrenceKey, currentUserId: 'account-a', hideInactiveSessions: false,
+            });
+        }
+        const tree = (present: boolean) => <SideChatContext.Provider value={sideChat}><List present={present} /></SideChatContext.Provider>;
+        const screen = await renderScreen(tree(true));
+        const presentation = createSideChatPresentation(serverId, true);
+        const open = vi.fn(async (_target: { serverId: string; sessionId: string }) => ({ status: 'applied' as const }));
+        const release = registerSideChatActionOwner({
+            lifetime: { scope: { serverId, accountId: 'account-a' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            presentation, isWindowPresented: () => true, open, close: presentation.close,
+        });
+        try {
+            const source = () => readFocusedSessionActionCommandSource()!;
+            expect(source().read().map(target => target.sessionId)).toEqual(['first', 'highlighted']);
+            source().keyboardCommands?.['sessions.triage.open']?.();
+            expect(navigate.mock.calls).toEqual([[entries[1]]]);
+            await act(async () => {
+                source().keyboardCommands?.['sessions.triage.openInSideChat']?.();
+                await vi.waitFor(() => expect(open.mock.calls.map(([target]) => target)).toEqual([{ serverId, sessionId: 'highlighted' }]));
+            });
+
+            await screen.update(tree(false));
+            navigate.mockClear();
+            source().keyboardCommands?.['sessions.triage.open']?.();
+            expect(navigate).not.toHaveBeenCalled();
+            expect(source().keyboardCommands?.['sessions.triage.openInSideChat']).toBeUndefined();
+            expect(source().read().map(target => target.sessionId)).toEqual(['first', 'highlighted']);
+        } finally {
+            release();
+            await screen.unmount();
+        }
+    });
+
     it('retains the highlighted list target while Search takes focus before its Session hydrates', async () => {
         const hydration = createDeferred<void>();
         let session: ReturnType<typeof createSessionFixture> | undefined;

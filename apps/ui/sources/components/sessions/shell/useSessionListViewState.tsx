@@ -1696,6 +1696,7 @@ export function useSessionListViewStateFromPaneState(
     const actionCommands = useSessionListActionCommands({
         focused: surfaceOwnership.interactive && sessionListKeyboardFocused,
         entries: selectionScopeSessionNavigationEntries,
+        visibleEntries: visibleSessionNavigationEntries,
         items: renderModels.selectionScopeListItems,
         selection: sessionListSelectionSnapshot,
         currentKey: resolveSelectionKeyboardCurrentKey(),

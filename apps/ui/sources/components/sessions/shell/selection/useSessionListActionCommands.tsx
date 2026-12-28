@@ -26,6 +26,7 @@ const execute = createFrontDoorActionExecute();
 export function useSessionListActionCommands(params: Readonly<{
     focused: boolean;
     entries: readonly VisibleSessionNavigationEntry[];
+    visibleEntries?: readonly VisibleSessionNavigationEntry[];
     items: readonly SessionListIndexItem[];
     selection: SessionListSelectionSnapshot;
     currentKey: string | null;
@@ -47,16 +48,29 @@ export function useSessionListActionCommands(params: Readonly<{
         const item = itemsByKey.get(entry.sessionKey);
         return item ? [item] : [];
     }) : [], [params.focused, entries, itemsByKey]);
-    const rows = useSessionListRowRenderablesForItems(targetedItems);
+    const highlighted = React.useMemo(() => (params.visibleEntries ?? params.entries).find(entry =>
+        entry.occurrenceKey === params.currentKey || entry.sessionKey === params.currentKey),
+    [params.visibleEntries, params.entries, params.currentKey]);
+    const highlightedItem = params.focused && highlighted ? itemsByKey.get(highlighted.sessionKey) : undefined;
+    const targetItemsWithHighlight = React.useMemo(() => highlightedItem && !targetedItems.includes(highlightedItem)
+        ? [...targetedItems, highlightedItem] : targetedItems, [highlightedItem, targetedItems]);
+    const rows = useSessionListRowRenderablesForItems(targetItemsWithHighlight);
     const targets = React.useMemo(() => targetedItems.flatMap(item => {
         const session = rows.get(resolveSessionListRowStoreScopeKey(item));
         return session ? [createSessionActionTarget({ session, serverId: item.serverId,
             currentUserId: params.currentUserId, isPinned: params.pinnedKeys.has(buildServerScopedSessionKey(item.sessionId, item.serverId)) })] : [];
     }), [targetedItems, rows, params.currentUserId, params.pinnedKeys]);
-    const lastSelection = React.useRef({ targets: EMPTY_TARGETS, entries });
-    React.useLayoutEffect(() => { if (params.focused) lastSelection.current = { targets, entries }; }, [params.focused, targets, entries]);
+    const highlightedSession = highlightedItem && rows.get(resolveSessionListRowStoreScopeKey(highlightedItem));
+    const highlightedTarget = React.useMemo(() => highlighted && highlightedSession ? {
+        session: highlightedSession, serverId: highlighted.serverId ?? null, sessionId: highlighted.sessionId,
+    } : undefined, [highlighted, highlightedSession]);
+    const lastSelection = React.useRef({ targets: EMPTY_TARGETS, highlighted, highlightedTarget });
+    React.useLayoutEffect(() => {
+        if (params.focused) lastSelection.current = { targets, highlighted, highlightedTarget };
+    }, [params.focused, targets, highlighted, highlightedTarget]);
     const activeTargets = params.focused ? targets : palette.presented ? lastSelection.current.targets : EMPTY_TARGETS;
-    const activeEntries = params.focused ? entries : lastSelection.current.entries;
+    const openEntry = params.focused ? highlighted : lastSelection.current.highlighted;
+    const sideChatTarget = params.focused ? highlightedTarget : lastSelection.current.highlightedTarget;
 
     const triage = React.useCallback(async (verb: SessionTriageVerb) => {
         const targets = activeTargets.map(target => ({
@@ -86,7 +100,7 @@ export function useSessionListActionCommands(params: Readonly<{
     }, [activeTargets]);
     const sideChat = useSideChat();
     const sideChatServerId = sideChat?.serverId ?? null;
-    const sideChatAddress = React.useMemo(() => resolveRowSideChatAddress(sideChatServerId, activeTargets[0]), [activeTargets, sideChatServerId]);
+    const sideChatAddress = React.useMemo(() => resolveRowSideChatAddress(sideChatServerId, sideChatTarget), [sideChatTarget, sideChatServerId]);
     // ⌥↵ opens the highlighted row as one Side Chat, through the same Action admission as its row menu item.
     const openInSideChat = React.useCallback(async () => {
         if (sideChatAddress) presentSideChatOpenResult(await openSideChatFromUi(execute, sideChatAddress));
@@ -96,9 +110,9 @@ export function useSessionListActionCommands(params: Readonly<{
         'sessions.triage.snooze': () => triage('snooze'),
         'sessions.triage.toggleRead': () => triage('toggleRead'),
         'sessions.triage.archive': () => triage('archive'),
-        'sessions.triage.open': () => { for (const entry of activeEntries) params.navigate(entry); },
+        ...(openEntry ? { 'sessions.triage.open': () => params.navigate(openEntry) } : {}),
         ...(sideChatAddress ? { 'sessions.triage.openInSideChat': () => void openInSideChat() } : {}),
-    } : {}, [params.focused, palette.presented, params.navigate, activeEntries, triage, sideChatAddress, openInSideChat]);
+    } : {}, [params.focused, palette.presented, params.navigate, openEntry, triage, sideChatAddress, openInSideChat]);
     useKeyboardShortcutHandlers(keyboardCommands);
     React.useLayoutEffect(() => params.focused || palette.presented
         ? registerFocusedSessionActionTargets({ read: () => activeTargets, setCommandPalettePresented, keyboardCommands }) : undefined,
