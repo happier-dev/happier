@@ -19,7 +19,6 @@ import { AccountServiceHomeAuthenticationAdapter } from '@/components/account/au
 import { describeAccountDirectoryMutationFailure, describeAccountHomeUnlinkFailure, describeAccountServiceFailure } from '@/components/account/auth/accountServiceFailurePresentation';
 import {
     launchAccountServiceOAuthAuthentication,
-    projectAccountServiceMethodStrip,
     describeAccountServiceAuthenticationAction,
 } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { OAuthBrowserWaitStep, type OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
@@ -170,8 +169,12 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     const router = useRouter();
     const { theme } = useUnistyles();
     const activeServer = useActiveServerSnapshot();
-    const continuationAbortRef = React.useRef<AbortController | null>(null);
-    React.useEffect(() => () => continuationAbortRef.current?.abort(), []);
+    const homeContinuations = React.useRef(new Map<string, AbortController>());
+    const abortHomeContinuations = React.useCallback(() => {
+        for (const controller of homeContinuations.current.values()) controller.abort();
+        homeContinuations.current.clear();
+    }, []);
+    React.useEffect(() => abortHomeContinuations, [abortHomeContinuations]);
     const [continuationResults, setContinuationResults] = React.useState<Readonly<Record<string, { input: AccountPostAuthInput; result: AccountPostAuthResult }>>>({});
     const [homeAuthentication, setHomeAuthentication] = React.useState<Readonly<{
         input: AccountPostAuthInput; previous: AccountPostAuthResult; homeServerIdentityId: string;
@@ -299,12 +302,12 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     }, [isServiceInvalidated]);
 
     const invalidateAttempts = React.useCallback(() => {
-        continuationAbortRef.current?.abort();
+        abortHomeContinuations();
         activeAttemptRef.current = null;
         attemptSequenceRef.current += 1;
         serviceInvalidationRevisionRef.current += 1;
         return cancelPendingDirectoryHomeEnrollment();
-    }, []);
+    }, [abortHomeContinuations]);
 
     React.useEffect(() => {
         const previousServiceKey = previousServiceKeyRef.current;
@@ -616,25 +619,30 @@ export function AccountServiceSettingsSection(): React.ReactElement {
             if (result) setContinuationResults((current) => ({ ...current, [homeServerIdentityId]: { input: pendingEnrollment.input, result } }));
             return;
         }
-        // The continuation is bound to the exact Account credential it was started
-        // under, so a credential replaced mid-flow cannot adopt it. Without a stored
-        // credential there is nothing to continue: the section says so instead.
-        const storedCredentials = await TokenStorage.accountDirectoryAuthCredentials
-            .get({ endpoint: directorySessionBinding.service.endpointUrl,
-                serverIdentityId: directorySessionBinding.service.serverIdentityId })
-            .catch(() => null);
-        if (!storedCredentials) {
-            setCredentialView({ kind: 'credential_expired', serviceKey });
-            return;
-        }
-        const credentialTokenDigest = await digestAccountDirectoryCredentialToken(storedCredentials.token);
-        continuationAbortRef.current?.abort();
+        homeContinuations.current.get(homeServerIdentityId)?.abort();
         const controller = new AbortController();
-        continuationAbortRef.current = controller;
-        const input = { service: directorySessionBinding.service, session: directorySessionBinding.session,
-            credentialTokenDigest, intent: { kind, homeServerIdentityId }, signal: controller.signal } as const;
+        homeContinuations.current.set(homeServerIdentityId, controller);
         setPendingRowActions((current) => ({ ...current, [homeServerIdentityId]: kind }));
         try {
+            // Bind the continuation to the Account credential and service it was opened with.
+            const storedCredentials = await TokenStorage.accountDirectoryAuthCredentials
+                .get({ endpoint: directorySessionBinding.service.endpointUrl,
+                    serverIdentityId: directorySessionBinding.service.serverIdentityId })
+                .catch(() => null);
+            if (controller.signal.aborted) return;
+            if (!storedCredentials) {
+                setCredentialView({ kind: 'credential_expired', serviceKey });
+                return;
+            }
+            const credentialTokenDigest = await digestAccountDirectoryCredentialToken(storedCredentials.token);
+            if (controller.signal.aborted) return;
+            const input = {
+                service: directorySessionBinding.service,
+                session: directorySessionBinding.session,
+                credentialTokenDigest,
+                intent: { kind, homeServerIdentityId },
+                signal: controller.signal,
+            } as const;
             const previous = continuationResults[homeServerIdentityId]?.result;
             let result = pendingEnrollment?.homeServerIdentityId === homeServerIdentityId
                 ? await resumePendingDirectoryHomeEnrollment(pendingEnrollment)
@@ -660,11 +668,14 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                 return next;
             });
         } finally {
-            setPendingRowActions((current) => {
-                const next = { ...current };
-                delete next[homeServerIdentityId];
-                return next;
-            });
+            const currentController = homeContinuations.current.get(homeServerIdentityId);
+            if (!currentController || currentController === controller) {
+                setPendingRowActions((current) => {
+                    const next = { ...current };
+                    delete next[homeServerIdentityId];
+                    return next;
+                });
+            }
         }
     }, [continuationResults, directorySessionBinding, pendingEnrollment, pendingRowActions, serviceKey, verifiedAccountServiceName]);
 
@@ -701,7 +712,8 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     ));
 
     // Linking a local Home goes through this service; it is offered only where it can succeed.
-    const serviceUsable = connected || connectionKind === 'disconnected' || connectionKind === 'credential_expired';
+    const canSignIn = connectionKind === 'disconnected' || connectionKind === 'credential_expired';
+    const serviceUsable = connected || canSignIn;
     const homeDirectoryCapability = discovery ? discovery.capability.homeDirectory : null;
     const homeEnrollmentCapability = discovery ? discovery.capability.homeEnrollment : null;
     const diagnosticDetail = entry.status === 'loading' || directorySnapshot?.status === 'loading'
@@ -786,8 +798,6 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     // A notice that carries "Change service" itself hides the header's, so there is one way in.
     const noticeCarriesChange = connectionKind === 'unsupported' || (connectionKind === 'unreachable' && !unusedServiceAway) || connectionKind === 'methodless';
     const signInMethods = discovery?.authenticationActions ?? null;
-    const primaryMethod = signInMethods ? projectAccountServiceMethodStrip(signInMethods).primary : null;
-    const primaryMethodPresentation = primaryMethod ? describeAccountServiceAuthenticationAction(primaryMethod, serviceName) : null;
     // A service fixed by organization policy (or an unreadable policy) shows the managed value with
     // the shared "Managed by" line; every way to change it is left out rather than offered dead.
     const canChangeService = !policy.disabled;
@@ -835,8 +845,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     const emailLogin = signInMethods?.find(({ execution }) => (
         execution.kind === 'email_password' && execution.action === 'login'
     ))?.execution;
-    const passwordFormElement = passwordForm?.serviceKey === serviceKey && discovery
-        && (connectionKind === 'disconnected' || connectionKind === 'credential_expired') ? (
+    const passwordFormElement = passwordForm?.serviceKey === serviceKey && discovery && canSignIn ? (
             <SectionContentRow testID="settings-account-service-password">
                 <AccountServicePasswordForm
                     service={createVerifiedAccountServiceAuthority(discovery)}
@@ -857,6 +866,16 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                 />
             </SectionContentRow>
         ) : null;
+    const signInBand = passwordFormElement ?? (
+        <SectionContentRow testID="settings-account-service-methods">
+            <AccountServiceMethodStrip
+                actions={canSignIn ? signInMethods : null}
+                serviceName={serviceName}
+                pendingSlug={pendingMethod ?? (busy ? '' : null)}
+                onSelect={(method) => { void startSignIn(method); }}
+            />
+        </SectionContentRow>
+    );
     // The band under the invitation: how to sign in, or what is wrong and what to do next.
     const invitationFooter = connectionKind === 'unsupported'
         ? noticeRow('settings-account-service-notice',
@@ -875,16 +894,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                     t('welcome.signInServiceMethodlessTitle'),
                     t('welcome.signInServiceMethodlessBody'),
                     <>{retryButton}{changeServiceButton('settings-account-service-notice-change', 'inverted')}</>)
-                : passwordFormElement ?? (
-                    <SectionContentRow testID="settings-account-service-methods">
-                        <AccountServiceMethodStrip
-                            actions={connectionKind === 'disconnected' ? signInMethods : null}
-                            serviceName={serviceName}
-                            pendingSlug={pendingMethod ?? (busy ? '' : null)}
-                            onSelect={(method) => { void startSignIn(method); }}
-                        />
-                    </SectionContentRow>
-                );
+                : signInBand;
     // In a trouble state the section is the intro plus one notice row; the benefits would restate the intro.
     const invitationIsNotice = connectionKind === 'unsupported' || connectionKind === 'unreachable' || connectionKind === 'methodless';
     const refreshedAt = directorySnapshot?.refreshedAtMs
@@ -967,20 +977,6 @@ export function AccountServiceSettingsSection(): React.ReactElement {
             subtitleLines={0}
             mode="info"
             showChevron={false}
-            accessoryLayout="adaptive"
-            rightElementOutsidePressable
-            rightElement={primaryMethod && primaryMethodPresentation ? (
-                <RoundButton
-                    testID="settings-account-service-login"
-                    size="small"
-                    display="secondary"
-                    title={primaryMethodPresentation.title}
-                    leading={<Icon name={primaryMethodPresentation.iconName} size={14} color={theme.colors.text.primary} />}
-                    loading={pendingMethod !== null || busy}
-                    disabled={pendingMethod !== null || busy}
-                    onPress={() => { void startSignIn(primaryMethod); }}
-                />
-            ) : undefined}
         />
     ) : connectionKind === 'custody_unavailable' ? (
         <Item
@@ -1062,7 +1058,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                         </SectionContentRow>
                     )}
                 </SettingAnchor>
-                {primaryRows && connectionKind === 'credential_expired' ? passwordFormElement : null}
+                {connectionKind === 'credential_expired' ? signInBand : null}
                 {connected && recoveryKeyReminder === serviceKey && serviceIdentity ? (
                     <Item
                         testID="settings-account-service-recovery-key"

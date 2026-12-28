@@ -23,10 +23,11 @@ async function renderScreen(element: React.ReactElement) {
 }
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
+import { createDirectoryHttpFixture, toAccountDirectoryHomeWire } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { TokenStorage, digestAccountDirectoryCredentialToken } from '@/auth/storage/tokenStorage';
 import {
     adoptHomeProfile,
+    getActiveServerSnapshot,
     listServerProfiles,
     removeServerProfile,
     resolveSelectedAccountServiceEndpoint,
@@ -511,6 +512,74 @@ describe('Account Service settings continuation composition', () => {
         await TokenStorage.removeCredentialsForServerUrl(profile.serverUrl, { serverId: 'srv_home_c' });
     });
 
+    it('retries the failed Home link at its own address after starting another Home link', async () => {
+        const originalFocus = getActiveServerSnapshot().serverId;
+        fixture.state.homes = [];
+        fixture.state.preferredHomeServerIdentityId = null;
+        const homes = ['a', 'b'].map((suffix) => ({
+            ...fixture.home,
+            homeServerIdentityId: `srv_home_${suffix}`,
+            canonicalServerUrl: `https://home-${suffix}.test`,
+        })).map((home) => ({
+            ...home,
+            connectionDescriptor: {
+                ...home.connectionDescriptor,
+                homeServerIdentityId: home.homeServerIdentityId,
+                canonicalServerUrl: home.canonicalServerUrl,
+                endpoints: [{ kind: 'https' as const, url: home.canonicalServerUrl }],
+            },
+        }));
+        for (const home of homes) {
+            await adoptHomeProfile({ descriptor: home.connectionDescriptor, source: 'account-directory' });
+            await TokenStorage.setCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.homeServerIdentityId }, { token: fixture.token });
+            onTestFinished(() => TokenStorage.removeCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.homeServerIdentityId }));
+        }
+
+        const writes: string[] = [];
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            const home = homes.find((candidate) => candidate.canonicalServerUrl === endpoint);
+            if (home && (path === '/v1/features' || path === '/v1/features/authenticated')) {
+                return Response.json({
+                    ...createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: home.homeServerIdentityId } } }),
+                    homeConnectionDescriptor: home.connectionDescriptor,
+                });
+            }
+            if (home && path === `/v1/account/directory-links/${fixture.service.serverIdentityId}`) {
+                const retrying = writes.includes(endpoint);
+                writes.push(endpoint);
+                if (!retrying) return Response.json({ error: 'directory_unavailable' }, { status: 503 });
+                return Response.json({
+                    v: 1, issuerServerIdentityId: fixture.service.serverIdentityId, issuerSubjectId: fixture.state.me.accountId,
+                    issuerSigningKeyId: fixture.service.capability.homeLoginAssertion.keyId,
+                    issuerSigningPublicKeyBase64Url: fixture.service.capability.homeLoginAssertion.publicKeyBase64Url,
+                });
+            }
+            const linked = homes.find((candidate) => path === buildAccountDirectoryHomeHttpPathV1(candidate.homeServerIdentityId));
+            if (linked && init?.method === 'PUT') {
+                fixture.state.homes.push(linked);
+                return Response.json(toAccountDirectoryHomeWire(linked));
+            }
+            return fixture.request(endpoint, path, init);
+        });
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        const retryButton = (id: string) => screen!.findByTestId(`settings-account-service-material-${id}`)
+            ?.findAll((node) => node.props.testID === 'account-service-continuation-failure-action'
+                && typeof node.props.onPress === 'function')[0];
+        for (const home of homes) {
+            const link = `settings-account-service-local-home-${home.homeServerIdentityId}-link`;
+            await vi.waitFor(() => expect(screen!.findByTestId(link)).not.toBeNull());
+            await screen.pressByTestIdAsync(link);
+            await vi.waitFor(() => expect(retryButton(home.homeServerIdentityId)).toBeDefined());
+        }
+        expect(writes).toEqual(homes.map((home) => home.canonicalServerUrl));
+        for (const home of homes) {
+            await act(async () => { await retryButton(home.homeServerIdentityId)!.props.onPress(); });
+            expect(fixture.state.homes.map(({ homeServerIdentityId }) => homeServerIdentityId)).toContain(home.homeServerIdentityId);
+        }
+        expect(writes).toEqual([...homes, ...homes].map((home) => home.canonicalServerUrl));
+        expect(getActiveServerSnapshot().serverId).toBe(originalFocus);
+    });
+
     it.each(['existing', 'tauri'] as const)('offers the advertised ways in, the first OAuth sign-in first, and opens the provider on %s', async (host) => {
         await TokenStorage.accountDirectoryAuthCredentials.logout({
             endpoint: fixture.service.endpointUrl,
@@ -573,8 +642,9 @@ describe('Account Service settings continuation composition', () => {
         openURL.mockRestore();
     });
 
-    it('signs in with email and password inline, in place of the strip, and shows the account', async () => {
-        await TokenStorage.accountDirectoryAuthCredentials.logout({
+    it.each(['disconnected', 'expired'] as const)('signs in with email and password inline when %s', async (state) => {
+        if (state === 'expired') fixture.state.directoryStatus = 401;
+        else await TokenStorage.accountDirectoryAuthCredentials.logout({
             endpoint: fixture.service.endpointUrl,
             serverIdentityId: fixture.service.serverIdentityId,
         });
@@ -586,6 +656,7 @@ describe('Account Service settings continuation composition', () => {
                     v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
                     actions: [
                         { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home', presentation: { displayName: 'Account key' } },
+                        ...(state === 'expired' ? [{ kind: 'authenticate', methodId: 'github', action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'GitHub' } }] : []),
                         { kind: 'authenticate', methodId: 'email_password', action: 'login', mode: 'either', origin: 'home', passwordReset: 'email', presentation: { displayName: 'Email and password' } },
                         { kind: 'authenticate', methodId: 'email_password', action: 'provision', mode: 'keyless', origin: 'home', presentation: { displayName: 'Email and password' } },
                     ],
@@ -596,19 +667,25 @@ describe('Account Service settings continuation composition', () => {
                 passwordRequests.push({ path, body });
                 if (path === '/v1/auth/email/prelogin') return json({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } });
                 if (path === '/v1/auth/email/login') {
-                    return body?.authKey === await derivePasswordAuthenticationKey('correct password with spaces', { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" })
-                        ? json({ token: fixture.directoryToken })
-                        : json({ error: 'authentication_failed' }, 401);
+                    if (body?.authKey !== await derivePasswordAuthenticationKey('correct password with spaces', { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" })) {
+                        return json({ error: 'authentication_failed' }, 401);
+                    }
+                    fixture.state.directoryStatus = 200;
+                    return json({ token: fixture.directoryToken });
                 }
                 return json({ accepted: true });
             }
             return fixture.request(requestEndpoint, path, init);
         });
         screen = await renderScreen(<AccountServiceSettingsSection />);
+        if (state === 'expired') {
+            await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-expired')).not.toBeNull());
+            expect(screen.findByTestId('settings-account-service-method-github-login-keyless')).not.toBeNull();
+        }
         await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-method-email_password-login-either')).not.toBeNull());
         const button = (testID: string) => screen!.findAll((node) => node.props?.testID === testID && 'display' in node.props)[0];
-        // No OAuth here: email and password is the primary way in, and creation is by email.
-        expect(button('settings-account-service-method-email_password-login-either')?.props.display).toBe('default');
+        const primary = state === 'expired' ? 'github-login-keyless' : 'email_password-login-either';
+        expect(button(`settings-account-service-method-${primary}`)?.props.display).toBe('default');
         expect(screen.findByTestId('settings-account-service-method-email_password-provision-keyless')).not.toBeNull();
 
         await act(async () => {
@@ -623,7 +700,8 @@ describe('Account Service settings continuation composition', () => {
         await act(async () => { passwordInput().props.onChangeText('wrong password with spaces'); });
         await act(async () => { await passwordInput().props.onSubmitEditing?.(); });
         await vi.waitFor(() => expect(screen?.findAll((node) => node.props?.testID === 'account-service-password-password' && node.props.error)).not.toHaveLength(0));
-        expect(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId })).toBeNull();
+        expect(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId }))
+            .toEqual(state === 'expired' ? { token: fixture.directoryToken } : null);
 
         await act(async () => { passwordInput().props.onChangeText('correct password with spaces'); });
         await act(async () => { await passwordInput().props.onSubmitEditing?.(); });
@@ -634,6 +712,7 @@ describe('Account Service settings continuation composition', () => {
         expect(await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId }))
             .toEqual({ token: fixture.directoryToken });
         expect(router.push).not.toHaveBeenCalled();
+        expect(boundary.request.mock.calls.some(([, path]) => String(path).startsWith('/v1/auth/external/github/'))).toBe(false);
     });
 
     it('creates an account by proving the mailbox first, with a link marked for this service', async () => {
