@@ -1,3 +1,5 @@
+import { readMarkdownLineContent } from '../markdownLineContent';
+
 type OrderedListMarker = Readonly<{
     indent: string;
     number: number;
@@ -62,7 +64,7 @@ function parseOpeningCodeFence(line: string, leadingSpaces: number): CodeFenceMa
     if (leadingSpaces > 3) return null;
     const first = line.charCodeAt(leadingSpaces);
     if (first !== 96 && first !== 126) return null; // '`' or '~'
-    const match = line.match(openingCodeFencePattern);
+    const match = readMarkdownLineContent(line).match(openingCodeFencePattern);
     if (!match) return null;
 
     const fence = match[2] ?? '';
@@ -79,7 +81,7 @@ function isClosingCodeFence(line: string, openingFence: CodeFenceMarker): boolea
     if (leadingSpaces > 3) return false;
     const expected = openingFence.marker === '`' ? 96 : 126;
     if (line.charCodeAt(leadingSpaces) !== expected) return false;
-    const match = line.match(closingCodeFencePattern);
+    const match = readMarkdownLineContent(line).match(closingCodeFencePattern);
     if (!match) return false;
 
     const fence = match[2] ?? '';

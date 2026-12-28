@@ -1,3 +1,4 @@
+import { markdownLineContentEnd } from '../markdownLineContent';
 import { readMarkdownSpecialCodeSources, type MarkdownContainerBlock } from '../streaming/readMarkdownContainerBlock';
 import type { MarkdownSpan } from '@/components/markdown/parseMarkdown';
 import { parseMarkdownSpans } from '../parseMarkdownSpans';
@@ -72,8 +73,7 @@ function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNorm
                 append(source.slice(cursor, to), base + cursor, styles, url);
                 return;
             }
-            let lineEnd = newline;
-            if (source[lineEnd - 1] === '\r') lineEnd--;
+            let lineEnd = markdownLineContentEnd(source, newline);
             while (lineEnd > cursor && /[ \t]/.test(source[lineEnd - 1]!)) lineEnd--;
             append(source.slice(cursor, lineEnd), base + cursor, styles, url);
             append('\n', base + newline, styles, url);

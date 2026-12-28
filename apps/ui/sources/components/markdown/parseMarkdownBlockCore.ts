@@ -2,6 +2,7 @@ import type { MarkdownBlock, MarkdownTableAlignment } from "./markdownTypes";
 import { parseMarkdownSpans } from "./parseMarkdownSpansCore";
 import { continuesListItem } from './rendering/normalizeLooseListContinuations';
 import { portableMarkdownLinkPolicy, type MarkdownLinkPolicy } from './markdownLinkPolicyCore';
+import { readMarkdownLineContent } from './markdownLineContent';
 
 const MIN_CODE_FENCE_LENGTH = 3;
 const MAX_CODE_FENCE_INDENT = 3;
@@ -331,6 +332,7 @@ export function parseMarkdownBlockContent(
     const tableSources = new Map<number, MarkdownTableSource>();
     const codeSources = new Map<number, MarkdownCodeSource>();
     const lines = markdown.split('\n');
+    const readLine = (index: number) => readMarkdownLineContent(lines[index]!);
     let lineOffsets: number[] | null = null;
     if (includeCodeSources || includeTableSources || imagesEnabled) {
         lineOffsets = new Array<number>(lines.length);
@@ -347,7 +349,7 @@ export function parseMarkdownBlockContent(
     );
     let index = 0;
     outer: while (index < lines.length) {
-        const line = lines[index]!;
+        const line = readLine(index);
         index++;
 
         // Headers
@@ -376,7 +378,7 @@ export function parseMarkdownBlockContent(
             const sourceOffsets: number[] | null = includeCodeSources ? [] : null;
             let closed = false;
             while (index < lines.length) {
-                const nextLine = lines[index]!;
+                const nextLine = readLine(index);
                 if (isClosingCodeFence(nextLine, openingCodeFence)) {
                     closed = true;
                     index++;
@@ -424,7 +426,7 @@ export function parseMarkdownBlockContent(
             if (hasOptionsWrapper || firstOption !== null) {
                 const items: string[] = firstOption === null ? [] : [firstOption];
                 while (index < lines.length) {
-                    const nextLine = lines[index]!;
+                    const nextLine = readLine(index);
                     if (nextLine.trim() === '</options>') {
                         index++;
                         break;
@@ -458,10 +460,10 @@ export function parseMarkdownBlockContent(
                     content: numberedListMatch[3]!,
                 }];
                 while (index < lines.length) {
-                    const nextLine = lines[index]!;
+                    const nextLine = readLine(index);
                     const nextMatch = NUMBERED_LIST_RE.exec(nextLine);
                     if (!nextMatch) {
-                        if (!continuesListItem(lines[index - 1]!, nextLine)) break;
+                        if (!continuesListItem(readLine(index - 1), nextLine)) break;
                         const last = allLines[allLines.length - 1]!;
                         last.content = `${last.content} ${nextLine.trim()}`;
                         index++;
@@ -488,10 +490,10 @@ export function parseMarkdownBlockContent(
             if (bulletListMatch) {
                 const allLines = [{ depth: Math.floor(bulletListMatch[1]!.length / 2), content: bulletListMatch[2]! }];
                 while (index < lines.length) {
-                    const nextLine = lines[index]!;
+                    const nextLine = readLine(index);
                     const nextMatch = BULLET_LIST_RE.exec(nextLine);
                     if (!nextMatch) {
-                        if (!continuesListItem(lines[index - 1]!, nextLine)) break;
+                        if (!continuesListItem(readLine(index - 1), nextLine)) break;
                         const last = allLines[allLines.length - 1]!;
                         last.content = `${last.content} ${nextLine.trim()}`;
                         index++;

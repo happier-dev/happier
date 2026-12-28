@@ -1,5 +1,6 @@
 import type { parser } from '@lezer/markdown';
 import type { MarkdownBlock } from '../parseMarkdown';
+import { markdownLineContentEnd } from '../markdownLineContent';
 import { parseMarkdownBlockContent, parseMarkdownCodeSources, type MarkdownCodeSource } from '../parseMarkdownBlock';
 import { parseMarkdownSpans } from '../parseMarkdownSpans';
 
@@ -108,7 +109,7 @@ function mapFencedCodeContentOffsets(source: ProseSourceSpec, contentLength: num
     let lineIndex = 0;
     while (outPos < contentLength && lineStart <= text.length) {
         const nl = text.indexOf('\n', lineStart);
-        const lineEnd = nl === -1 ? text.length : nl;
+        const lineEnd = markdownLineContentEnd(text, nl === -1 ? text.length : nl);
         let strip = 0;
         while (strip < fenceIndent && lineStart + strip < lineEnd && text.charCodeAt(lineStart + strip) === 32) {
             strip += 1;

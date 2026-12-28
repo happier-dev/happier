@@ -281,7 +281,7 @@ function tryIncrementalStreamingSplit(params: Readonly<{
     const separator = renderMarkdown.slice(beforeLastEnd, splitOffset);
     const hasCleanBoundary = beforeLastPrev.type === 'special-block'
         ? separator.includes('\n')
-        : separator.includes('\n\n');
+        : /\n\r?\n/.test(separator);
     if (!hasCleanBoundary) return null;
 
     const tailMarkdown = renderMarkdown.slice(splitOffset);

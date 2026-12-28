@@ -914,6 +914,7 @@
     "sources/components/markdown/enriched/preloadEnrichedMarkdownRuntime.ts",
     "sources/components/markdown/enriched/resolveEnrichedMarkdownFlavor.ts",
     "sources/components/markdown/markdownInlineReferences.ts",
+    "sources/components/markdown/markdownLineContent.ts",
     "sources/components/markdown/markdownLinkPolicyCore.ts",
     "sources/components/markdown/mermaidWebViewBundle.generated.ts",
     "sources/components/markdown/mermaidWebViewRuntime.ts",

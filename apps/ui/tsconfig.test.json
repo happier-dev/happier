@@ -6012,6 +6012,7 @@
     "sources/components/store/StoreThemeListing.test.tsx",
     "sources/components/store/catalog/StoreItemMark.test.tsx",
     "sources/components/store/catalog/StoreRegistryIdentity.renderCount.test.tsx",
+    "sources/components/store/catalog/communityListingMarkdown.test.ts",
     "sources/components/store/catalog/resolveAssetPackPickerData.test.ts",
     "sources/components/store/catalog/storeAdded.test.tsx",
     "sources/components/store/catalog/storeAndEmbed.perf.cost.test.tsx",
