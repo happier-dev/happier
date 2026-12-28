@@ -58,6 +58,21 @@ function encryptedContentFingerprint(params: Readonly<{
   return `hmac-sha256:${value}`;
 }
 
+/** The incoming id can be a plain hash of private detail, so an encrypted Session sends only a keyed form of it. */
+function encryptedOperationId(params: Readonly<{
+  key: Uint8Array;
+  sessionId: string;
+  custodyKey: string;
+  operationId: string;
+}>): string {
+  const value = createHmac('sha256', params.key)
+    .update(`happier:session-subagent-custody-encrypted-operation:v1\0${JSON.stringify([
+      params.sessionId, params.custodyKey, params.operationId,
+    ])}`, 'utf8')
+    .digest('hex');
+  return `plugin-operation-v1:hmac-sha256:${value}`;
+}
+
 function boundedOperationId(value: string): string {
   const prefix = 'plugin-operation-v1:sha256:';
   return value.length <= SessionIndexedIdentifierMaxLengthV1 && !value.startsWith(prefix)
@@ -330,6 +345,10 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
         const crypto = await readCryptoContext(credentials, 'write', input.signal);
         if (input.signal?.aborted) throw aborted();
         const normalizedGroupId = boundedGroupId(input.groupId);
+        const operationId = crypto.mode === 'plain' ? boundedOperationId(input.operationId) : encryptedOperationId({
+          key: crypto.ctx.encryptionKey, sessionId: params.identity.parentSessionId, custodyKey: key,
+          operationId: input.operationId,
+        });
         const refresh = async (): Promise<KnownRecord | undefined> => {
           const retained = await readSelected(credentials, input.subagentId, input.signal);
           if (!retained) return undefined;
@@ -348,7 +367,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
               token: credentials.token,
               sessionId: params.identity.parentSessionId,
               request: {
-                operationId: boundedOperationId(input.operationId),
+                operationId,
                 scope,
                 custodyKey: key,
                 subagentId: input.subagentId,

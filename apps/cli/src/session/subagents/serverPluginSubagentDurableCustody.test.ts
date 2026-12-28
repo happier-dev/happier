@@ -384,6 +384,7 @@ describe('server-backed plugin subagent custody', () => {
       detail: { visible: true },
     })).resolves.toMatchObject({ status: 'running' });
     expect(post.mock.calls[0]?.[1]).toMatchObject({
+      operationId: 'plain-operation',
       content: { t: 'plain', v: { visible: true } },
     });
 
@@ -574,6 +575,9 @@ describe('server-backed plugin subagent custody', () => {
     });
     expect(requests[1]!.contentFingerprint).not.toBe(requests[0]!.contentFingerprint);
     expect(requests[2]!.contentFingerprint).not.toBe(requests[0]!.contentFingerprint);
+    const operationIds = requests.map(request => request.operationId);
+    expect(new Set(operationIds).size).toBe(3);
+    expect(operationIds).not.toContain('same-operation');
   });
 
   it('derives bounded server identities and encrypts detail for an E2EE session', async () => {
@@ -609,7 +613,8 @@ describe('server-backed plugin subagent custody', () => {
     expect(body.scope).toEqual({
       pluginId: 'acme.plugin', contributionId: 'assistant', sourceCustody: identity.sourceCustody,
     });
-    expect(String(body.operationId)).toMatch(/^plugin-subagent-observation-v1:sha256:[a-f0-9]{64}$/);
+    // The Home can't check a guess about the encrypted detail against the id it receives.
+    expect(String(body.operationId)).toMatch(/^plugin-operation-v1:hmac-sha256:[a-f0-9]{64}$/);
     expect(String(body.subagentId)).toMatch(/^plugin-subagent-v1:sha256:[a-f0-9]{64}$/);
     expect(String(body.groupId)).toMatch(/^plugin-group-v1:sha256:[a-f0-9]{64}$/);
     expect(body.content).toMatchObject({ t: 'encrypted', c: expect.any(String) });
