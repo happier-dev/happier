@@ -1374,6 +1374,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingApprovalProfileUnavailable'
     | 'plugins.channels.surface.bindingAudienceDirect'
     | 'plugins.channels.surface.bindingAudienceShared'
+    | 'plugins.channels.surface.bindingAutomationEmpty'
     | 'plugins.channels.surface.bindingConnectionUnavailable'
     | 'plugins.channels.surface.bindingCreateAction'
     | 'plugins.channels.surface.bindingCreateAllowBots'
@@ -5521,6 +5522,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.localRun.act.guide'
     | 'plugins.github.localRun.act.missing'
     | 'plugins.github.localRun.act.missingBody'
+    | 'plugins.github.localRun.act.probeFailed'
+    | 'plugins.github.localRun.act.unsupported'
     | 'plugins.github.localRun.advanced'
     | 'plugins.github.localRun.advanced.body'
     | 'plugins.github.localRun.arch'
@@ -13201,6 +13204,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingApprovalProfileUnavailable",
   "plugins.channels.surface.bindingAudienceDirect",
   "plugins.channels.surface.bindingAudienceShared",
+  "plugins.channels.surface.bindingAutomationEmpty",
   "plugins.channels.surface.bindingConnectionUnavailable",
   "plugins.channels.surface.bindingCreateAction",
   "plugins.channels.surface.bindingCreateAllowBots",
@@ -17348,6 +17352,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.localRun.act.guide",
   "plugins.github.localRun.act.missing",
   "plugins.github.localRun.act.missingBody",
+  "plugins.github.localRun.act.probeFailed",
+  "plugins.github.localRun.act.unsupported",
   "plugins.github.localRun.advanced",
   "plugins.github.localRun.advanced.body",
   "plugins.github.localRun.arch",
