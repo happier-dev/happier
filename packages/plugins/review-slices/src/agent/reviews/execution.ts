@@ -19,7 +19,7 @@ const CLAWPATCH_RUNNERS = [
 export const CLAWPATCH_RUNNER_AGENTS = CLAWPATCH_RUNNERS.map(runner => runner.declaration);
 const runnerNames = new Map(CLAWPATCH_RUNNERS.map(runner => [buildAgentTargetKeyV2(runner.declaration.agentTarget), runner.nativeName]));
 
-export type ClawpatchReviewOptions = Pick<RunClawpatchReviewInput, 'provider' | 'model' | 'featureIds' | 'reviewAll' | 'jobs' | 'folder' | 'changedSince'>;
+export type ClawpatchReviewOptions = Pick<RunClawpatchReviewInput, 'provider' | 'model' | 'featureIds' | 'reviewAll' | 'jobs' | 'folder' | 'changedSince' | 'mode'>;
 
 function isJsonArray(value: JsonValue): value is readonly JsonValue[] {
   return Array.isArray(value);
@@ -71,7 +71,7 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
             cwd: scope.worktreeRoot,
             // This plugin owns the native state identity; the SDK owns its storage root.
             stateRelativePath: `repositories/${computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v2',
-              [scope.worktreeRoot, provider ?? '', model ?? ''])}`,
+              [scope.worktreeRoot, provider ?? '', model ?? '', ...(options.mode === 'deslopify' ? [options.mode] : [])])}`,
             ...options, ...(featureIds?.length ? { featureIds } : {}),
             provider, model,
             reasoningEffort: readProviderReasoningEffortSelection(request.configuration?.options),

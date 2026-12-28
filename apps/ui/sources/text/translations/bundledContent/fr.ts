@@ -641,6 +641,10 @@ export const bundledContentFr = {
         reviewSlices: {
             description: "Relit des parties d’un dépôt avec des preuves et peut reprendre où elle s’est arrêtée.",
             text: {
+                huntKind: "Type de traque",
+                huntKindDescription: "Recherchez des défauts ou du code dupliqué et superflu. Laissez vide pour rechercher des défauts.",
+                findDefects: "Rechercher des défauts",
+                simplify: "Simplifier",
                 slice: "Tranche",
                 parallelSlices: "Tranches en parallèle",
                 folder: "Dossier",

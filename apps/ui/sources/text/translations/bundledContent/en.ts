@@ -645,6 +645,10 @@ export const bundledContentEn = {
         reviewSlices: {
             description: "Review repository slices with native evidence and resumable engine state.",
             text: {
+                huntKind: "Kind of Hunt",
+                huntKindDescription: "Look for defects or for duplicate and unnecessary code. Leave empty to look for defects.",
+                findDefects: "Find defects",
+                simplify: "Simplify",
                 slice: "Slice",
                 parallelSlices: "Parallel slices",
                 folder: "Folder",

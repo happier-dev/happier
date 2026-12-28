@@ -5,6 +5,10 @@ import { AGENT_DEFINITION } from './agent/definition.js';
 import { CLAWPATCH_RUNNER_AGENTS, createClawpatchExecutionRunFactory } from './agent/reviews/execution.js';
 import { reviewPresentationResource } from './ui/reviewPresentation.js';
 
+function optionText(name: string, fallback: string) {
+  return { key: `bundledPlugins.reviewSlices.text.${name}`, fallback };
+}
+
 const createRuntime: AgentRuntimeFactory = () => Object.freeze({ executionRuns: createClawpatchExecutionRunFactory() });
 
 export const CLAWPATCH_PLUGIN = definePlugin({
@@ -33,6 +37,7 @@ export const CLAWPATCH_PLUGIN = definePlugin({
     promptAsset: 'review-prompt', compatibleAgents: ['clawpatch'],
     defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
     optionsSchema: { type: 'object', additionalProperties: false, properties: {
+      mode: { type: 'string', title: 'Kind of Hunt', enum: ['default', 'deslopify'] },
       provider: { type: 'string', title: 'Native provider' },
       model: { type: 'string', title: 'Model' },
       jobs: { type: 'integer', minimum: 1, title: 'Parallel slices' },
@@ -42,6 +47,11 @@ export const CLAWPATCH_PLUGIN = definePlugin({
       featureIds: { type: 'array', title: 'Selected slice IDs', items: { type: 'string' } },
     } },
     optionsInputHints: { fields: [
+      { path: 'mode', title: optionText('huntKind', "Kind of Hunt"), description: optionText('huntKindDescription', "Look for defects or for duplicate and unnecessary code. Leave empty to look for defects."),
+        widget: 'select', unsetLabel: optionText('findDefects', "Find defects"), options: [
+          { value: 'default', label: optionText('findDefects', "Find defects") },
+          { value: 'deslopify', label: optionText('simplify', "Simplify") },
+        ] },
       { path: 'jobs', title: { key: 'bundledPlugins.reviewSlices.text.parallelSlices', fallback: 'Parallel slices' }, widget: 'integer' },
       { path: 'folder', title: { key: 'bundledPlugins.reviewSlices.text.folder', fallback: 'Folder' }, widget: 'text' },
       { path: 'changedSince', title: { key: 'bundledPlugins.reviewSlices.text.changedSince', fallback: 'Changed since' }, widget: 'text',

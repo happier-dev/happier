@@ -641,6 +641,10 @@ export const bundledContentRu = {
         reviewSlices: {
             description: "Проверяет части репозитория с доказательствами; проверку можно продолжить.",
             text: {
+                huntKind: "Тип поиска",
+                huntKindDescription: "Ищите дефекты или дублирующийся и лишний код. Оставьте поле пустым для поиска дефектов.",
+                findDefects: "Найти дефекты",
+                simplify: "Упростить",
                 slice: "Сегмент",
                 parallelSlices: "Параллельные сегменты",
                 folder: "Папка",

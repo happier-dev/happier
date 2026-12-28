@@ -29,6 +29,7 @@ export type RunClawpatchReviewInput = Readonly<{
   jobs?: number;
   folder?: string;
   changedSince?: string;
+  mode?: 'default' | 'deslopify';
   provider?: string;
   model?: string;
   reasoningEffort?: string;
@@ -238,6 +239,7 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     const promptPath = join(selection.path, 'instructions.txt');
     if (input.instructions) await writeFile(promptPath, input.instructions);
     const result = await invoke(['review', ...selectionArgs,
+      ...(input.mode === 'deslopify' ? ['--mode', input.mode] : []),
       ...(input.jobs === undefined ? [] : ['--jobs', String(input.jobs)]),
       ...(input.folder ? ['--project', input.folder] : []),
       ...(input.changedSince ? ['--since', input.changedSince] : []),

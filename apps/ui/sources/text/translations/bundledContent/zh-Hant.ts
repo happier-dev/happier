@@ -641,6 +641,10 @@ export const bundledContentZhHant = {
         reviewSlices: {
             description: "審查儲存庫的各個部分並提供證據，可以繼續中斷的審查。",
             text: {
+                huntKind: "排查類型",
+                huntKindDescription: "尋找缺陷，或尋找重複和不必要的程式碼。留空時尋找缺陷。",
+                findDefects: "尋找缺陷",
+                simplify: "簡化",
                 slice: "切片",
                 parallelSlices: "平行切片數",
                 folder: "資料夾",

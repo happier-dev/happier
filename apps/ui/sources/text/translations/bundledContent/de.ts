@@ -641,6 +641,10 @@ export const bundledContentDe = {
         reviewSlices: {
             description: "Prüft Teile eines Repositorys mit Belegen und lässt sich fortsetzen.",
             text: {
+                huntKind: "Art der Suche",
+                huntKindDescription: "Suche nach Fehlern oder nach doppeltem und unnötigem Code. Lass das Feld leer, um nach Fehlern zu suchen.",
+                findDefects: "Fehler finden",
+                simplify: "Vereinfachen",
                 slice: "Abschnitt",
                 parallelSlices: "Parallele Abschnitte",
                 folder: "Ordner",

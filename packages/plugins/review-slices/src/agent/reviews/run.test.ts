@@ -104,7 +104,7 @@ describe('native clawpatch review', () => {
     expect((await run()).overviewMarkdown).toMatch(/Reviewed 1 of 2 slices\./u);
     expect((await run()).overviewMarkdown).toMatch(/^Nothing new to review: /u);
   });
-  it('reuses coverage for the same runner and model and gives other reviewers fresh coverage', async () => {
+  it('reuses coverage for the same runner and model and gives other reviewers and hunt kinds fresh coverage', async () => {
     const f = await fixture();
     const legacyKey = computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v1', [f.directory]);
     await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: `repositories/${legacyKey}`,
@@ -112,11 +112,11 @@ describe('native clawpatch review', () => {
     const legacyFeature = join(f.state, 'features', 'slice-a.json');
     const legacyBytes = await readFile(legacyFeature);
     const [codex, claude] = PLUGIN_MANIFEST.contributes.agents[0].runnerAgents;
-    const run = async (runId: string, runnerAgentTarget: NonNullable<AgentExecutionRunOpenRequest['runnerAgentTarget']>, modelId: string) => {
+    const run = async (runId: string, runnerAgentTarget: NonNullable<AgentExecutionRunOpenRequest['runnerAgentTarget']>, modelId: string, mode?: 'default' | 'deslopify') => {
       const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId, cwd: f.directory,
         profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
         runnerAgentTarget, modelSelection: { modelId },
-        input: { text: 'Review', structuredInput: { scope: 'repository', engines: {}, scmReviewScope: {
+        input: { text: 'Review', structuredInput: { scope: 'repository', engines: mode ? { clawpatch: { mode } } : {}, scmReviewScope: {
           scope: 'repository', status: 'supported', worktreeRoot: f.directory,
         } } },
       }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
@@ -133,6 +133,12 @@ describe('native clawpatch review', () => {
     expect((await run('repeat', codex!.agentTarget, 'model-one')).findings).toHaveLength(0);
     expect((await run('other-model', codex!.agentTarget, 'model-two')).findings).toHaveLength(2);
     expect((await run('other-runner', claude!.agentTarget, 'model-two')).findings).toHaveLength(2);
+    const defaultCommand = f.commands.find(([command]) => command === 'review')!;
+    expect(defaultCommand).not.toContain('--mode');
+    expect((await run('simplify', codex!.agentTarget, 'model-one', 'deslopify')).findings).toHaveLength(2);
+    expect(f.commands.at(-1)).toEqual(expect.arrayContaining(['--mode', 'deslopify']));
+    expect((await run('repeat-simplify', codex!.agentTarget, 'model-one', 'deslopify')).findings).toHaveLength(0);
+    expect((await run('explicit-default', codex!.agentTarget, 'model-one', 'default')).findings).toHaveLength(0);
     expect(await readFile(legacyFeature)).toEqual(legacyBytes);
   });
   it('lets the native process release an abandoned slice after Stop and start', async () => {

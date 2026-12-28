@@ -641,6 +641,10 @@ export const bundledContentCa = {
         reviewSlices: {
             description: "Revisa parts d’un repositori amb proves i es pot reprendre.",
             text: {
+                huntKind: "Tipus de cacera",
+                huntKindDescription: "Cerca defectes o codi duplicat i innecessari. Deixa-ho en blanc per cercar defectes.",
+                findDefects: "Cerca defectes",
+                simplify: "Simplifica",
                 slice: "Segment",
                 parallelSlices: "Segments en paral·lel",
                 folder: "Carpeta",

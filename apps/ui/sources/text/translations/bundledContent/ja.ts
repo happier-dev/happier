@@ -641,6 +641,10 @@ export const bundledContentJa = {
         reviewSlices: {
             description: "リポジトリの一部を根拠つきでレビューし、途中から再開できます。",
             text: {
+                huntKind: "ハントの種類",
+                huntKindDescription: "不具合、または重複したコードや不要なコードを探します。空欄の場合は不具合を探します。",
+                findDefects: "不具合を探す",
+                simplify: "簡素化",
                 slice: "スライス",
                 parallelSlices: "並列スライス数",
                 folder: "フォルダー",

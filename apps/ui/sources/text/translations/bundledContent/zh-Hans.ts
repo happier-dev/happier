@@ -641,6 +641,10 @@ export const bundledContentZhHans = {
         reviewSlices: {
             description: "审查仓库的各个部分并提供证据，可以继续中断的审查。",
             text: {
+                huntKind: "排查类型",
+                huntKindDescription: "查找缺陷，或查找重复和不必要的代码。留空时查找缺陷。",
+                findDefects: "查找缺陷",
+                simplify: "简化",
                 slice: "切片",
                 parallelSlices: "并行切片数",
                 folder: "文件夹",

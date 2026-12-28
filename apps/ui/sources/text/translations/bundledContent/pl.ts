@@ -641,6 +641,10 @@ export const bundledContentPl = {
         reviewSlices: {
             description: "Recenzuje części repozytorium z dowodami i można go wznowić.",
             text: {
+                huntKind: "Rodzaj polowania",
+                huntKindDescription: "Szukaj usterek albo powielonego i zbędnego kodu. Pozostaw puste, aby szukać usterek.",
+                findDefects: "Znajdź usterki",
+                simplify: "Uprość",
                 slice: "Fragment",
                 parallelSlices: "Równoległe fragmenty",
                 folder: "Folder",

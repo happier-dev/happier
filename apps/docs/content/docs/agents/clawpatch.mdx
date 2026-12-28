@@ -27,6 +27,10 @@ Happier prepares that runner's selected Provider, Connected Account or admitted
 Machine login and passes it to the native review. An unavailable selected account
 fails visibly instead of using another login.
 
+Under **Kind of Hunt**, leave the field blank to find defects, or choose
+**Simplify** to look for duplicate and unnecessary code. Each kind keeps its own
+review history.
+
 clawpatch maps the repository and picks up new, changed and failed slices.
 A default Hunt checks committed and uncommitted changes against each slice's
 last review commit. It also reruns slices whose review commit is unavailable. Choose
