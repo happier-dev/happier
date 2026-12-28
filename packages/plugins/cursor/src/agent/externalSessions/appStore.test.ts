@@ -69,6 +69,48 @@ describe('Cursor app state.vscdb conversations', () => {
     expect(threads.candidates.find(row => row.remoteSessionId === 'c-sub')?.thread).toEqual({ kind: 'subagent', parentRemoteSessionId: 'c-1' });
   });
 
+  it('orders Browse pages by App recency with an ID tie-break', async () => {
+    const a = await app();
+    await writeCursorAppStore(a.dataDir, { conversations: [
+      { id: 'a-old', recency: 1000, bubbles: cursorAppSampleBubbles() },
+      { id: 'b-new', recency: 2000, bubbles: cursorAppSampleBubbles() },
+      { id: 'z-new', recency: 2000, bubbles: cursorAppSampleBubbles() },
+    ] });
+    const request = { ...a.list, maxItems: 1 };
+    const first = value(await contribution.listCandidates(request));
+    const second = value(await contribution.listCandidates({ ...request, cursor: first.nextCursor! }));
+    const last = value(await contribution.listCandidates({ ...request, cursor: second.nextCursor! }));
+    expect([first, second, last].map(page => page.candidates.map(row => row.remoteSessionId)))
+      .toEqual([['b-new'], ['z-new'], ['a-old']]);
+    expect(last.nextCursor).toBeNull();
+  });
+
+  it('keeps readable conversations and marks every page incomplete beside unreadable composer data', async () => {
+    const a = await app();
+    const store = await writeCursorAppStore(a.dataDir, { keepOpen: true, conversations: [
+      { id: 'valid', bubbles: cursorAppSampleBubbles() },
+      { id: 'empty' },
+      { id: 'broken', bubbles: cursorAppSampleBubbles() },
+    ] });
+    try {
+      expect(value(await contribution.listCandidates(a.list)).candidates.map(row => row.remoteSessionId))
+        .toEqual(['broken', 'valid']);
+      const linked = value(await contribution.resolveLinkIdentity({ ...a.base, remoteSessionId: 'broken' }));
+      store.db.prepare('UPDATE cursorDiskKV SET value = ? WHERE key = ?').run('{', 'composerData:broken');
+      const unsupported = { ok: false, code: 'format_unsupported', retryable: false, message: 'cursor_app_store_format_unsupported' };
+      const listed = value(await contribution.listCandidates(a.list));
+      expect.soft(listed.candidates.map(row => row.remoteSessionId)).toEqual(['valid']);
+      expect.soft(listed).toMatchObject({ nextCursor: null, searchIncomplete: true });
+      store.db.prepare('UPDATE composerHeaders SET recency = recency + 1000 WHERE composerId = ?').run('broken');
+      const first = value(await contribution.listCandidates({ ...a.list, maxItems: 1 }));
+      const last = first.nextCursor ? value(await contribution.listCandidates({ ...a.list, maxItems: 1, cursor: first.nextCursor })) : first;
+      expect.soft(last).toMatchObject({ nextCursor: null, searchIncomplete: true });
+      const reopened = value(await contribution.resolveLinkedIdentity({ ...a.base, ...linked }));
+      expect.soft(await contribution.pageTranscript({ ...a.base, ...reopened, direction: 'older', maxItems: 10 }))
+        .toMatchObject(unsupported);
+    } finally { store.db.close(); }
+  });
+
   it('pages newest first in bubble order, follows WAL appends without polling, holds back a generating bubble, and reports rewritten history', async () => {
     const a = await app();
     const bubbles = cursorAppSampleBubbles();

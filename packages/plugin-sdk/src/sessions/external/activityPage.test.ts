@@ -52,6 +52,15 @@ describe('external-session activity pages', () => {
         })).rejects.toBeInstanceOf(ExternalSessionActivityPageBudgetError);
     });
 
+    it.each([4, 1_000])('ends at the scan deadline and continues behind the rows it read (%s rows)', async (count) => {
+        const entries = Array.from({ length: count }, (_, index) => entry(String(index), count - index));
+        const readRows = async (rows: readonly ExternalSessionActivityPosition[]) => rows.map((row) => row.remoteSessionId === '3' ? row : null);
+        const first = await pageExternalSessionCandidatesByActivity({ entries, limit: 2, readRows, scanDeadlineAtMs: 0 });
+        expect(first).toEqual({ candidates: [], next: entries[1], rowsRead: 2 });
+        const second = await pageExternalSessionCandidatesByActivity({ entries, after: first.next, limit: 2, readRows, scanDeadlineAtMs: 0 });
+        expect(second.candidates).toEqual([entries[3]]);
+    });
+
     it('does not publish a page when cancelled during its read', async () => {
         const controller = new AbortController();
         const reason = new Error('stopped');
