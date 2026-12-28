@@ -121,7 +121,7 @@ import {
 } from './designWorkIntents.js';
 import { designPanelNewSessionPrompt } from '../artifacts/designExplore.js';
 import type { DesignSocialDraft } from './designStudioRoutes.js';
-import { say, sayCount } from './designText.js';
+import { designLocale, say, sayCount } from './designText.js';
 
 type ExecuteAction = (
   actionId: string,
@@ -3497,9 +3497,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function showSaveRetry(retry: SaveRetry, deviceRefused = false) {
     if (stopped()) return;
-    const message = deviceRefused
-      ? `${retry.message} ${say('plugins.design.ui.keepOpenUntilEditsSave', 'Keep this page open until your edits are saved.')}`
-      : retry.message;
+    let message = retry.message;
+    if (deviceRefused) {
+      const reason = message.trimEnd();
+      const unspaced = /^(ja|zh)(-|$)/i.test(designLocale() ?? '');
+      const endsSentence = /[.!?。！？…]$/u.test(reason);
+      const stop = endsSentence ? '' : unspaced ? '。' : '.';
+      message = reason + stop + (unspaced ? '' : ' ')
+        + say('plugins.design.ui.keepOpenUntilEditsSave', 'Keep this page open until your edits are saved.');
+    }
     input.onStatus(message, { label: say('plugins.design.ui.retry', 'Retry'), run: () => retrySave(retry) });
   }
 

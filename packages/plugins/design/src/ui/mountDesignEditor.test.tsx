@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { watchDesignAppearance } from './designAppearance.js';
+import { setDesignTranslations } from './designText.js';
 import { act } from 'react';
 import { DiscussionListQueryV1Schema } from '@happier-dev/protocol/discussions/query';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -4335,7 +4336,7 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, refuseWaitingEdit, onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template }: { template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template }: { template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>;
         onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
@@ -4512,7 +4513,7 @@ describe('Studio editing commands', () => {
                 } as unknown as Parameters<typeof watchDesignAppearance>[0]),
             } : {}),
             watchPresence: async (_location, listener) => { presenceListener = listener; return { dispose() {} }; },
-            presentFailure: async error => error.code === 'action_failed' ? 'Your Home cannot be reached.' : undefined,
+            presentFailure: async error => error.code === 'action_failed' ? saveFailureMessage : undefined,
             ...(browseMedia ? { hostApi: { browseMedia, version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
                 publishCurrentUiContext: async () => {} } as unknown as NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
             ...(device ? { hostApi: { deviceState, ...(handoffs ? { openSideChat: handoffs.openSideChat } : {}), publishCurrentUiContext: async () => {}, watchCurrentUiAction: async () => ({ dispose() {} }) } as unknown as
@@ -5031,9 +5032,17 @@ describe('Studio editing commands', () => {
     /** What the host answers without sending anything once the browser itself says that it is offline. */
     const browserOffline = () => new PluginError({ code: 'action_failed', message: 'server_unreachable' });
 
-    it.each([1, 2])('warns when this device cannot keep waiting edit %i and saves it on reconnect', async rejected => {
+    it.each([
+        [1, 'en', "Can’t reach this Home", 'Keep this page open until your edits are saved.', '. '],
+        [2, 'en', 'Your Home cannot be reached.', 'Keep this page open until your edits are saved.', ' '],
+        [1, 'ja', 'このホームに接続できません', '編集内容が保存されるまで、このページを開いたままにしてください。', '。'],
+        [1, 'zh-Hans', '无法连接到此主页', '请保持此页面打开，直到修改保存完毕。', '。'],
+        [1, 'zh-Hant', '無法連線到此首頁。', '請保持此頁面開啟，直到修改儲存完畢。', ''],
+    ] as const)('warns when this device cannot keep waiting edit %i in %s and saves it on reconnect', async (rejected, locale, reason, instruction, separator) => {
+        setDesignTranslations({ locale, translations: { 'plugins.design.ui.keepOpenUntilEditsSave': instruction } });
+        onTestFinished(() => setDesignTranslations({ locale: 'en', translations: {} }));
         let backups = 0;
-        const f = await studio({ device: true, refuseWaitingEdit: () => ++backups === rejected });
+        const f = await studio({ device: true, saveFailureMessage: reason, refuseWaitingEdit: () => ++backups === rejected });
         const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
             .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
         const original = layer().style.translate;
@@ -5049,7 +5058,7 @@ describe('Studio editing commands', () => {
         const draft = layer().style.translate;
         expect(draft).not.toBe(original);
         expect(f.persist).not.toHaveBeenCalled();
-        expect(f.status).toHaveBeenLastCalledWith(expect.stringMatching(/keep.*open/i), { label: 'Retry', run: expect.any(Function) });
+        expect(f.status).toHaveBeenLastCalledWith(reason + separator + instruction, { label: 'Retry', run: expect.any(Function) });
         f.recover();
         await act(async () => window.dispatchEvent(new Event('online')));
         expect(f.persist).toHaveBeenCalledTimes(2);
