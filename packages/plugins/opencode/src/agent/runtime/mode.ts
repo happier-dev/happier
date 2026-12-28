@@ -1,7 +1,12 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { ScopedSettingsService, SettingsService } from '@happier-dev/plugin-sdk/settings';
 
-import { normalizeOpenCodeServerBaseUrl, readCanonicalOpenCodeAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
+import {
+  normalizeOpenCodeServerBaseUrl,
+  readCanonicalOpenCodeAgentRuntimeDescriptorV1,
+  readOpenCodeCliGenerationChoice,
+  type CanonicalOpenCodeAgentRuntimeDescriptorV1,
+} from '../../protocol/runtimeDescriptorV1.js';
 import { readOpenCodeServerEndpoint } from './server/endpoint.js';
 
 export type OpenCodeBackendMode = 'server' | 'acp';
@@ -60,6 +65,18 @@ export async function readOpenCodeAccountCliGeneration(settings: Pick<SettingsSe
 export function resolveOpenCodeAccountCliGeneration(value: unknown, externalAttach: boolean): 'v2' | 'stable' | undefined {
   if (value === 'v2' || (value === 'stable' && !externalAttach)) return value;
   return undefined;
+}
+
+/** The tool selected during import serves this Session until the person changes their choice. */
+export function resolveOpenCodeSessionCliGeneration(
+  configured: unknown,
+  retained: CanonicalOpenCodeAgentRuntimeDescriptorV1 | null,
+) {
+  const choice = readOpenCodeCliGenerationChoice(configured);
+  if (choice && (!retained?.cliGenerationChoice || choice.updatedAtMs > retained.cliGenerationChoice.updatedAtMs)) {
+    return { cliGeneration: choice.value, cliGenerationChoice: choice };
+  }
+  return { cliGeneration: retained?.cliGeneration, cliGenerationChoice: retained?.cliGenerationChoice };
 }
 
 function resolveOpenCodeHomeServerBaseUrl(byHome: unknown, homeServerIds: readonly string[]): string | null {

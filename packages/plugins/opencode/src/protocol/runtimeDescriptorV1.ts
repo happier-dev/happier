@@ -2,6 +2,22 @@ import { readNonBlankOpaqueIdentifier } from './opaqueIdentifier.js';
 
 export type OpenCodeBackendMode = 'server' | 'acp';
 export type OpenCodeNativeCliGeneration = 'auto' | 'stable' | 'v2';
+export type OpenCodeCliGenerationChoice = Readonly<{
+  value: OpenCodeNativeCliGeneration;
+  updatedAtMs: number;
+}>;
+
+export function readOpenCodeCliGeneration(value: unknown): OpenCodeNativeCliGeneration | undefined {
+  return value === 'auto' || value === 'stable' || value === 'v2' ? value : undefined;
+}
+
+export function readOpenCodeCliGenerationChoice(input: unknown): OpenCodeCliGenerationChoice | undefined {
+  const choice = asRecord(input);
+  const value = readOpenCodeCliGeneration(choice?.value);
+  const updatedAtMs = choice?.updatedAtMs;
+  if (!value || typeof updatedAtMs !== 'number' || !Number.isSafeInteger(updatedAtMs) || updatedAtMs < 0) return undefined;
+  return { value, updatedAtMs };
+}
 
 type RuntimeDescriptorAgentExtra = Readonly<{
   owner: 'opencode';
@@ -10,6 +26,7 @@ type RuntimeDescriptorAgentExtra = Readonly<{
   runtimeHandle?: Readonly<{
     backendMode?: OpenCodeBackendMode;
     cliGeneration?: OpenCodeNativeCliGeneration;
+    cliGenerationChoice?: OpenCodeCliGenerationChoice;
     providerSessionId?: string;
     serverBaseUrl?: string;
     serverBaseUrlExplicit?: true;
@@ -32,6 +49,7 @@ export type CanonicalOpenCodeAgentRuntimeDescriptorV1 = Readonly<{
   agentId: 'opencode';
   backendMode: OpenCodeBackendMode;
   cliGeneration?: OpenCodeNativeCliGeneration;
+  cliGenerationChoice?: OpenCodeCliGenerationChoice;
   providerSessionId: string | null;
   serverBaseUrl: string | null;
   serverBaseUrlExplicit: boolean;
@@ -40,6 +58,7 @@ export type CanonicalOpenCodeAgentRuntimeDescriptorV1 = Readonly<{
 export type BuildOpenCodeAgentRuntimeDescriptorParams = Readonly<{
   backendMode?: OpenCodeBackendMode | null;
   cliGeneration?: OpenCodeNativeCliGeneration;
+  cliGenerationChoice?: OpenCodeCliGenerationChoice;
   providerSessionId?: string | null;
   serverBaseUrl?: string | null;
   serverBaseUrlExplicit?: boolean | string | null;
@@ -143,6 +162,7 @@ function buildOpenCodeRuntimeDescriptorAgentExtra(params: BuildOpenCodeAgentRunt
     runtimeHandle: {
       backendMode,
       ...(params.cliGeneration ? { cliGeneration: params.cliGeneration } : {}),
+      ...(params.cliGenerationChoice ? { cliGenerationChoice: params.cliGenerationChoice } : {}),
       ...(providerSessionId ? { providerSessionId } : {}),
       ...(serverBaseUrl ? { serverBaseUrl } : {}),
       ...(serverBaseUrlExplicit ? { serverBaseUrlExplicit: true } : {}),
@@ -166,12 +186,14 @@ function readOpenCodeRuntimeDescriptorAgentExtra(value: unknown): CanonicalOpenC
     ? normalizeOpenCodeServerBaseUrlExplicit(runtimeHandle.serverBaseUrlExplicit)
     : false;
 
-  const { cliGeneration } = runtimeHandle;
+  const cliGeneration = readOpenCodeCliGeneration(runtimeHandle.cliGeneration);
+  const cliGenerationChoice = readOpenCodeCliGenerationChoice(runtimeHandle.cliGenerationChoice);
   if (!backendMode && !providerSessionId && !serverBaseUrl) return null;
   return {
     agentId: 'opencode',
     backendMode: backendMode ?? 'server',
-    ...(cliGeneration === 'auto' || cliGeneration === 'stable' || cliGeneration === 'v2' ? { cliGeneration } : {}),
+    ...(cliGeneration ? { cliGeneration } : {}),
+    ...(cliGenerationChoice ? { cliGenerationChoice } : {}),
     providerSessionId,
     serverBaseUrl,
     serverBaseUrlExplicit,
@@ -222,6 +244,7 @@ export function buildOpenCodeAgentRuntimeDescriptorV1(
       agentExtra: buildOpenCodeRuntimeDescriptorAgentExtra({
         backendMode,
         cliGeneration: params.cliGeneration,
+        cliGenerationChoice: params.cliGenerationChoice,
         providerSessionId,
         serverBaseUrl,
         serverBaseUrlExplicit,
@@ -256,6 +279,7 @@ export function readCanonicalOpenCodeAgentRuntimeDescriptorV1(
     agentId: 'opencode',
     backendMode,
     ...(agentExtra?.cliGeneration ? { cliGeneration: agentExtra.cliGeneration } : {}),
+    ...(agentExtra?.cliGenerationChoice ? { cliGenerationChoice: agentExtra.cliGenerationChoice } : {}),
     providerSessionId,
     serverBaseUrl,
     serverBaseUrlExplicit,
@@ -317,6 +341,7 @@ export function readStrictCanonicalOpenCodeAgentRuntimeDescriptorV1(
           new Set([
             'backendMode',
             'cliGeneration',
+            'cliGenerationChoice',
             'providerSessionId',
             'vendorSessionId',
             'serverBaseUrl',

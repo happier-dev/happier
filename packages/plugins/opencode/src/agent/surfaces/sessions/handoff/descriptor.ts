@@ -22,7 +22,15 @@ import {
   type OpenCodeNativeCliGeneration,
 } from '../../../identity/runtimeDescriptor.js';
 import { openCodeOneOffCommandArgs, type OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
-import { resolveOpenCodeManagedServerDialect } from '../../../runtime/server/managedServerDialect.js';
+import {
+  OpenCodeDialectUnknownError,
+  resolveOpenCodeManagedServerDialect,
+} from '../../../runtime/server/managedServerDialect.js';
+import {
+  readOpenCodeCliGeneration,
+  readOpenCodeCliGenerationChoice,
+  type OpenCodeCliGenerationChoice,
+} from '../../../../protocol/runtimeDescriptorV1.js';
 import { readOpenCodeAccountCliGeneration, resolveOpenCodeAccountCliGeneration } from '../../../runtime/mode.js';
 import { resolveOpenCodeSystemToolId, type OpenCodeSystemToolId } from '../../../systemTool.js';
 import { describeOpenedOpenCodeTranscriptSource, type OpenCodeExternalSessionSource } from '../external/client.js';
@@ -38,18 +46,21 @@ type OpenCodeSessionBundle = Readonly<{
   exportJsonBase64: string;
   affinity: OpenCodeSessionAffinity;
   sessionChoice?: OpenCodeNativeCliGeneration;
+  sessionChoiceUpdatedAtMs?: number;
 }>;
 
 function sessionStateUpdatesForImportedSession(params: Readonly<{
   providerSessionId: string;
   backendMode: 'server';
   cliGeneration?: OpenCodeNativeCliGeneration;
+  cliGenerationChoice?: OpenCodeCliGenerationChoice;
   serverBaseUrl?: string | null;
   serverBaseUrlExplicit?: boolean;
 }>): AgentTerminalSessionStateUpdate[] {
   const runtimeDescriptor = buildOpenCodeAgentRuntimeDescriptorV1({
     backendMode: params.backendMode,
     cliGeneration: params.cliGeneration,
+    cliGenerationChoice: params.cliGenerationChoice,
     providerSessionId: params.providerSessionId,
     ...(params.serverBaseUrl ? { serverBaseUrl: params.serverBaseUrl } : {}),
     ...(params.serverBaseUrl && params.serverBaseUrlExplicit ? { serverBaseUrlExplicit: true } : {}),
@@ -90,6 +101,7 @@ function importedSessionResult(params: Readonly<{
   targetDirectory: string;
   source: OpenCodeExternalSessionSource;
   cliGeneration?: OpenCodeNativeCliGeneration;
+  cliGenerationChoice?: OpenCodeCliGenerationChoice;
 }>) {
   const session = {
     backendMode: 'server',
@@ -108,6 +120,7 @@ function importedSessionResult(params: Readonly<{
           providerSessionId: params.providerSessionId,
           // A separate server owns its native format. A local copy must reopen the generation that imported it.
           cliGeneration: params.cliGeneration,
+          cliGenerationChoice: params.cliGenerationChoice,
         }),
       },
     },
@@ -184,12 +197,8 @@ function isMissingAgent(error: unknown): boolean {
   return isPluginError(error) && error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
 }
 
-function readSessionChoice(value: unknown): OpenCodeNativeCliGeneration | undefined {
-  return value === 'auto' || value === 'stable' || value === 'v2' ? value : undefined;
-}
-
-async function readPreferredChoice(context: PluginInvocationContext, sessionChoice?: OpenCodeNativeCliGeneration) {
-  return sessionChoice ?? await readAccountChoice(context) ?? 'auto';
+async function readSourceChoice(context: PluginInvocationContext, retainedChoice?: OpenCodeNativeCliGeneration) {
+  return retainedChoice ?? await readAccountChoice(context) ?? 'auto';
 }
 
 async function readAccountChoice(context: PluginInvocationContext) {
@@ -230,7 +239,7 @@ async function selectTargetTool(
     } catch (error) {
       context.signal?.throwIfAborted();
       if (isMissingAgent(error)) missingAgent = error;
-      else if (isPluginError(error) && !isMissingTool(error)) throw error;
+      else if (!(error instanceof OpenCodeDialectUnknownError) && !isMissingTool(error)) throw error;
     }
   }
   if (!firstMismatch && missingAgent) throw missingAgent;
@@ -258,16 +267,23 @@ export const openCodeHandoffSurface = {
       if (guest && onServer) return { available: false, reasonCode: 'guest_unsupported', safeMessage: OWN_SERVER_REFUSAL };
       if (operation === 'exportBundle') {
         if (onServer) return { available: true, bundleFormat: SERVER_BUNDLE_FORMAT };
-        const sessionChoice = readOpenCodeSessionMetadataRuntimeDescriptor(metadata)?.cliGeneration;
-        const choice = await readPreferredChoice(context, sessionChoice);
-        const { dialect } = await probeTool(context, choice);
-        return { available: true, bundleFormat: sessionChoice ? `${dialect}:${sessionChoice}` : dialect };
+        const retained = readOpenCodeSessionMetadataRuntimeDescriptor(metadata);
+        const choice = await readSourceChoice(context, retained?.cliGeneration);
+        try {
+          const { dialect } = await probeTool(context, choice);
+          const sessionChoice = retained?.cliGenerationChoice?.value;
+          return { available: true, bundleFormat: sessionChoice ? `${dialect}:${sessionChoice}` : dialect };
+        } catch (error) {
+          if (!(error instanceof OpenCodeDialectUnknownError)) throw error;
+          // The source can still export from its running dialect; there is no version hint to send.
+          return { available: true };
+        }
       }
       // The guest check decides custody. The receiving preflight checks the installed generation once for everyone.
       if (guest || !bundleFormat || onServer) return { available: true };
       const [dialect, sessionChoice] = bundleFormat.split(':');
       if (dialect !== 'v1' && dialect !== 'v2') return { available: false, reasonCode: 'session_state_unsupported' };
-      const target = await selectTargetTool(context, dialect, readSessionChoice(sessionChoice));
+      const target = await selectTargetTool(context, dialect, readOpenCodeCliGeneration(sessionChoice));
       return target.ok ? { available: true } : {
         available: false,
         reasonCode: 'session_state_unsupported',
@@ -289,8 +305,9 @@ export const openCodeHandoffSurface = {
       try {
         const affinity = readOpenCodeSessionAffinityFromMetadata(params.metadata);
         const source = readSessionSource(params.directory, affinity, params.environmentVariables !== undefined);
-        const sessionChoice = readOpenCodeSessionMetadataRuntimeDescriptor(params.metadata)?.cliGeneration;
-        const choice = source.baseUrl ? undefined : await readPreferredChoice(context, sessionChoice);
+        const retained = readOpenCodeSessionMetadataRuntimeDescriptor(params.metadata);
+        const sessionChoice = retained?.cliGenerationChoice;
+        const choice = source.baseUrl ? undefined : await readSourceChoice(context, retained?.cliGeneration);
         const { exportJson } = await readOpenCodeSessionFromServer({
           context,
           source,
@@ -305,7 +322,7 @@ export const openCodeHandoffSurface = {
           remoteSessionId: providerSessionId,
           exportJsonBase64: Buffer.from(exportJson, 'utf8').toString('base64'),
           affinity,
-          ...(sessionChoice === undefined ? {} : { sessionChoice }),
+          ...(sessionChoice ? { sessionChoice: sessionChoice.value, sessionChoiceUpdatedAtMs: sessionChoice.updatedAtMs } : {}),
         };
         return { ok: true, value: { bundle } };
       } catch (error) {
@@ -347,13 +364,16 @@ export const openCodeHandoffSurface = {
         const ownHome = params.environmentVariables !== undefined;
         const source = readSessionSource(params.targetDirectory, bundle.affinity, ownHome);
         const selected = source.baseUrl ? undefined
-          : await selectTargetTool(context, incoming.dialect, readSessionChoice(bundle.sessionChoice));
+          : await selectTargetTool(context, incoming.dialect, readOpenCodeCliGeneration(bundle.sessionChoice));
         if (selected?.ok === false) return { ok: false, code: 'agent_version_unsupported', message: selected.message };
         const imported = importedSessionResult({
           providerSessionId: bundle.remoteSessionId,
           targetDirectory: params.targetDirectory,
           source,
           cliGeneration: selected?.choice,
+          cliGenerationChoice: selected && readOpenCodeCliGenerationChoice({
+            value: bundle.sessionChoice, updatedAtMs: bundle.sessionChoiceUpdatedAtMs,
+          }),
         });
         const systemToolId = resolveOpenCodeSystemToolId(selected?.choice);
         const target = await readOpenCodeSessionFromServer({

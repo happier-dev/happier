@@ -124,7 +124,6 @@ export async function resolveOpenCodeSessionReadService(
   const resolution = request.resolvedDialect ?? await resolveOpenCodeManagedServerDialect({
     exec: request.exec,
     systemToolId,
-    requireKnownGeneration: request.systemToolId !== undefined,
     ...(owned.directory ? { cwd: owned.directory } : {}),
     ...(request.signal ? { signal: request.signal } : {}),
   });

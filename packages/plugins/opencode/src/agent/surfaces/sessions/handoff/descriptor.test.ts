@@ -81,6 +81,7 @@ function processResult(exitCode: number, stdout = '', stderr = ''): PluginProces
  */
 function createComputer(params: Readonly<{
   version: '1.19.6' | '2.6.7';
+  versionOutput?: string;
   dualInstall?: boolean;
   ordinaryOnly?: boolean;
   generation?: 'auto' | 'stable' | 'v2';
@@ -116,7 +117,7 @@ function createComputer(params: Readonly<{
       const version = versionFor(request.executable.kind === 'systemTool' ? request.executable.id : undefined);
       const v2 = version.startsWith('2.');
       const args = [...request.args ?? []];
-      if (args[0] === '--version') return processResult(0, v2 ? `opencode v${version}\n` : `${version}\n`);
+      if (args[0] === '--version') return processResult(0, params.versionOutput ?? (v2 ? `opencode v${version}\n` : `${version}\n`));
       commands.push(args.slice(0, -1));
       const operation = v2 ? args[0] === 'session' ? args[1] : null : args[0];
       if (operation === 'export') {
@@ -231,6 +232,13 @@ describe('openCodeHandoffSurface', () => {
     await rm(temporaryRoot, { recursive: true, force: true });
   });
 
+  it('exports a readable conversation when the source version command is inconclusive', async () => {
+    const source = createComputer({ version: '1.19.6', versionOutput: 'custom development build', session: v1Session() });
+    await expect(openCodeHandoffSurface.evaluateAvailability({ operation: 'exportBundle', metadata: {} }, source.context))
+      .resolves.toEqual({ available: true });
+    await expect(exportFrom(source)).resolves.toMatchObject({ ok: true });
+  });
+
   it('exports, accepts, and replaces a V2 Session across dual installs', async () => {
     const source = createComputer({ version: '2.6.7', dualInstall: true, generation: 'v2', session: v2Session() });
     const target = createComputer({ version: '2.6.7', dualInstall: true, session: v2Session() });
@@ -247,26 +255,38 @@ describe('openCodeHandoffSurface', () => {
   });
 
   it.each([
-    { targetGeneration: 'auto', sourceGeneration: 'v2', tool: OPEN_CODE_V2_SYSTEM_TOOL_ID, ordinaryOnly: false },
-    { targetGeneration: 'auto', sourceGeneration: 'v2', tool: OPEN_CODE_SYSTEM_TOOL_ID, ordinaryOnly: true },
-    { targetGeneration: 'stable', sourceGeneration: 'v2', tool: OPEN_CODE_V2_SYSTEM_TOOL_ID, ordinaryOnly: false },
-    { targetGeneration: 'v2', sourceGeneration: 'v2', tool: OPEN_CODE_V2_SYSTEM_TOOL_ID, ordinaryOnly: false },
-    { targetGeneration: 'v2', sourceGeneration: 'stable', tool: OPEN_CODE_STABLE_SYSTEM_TOOL_ID, ordinaryOnly: false },
-  ] as const)('reopens an imported $sourceGeneration Session on $targetGeneration using $tool', async ({
-    targetGeneration, sourceGeneration, tool, ordinaryOnly,
+    { targetGeneration: 'auto', sourceGeneration: 'v2', tool: OPEN_CODE_V2_SYSTEM_TOOL_ID, ordinaryOnly: false, sessionChoice: undefined },
+    { targetGeneration: 'auto', sourceGeneration: 'v2', tool: OPEN_CODE_SYSTEM_TOOL_ID, ordinaryOnly: true, sessionChoice: undefined },
+    { targetGeneration: 'auto', sourceGeneration: 'v2', tool: OPEN_CODE_SYSTEM_TOOL_ID, ordinaryOnly: true, sessionChoice: 'v2' },
+    { targetGeneration: 'stable', sourceGeneration: 'v2', tool: OPEN_CODE_V2_SYSTEM_TOOL_ID, ordinaryOnly: false, sessionChoice: undefined },
+    { targetGeneration: 'v2', sourceGeneration: 'v2', tool: OPEN_CODE_V2_SYSTEM_TOOL_ID, ordinaryOnly: false, sessionChoice: undefined },
+    { targetGeneration: 'v2', sourceGeneration: 'stable', tool: OPEN_CODE_SYSTEM_TOOL_ID, ordinaryOnly: false, sessionChoice: undefined },
+  ] as const)('reopens an imported $sourceGeneration Session on $targetGeneration using $tool (Session choice $sessionChoice)', async ({
+    targetGeneration, sourceGeneration, tool, ordinaryOnly, sessionChoice,
   }) => {
     const source = createComputer({ version: '2.6.7', dualInstall: true, generation: sourceGeneration,
       session: sourceGeneration === 'v2' ? v2Session() : v1Session() });
     const target = createComputer({ version: '2.6.7', dualInstall: !ordinaryOnly, generation: targetGeneration, ordinaryOnly });
-    const expectedChoice = ordinaryOnly ? 'auto' : sourceGeneration;
-    const moved = await move(source, target);
+    const expectedChoice = tool === OPEN_CODE_SYSTEM_TOOL_ID ? 'auto' : sourceGeneration;
+    const unset = { value: null, updatedAtMs: 0 };
+    const configuration = { model: unset, mode: unset, permissionIntent: unset, options: {
+      ...(sessionChoice ? { opencodeCliGeneration: { value: sessionChoice, updatedAtMs: 1 } } : {}),
+    } };
+    const sourceRuntime = createOpenCodeAgentRuntime({ plugin: source.context.plugin, agent: { id: 'opencode' }, signal: source.context.signal });
+    const sourcePlan = await sourceRuntime.sessions!.resolveTerminalPresentation!({ configuration },
+      { settings: source.context.services.settings, features: { isEnabled: () => false } });
+    if (sessionChoice) {
+      await expect(openCodeHandoffSurface.evaluateAvailability({ operation: 'exportBundle',
+        metadata: { runtimeDescriptorV1: sourcePlan.runtimeDescriptorV1 } }, source.context))
+        .resolves.toMatchObject({ available: true, bundleFormat: 'v2:v2' });
+    }
+    const moved = await move(source, target, { runtimeDescriptorV1: sourcePlan.runtimeDescriptorV1 });
     if (!moved.ok) throw new Error(moved.message);
 
     const launch = moved.value.launch;
     const targetMetadata = createTestMetadata({ path: launch.directory, flavor: 'opencode' });
     const importedMetadata = applyAgentAuthoredSessionStateUpdatesToMetadata(targetMetadata, launch.sessionStateUpdates);
     const importedDescriptor = readRuntimeDescriptorV1FromMetadata(importedMetadata) ?? undefined;
-    const unset = { value: null, updatedAtMs: 0 };
     const signal = target.context.signal;
     const boundary = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49213' });
     const context = {
@@ -291,8 +311,8 @@ describe('openCodeHandoffSurface', () => {
     const launchPlan = await runtime.sessions!.resolveTerminalPresentation!({
       runtimeDescriptorV1: importedDescriptor,
       launchEnvironment,
+      configuration,
     }, { settings: context.services.settings, features: { isEnabled: () => false } });
-    const configuration = { model: unset, mode: unset, permissionIntent: unset, options: {} };
     const first = await runtime.sessions!.open({
       kind: 'resume',
       sessionId: 'moved-session',
@@ -348,10 +368,17 @@ describe('openCodeHandoffSurface', () => {
     }
     const metadata = { path: savedMetadata.path, runtimeDescriptorV1: persistedDescriptor };
     await expect(openCodeHandoffSurface.evaluateAvailability({ operation: 'exportBundle', metadata }, target.context))
-      .resolves.toMatchObject({ available: true, bundleFormat: `${sourceGeneration === 'v2' ? 'v2' : 'v1'}:${expectedChoice}` });
+      .resolves.toMatchObject({ available: true, bundleFormat: (sourceGeneration === 'v2' ? 'v2' : 'v1') + (sessionChoice ? `:${sessionChoice}` : '') });
     await expect(openCodeHandoffSurface.exportBundle({
       sessionId: savedProviderSessionId, metadata, directory: savedMetadata.path,
     }, target.context)).resolves.toMatchObject({ ok: true });
+
+    if (sessionChoice) {
+      const returned = await move(target, source, metadata);
+      if (!returned.ok) throw new Error(returned.message);
+      const identity = returned.value.launch.sessionStateUpdates.find(update => update.fieldId === 'identity.runtimeDescriptor');
+      expect(readCanonicalOpenCodeAgentRuntimeDescriptorV1(identity?.value)?.cliGeneration).toBe(sessionChoice);
+    }
 
     if (targetGeneration === 'v2' && sourceGeneration === 'v2') {
       // The person can explicitly select another installed generation. Give its store a copy it can open.

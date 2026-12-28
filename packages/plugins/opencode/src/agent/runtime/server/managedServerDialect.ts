@@ -39,6 +39,12 @@ export type OpenCodeManagedServerDialectLogger = Readonly<{
   warn(message: string, detail?: Readonly<Record<string, unknown>>): void;
 }>;
 
+export class OpenCodeDialectUnknownError extends Error {
+  constructor() {
+    super('OpenCode native generation is unavailable: the declared version command did not identify a supported native generation');
+  }
+}
+
 type OpenCodeDialectProbeCacheEntry = Readonly<{ binary: string; generation: OpenCodeServerDialect }>;
 const openCodeDialectProbeByExecutablePath = new Map<string, OpenCodeDialectProbeCacheEntry>();
 
@@ -138,7 +144,7 @@ export async function resolveOpenCodeManagedServerDialect(params: Readonly<{
       }
     }
     if (params.requireKnownGeneration && !knownGeneration) {
-      throw new Error('OpenCode native generation is unavailable: the declared version command did not identify a supported native generation');
+      throw new OpenCodeDialectUnknownError();
     }
     const healthPath = openCodeServerHealthPath(dialect, resolved.executablePath);
     params.logger?.info('[OpenCodeServer] resolved managed server readiness route', {

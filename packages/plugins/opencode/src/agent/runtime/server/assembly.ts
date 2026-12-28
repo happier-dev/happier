@@ -469,6 +469,7 @@ export async function createOpenCodeServerRuntimeAssembly(
                 runtimeDescriptorV1: buildOpenCodeAgentRuntimeDescriptorV1({
                   backendMode: 'server',
                   cliGeneration: retained?.cliGeneration,
+                  cliGenerationChoice: retained?.cliGenerationChoice,
                   providerSessionId,
                 }),
               },
