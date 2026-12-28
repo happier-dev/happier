@@ -503,6 +503,69 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     expect(detail('cause')).toBe(JSON.stringify(failureCause ?? { errorCode }));
   });
 
+  it('opens the selected If branch to identify an ambiguous earlier producer from cold indexes', async () => {
+    const code = (id: string) => ({ kind: 'code' as const, id, code: 'return input;', input: [] });
+    const definition = createWorkflowDefinitionFixture({ blocks: [
+      { kind: 'if', id: 'if', when: { kind: 'exists', value: { kind: 'literal', value: true } },
+        then: [code('a'), code('b')], otherwise: [code('c')] },
+    ] });
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({
+      draftId: sourceArtifactId, name: 'Conditional values', definition,
+    }));
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', runId, sequence: '0' });
+    const decision = createWorkflowInvocationIndexFixture({
+      id: 'decision', runId, parentRecordId: root.id, memberOrdinal: '0', sequence: '1', lifecycle: 'completed',
+    });
+    const producer = createWorkflowInvocationIndexFixture({
+      id: 'producer', runId, parentRecordId: decision.id, memberOrdinal: '0', sequence: '2', lifecycle: 'completed',
+    });
+    const consumer = createWorkflowInvocationIndexFixture({
+      id: 'consumer', runId, parentRecordId: decision.id, memberOrdinal: '1', sequence: '3', lifecycle: 'completed',
+    });
+    const envelope = (index: typeof producer, data: Record<string, unknown>) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId: 'input-values-account', runId, recordId: index.id,
+        sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+      progress: WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1', attempt: index.attempt, logicalInvocationRecordId: index.id, ...data,
+      }),
+    }));
+    const envelopes = {
+      [decision.id]: envelope(decision, { blockKind: 'if', invocationPath: { blockId: 'if', scope: [] },
+        container: { kind: 'if', selected: 'then', nextBlockOrdinal: '2' } }),
+      [producer.id]: envelope(producer, { blockKind: 'code', invocationPath: { blockId: 'a', scope: [] }, result: 'Selected branch result' }),
+    };
+    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+      runId, ownerAccountId: 'input-values-account', access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null,
+      callerDataEncryptionKey: null, visibleTeamId: null, recipients: [],
+      ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+    });
+    const bodyReads: string[] = [];
+    home.answer(serverId, route, {
+      select: raw => {
+        const { invocationId, invocationIds } = raw as Readonly<{ invocationId?: string; invocationIds?: readonly string[] }>;
+        const ids = invocationId === undefined ? invocationIds : [invocationId];
+        if (!ids) return { body: { invocations: [root, decision, producer, consumer], parentRevision: 4 } };
+        bodyReads.push(...ids);
+        const invocations = [decision, producer].filter(row => ids.includes(row.id));
+        return { body: { invocations, parentRevision: 4, keyCensus, progressEnvelopesByInvocationId:
+          Object.fromEntries(invocations.map(row => [row.id, envelopes[row.id]])) } };
+      },
+    });
+    function Pane() {
+      const lifetime = useActiveServerAccountScopeLifetime();
+      const history = useWorkflowRunInvocationHistory(runId, lifetime);
+      return <WorkflowStepIoInputPane draftStore={draftStore} blockId="b" pins={[]} runId={runId}
+        runDefinition={definition} runHistory={history} runLifetime={lifetime} testIDPrefix="editor-step-io" />;
+    }
+    const screen = await renderScreen(<Pane />);
+    await waitForHomeGovernance(() => expect(home.requestsFor(route).length).toBeGreaterThan(0));
+    expect(bodyReads).toEqual([]);
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Selected branch result'));
+    expect(bodyReads).toEqual([decision.id, producer.id]);
+  });
+
   it('reads the chosen earlier loop item in Values after the draft changes its selection', async () => {
     const authored = {
       kind: 'result' as const,

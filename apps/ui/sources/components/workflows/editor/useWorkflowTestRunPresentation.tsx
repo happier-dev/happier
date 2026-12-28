@@ -127,16 +127,31 @@ export function useWorkflowStepOccurrences(input: Readonly<{
 type StepProps = Readonly<{ runId: string; blockId: string; definition: WorkflowDefinitionV1; lifetime?: ServerAccountScopeLifetime | null }>;
 
 /** An unopened conditional ancestor owns the private branch choice. */
-function selectWorkflowTestStepRead(invocations: WorkflowRunInvocations | undefined, definition: WorkflowDefinitionV1, blockId: string): WorkflowRunInvocationFact | null {
+function selectWorkflowTestStepRead(
+    invocations: WorkflowRunInvocations | undefined,
+    definition: WorkflowDefinitionV1,
+    blockId: string,
+    missingOccurrenceScope?: WorkflowInvocationPathV1['scope'],
+): WorkflowRunInvocationFact | null {
     let current = blockId;
+    let scope = missingOccurrenceScope;
+    let inspect = scope === undefined;
     for (;;) {
-        const fact = selectWorkflowTestStep(invocations, definition, current);
-        if (fact) return fact.opened?.index.contentRevision === fact.contentRevision ? null : fact;
+        if (inspect) {
+            const projection = selectWorkflowTestStepProjection(invocations, definition, current);
+            const fact = scope === undefined ? projection?.occurrences[0]?.fact
+                : projection?.byPathKey.get(JSON.stringify({ blockId: current, scope }))?.fact;
+            if (fact) return fact.opened?.index.contentRevision === fact.contentRevision ? null : fact;
+        }
         const list = findWorkflowBlockListRef(definition, current);
         if (!list || list.kind === 'root' || list.kind === 'alwaysAtEnd' || list.kind === 'onRunFailure') return null;
-        if (list.kind === 'loopBody') current = list.loopId;
-        else if (list.kind === 'parallelBranch') current = list.parallelId;
-        else if (list.kind === 'groupBody' || list.kind === 'groupAlways') current = list.groupId;
+        // Exact producers already tried their own path. Only an If body can
+        // disambiguate a missing row, and it must be from the same occurrence.
+        inspect = scope === undefined || list.kind === 'ifThen' || list.kind === 'ifOtherwise';
+        if (list.kind === 'loopBody' || list.kind === 'parallelBranch') {
+            current = list.kind === 'loopBody' ? list.loopId : list.parallelId;
+            scope = scope?.slice(0, -1);
+        } else if (list.kind === 'groupBody' || list.kind === 'groupAlways') current = list.groupId;
         else if (list.kind === 'stepFailure') current = list.stepId;
         else current = list.ifId;
     }
@@ -350,14 +365,14 @@ export function useWorkflowInputProducerProgress(input: Readonly<{
             if (opened !== undefined) return opened;
             const blockProjection = selectWorkflowTestStepProjection(invocations, definition, path.blockId);
             const fact = blockProjection?.byPathKey.get(key)?.fact;
-            if (fact === undefined) return undefined;
-            if (fact.opened && fact.opened.index.contentRevision === fact.contentRevision) {
+            if (fact?.opened && fact.opened.index.contentRevision === fact.contentRevision) {
                 progress.set(key, fact.opened.progress);
                 return fact.opened.progress;
             }
-            if (!seenOpen.has(fact.id)) {
-                seenOpen.add(fact.id);
-                toOpen.push({ id: fact.id, contentRevision: fact.contentRevision });
+            const requested = fact ?? selectWorkflowTestStepRead(invocations, definition, path.blockId, path.scope);
+            if (requested && !seenOpen.has(requested.id)) {
+                seenOpen.add(requested.id);
+                toOpen.push({ id: requested.id, contentRevision: requested.contentRevision });
             }
             return undefined;
         });
