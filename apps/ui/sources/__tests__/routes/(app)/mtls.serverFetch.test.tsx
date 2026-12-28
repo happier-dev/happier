@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { setTimeout as wait } from 'node:timers/promises';
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance, type Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance, type Mock } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { act } from 'react-test-renderer';
 import { AccountEncryptionMigrateRequestSchema, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -702,7 +702,15 @@ describe('MtlsCallbackScreen', () => {
         await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
     });
 
-    it('shows the named Home as unreachable when the Account Service cannot use its carrier', async () => {
+    it.each([
+        ['this device turned private connections off', 'standard_only', 'connectedServices.errors.accountAuthenticationUnavailable'],
+        ['a browser has no relay to it', 'automatic', 'connect.browserHomeUnreachable'],
+    ] as const)('shows the named Home as unreachable when %s', async (_name, homeApplicationCarrierEligibility, body) => {
+        // A browser carries private connections in a SharedWorker; the test runtime has none.
+        if (homeApplicationCarrierEligibility === 'automatic') {
+            Object.defineProperty(globalThis, 'SharedWorker', { configurable: true, value: function SharedWorkerStub() {} });
+            onTestFinished(() => { Reflect.deleteProperty(globalThis, 'SharedWorker'); });
+        }
         const fixture = createDirectoryHttpFixture();
         const homeIdentity = 'srv_home_a';
         await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor,
@@ -710,7 +718,7 @@ describe('MtlsCallbackScreen', () => {
             revision: fixture.home.connectionDescriptor.revision + 1,
             endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }],
         }, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
-        storage.setState(state => ({ localSettings: { ...state.localSettings, homeApplicationCarrierEligibility: 'standard_only' } }));
+        storage.setState(state => ({ localSettings: { ...state.localSettings, homeApplicationCarrierEligibility } }));
         const target = { serverId: homeIdentity, serverUrl: home.serverUrl };
         expect(await TokenStorage.setPendingExternalAuth({ provider: 'mtls', ...target, returnTo: '/setup/wizard', proof: 'client-held-attempt-proof', accountContinuation: {
             endpoint: fixture.service.endpointUrl, canonicalServerUrl: fixture.service.endpointUrl,
@@ -721,6 +729,7 @@ describe('MtlsCallbackScreen', () => {
         await mountRoute();
         await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
         expect(screen?.getTextContent()).toContain('welcome.homeUnreachableTitle(home=Fathom Studio)');
+        expect(screen?.getTextContent()).toContain(body);
         expect(claimCalls()).toHaveLength(0);
         expect(login).not.toHaveBeenCalled();
     });

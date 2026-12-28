@@ -38,7 +38,7 @@ import { admitInternalRouteHref, tryAdmitInternalRouteHref } from '@/utils/path/
 type CertificateProblem =
     | { kind: 'certificate-transport'; code: HomeClientCertificateFailureCode }
     | { kind: 'refused'; cause: ReturnType<typeof createAuthenticationFailure>; serverUrl: string }
-    | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'client_certificate' | 'http_unavailable'; serverId?: string }
+    | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'relays_missing' | 'client_certificate' | 'http_unavailable'; serverId?: string }
     | { kind: 'unverified-home'; code: 'no_approved_application_origin' | 'iroh_transport_failed_closed' | 'identity_mismatch'; serverId?: string }
     | { kind: 'invalid-link' | 'certificate-required' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'method-off' | 'link-spent' | 'failed' };
 
@@ -82,7 +82,7 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
         case 'unavailable':
             return {
                 title: home ? t('welcome.homeUnreachableTitle', { home }) : t('welcome.serverUnavailableTitle'),
-                subtitle: t('connectedServices.errors.accountAuthenticationUnavailable'),
+                subtitle: t(problem.code === 'relays_missing' ? 'connect.browserHomeUnreachable' : 'connectedServices.errors.accountAuthenticationUnavailable'),
             };
         case 'unverified-home':
             return {
