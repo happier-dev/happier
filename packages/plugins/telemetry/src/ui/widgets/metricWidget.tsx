@@ -159,6 +159,7 @@ function TelemetryFiniteMetric({ inputs, metric }: Readonly<{ inputs: WidgetInpu
     windowMs: TELEMETRY_WIDGET_RANGE_MS[range],
     surface,
     readKey: JSON.stringify([metric.value, route]),
+    requiresMetrics: metric.source === 'capture',
     read: async (reader) => {
       if (metric.source === 'funnel') {
         const funnel = await reader.funnel();

@@ -274,6 +274,61 @@ describe('App vitals widget', () => {
     });
   });
 
+  it('updates App vitals when Metrics are disabled and its collector is cleared', async () => {
+    const reference = {
+      hostRead: 'deployments.environments.list' as const,
+      input: { serverId: ENVIRONMENT.serverId, environmentIds: [ENVIRONMENT.environmentId] },
+    };
+    function snapshot(metricsEnabled: boolean) {
+      const [item] = ENVIRONMENT_CAPTION.items;
+      return jsonContent({ items: [{ ...item, metricsEnabled,
+        environment: { ...item!.environment, telemetryMachineId: metricsEnabled ? 'collector' : null } }] });
+    }
+    let current = snapshot(true);
+    let collectorAvailable = true;
+    const { page, calls } = await mount(renderAppVitals, { environment: ENVIRONMENT }, (action, input) => {
+      if (!collectorAvailable) throw new PluginError({ code: 'machine_unavailable' });
+      return okAnswer({ p95Ms: 412 })(action, input);
+    }, {
+      async readResource() { return current; },
+      async watchResource() { return { digest: current.digest }; },
+    });
+    await vi.waitFor(async () => { await expect(page.getByText('412 ms')).resolves.toBeDefined(); });
+    await act(async () => {
+      collectorAvailable = false;
+      current = snapshot(false);
+      page.invalidateResource(reference, current.digest);
+    });
+    await vi.waitFor(async () => {
+      await expect(page.getByText('Turn on Metrics in the Environment’s Telemetry settings.')).resolves.toBeDefined();
+    });
+    expect(calls.map(call => call.localId)).toEqual(['capture/metrics/read']);
+    await act(async () => {
+      collectorAvailable = true;
+      current = snapshot(true);
+      page.invalidateResource(reference, current.digest);
+    });
+    await vi.waitFor(async () => {
+      expect(calls.map(call => call.localId)).toEqual(['capture/metrics/read', 'capture/metrics/read']);
+      await expect(page.getByText('412 ms')).resolves.toBeDefined();
+    });
+  });
+
+  it('reports an unavailable collector when Metrics are enabled', async () => {
+    const [item] = ENVIRONMENT_CAPTION.items;
+    const { page } = await mount(renderAppVitals, { environment: ENVIRONMENT }, () => {
+      throw new PluginError({ code: 'machine_unavailable' });
+    }, {
+      async readResource() {
+        return jsonContent({ items: [{ ...item, metricsEnabled: true,
+          environment: { ...item!.environment, telemetryMachineId: 'collector' } }] });
+      },
+    });
+    await vi.waitFor(async () => {
+      await expect(page.getByText('The telemetry collector is unavailable.')).resolves.toBeDefined();
+    });
+  });
+
   it("shows the collector's typed refusal as the error block, with Retry", async () => {
     let unavailable = true;
     const { page, calls, resourceReads } = await mount(

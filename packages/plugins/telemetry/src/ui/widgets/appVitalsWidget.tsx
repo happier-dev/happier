@@ -100,6 +100,7 @@ export function TelemetryAppVitalsWidget(
     environment: inputs.environment,
     windowMs: TELEMETRY_WIDGET_RANGE_MS['24h'],
     readKey: 'vitals',
+    requiresMetrics: true,
     read: async (reader) => {
       const read = await reader.metrics(telemetryWidgetMeasure('p95'));
       if (!read.selectedServiceName) throw new TelemetryWidgetQuiet();

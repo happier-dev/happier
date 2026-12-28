@@ -1532,7 +1532,7 @@ describe('deployment scoped read transport', () => {
         const beforeExactHeaders = homes.requests.length;
         expect(await transport.listEnvironments(scope, exactHeaderQuery, options)).toMatchObject({ ok: true,
             value: { items: [{ environment: environmentHeader, title: detail.content.name,
-                catalogTemplate: detail.content.template.templateRef }] } });
+                catalogTemplate: detail.content.template.templateRef, metricsEnabled: false }] } });
         const exactHeaderRequests = homes.requests.slice(beforeExactHeaders);
         const exactList = exactHeaderRequests.find(request => request.path.split('?')[0] === root);
         expect(new URLSearchParams(exactList?.path.split('?')[1]).getAll('environmentIds')).toEqual([environmentHeader.id]);

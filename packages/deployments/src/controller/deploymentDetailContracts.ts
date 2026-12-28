@@ -30,6 +30,8 @@ export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
         intendedPlatform: DeploymentEnvironmentContentStoredReadV1Schema.shape.intendedPlatform,
         /** Saved configuration, independent of backup runs; omitted by older readers or unreadable content. */
         backupConfigured: z.optional(z.boolean()),
+        /** Saved Metrics setting; omitted when the private Environment content is unavailable. */
+        metricsEnabled: z.optional(z.boolean()),
         /** Move destination: dedicated PostgreSQL on a native data target, or a live managed data link; omission is unknown. */
         databaseMoveCandidate: z.optional(z.boolean()),
         /** Move destination's live managed data link, so its row can name the provider and the Move owner refuse it. */

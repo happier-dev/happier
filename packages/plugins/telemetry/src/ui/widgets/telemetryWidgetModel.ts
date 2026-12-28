@@ -271,11 +271,10 @@ export function formatTelemetryMetric(
   return number(0, value);
 }
 
-/** "billing-api · Production" from the Environment list's own names; null while either is unknown. */
-export function describeTelemetryEnvironment(
+export function projectTelemetryEnvironment(
   bytes: Uint8Array,
   environmentId: string,
-): string | null {
+): Readonly<{ caption: string | null; metricsEnabled?: boolean }> | null {
   let payload: unknown;
   try {
     payload = JSON.parse(TELEMETRY_WIDGET_UTF8_DECODER.decode(bytes));
@@ -296,7 +295,15 @@ export function describeTelemetryEnvironment(
   const parts = [readText(item.projectSourceName), readText(item.title)].filter(
     (part): part is string => part !== null,
   );
-  return parts.length > 0 ? parts.join(' · ') : null;
+  return {
+    caption: parts.length > 0 ? parts.join(' · ') : null,
+    ...(typeof item.metricsEnabled === 'boolean' ? { metricsEnabled: item.metricsEnabled } : {}),
+  };
+}
+
+/** "billing-api · Production" from the Environment list's own names. */
+export function describeTelemetryEnvironment(bytes: Uint8Array, environmentId: string): string | null {
+  return projectTelemetryEnvironment(bytes, environmentId)?.caption ?? null;
 }
 
 /** A route's mean time per request over the window, which the slowest-routes list ranks by. */

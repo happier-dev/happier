@@ -2,6 +2,7 @@ import type { InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creati
 import { prepareRuntimeLinkCollectorPinHeaderV1 } from '@happier-dev/deployments/telemetry';
 import { readActionMachineAtHome, readActiveContentRoot, readCurrentActionMachine } from '@/sync/api/externalActionAccountTransport';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { readDeploymentRuntimeLinkCollectorPinV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
@@ -1352,6 +1353,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         ...(includeDatabaseMoveCandidates
                             ? { databaseMoveCandidate: databaseMoveCandidate ?? false,
                                 ...(managedDataTargetLink ? { managedDataTargetLink } : {}) } : {}),
+                        metricsEnabled: resolveDeploymentTelemetryCapabilitiesV1(opened.content.telemetry).metrics,
                         previewTemplateConfigured: opened.content.previewTemplate !== undefined,
                         ...(opened.content.definition.kind === 'repository' && opened.content.definition.railpack
                             ? { railpack: true as const } : {}),
