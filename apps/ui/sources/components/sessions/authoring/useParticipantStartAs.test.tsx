@@ -4,12 +4,22 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { AuthoredAgentParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import { readAiLaunchProfileRecords } from '@happier-dev/protocol/profiles/read';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 
 import { createDeferred, createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { resetAcpCatalogEngineForTests } from '@/sync/engine/settings/acpCatalogEngine';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -80,15 +90,25 @@ it('keeps a saved Preset pending until its Home can read the catalog', async () 
     const finishFirstRead = createDeferred<void>();
     onTestFinished(() => finishFirstRead.resolve());
     let fail = true;
+    const claude = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude } as const;
+    const roleOverride = { roleId: 'builder', engine: { agentTargetKey: buildBackendTargetKeyV2(claude) },
+        workspaceWrites: 'deny' as const };
+    const promptLibrary = createPromptLibraryCatalogBoundary();
     const profile = ProfileRecordV1Schema.parse({ v: 1, id: 'saved-preset', enabled: true,
+        convertedSetup: { startsAs: { kind: 'role', roleId: roleOverride.roleId } },
         definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'saved-preset', name: 'Recovered review Preset',
             extraEnvironmentVariables: [], createdAt: 1, updatedAt: 1 } }, promptStack: [], secretBindings: {} });
+    const explicit = ProfileRecordV1Schema.parse({ ...profile, id: 'explicit-preset', definition: {
+        kind: 'inline', profile: { ...('profile' in profile.definition ? profile.definition.profile : {}),
+            id: 'explicit-preset', name: 'Explicit review Preset', preferredAgentTargetKey: codexKey },
+    } });
+    const presets = [profile, explicit];
     const transfer = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: { t: 'plain', v: {
         v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1,
-        inventory: [{ kind: 'account_row', id: profile.id, revision: 1 }],
+        inventory: presets.map(preset => ({ kind: 'account_row', id: preset.id, revision: 1 })),
     } } });
     const rows = ProfileRowsListResponseV1Schema.parse({ status: 'listed', nextCursor: null, complete: true, diagnostics: [],
-        referenceGuardRevision: 1, transferControl: transfer, rows: [{ id: profile.id, revision: 1, content: { t: 'plain', v: profile } }],
+        referenceGuardRevision: 1, transferControl: transfer, rows: presets.map(preset => ({ id: preset.id, revision: 1, content: { t: 'plain', v: preset } })),
     });
     const connection = await restoreServerAccountForTest({
         serverUrl: 'https://participant-presets.test', accountId: 'reviewer',
@@ -101,6 +121,12 @@ it('keeps a saved Preset pending until its Home can read the catalog', async () 
             if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {} } });
             if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
             if (path === '/v1/artifacts') return createArtifactListHttpResponse(url, []);
+            if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return promptLibrary.handle(path);
+            if (path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`) return Response.json({
+                status: 'present', revision: 1, content: { t: 'plain', v: {
+                    key: 'role-overrides', value: { v: 1, overrides: { [roleOverride.roleId]: roleOverride } },
+                } },
+            });
             if (path === PROFILE_ROWS_ROUTE_V1) {
                 if (!fail) return Response.json(rows);
                 await finishFirstRead.promise;
@@ -113,11 +139,20 @@ it('keeps a saved Preset pending until its Home can read the catalog', async () 
     });
     onTestFinished(connection.dispose);
     const lifetime = captureActiveServerAccountScopeLifetime()!;
-    const placement = { executionTarget: { serverId: lifetime.scope.serverId, machineId: 'review-machine' }, directory: { kind: 'managed' } } as const;
+    rememberLastUsedBackendSelection(lifetime.scope, { lastUsedAgent: 'codex', lastUsedBackendTarget: codex });
+    onTestFinished(() => rememberLastUsedBackendSelection(lifetime.scope, { lastUsedAgent: null, lastUsedBackendTarget: null }));
+    applyAcpCatalogSnapshot(lifetime.scope, {
+        status: 'ready', revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [] }),
+    }, true);
+    storage.setState({ machineListByServerId: { [lifetime.scope.serverId]: [createMachineFixture({ id: 'review-machine',
+        metadata: { ...createMachineFixture().metadata!, displayName: 'Review computer' } })] } });
+    const placement = { executionTarget: { serverId: lifetime.scope.serverId, machineId: 'review-machine' },
+        directory: { kind: 'path', path: '/project' } } as const;
+    const choose = vi.fn<(selection: AuthoredAgentParticipantSelectionV1) => void>();
     const selected = { kind: 'agent', choice: { kind: 'preset', presetId: 'saved-preset', presetName: 'Saved review Preset' }, placement } as const;
     const hook = await renderHook(() => {
         const sources = useParticipantStartAsSources(lifetime, placement.executionTarget.machineId);
-        return useParticipantStartAsSections({ sources, kinds: ['preset'], placement }, '', [selected], () => {})[0]?.section;
+        return useParticipantStartAsSections({ sources, kinds: ['preset'], placement, includePresetEngineFallback: true }, '', [selected], choose)[0]?.section;
     });
     const section = () => {
         const value = hook.getCurrent();
@@ -138,5 +173,40 @@ it('keeps a saved Preset pending until its Home can read the catalog', async () 
     await vi.waitFor(() => expect(section().options.find(option => option.id === 'preset:saved-preset'))
         .toMatchObject({ label: 'Recovered review Preset', pick: true }));
     expect(section().status).toBeUndefined();
+    const option = (id: string) => section().options.find(row => row.id === `preset:${id}`);
+    const named = (agent: string) => t('workflows.start.participantModel', { agent, machine: 'Review computer' });
+    await vi.waitFor(() => expect(option(profile.id)?.subtitle).toBe(named('Claude')));
+    expect(option(explicit.id)?.subtitle).toBe(named('Codex'));
+
+    for (const [preset, target] of [[profile, claude], [explicit, codex]] as const) {
+        const picked = option(preset.id);
+        if (!picked || !('onSelect' in picked) || !picked.onSelect) throw new Error('Expected a selectable Preset');
+        choose.mockClear();
+        const onSelect = picked.onSelect;
+        await act(async () => { onSelect(); });
+        const reviewer = choose.mock.calls[0]?.[0];
+        expect(reviewer?.choice).toMatchObject({ kind: 'preset', presetId: preset.id });
+        const authored = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
+            instructions: 'Check the changes.', scope: 'repository', reviewers: [reviewer],
+        }), { reviewId: 'review', roundOrdinal: 1 });
+        const opened = readAiLaunchProfileRecords(presets).entries.find(entry => entry.kind !== 'opaque' && entry.profile.id === preset.id);
+        const admitted = await materializeWorkflowAcceptedSnapshotV1({
+            definition: authored.definition, admission: { kind: 'user' },
+            context: { source: { kind: 'inline' }, inputs: authored.inputs, machineId: 'review-machine',
+                executionTarget: { kind: 'session' }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+                workspaceTarget: { project: { machineId: 'review-machine', directory: '/project', checkoutRootPath: '/project' } } },
+            effects: { resolveTargetAvailability: async () => true,
+                readLaunchProfile: async id => id === preset.id && opened && opened.kind !== 'opaque' ? opened.profile : null,
+                readRoleSelection: async () => ({ settingsOverrides: { [roleOverride.roleId]: roleOverride } }),
+                readDefaultSessionAgentTarget: async () => codex,
+                readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+            },
+        });
+        if (!admitted.ok) throw new Error(`Review admission failed: ${admitted.error.code}`);
+        const leaf = admitted.snapshot.materializedLeaves.find(candidate => candidate.blockId === 'step-1-reviewer-1');
+        expect(leaf).toMatchObject({ participantBindings: { selections: [
+            { participant: { kind: 'model', launch: { agentTarget: target } } },
+        ] } });
+    }
     await hook.unmount();
 });

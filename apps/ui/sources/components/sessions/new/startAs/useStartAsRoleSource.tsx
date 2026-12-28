@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
+import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -17,21 +18,23 @@ export function useStartAsRoleSource(serverId?: string | null, options?: Readonl
   runsAs?: 'session' | 'background_run';
   accountLifetime?: ServerAccountScopeLifetime;
   active?: boolean;
-}>): StartAsSource {
+}>): StartAsSource & Readonly<{ roleItems: readonly RoleRailItem[] }> {
   const { theme } = useUnistyles();
   const catalog = useRoleRailCatalog(undefined, serverId, undefined, false, options?.accountLifetime, options?.active);
   const runsAs = options?.runsAs;
-  return React.useMemo((): StartAsSource => {
+  return React.useMemo(() => {
     if (catalog.items.length === 0 && catalog.status === 'loading')
-      return { status: 'loading' };
+      return { status: 'loading' as const, roleItems: catalog.items };
     if (catalog.items.length === 0 && catalog.status === 'failed') {
       return {
-        status: 'failed',
+        status: 'failed' as const,
+        roleItems: catalog.items,
         message: t('roles.settings.loadFailed'),
         retry: catalog.refresh,
       };
     }
-    const rows = catalog.items.filter(item => !runsAs || item.runsAs === runsAs).map((item): StartAsRow => {
+    const roleItems = catalog.items.filter(item => !runsAs || item.runsAs === runsAs);
+    const rows = roleItems.map((item): StartAsRow => {
       const mark = item.engineIcon ?? (
         <Icon
           name={START_AS_ICONS.role}
@@ -78,6 +81,6 @@ export function useStartAsRoleSource(serverId?: string | null, options?: Readonl
         },
       };
     });
-    return { status: 'ready', rows };
+    return { status: 'ready' as const, rows, roleItems: catalog.items };
   }, [catalog.items, catalog.status, catalog.refresh, runsAs, theme.colors.text.secondary]);
 }

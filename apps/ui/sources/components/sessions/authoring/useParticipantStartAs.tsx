@@ -5,11 +5,13 @@ import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2 } from '@happier-dev/
 import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
-import { roleEngineModelFieldsV1, type RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleEngineModelFieldsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { readSessionStartTargetChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
 import { useRoleEngineCatalog, useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { readSetupEngine, writeSetupConfiguration } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { StartAsDetailsBody } from '@/components/sessions/new/startAs/StartAsDetails';
 import { startAsChoiceKey, type StartAsRow, type StartAsSource } from '@/components/sessions/new/startAs/startAsPickerTypes';
@@ -50,18 +52,24 @@ export function participantStartAsKey(choice: Choice): string {
 function useStartedEngine(scope: ServerAccountScope, active: boolean, remembers: boolean) {
     const { serverId } = scope;
     const { entries, ready } = useRoleEngineCatalog(serverId);
+    const presentEngine = useRoleEnginePresentation(serverId, { namesDefault: false });
     const lastUsed = useLastUsedBackendSelectionForScope(active ? scope : null);
     const defaultModels = useProviderDefaultModelSelections(active ? scope : null);
     const selectionsByScope = useAuthoringMemoryField('currentRememberedEngineSelectionsByScopeV1');
     const preferred = React.useMemo(() => ready && entries.length > 0 ? resolveBackendTargetKeyV2(resolvePreferredBackendTarget({
         ...lastUsed, availableBackendTargets: entries.map(entry => entry.backendTarget) })) : undefined, [entries, lastUsed, ready]);
-    return React.useCallback((setup?: Parameters<typeof readSetupEngine>[0]): {
-        engine: RoleEngineV1;
-        fallback: PresetEngineFallback;
+    return React.useCallback((setup: Parameters<typeof readSetupEngine>[0] | undefined, role: RoleRailItem | null | undefined): {
+        agent: string | null;
+        fallback?: PresetEngineFallback;
     } | null => {
         const presetTarget = setup && getProfileDefaultBackendTarget(setup);
-        const candidate = presetTarget ? buildBackendTargetKeyV2(presetTarget) : preferred;
-        const parsed = BackendTargetKeyV2Schema.safeParse(candidate);
+        if (!presetTarget && (role === null || role?.unavailable)) return null;
+        const target = readSessionStartTargetChoiceV1<string>({
+            preset: presetTarget ? buildBackendTargetKeyV2(presetTarget) : undefined,
+            role: role?.agentTargetKey, parent: preferred,
+        });
+        if (target?.source === 'role') return { agent: role?.engineLabel ?? null };
+        const parsed = BackendTargetKeyV2Schema.safeParse(target?.value);
         if (!parsed.success) return null;
         const targetKey = parsed.data;
         const engine = setup && readSetupEngine({ ...setup, preferredAgentTargetKey: targetKey });
@@ -74,14 +82,14 @@ function useStartedEngine(scope: ServerAccountScope, active: boolean, remembers:
             sessionConfigOptionOverrides: remembered.sessionConfigOptionOverrides,
         }, remembered.updatedAt) : undefined;
         return {
-            engine: { ...engine, agentTargetKey: targetKey, ...roleEngineModelFieldsV1(modelSelection?.ref) },
+            agent: presentEngine({ ...engine, agentTargetKey: targetKey, ...roleEngineModelFieldsV1(modelSelection?.ref) }).label,
             fallback: {
                 agentTargetKey: targetKey,
                 ...(modelSelection ? { modelSelection } : {}),
                 ...(configuration ? { configuration: { mode: configuration.mode, options: configuration.options } } : {}),
             },
         };
-    }, [defaultModels, preferred, remembers, selectionsByScope, serverId]);
+    }, [defaultModels, preferred, presentEngine, remembers, selectionsByScope, serverId]);
 }
 
 /** Demand this inventory once for an open participant picker, even when it edits several steps. */
@@ -98,20 +106,21 @@ export function useParticipantStartAsSources(accountLifetime: ServerAccountScope
         profileEnabledById: enabled, defaultPresetId: DEFAULT_SESSION_PRESET_ID, machineId, serverId: scope.serverId,
         catalog: { status, hasCompleteData, retry: retryPresets } });
     const roles = useStartAsRoleSource(scope.serverId, { runsAs: 'session', accountLifetime, active });
-    const presentEngine = useRoleEnginePresentation(scope.serverId, { namesDefault: false });
     const machines = useMachineListForServer(scope.serverId, active);
     const startedEngine = useStartedEngine(scope, active, Boolean(settings && settings.rememberLastEngineSelectionsV1 !== false));
     // Who a Preset's start brings, and on which computer; null while either name is unknown, so the row keeps its own summary.
     const presetStart = React.useCallback((presetId: string, startMachineId: string) => {
         const saved = savedProfiles.find(profile => profile.id === presetId);
-        const start = startedEngine(saved && isLaunchProfileV2(saved) ? saved : undefined);
-        const agent = start ? presentEngine(start.engine).label : null;
+        const roleId = saved?.startsAs?.kind === 'role' ? saved.startsAs.roleId : undefined;
+        const role = roleId ? roles.roleItems.find(item => item.roleId === roleId) ?? null : undefined;
+        const start = startedEngine(saved && isLaunchProfileV2(saved) ? saved : undefined, role);
+        const agent = start?.agent;
         const machine = machines?.find(entry => entry.id === startMachineId);
         return start && agent && machine ? {
             label: t('workflows.start.participantModel', { agent, machine: getMachineDisplayName(machine) }),
             fallback: start.fallback,
         } : null;
-    }, [machines, presentEngine, savedProfiles, startedEngine]);
+    }, [machines, roles.roleItems, savedProfiles, startedEngine]);
     return React.useMemo(() => active ? { presets, roles, presetStart } : null, [active, presetStart, presets, roles]);
 }
 
@@ -175,7 +184,7 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
                         if (saved) onChoose(saved);
                         else if (place) onChoose({
                             kind: 'agent', choice: toChoice(row), placement: place,
-                            ...(includePresetEngineFallback && start ? { presetEngineFallback: start.fallback } : {}),
+                            ...(includePresetEngineFallback && start?.fallback ? { presetEngineFallback: start.fallback } : {}),
                         });
                     } };
             });
