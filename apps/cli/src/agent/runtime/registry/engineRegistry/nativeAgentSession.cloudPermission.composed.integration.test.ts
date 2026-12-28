@@ -571,11 +571,9 @@ it.each([
     }
 
     if (sender === 'owner without persisted Start choice') {
-        expect(await runAdmittedInput(fixture.localId)).toBeInstanceOf(Error);
-        const outcome = observe.mock.calls.at(-1)?.[0];
-        expect(outcome).toMatchObject({ type: 'input-rejected', localId: fixture.localId,
-            diagnostic: expect.objectContaining({ code: 'cloud_permission_policy_unsupported' }) });
-        expect(vendorInputs).toEqual([]);
+        expect(await runAdmittedInput(fixture.localId)).toBeUndefined();
+        expect(vendorInputs).toEqual([text]);
+        await expectPersistedReply(1);
         return;
     }
 
