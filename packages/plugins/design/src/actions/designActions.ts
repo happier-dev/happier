@@ -162,8 +162,9 @@ type WorkActionContext = Pick<PluginInvocationContext, 'signal'> & {
 };
 
 /** The Artifact owner opens the selected body and passes its decoded Blob to the local caller. */
-export async function openDesignWorkContent(context: WorkActionContext, artifactId: string, options?: DesignPackageReadOptionsV1, expectedHomeServerId?: string) {
-    const { artifact, bytes } = await openDesignArtifact(context, artifactId, undefined, expectedHomeServerId);
+export async function openDesignWorkContent(context: WorkActionContext, artifactId: string, options?: DesignPackageReadOptionsV1,
+    expectedHomeServerId?: string, selected?: z.infer<typeof revision>) {
+    const { artifact, bytes } = await openDesignArtifact(context, artifactId, selected, expectedHomeServerId);
     return decodeDesignWorkContent(artifact, bytes, options);
 }
 
@@ -669,11 +670,11 @@ export const designActions = {
     [ids.listRepo]: action(ids.listRepo, { key: 'plugins.design.actions.work.list-repo', fallback: 'List repository Designs' }, DesignRepoCheckoutAddressSchema, false, async (input, context) =>
         DesignRepoListResultSchema.parse(await executeRepoAction(context, ids.repoList, input.machineId, input))),
     [ids.copyToRepo]: action(ids.copyToRepo, { key: 'plugins.design.actions.work.copy-to-repo', fallback: 'Save Design copy to repository' }, z.strictObject({
-        ref: designArtifactRef, target: designRepoWorkRef, title: z.string().min(1).optional(),
-    }), true, async ({ ref, target, title }, context) => {
+        ref: designArtifactRef, target: designRepoWorkRef, revision: revision.optional(), title: z.string().min(1).optional(),
+    }), true, async ({ ref, target, revision, title }, context) => {
         if (ref.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
         const result = DesignRepoSaveResultSchema.parse(await executeRepoAction(context, ids.repoCreate, target.machineId, {
-            ref: target, source: ref, ...(title === undefined ? {} : { title }),
+            ref: target, source: ref, ...(revision === undefined ? {} : { revision }), ...(title === undefined ? {} : { title }),
         }));
         return { ref: target, ...result };
     }, { checkoutDestination: 'target' }),

@@ -8,7 +8,7 @@ import { designPackageAssetIdFromSha256 } from '../artifacts/designPackageV1.js'
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { projectDesignBreakpoints } from '../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { designAccountStorageAccess, designActionJsonSchema, designArtifactRef, DesignPickedFileSourceV1Schema, openDesignWorkContent, readWorkBaseWidths, readWorkBreakpoints } from './designActions.js';
+import { designAccountStorageAccess, designActionJsonSchema, designArtifactRef, designArtifactRevision, DesignPickedFileSourceV1Schema, openDesignWorkContent, readWorkBaseWidths, readWorkBreakpoints } from './designActions.js';
 import {
     decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAddImageInputSchema, DesignRepoAddImageResultSchema,
     DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
@@ -59,7 +59,7 @@ const saveInput = z.union([
     DesignRepoFrameEditInputSchema.extend({ source: DesignPickedFileSourceV1Schema, pickedImage: DesignPickedImageV1Schema }),
 ]);
 const copyInput = z.union([
-    z.strictObject({ ref: DesignRepoRefSchema, source: designArtifactRef, title: z.string().optional() }),
+    z.strictObject({ ref: DesignRepoRefSchema, source: designArtifactRef, revision: designArtifactRevision.optional(), title: z.string().optional() }),
     z.strictObject({ ...repoWorkInput, title: z.string() }),
 ]);
 
@@ -136,7 +136,7 @@ export const designRepoActions = {
         async (input, context) => {
             const checkout = await admitDesignRepoCheckout(context, input.ref, 'write');
             if ('source' in input) {
-                const opened = await openDesignWorkContent(context, input.source.artifactId, undefined, input.source.serverId);
+                const opened = await openDesignWorkContent(context, input.source.artifactId, undefined, input.source.serverId, input.revision);
                 const { artifact, work, media } = opened;
                 const breakpoints = await readWorkBaseWidths(context, input.source.serverId, opened);
                 const title = input.title ?? (typeof artifact.header.title === 'string' ? artifact.header.title : 'Design Work');

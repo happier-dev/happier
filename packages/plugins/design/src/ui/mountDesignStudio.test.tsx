@@ -3,13 +3,13 @@
  * The hosted Studio page (`design-studio`) as the native Home and Project tab open it: one route per view, read
  * through the shared route owner, and the design-system views that end in the Soul preview.
  */
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
-import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionReplyInputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectPagesListOutputV1Schema, REGISTRY_SOURCE_CREATE_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type DiscussionOpenedMessageV1, type ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
@@ -53,7 +53,9 @@ import { buildDesignCommentParts } from './editor/designCollaboration.js';
 type StudioScenario = Readonly<{
   subPath?: string;
   width?: number;
-  launchInput?: DesignStudioLaunch;
+  launchInput?: DesignStudioLaunch & { artifactId?: string; revision?: ArtifactRevisionV1; originalRevision?: ArtifactRevisionV1; frameId?: string };
+  readArtifact?: (input: { artifactId?: string; revision?: { bodyVersion: number; headerVersion?: number } }) => Promise<{ result: JsonValue; bytes: Uint8Array }>;
+  readResource?: PluginUiHostApi['readResource'];
   packagedSystem?: boolean;
   systemSnapshot?: unknown;
   storeCopy?: boolean;
@@ -148,6 +150,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
   });
   const activity = { active: true };
   let opened: string | undefined;
+  let openedBytes = systemBytes;
   const binaryRequest = vi.fn(
     async (operation: PluginHostedWebArtifactBinaryOperationV1) => {
       if (operation.operation === 'artifact.blob.stage' && scenario.artifactUpload)
@@ -160,7 +163,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
           error: { code: 'artifact_blob_stage_unavailable' },
         };
       opened = undefined;
-      return { kind: 'data', value: encodeBase64(systemBytes) };
+      return { kind: 'data', value: encodeBase64(openedBytes) };
     },
   );
   const rows = [
@@ -178,7 +181,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
   const executeAction = vi.fn(
     async (
       id: string,
-      input: { artifactId?: string; ref?: { artifactId: string } },
+      input: { artifactId?: string; revision?: ArtifactRevisionV1; ref?: { artifactId: string } },
       options?: { file?: Blob },
     ) => {
       if (id === 'projects.list')
@@ -225,6 +228,11 @@ async function mountStudio(scenario: StudioScenario = {}) {
         };
       if (id === 'artifact.get') {
         opened = input.artifactId;
+        if (scenario.readArtifact) {
+          const { result, bytes } = await scenario.readArtifact(input);
+          openedBytes = bytes;
+          return result;
+        }
         const row = rows.find(
           (candidate) => candidate.artifactId === input.artifactId,
         );
@@ -343,6 +351,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
         } : {}),
         watchContext,
         ...(scenario.watchResource ? { watchResource: scenario.watchResource } : {}),
+        ...(scenario.readResource ? { readResource: scenario.readResource } : {}),
       },
       [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]:
         {
@@ -2477,7 +2486,8 @@ it.each(['its Project', 'Design Home', 'its Project after a failed save'] as con
         return { frameRevision: 2, rebased: false, revision: { headerVersion: 1, bodyVersion: 2 } };
       }
       if (id === DESIGN_ACTION_IDS.copyToRepo) {
-        expect(value).toEqual({ ref: { serverId: 'home', artifactId: 'scratch' }, target: REPO });
+        expect(value).toEqual({ ref: { serverId: 'home', artifactId: 'scratch' }, target: REPO,
+          revision: { headerVersion: 1, bodyVersion: from === 'its Project after a failed save' ? 2 : 1 } });
         if (from === 'its Project after a failed save') expect(savedHeadline).toBe('Unsaved headline');
         return { ref: REPO };
       }
@@ -2508,6 +2518,128 @@ it.each(['its Project', 'Design Home', 'its Project after a failed save'] as con
   await act(async () => button(studio.root, 'Save copy').click());
   expect(studio.replacePageLocation).toHaveBeenCalledWith(REPO_PATH, { backLocation: 'work/scratch', signal: expect.any(AbortSignal) });
   expect(repoHeadline(studio.root).textContent).toBe('Repository copy');
+});
+
+it.each(['retained', 'expired', 'latest'] as const)('copies the revision shown in Refine when its version is %s', async availability => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-refine-copy-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+  if (!disk) throw new Error('Temporary checkout could not be opened.');
+  const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+    return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+  } };
+  const ref = { serverId: 'home', artifactId: 'scratch' };
+  const original = { headerVersion: 1, bodyVersion: 1 };
+  const latest = { headerVersion: 2, bodyVersion: 2 };
+  function drawing(headline: string, version: number) {
+    const picture = createDesignPackageAssetV1('image/svg+xml', new TextEncoder().encode(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${version}" height="1"/>`,
+    ));
+    const work = repoWork(headline, version, '<img data-node-id="picture" alt="Cover">');
+    const tree = work.frames[FRAME]!.layerTree;
+    const node = tree.nodes.picture;
+    if (node?.kind !== 'element') throw new Error('Expected the cover image.');
+    tree.nodes.picture = { ...node, assetId: picture.assetId };
+    work.assets.push(picture.assetId);
+    const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [picture] });
+    const blobId = `f99bbb17-f144-49b6-9aa3-f7d8f490a0c${version}`;
+    return { headline, picture, work, bytes, body: { mime: DESIGN_PACKAGE_MIME_V1, blobId, sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes) } };
+  }
+  const shown = drawing('Retained pricing headline', 1);
+  const current = drawing('Current pricing headline', 2);
+  let head = original;
+  let retained = true;
+  const readArtifact: NonNullable<StudioScenario['readArtifact']> = async ({ artifactId, revision = head }) => {
+    expect(artifactId).toBe(ref.artifactId);
+    if (revision.bodyVersion === original.bodyVersion && !retained) {
+      throw new PluginError({ code: 'artifact_revision_unavailable' });
+    }
+    const selected = revision.bodyVersion === original.bodyVersion ? original : latest;
+    const { work, bytes, body } = selected === original ? shown : current;
+    return { bytes, result: { artifact: { artifactId: ref.artifactId, revision: selected, ownerAccountId: 'designer', access: 'owner',
+      seq: selected.bodyVersion, createdAt: 1, updatedAt: selected.bodyVersion, header: { kind: work.kind, title: 'Pricing' }, body } } };
+  };
+  const accountScope = { serverId: ref.serverId, accountId: 'designer' };
+  const daemonActions = { async execute(id: string, value: JsonValue, options?: ActionExecutionOptions) {
+    if (id !== 'artifact.get') throw new Error(`Unexpected Machine Action ${JSON.stringify(id)}`);
+    expect(options?.artifactBinaryTransfer?.expectedHomeServerId).toBe(ref.serverId);
+    const input = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
+    const { result, bytes } = await readArtifact(input);
+    options?.artifactBinaryTransfer?.opened?.(input.artifactId, bytes);
+    return result;
+  } } as ActionsService;
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    actions: daemonActions, worktreeEnvironment: checkoutEnvironment(checkout),
+  } });
+  const actions: ActionsService = { async execute(id, value, options) {
+    if (typeof id === 'string') throw new Error(`Unexpected Home Action ${id}`);
+    expect(options?.machineId).toBe(REPO.machineId);
+    return daemon.invokeAction(id.localId, value, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+  } };
+  const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+  onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+  const copy = Promise.withResolvers<JsonValue | null>();
+  let notifyRevision: (() => void) | undefined;
+  const studio = await mountStudio({
+    launchInput: { artifactId: ref.artifactId, frameId: FRAME, revision: original, originalRevision: original,
+      project: { projectKey: 'pricing', name: 'Pricing', checkout: { serverId: ref.serverId, workspaceId: REPO.workspaceId,
+        machineId: REPO.machineId, rootPath: directory } } },
+    readArtifact,
+    async readResource() {
+      const bytes = new TextEncoder().encode(JSON.stringify(head));
+      return { bytes, contentType: 'application/json', digest: `sha256:${computeSha256HexDigest(bytes)}` };
+    },
+    async watchResource(resource, listener, options) {
+      if ('hostRead' in resource && resource.hostRead === 'artifact.get') {
+        notifyRevision = () => { if (!options?.signal?.aborted) listener({ kind: 'invalidated' }); };
+      }
+      return { subscriptionId: 'revision', dispose() {} };
+    },
+    workAction(id, value) {
+      const result = account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
+      if (id === DESIGN_ACTION_IDS.copyToRepo) copy.resolve(result);
+      return result;
+    },
+  });
+  if (availability === 'latest') head = latest;
+  await act(async () => button(studio.root, 'Refine').click());
+  if (availability === 'latest') await act(async () => button(studio.root, 'Refine latest').click());
+  const expected = availability === 'latest' ? current : shown;
+  const workTitle = await vi.waitFor(() => {
+    const trigger = studio.root.querySelector<HTMLButtonElement>('[aria-label*="rename or link to a Project"]');
+    expect(trigger).not.toBeNull();
+    const canvas = [...studio.root.querySelectorAll('[data-dce-placement]')];
+    expect(canvas.some(frame => frame.shadowRoot?.textContent?.includes(expected.headline))).toBe(true);
+    return trigger!;
+  });
+  // Another editor writes after Refine opens, while this canvas still shows the original version.
+  head = latest;
+  retained = availability !== 'expired';
+  expect(notifyRevision).toBeDefined();
+  await act(async () => notifyRevision!());
+  await act(async () => workTitle.click());
+  await act(async () => [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+    .find(candidate => candidate.textContent?.includes('Save a copy to a repository'))!.click());
+  studio.root.querySelector<HTMLInputElement>('input[name="folder"]')!.value = 'pricing';
+  await act(async () => {
+    button(studio.root, 'Save copy').click();
+    if (availability === 'expired') {
+      await expect(copy.promise).rejects.toMatchObject({ code: 'artifact_revision_unavailable' });
+    } else {
+      await expect(copy.promise).resolves.toMatchObject({ ref: REPO });
+    }
+  });
+  if (availability === 'expired') {
+    await expect(readdir(directory)).resolves.toEqual([]);
+    return;
+  }
+  const manifest = decodeDesignRepoManifest(await readFile(join(directory, REPO.path))).value;
+  const contents = await readFile(join(directory, dirname(REPO.path), manifest.frames[FRAME]!.file), 'utf8');
+  expect(contents).toContain(expected.headline);
+  const picture = manifest.assets[expected.picture.assetId];
+  expect(picture).toBeDefined();
+  expect(encodeBase64(await readFile(join(directory, dirname(REPO.path), picture!.file)))).toBe(encodeBase64(expected.picture.bytes));
 });
 
 const LANDING: DesignStudioLaunch = {

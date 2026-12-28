@@ -1667,7 +1667,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     try {
       const saved = await savedWork({ leaveRetryVisible: true });
       if (!saved?.artifact) return;
-      const result = await input.executeAction(DESIGN_ACTION_IDS.copyToRepo, { ref: saved.artifact.ref, target }, options);
+      const { ref, revision } = saved.artifact;
+      const result = await input.executeAction(DESIGN_ACTION_IDS.copyToRepo, { ref, revision, target }, options);
       if (isPluginActionApprovalRequestCreated(result)) {
         input.onStatus(say('plugins.design.ui.approveTheRequestToFinishSavingTheCopy', 'Approve the request to finish saving the copy.'));
         return;
