@@ -245,6 +245,9 @@ import { inspect } from 'node:util';
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { buildMemberAgentInstallEnvironment } from '@/capabilities/installJobs/memberInstallEnvironment';
+import { createAgentInstallJobOwner } from '@/capabilities/installJobs/agentInstallJobOwner';
+import { registerMachineAgentInstallJobRpcHandlers } from '@/api/machine/rpcHandlers.agentInstallJobs';
+import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { runMemberAgentInstallEffect } from '@/capabilities/installJobs/memberInstallEffect';
 import { resolveMemberAgentInstallCli } from '@/capabilities/installJobs/memberResolveEffect';
 import { NativeSessionDirectoryCommandSchema, executeNativeSessionDirectoryPreparation } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
@@ -5452,7 +5455,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
   // installed Account only carries it. Every name and value here is synthetic.
   async function launchForAnotherPerson(selection: Partial<ExecuteSpawnSessionRequestParams['options']>,
     installed: ExecuteSpawnSessionRequestParams['credentials'] = storage.credentials, startValues?: RestrictedSessionStartValuesV1,
-    host: Pick<ExecuteSpawnSessionRequestParams, 'resolveProvidersFeatureEnabled' | 'readMachineMetadataSnapshot'> = {}) {
+    host: Pick<ExecuteSpawnSessionRequestParams, 'resolveProvidersFeatureEnabled' | 'readMachineMetadataSnapshot' | 'readPrivateCreationSetupHost'> = {},
+    ownSetup?: Readonly<{ onBirth: (request: unknown) => void }>) {
     const claude = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot) throw new Error('Expected the fixture Account Settings snapshot');
@@ -5476,13 +5480,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
     homeWrites.mockImplementation(async (url, body, config) => {
       if (new URL(String(url)).pathname !== '/v1/sessions') return await writeHome(url, body, config);
       births += 1;
+      ownSetup?.onBirth(body);
       throw new axios.AxiosError('refused by the fixture Home', 'ERR_BAD_REQUEST', undefined, undefined,
         { ...homeResponse({ error: 'forbidden' }), status: 403 });
     });
     const readsBefore = vi.mocked(axios.get).mock.calls.length;
     const input = params('alpha', async () => { throw new Error('This launch must settle before runner admission'); });
     const binding = { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
-      accountId: 'another-person', custodianAccountId: 'df38-owner', serverIdentityId: 'srv_df38_owner', machineId: 'df38-machine',
+      accountId: ownSetup ? 'df38-owner' : 'another-person', custodianAccountId: 'df38-owner', serverIdentityId: 'srv_df38_owner', machineId: 'df38-machine',
       installationId: 'df38-installation', requestId: 'another-person-start', requestEnvelopeDigest: 'a'.repeat(64),
       target: { kind: 'machine', machineId: 'df38-machine' }, restrictedTarget: true,
       // Only an encrypted Account's start brings its custom Agent and launch profile.
@@ -5588,6 +5593,129 @@ describe('Custom ACP fresh daemon launch composition', () => {
     // Neither this Machine nor its owner holds that profile; the launch still reaches its one birth.
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
     expect(reached).toEqual({ births: 1, ownerReads: [], sharedHostUses: 0 });
+  });
+
+  it("refuses private creation setup in a start on another person's Machine before birth", async () => {
+    const { result, ...reached } = await launchForAnotherPerson({ environmentVariables: { ANTHROPIC_API_KEY: 'selected-key' } },
+      undefined, RestrictedSessionStartValuesV1Schema.parse({ creationSetup: {
+        preset: { id: 'my-computer-preset', revision: 3, setupRevision: 2 },
+        setup: { scripts: [{ body: 'printf private-setup' }] },
+      } }));
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
+    expect(reached).toEqual({ births: 0, ownerReads: [], sharedHostUses: 0 });
+  });
+
+  it.each([
+    { name: 'successful script', exitCode: 0, revision: null, install: null,
+      order: ['setup started', 'setup exited', 'birth'], code: 'credential_scope_denied' },
+    { name: 'failed script', exitCode: 1, revision: null, install: null,
+      order: ['setup started', 'setup exited'], code: 'machine_setup_setup_failed' },
+    { name: 'chosen Agent and pinned Setup-only secret', exitCode: 0, revision: 3, install: true,
+      order: ['setup started', 'setup exited', 'birth'], code: 'credential_scope_denied' },
+    { name: 'stale Setup-only secret', exitCode: 0, revision: 4, install: null,
+      order: [], code: 'saved_secret_unavailable' },
+    { name: 'withdrawn Agent installer admission', exitCode: 0, revision: null, install: false,
+      order: [], code: 'install_unavailable' },
+  ])('settles private creation setup before the enrolled guest can birth a Session ($name)', async ({ exitCode, revision, install, order, code }) => {
+    const events: string[] = [];
+    const body = 'printf private-setup';
+    const homeId = 'srv_df38_owner';
+    const managedId = 'new-allocation';
+    const accountId = 'df38-owner';
+    const installedAccountId = 'unrelated-installer-account';
+    const machineId = 'df38-machine';
+    const installationId = 'df38-installation';
+    const agentId = 'fixture-creation-agent';
+    const ref = formatSharedSavedSecretRefV1('private-creation-setup');
+    const secretValue = 'chosen-setup-only-value';
+    const bin = join(storage.home, agentId);
+    const executable = join(bin, process.platform === 'win32' ? `${agentId}.cmd` : agentId);
+    let installer: ReturnType<typeof createAgentInstallJobOwner> | undefined;
+    let machineRpc: RpcHandlerManager | undefined;
+    if (install !== null) {
+      await mkdir(bin);
+      const shim = process.platform === 'win32' ? '@echo off\r\necho fixture 1.0.0\r\n' : '#!/bin/sh\necho fixture 1.0.0\n';
+      const steps = [{ cmd: process.execPath, args: ['-e',
+        `require('node:fs').writeFileSync(${JSON.stringify(executable)}, ${JSON.stringify(shim)}, {mode: 0o755})`] }];
+      const runtimeSpec: AgentCliRuntimeDescriptor = { id: agentId, title: 'Fixture creation Agent', binaryName: agentId,
+        sourcePreferenceDefault: 'system-first', managedInstall: null, manualInstallKind: 'vendor_recipe',
+        manualInstallRecipes: { linux: steps, darwin: steps, win32: steps }, acceptsJavaScriptFileOverride: false };
+      const owner = createAgentInstallJobOwner({ accountId: installedAccountId,
+        readRegistry: () => ({ agents: [{ id: agentId, runtimeSpec, pluginId: 'fixture.creation' }], managedDependencies: [] }),
+        env: { ...process.env, HOME: storage.home, HAPPIER_HOME_DIR: storage.home,
+          PATH: [bin, process.env.PATH ?? ''].join(delimiter) } });
+      installer = owner;
+      onTestFinished(() => owner.shutdown());
+      machineRpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain', logger: () => {} });
+      registerMachineAgentInstallJobRpcHandlers({ owner, rpcHandlerManager: machineRpc });
+    }
+    const restrictedMachine = { v: 1, homeId, machineId, installationId, managedEnrollment: { managedId, requestId: 'make-computer' } };
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'installation-sign-in', restrictedMachine,
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'private-creation-setup' });
+    const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag,
+      recipe: {
+        execution: { machineId, directory: { kind: 'managed' } },
+        organization: { folderId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        connectedServices: null, modelSelection: null, profileId: null, requestedPermissionMode: null,
+        agentModeId: null, configuration: null, capabilitySelection: null, transcriptStorage: 'persisted',
+        terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+        managedCreation: { homeId, managedId },
+      },
+    });
+    const { result, ownerReads } = await launchForAnotherPerson({ environmentVariables: { ANTHROPIC_API_KEY: 'selected-key' },
+      sessionCreationTag, sessionCreationCorrespondence: correspondence, ...(install === null ? {} : { spawnActionContext: {
+        machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: accountId, custodianAccountId: accountId,
+          machineId, installationId, role: 'manage', encryptionMode: 'e2ee' }),
+        verifyMachineAdmissionCurrent: async () => install,
+      } }) }, { token, encryption: null }, RestrictedSessionStartValuesV1Schema.parse({ creationSetup: {
+        preset: { id: 'my-computer-preset', revision: 3, setupRevision: 2 },
+        setup: { scripts: [{ body }], ...(install === null ? {} : { items: [{ kind: 'agent', agentId }] }),
+          ...(revision === null ? {} : { secretRefs: { v: 1, bindings: { SETUP_ONLY: { ref, revision: 3 } } } }) },
+        ...(revision === null ? {} : { savedSecrets: [{ ref, revision, value: secretValue }] }),
+      } }), { readPrivateCreationSetupHost: () => ({ getMachineReachabilitySnapshot: () => undefined,
+        callConnectedClientRpc: async () => ({ ok: false, error: 'The fixture has no Home connection' }),
+        isMachineControlRegistrationReady: () => false,
+        ...(machineRpc ? { invokeLocalMachineAction: machineRpc.invokeLocal.bind(machineRpc) } : {}),
+        captureMachineAdminAccess: () => ({
+          readPolicy: async () => ({ version: 1, mode: 'none' }),
+          readDaemonIdentity: async () => ({ daemonUsername: 'fixture', daemonPrimaryGroup: null }),
+          observe: async () => { throw new Error('An ordinary script requires no administrator'); },
+        }),
+        getFiniteTerminalSessions: () => ({
+          ensure: async input => {
+            expect(input.launchProcess?.args).toContain(body);
+            expect(input.requesterAccountId).toBe(accountId);
+            if (install) {
+              await expect(readFile(executable, 'utf8')).resolves.toContain('fixture 1.0.0');
+              expect(installer?.list(accountId)).toMatchObject({ jobs: [{ done: true }] });
+            }
+            expect(input.launchProcess?.env?.SETUP_ONLY).toBe(revision === null ? undefined : secretValue);
+            events.push('setup started');
+            return { ok: true, terminalId: 'private-setup-terminal', reused: false };
+          },
+          observeOutput: () => () => {},
+          waitForExit: async () => {
+            events.push('setup exited');
+            return { kind: 'exited', exit: { exitCode, signal: null } };
+          },
+          requestStop: async () => ({ kind: 'exited' }),
+        }),
+      }) }, { onBirth: request => {
+        expect(request).toMatchObject({ managedCreation: { homeId, managedId } });
+        expect(JSON.stringify(request)).not.toContain(body);
+        expect(JSON.stringify(request)).not.toContain(secretValue);
+        events.push('birth');
+      } });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code } });
+    expect(events).toEqual(order);
+    expect(ownerReads).toEqual([]);
+    if (installer) expect(installer.list(installedAccountId)).toEqual({ ok: true, jobs: [] });
+    if (install === false) {
+      expect(installer?.list(accountId)).toEqual({ ok: true, jobs: [] });
+      await expect(lstat(executable)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
   });
 
   it.each([undefined, 'acp'])("starts an encrypted Account's OpenCode Session on another person's Machine (chosen mode: %s)", async picked => {

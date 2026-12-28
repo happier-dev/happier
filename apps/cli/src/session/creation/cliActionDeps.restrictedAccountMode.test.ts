@@ -52,6 +52,45 @@ const homeId = 'srv_restricted_account_mode';
 const machineId = 'owner-machine';
 const installationId = 'owner-installation';
 
+it('refuses to start on a different managed computer with the installed Restricted credential', async () => {
+  const accountId = 'installed-account';
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'installation-sign-in', restrictedMachine: {
+    v: 1, homeId, machineId, installationId, managedEnrollment: { managedId: 'enrolled-computer', requestId: 'make-computer' },
+  }, provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } })).toString('base64url')}.signature`;
+  const spawn = vi.fn(async () => ({ type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Fixture launch refused' }));
+  const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId: homeId,
+    serverIdentityId: homeId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://restricted-account-mode.test',
+    externalActionMachineInstallationId: installationId,
+    externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+    actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+    sessionSpawnDirectTargetTransport: { machineId,
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+      prepare: async () => ({ ok: true, directory: '/guest/project', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
+      spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+    },
+  });
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start', binding: {
+    actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+    accountId, custodianAccountId: accountId, serverIdentityId: homeId, machineId, installationId,
+    requestId: 'different-computer-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+    restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
+  }, requesterAccountContext: { kind: 'installation_sealed_v1', installationId, ciphertext: 'sealed-start' } });
+  const creationKey = SessionCreationKeyV1Schema.parse('different-computer-start');
+  const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId },
+    directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    managedCreation: { homeId, managedId: 'different-computer' },
+  });
+
+  await expect(deps.sessionSpawnNew!({ ...input, creationKey, actionCaller: { kind: 'host' }, callerSurface: 'ui',
+    sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+    context: { surface: 'ui', authority: 'present_user', externalActionExecutionAuthorization: authorization,
+      externalActionTarget: { kind: 'machine', machineId } },
+  })).resolves.toMatchObject({ type: 'error', code: 'permission_denied', retryable: false,
+    failureCause: { phase: 'session.managed_target', errorCode: 'credential_scope_denied' },
+  });
+  expect(spawn).not.toHaveBeenCalled();
+});
+
 describe("another person's Restricted start on this Machine", () => {
   it('explains why a Restricted guest cannot apply their private Role to their Session', async () => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`;

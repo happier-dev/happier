@@ -2046,11 +2046,13 @@ without an installation key requires re-pairing.
   An Action that needs Account material on a Restricted installation returns
   `requester_account_material_unavailable` before sending it. A daemon with
   retained Automation custody rechecks the class at Home before using it again.
-- A computer made Restricted becomes Full when its person signs in on it: its
-  registration with that sign-in and the installation signature changes the class
-  and drops the signature made for the Restricted computer
-  (`resolveInstallationIdentityUpdate`). Grants keep their own class, so a grant
-  with the Full class then gives Full access there.
+- On the person's own Restricted computer, registration with a Full sign-in and
+  the installation signature changes it to Full and drops the Restricted
+  signature (`resolveInstallationIdentityUpdate`). Grants keep their own class.
+  A Home-provided computer for an encrypted Account stays Restricted under its
+  allocation's installation identity. A hand-entered sign-in without a pairing
+  candidate and under a fresh installation identity follows ordinary sign-in,
+  since the Home cannot associate it with the allocation.
 - In unreleased 0.3 source, approving an Account, Terminal, or Home device pairing
   requires an interactive sign-in with present-user authority. A sign-in bound to
   a current Full Machine can approve. A Restricted Machine receives the typed

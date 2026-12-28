@@ -37,7 +37,7 @@ export type ScopedSessionRequester = Readonly<{
   homeServerIdentityId: string;
   /** Kept so this Machine can run the Session again: the signed start, the start values, and references to its picks. */
   start?: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding'>;
-  startValues?: RestrictedSessionStartValuesV1;
+  startValues?: Omit<RestrictedSessionStartValuesV1, 'creationSetup'>;
   /** The Role the start chose. Only the start brings its text; a change while the Session runs removes it. */
   role?: SessionRolesV1;
   /** Names the encrypted Session's key, which the Machine doesn't keep. */
@@ -72,7 +72,13 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
   const { serverIdentityId, accountId, machineId, installationId } = binding;
   const supplied = readAdmittedSessionStartValues(authorization);
   // Without that person's sign-in the start brings only the Role it runs as, which is kept below.
-  const startValues = supplied && (readRestrictedSessionBirthCarrier(authorization)?.birth.credentials ? supplied : { ...supplied, roles: undefined });
+  let startValues = supplied && (readRestrictedSessionBirthCarrier(authorization)?.birth.credentials
+    ? supplied : { ...supplied, roles: undefined });
+  if (startValues?.creationSetup) {
+    // Initial setup is consumed by first start and has no use on reopening.
+    const { creationSetup: _creationSetup, ...retainedValues } = startValues;
+    startValues = retainedValues;
+  }
   const sessionKeyDigest = readRestrictedSessionKeyDigest(authorization);
   const { secretReferenceOverlay, teamCredentialBindings, allowedTools, unlistedTools, nativeSandbox, approvalProfileId, approvalProfileTeamOrGroupDerived } = options;
   // A Role that may not write stays that way.

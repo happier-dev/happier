@@ -8,7 +8,7 @@ import { createMachineSetupEffectPlan, createMachineSetupNativeBackend, applyMac
   runMachineSetupNativeCommand, buildUserManagerGroupRefreshStep,
   type MachineSetupApplyResultV1 } from '@happier-dev/cli-common/machineSetup';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
-import { mergeMachineSetupsV1, isMachineSetupRecipeItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { hasUnsupportedMachineSetupScriptCheckV1, mergeMachineSetupsV1, isMachineSetupRecipeItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachineSetupPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineSetupEffectPlanV1, MachineSetupBoundTargetBasisV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { selectMachineSetupRecipeItemsV1,
@@ -161,7 +161,7 @@ export function prepareMachineSetupStages(sources: readonly MachineSetupV1[], re
       return !entry || entry.sourceIndex !== item.sourceIndex || entry.itemIndex !== item.itemIndex;
     })) return { ok: false, errorCode: 'plan_changed', error: 'plan_changed' };
   }
-  if (execution.sources.some(setup => setup.scripts?.some(script => script.body && script.check?.requiredFacts?.length))) return {
+  if (hasUnsupportedMachineSetupScriptCheckV1(execution.sources)) return {
     ok: false, errorCode: 'machine_setup_script_check_unsupported', error: 'machine_setup_script_check_unsupported',
   };
   const selectedKeys = new Set(recipeItems.map(entry => machineSetupItemKeyV1(entry.item)));

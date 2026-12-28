@@ -5,6 +5,13 @@ import { HOSTED_COMPUTE_SIZES } from '../../plans/hostedComputeSizes.js';
 export type HomeComputeSizeV1 = keyof typeof HOSTED_COMPUTE_SIZES;
 export const HomeComputeSizeV1Schema = z.enum(Object.keys(HOSTED_COMPUTE_SIZES) as [HomeComputeSizeV1, ...HomeComputeSizeV1[]]);
 
+/** The clear funding choice for a computer supplied by the Home. */
+export const HomeComputerFundingV1Schema = lazyDefinition(() => z.strictObject({
+  kind: z.literal('home'),
+  size: HomeComputeSizeV1Schema,
+  teamId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+
 const count = () => z.int().check(z.positive());
 const amount = () => z.number().check(z.nonnegative());
 
@@ -47,12 +54,16 @@ export type HomeComputeAccessV1 = Readonly<z.infer<typeof HomeComputeAccessV1Sch
 export const CLOUD_COMPUTER_OFFER_PATH_V1 = '/v1/machines/managed/cloud-computers';
 /** Request only for a direct start. Broker consumers use the Home-provider offer. */
 export const DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1 = `${CLOUD_COMPUTER_OFFER_PATH_V1}?funding=direct`;
+// Old clients parse a strict offer. Only a client that asks receives the readiness field.
+export const DIRECT_CLOUD_COMPUTER_START_OFFER_PATH_V1 = `${DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1}&encryptedStartReadiness=1`;
 const millicredits = () => z.nullable(z.int().check(z.nonnegative()));
 /** The cloud computers this Home provides, and what a person has to pay for one; no sources when there are none. The start decides, also whether their Account can have one. */
 export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
   sizes: z.array(HomeComputeSizeV1Schema),
   /** Funding for the requester's selected existing computer, when it has a Team payer. */
   existingTeamFunding: z.optional(z.enum(['provider', 'usedUp', 'gone'])),
+  /** Missing on older Homes. Only an explicit true allows an encrypted start. */
+  encryptedStartReady: z.optional(z.boolean()),
   /** What can pay for one. Each has its own hours; those of one never stand in for another's. */
   sources: z.array(z.strictObject({
     /** Without a Team, the person's own hours. */

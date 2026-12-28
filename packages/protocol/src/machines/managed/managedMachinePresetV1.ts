@@ -25,6 +25,8 @@ import {
   createManagedMachinePresetStoredContentV1Schema,
   ManagedMachinePresetContentV1Schema,
 } from './managedMachinePresetContentSchemaV1.js';
+import { MachineSetupV1Schema } from './machineSetupV1.js';
+import { SavedSecretReferenceRevisionV1Schema, SavedSecretReferenceV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 export { MachineSetupV1Schema, MachineSetupV1ReadSchema, MachineSetupScriptV1Schema, mergeMachineSetupsV1, type MachineSetupV1, type MachineSetupScriptV1 } from './machineSetupV1.js';
 
 const id = () => z.string().check(z.trim(), z.minLength(1));
@@ -337,6 +339,24 @@ export const ManagedMachinePresetRevisionV1Schema = lazyZodSchema(() => z.strict
   archivedAt: z.optional(z.number().check(z.nonnegative())),
 }));
 export type ManagedMachinePresetRevisionV1 = z.infer<typeof ManagedMachinePresetRevisionV1Schema>;
+
+/** The selected Preset revision and its setup carried to a new Restricted computer. */
+export const ManagedMachinePrivateCreationSetupV1Schema = lazyZodSchema(() => z.strictObject({
+  preset: z.pick(ManagedMachinePresetRevisionV1Schema, { id: true, revision: true, setupRevision: true }),
+  setup: MachineSetupV1Schema,
+}));
+export type ManagedMachinePrivateCreationSetupV1 = z.infer<typeof ManagedMachinePrivateCreationSetupV1Schema>;
+
+/** Values selected for Setup scripts travel only inside the foreground Restricted spawn. */
+export const ManagedMachineForegroundCreationSetupV1Schema = lazyZodSchema(() => z.extend(ManagedMachinePrivateCreationSetupV1Schema, {
+  savedSecrets: z.optional(z.array(z.strictObject({
+    ref: SavedSecretReferenceV1Schema.shape.ref,
+    revision: SavedSecretReferenceRevisionV1Schema,
+    value: z.string(),
+  }).check(z.refine(({ ref, revision }) => SavedSecretReferenceV1Schema.safeParse({ ref, revision }).success,
+    'Setup requires an exact shared Saved Secret revision')))),
+}));
+export type ManagedMachineForegroundCreationSetupV1 = z.infer<typeof ManagedMachineForegroundCreationSetupV1Schema>;
 export const ManagedMachinePresetListResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('listed'), presets: z.array(ManagedMachinePresetV1Schema), cursor: z.optional(id()),
     opened: z.optional(z.array(ManagedMachinePresetOpenedContentV1Schema)) }),

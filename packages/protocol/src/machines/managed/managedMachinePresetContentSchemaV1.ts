@@ -13,7 +13,7 @@ import { MachinePoolIdV1Schema } from '../pools/v1.js';
 import { MachineSetupSourceFactsMapV1Schema } from '../setup/machineSetupSourceFactsV1.js';
 import { DevcontainerEffectReviewV1Schema } from './devcontainerV1.js';
 import { ManagedMachineEnrollmentIdentityV1Schema } from './enrollmentIdentityV1.js';
-import { HomeComputeSizeV1Schema } from './homeComputeV1.js';
+import { HomeComputerFundingV1Schema } from './homeComputeV1.js';
 import { MachineSetupV1Schema } from './machineSetupV1.js';
 import { createManagedConfigurationFactsV1Schema } from './managedConfigurationV1.js';
 import {
@@ -127,7 +127,7 @@ export function createManagedMachinePresetContentV1Schema<Choices extends z.core
     funding: z.optional(z.discriminatedUnion('kind', [
       z.strictObject({ kind: z.literal('customerProviderAccount') }),
       /** The Home provides it: its own providers, in the order its operator set. A Team's hours pay for it, or without one the person's own. */
-      z.strictObject({ kind: z.literal('home'), size: HomeComputeSizeV1Schema, teamId: z.optional(id()) }),
+      HomeComputerFundingV1Schema,
     ])),
     preparation: z.optional(ManagedMachinePresetPreparationV1Schema),
     /** Provider-owned build/artifact identity; never an author or per-acquire override. */

@@ -5,7 +5,7 @@ import type { CloudComputerOffer } from '@/sync/api/machines/cloudComputerOfferA
 import { t } from '@/text';
 import { buildCloudComputerOffers } from './cloudComputerOffers';
 
-const homeId = 'home-a';
+const homeId = 'srv_home-a';
 const own = { includedMillicredits: 30_000, availableMillicredits: 24_500 };
 const acme = { team: { id: 'acme', name: 'Acme' }, includedMillicredits: 30_000, availableMillicredits: 0 };
 const north = { team: { id: 'north', name: 'North' }, includedMillicredits: null, availableMillicredits: null };
@@ -92,9 +92,58 @@ describe('cloud computer offers', () => {
             preset('somebody', { kind: 'home', size: 'small' }, { owner: { kind: 'account', accountId: 'other' } }),
             preset('with-tools', { kind: 'home', size: 'small' }, { setup: { scripts: [{ body: 'x' }] } }), north1, mine];
         const offers = build([own, north], { presets, onChoose });
-        expect(offers.map(offer => [offer.presetId, offer.id])).toEqual([['mine', 'managed-machine:home-a:preset:mine:2'], ['north-1', 'managed-machine:home-a:preset:north-1:2']]);
+        expect(offers.map(offer => [offer.presetId, offer.id])).toEqual([['mine', 'managed-machine:srv_home-a:preset:mine:2'], ['north-1', 'managed-machine:srv_home-a:preset:north-1:2']]);
         offers[1]?.onSelect?.();
         expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small', teamId: 'north' }, north1, undefined);
+    });
+
+    it('passes through the selected size and payer when the Home offers encrypted starts', () => {
+        const onChoose = vi.fn();
+        const [option] = build([own], { onChoose,
+            offer: { sizes: ['small'], sources: [own], encrypted: true, encryptedStartReady: true } });
+        expect(option?.disabled).toBeUndefined();
+        expect(option?.sectionNote).toContain(t('cloudComputers.operatorNote', { home: 'Studio' }));
+        expect(option?.sectionNote).toContain(t('cloudComputers.encryptedStartNote'));
+        option?.onSelect?.();
+        expect(onChoose).toHaveBeenCalledWith({ kind: 'home', size: 'small' }, null, undefined);
+    });
+
+    it('offers an authored encrypted Setup by its own name, exact payer, and offered size', async () => {
+        const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+        const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { projectManagedMachinePresetForRecipientV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+        const secret = new Uint8Array(32).fill(34);
+        const encryption = await createEncryptionFromAuthCredentials({ token: 'fixture', secret: encodeBase64(secret, 'base64url') });
+        const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId: 'me', homeId, secret });
+        const recipient = createManagedPresetRecipientCensusFixture({ accountId: 'me', currentness, contentPublicKey: encryption.contentDataKey });
+        async function authored(id: string, size: 'small' | 'standard', teamId: string) {
+            const funding = { kind: 'home' as const, size, teamId };
+            const setup = { scripts: [{ body: 'echo prepared' }] };
+            const opened = preset(id, funding, { setup });
+            const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: 'me', encryption,
+                preset: { presetId: id, content: { v: 1, name: id, funding, setup }, recipientCensus: [recipient],
+                    randomBytes: length => new Uint8Array(length).fill(17) } });
+            return { ...opened, contentEncryptionMode: 'e2ee' as const,
+                recipientProjection: projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: 'me' }) };
+        }
+        const direct = { ...acme, includedMillicredits: 0, directTeamProviderSizes: ['standard' as const] };
+        const exact = await authored('Prepared build computer', 'standard', 'acme');
+        const otherSize = await authored('Prepared small computer', 'small', 'acme');
+        const otherPayer = await authored('North computer', 'standard', 'north');
+        const encryptedOffer = { sources: [direct], encrypted: true, encryptedStartReady: true };
+        const onChoose = vi.fn();
+        const options = build([direct], { offer: { ...encryptedOffer, sizes: [] }, presets: [exact, otherSize, otherPayer], onChoose });
+        expect(options.map(option => option.presetId)).toEqual([undefined, exact.id]);
+        options[0]?.onSelect?.();
+        expect(onChoose).toHaveBeenLastCalledWith(exact.funding, null, undefined);
+        expect(options[1]).toMatchObject({ title: exact.name, id: `managed-machine:${homeId}:preset:${exact.id}:${exact.revision}` });
+        options[1]?.onSelect?.();
+        expect(onChoose).toHaveBeenLastCalledWith(exact.funding, exact, undefined);
+
+        const withHomeSizes = build([direct], { offer: { ...encryptedOffer, sizes: ['small'] }, presets: [otherSize] });
+        expect(withHomeSizes.find(option => option.presetId === otherSize.id)).toMatchObject({ disabled: true });
     });
 
     it('says once why an encrypted Account can start none', () => {

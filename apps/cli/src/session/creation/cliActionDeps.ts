@@ -668,8 +668,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           () => fetchAccountEncryptionCurrentness(request));
       // Another person's Restricted start: Home signed their Account mode into this root, and this
       // Machine may not read their Account. The start consumes that mode and reads nothing.
+      const installedRestrictedScope = readRestrictedMachineCredentialScope(params.credentials.token);
       const restrictedSpawnAuthorization = context?.externalActionExecutionAuthorization
-        && matchesInstalledRestrictedSpawnScope(readRestrictedMachineCredentialScope(params.credentials.token),
+        && matchesInstalledRestrictedSpawnScope(installedRestrictedScope,
           context.externalActionExecutionAuthorization) ? context.externalActionExecutionAuthorization : undefined;
       let accountEncryptionCurrentness = restrictedSpawnAuthorization ? null
         : readRequesterAccountActionContext(context?.externalActionExecutionAuthorization)?.accountEncryptionCurrentness;
@@ -766,7 +767,19 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             failureCause: projectActionFailureCauseV1(error, 'project_rows.read', { allowUnknownErrorCode: true }) };
         }
       }
-      if (managedCreation) {
+      if (managedCreation && !managedCreation.controller && !managedCreation.inPlace
+        && installedRestrictedScope?.managedEnrollment
+        && restrictedSpawnAuthorization?.binding.accountEncryptionMode === 'e2ee'
+        && !restrictedSpawnAuthorization.binding.enrolledWorkflowRunStep
+        && restrictedSpawnAuthorization.binding.accountId === restrictedSpawnAuthorization.binding.custodianAccountId) {
+        // This guest holds its exact enrolled computer and the signed Start. Home checks the live row at Session birth.
+        if (managedCreation.homeId !== installedRestrictedScope.homeId
+          || managedCreation.managedId !== installedRestrictedScope.managedEnrollment.managedId) {
+          return { type: 'error', code: 'permission_denied', retryable: false,
+            failureCause: readActionFailureCauseV1({ phase: 'session.managed_target', errorClass: 'Error',
+              errorCode: 'credential_scope_denied', httpStatus: null }) };
+        }
+      } else if (managedCreation) {
         // A sealed preset keeps its native resource sealed, and a Restricted computer has no key for it.
         // Home answers only a requester who may read this record, and admits the Session itself.
         if (!params.credentials) {

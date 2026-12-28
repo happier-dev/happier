@@ -2,7 +2,7 @@ import { INVALID_COMPUTE_PROVIDER_ENTRY } from '@happier-dev/protocol/home/gover
 import type { HomeComputeProviderV1, HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
-import { invalidateManagedMachineInTx, ManagedMachineError, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch,
+import { invalidateManagedMachineInTx, ManagedMachineError, readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch,
     type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { hostedMachineProvisionerTargets, readHostedMachineProvisionerSizes,
@@ -12,7 +12,7 @@ import { readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
 import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
 import { openComputeLeaseKeyInTx, readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readHomeComputeProviderSlots, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
 import { readHomeComputeDailySpendUsd, resolveHomeComputerPlans } from './homeComputeSettings';
-import { createHostedSandboxReservationInTx, moveHostedSandboxReservationInTx, planHostedSandboxStartInTx, readHomeComputeSpendInTx, requireSeatedTeamComputeMemberInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
+import { createHostedSandboxReservationInTx, hostedComputeSizeForTier, moveHostedSandboxReservationInTx, planHostedSandboxStartInTx, readHomeComputeSpendInTx, requireSeatedTeamComputeMemberInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError, settleHostedSandboxLeaseInTx,
     withinHomeProviderMonthlySpend } from './sandboxLedger';
 
 type Launch = NonNullable<ManagedMachinePresetContentV1['launch']>;
@@ -21,33 +21,37 @@ export type HomeComputerLaunch = Omit<Launch, 'name' | 'choices'> & Readonly<{
     choices: NonNullable<NonNullable<ReturnType<typeof readHostedMachineProvisionerSizes>>[HomeComputeSizeV1]>;
 }>;
 /** An entry a new computer can be made with: it has a key, and its plugin is loaded. */
-type LoadedProvider = Readonly<{ entry: HomeComputeProviderV1; schemaVersion: number }>;
+type ProvisionerFacts = Readonly<{ schemaVersion: number; encryptedStartReady: boolean }>;
+type LoadedProvider = Readonly<{ entry: HomeComputeProviderV1 }> & ProvisionerFacts;
 export type HomeCompute = Readonly<{
     order: readonly string[];
     entries: readonly HomeComputeProviderV1[];
     dailySpendUsd?: number;
     providers: readonly LoadedProvider[];
-    schemaVersions: ReadonlyMap<string, number>;
+    provisioners: ReadonlyMap<string, ProvisionerFacts>;
     teamId?: string;
     invalidEntries?: readonly string[];
 }>;
 
-async function readSchemaVersions(keys: ReadonlySet<string>) {
-    const versions = await Promise.all([...keys].map(async key => {
+export async function readHomeComputerProvisioners(keys: readonly string[] = Object.keys(hostedMachineProvisionerTargets)
+    .filter(key => hostedMachineProvisionerTargets[key]!.sizes)): Promise<ReadonlyMap<string, ProvisionerFacts>> {
+    const facts = await Promise.all([...new Set(keys)].map(async key => {
         const target = hostedMachineProvisionerTargets[key]!;
         const { PLUGIN } = await target.load();
         const provisioner = PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === target.localId);
-        return [key, provisioner?.schemaVersion] as const;
+        if (!provisioner) return [];
+        return [[key, { schemaVersion: provisioner.schemaVersion,
+            encryptedStartReady: provisioner.bootstrapTransport?.kind === 'native' }] as const];
     }));
-    return new Map(versions.flatMap(([key, version]) => version === undefined ? [] : [[key, version] as const]));
+    return new Map(facts.flat());
 }
 
-function readLoadedProviders(entries: readonly HomeComputeProviderV1[], schemaVersions: ReadonlyMap<string, number>): LoadedProvider[] {
+function readLoadedProviders(entries: readonly HomeComputeProviderV1[], provisioners: HomeCompute['provisioners']): LoadedProvider[] {
     return entries.flatMap(entry => {
         if (entry.state !== 'active') return [];
         const key = readHostedMachineProvisionerTargetKey(entry.provider.pluginId, entry.provider.localId);
-        const schemaVersion = key ? schemaVersions.get(key) : undefined;
-        return schemaVersion === undefined ? [] : [{ entry, schemaVersion }];
+        const facts = key ? provisioners.get(key) : undefined;
+        return facts ? [{ entry, ...facts }] : [];
     });
 }
 
@@ -56,22 +60,19 @@ export async function loadHomeCompute(settings?: NodeJS.ProcessEnv, includeTeamT
     const env = settings ?? await readHomeEffectiveEnv();
     const slots = readHomeComputeProviderSlots(env);
     const keyed = slots.flatMap(slot => slot.entry && slot.hasKey ? [slot.entry] : []);
-    const targets = includeTeamTargets
-        ? Object.keys(hostedMachineProvisionerTargets).filter(key => hostedMachineProvisionerTargets[key]!.sizes)
-        : keyed.flatMap(entry => {
-            const key = entry.state === 'active' && readHostedMachineProvisionerTargetKey(entry.provider.pluginId, entry.provider.localId);
-            return key ? [key] : [];
-        });
-    const schemaVersions = await readSchemaVersions(new Set(targets));
+    const provisioners = await readHomeComputerProvisioners(includeTeamTargets ? undefined : keyed.flatMap(entry => {
+        const key = entry.state === 'active' && readHostedMachineProvisionerTargetKey(entry.provider.pluginId, entry.provider.localId);
+        return key ? [key] : [];
+    }));
     return { order: slots.map(slot => slot.id), entries: slots.flatMap(slot => slot.entry ? [slot.entry] : []),
-        dailySpendUsd: readHomeComputeDailySpendUsd(env), providers: readLoadedProviders(keyed, schemaVersions), schemaVersions };
+        dailySpendUsd: readHomeComputeDailySpendUsd(env), providers: readLoadedProviders(keyed, provisioners), provisioners };
 }
 
-async function loadTeamComputeInTx(tx: Tx, teamId: string, { schemaVersions }: HomeCompute): Promise<HomeCompute> {
+async function loadTeamComputeInTx(tx: Tx, teamId: string, { provisioners }: HomeCompute): Promise<HomeCompute> {
     const slots = await readComputeProviderSlotsInTx(tx, { kind: 'team', teamId });
-    return { teamId, order: slots.map(slot => slot.id), schemaVersions, entries: slots.flatMap(slot => slot.entry ? [slot.entry] : []),
+    return { teamId, order: slots.map(slot => slot.id), provisioners, entries: slots.flatMap(slot => slot.entry ? [slot.entry] : []),
         invalidEntries: slots.filter(slot => !slot.entry).map(slot => slot.id),
-        providers: readLoadedProviders(slots.flatMap(slot => slot.entry && slot.hasKey ? [slot.entry] : []), schemaVersions) };
+        providers: readLoadedProviders(slots.flatMap(slot => slot.entry && slot.hasKey ? [slot.entry] : []), provisioners) };
 }
 
 /** What an entry makes a computer of this size from; null when its provider doesn't offer the size. */
@@ -99,7 +100,7 @@ type HomeComputerProvider = Readonly<{ id: string; launch: HomeComputerLaunch }>
  * new ones, offers the size and is within its limits. After a refusal, only those behind the one that refused.
  */
 async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
-    size: HomeComputeSizeV1; now: Date; after?: string; recordInvalid?: boolean;
+    size: HomeComputeSizeV1; now: Date; after?: string; recordInvalid?: boolean; encryptedStart?: boolean;
 }>): Promise<
     | { kind: 'ready'; provider: HomeComputerProvider }
     | { kind: 'refused'; error: ManagedMachineError | SandboxCreditError }
@@ -120,6 +121,7 @@ async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: R
         behind = providers.filter(({ entry }) => remaining.has(entry.id));
     }
     const offers = behind.flatMap(provider => {
+        if (input.encryptedStart && !provider.encryptedStartReady) return [];
         const launch = readHomeComputerLaunch(provider, input.size);
         return launch ? [{ ...provider, launch }] : [];
     });
@@ -152,7 +154,7 @@ export function homeComputerContent(preset: ManagedMachinePresetContentV1, launc
 export async function planHomeComputerStartInTx(tx: Tx, home: HomeCompute, input: Readonly<{
     accountId: string; teamId?: string; size: HomeComputeSizeV1; now: Date; maxSeconds?: number; env?: NodeJS.ProcessEnv;
     mode?: 'placement' | 'privateBroker';
-    retryTeamProvider?: string;
+    retryTeamProvider?: string; encryptedStart?: boolean;
 }>) {
     const { accountId, now, maxSeconds, mode, retryTeamProvider } = input;
     const teamId = input.teamId ?? null;
@@ -171,7 +173,7 @@ export async function planHomeComputerStartInTx(tx: Tx, home: HomeCompute, input
         }
         const team = await loadTeamComputeInTx(tx, teamId, home);
         const teamSelection = await selectHomeComputeProviderInTx(tx, team, {
-            size: input.size, now, after: retryTeamProvider, recordInvalid: mode !== 'placement',
+            size: input.size, now, after: retryTeamProvider, recordInvalid: mode !== 'placement', encryptedStart: input.encryptedStart,
         });
         if (teamSelection.kind === 'ready') {
             const reservation = await planHostedSandboxStartInTx(tx, {
@@ -205,6 +207,23 @@ export async function requireHomeComputerStartInTx(...args: Parameters<typeof pl
 export async function reserveHomeComputerInTx(tx: Tx, managedMachineId: string, start: Awaited<ReturnType<typeof requireHomeComputerStartInTx>>) {
     const { provider, hold, accountId, teamId, resourceTier, now } = start;
     return await createHostedSandboxReservationInTx(tx, { accountId, teamId, resourceTier, now, managedMachineId, provider: provider.id }, hold);
+}
+
+/** The provider and resource stay with the lease, including while its hours are settled. */
+export async function readHomeComputerLeaseTargetInTx(tx: Tx, managedMachineId: string) {
+    const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId },
+        select: { provider: true, teamId: true, resource: true, resourceTier: true } });
+    if (!lease) return null;
+    const { entry } = await readComputeLeaseEntryInTx(tx, lease, await readHomeEffectiveEnv({ tx }));
+    return entry && { entry, provider: entry.provider, resource: lease.resource ?? undefined,
+        size: hostedComputeSizeForTier(lease.resourceTier) };
+}
+
+export async function readHomeComputerLeaseLaunch(target: NonNullable<Awaited<ReturnType<typeof readHomeComputerLeaseTargetInTx>>>) {
+    const key = readHostedMachineProvisionerTargetKey(target.provider.pluginId, target.provider.localId);
+    if (!key) return null;
+    const facts = (await readHomeComputerProvisioners([key])).get(key);
+    return facts ? readHomeComputerLaunch({ entry: target.entry, ...facts }, target.size) : null;
 }
 
 /** Starts a stopped computer again with the provider it is at: a draining one still does, a paused one doesn't. */
@@ -271,7 +290,7 @@ export async function readHomeProviderRefusalInTx(tx: Tx, provider: string): Pro
 
 /** Gives a hold whose provider certainly made nothing to the next entry that can, or ends it when there is none; null when there is no such hold any more. */
 export async function moveHoldToNextHomeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
-    managedMachineId: string; size: HomeComputeSizeV1; refusal: string; now: Date; direct?: boolean;
+    managedMachineId: string; size: HomeComputeSizeV1; refusal: string; now: Date; direct?: boolean; encryptedStart?: boolean;
 }>): Promise<HomeComputerProvider | 'none_left' | null> {
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
     if (lease?.status !== 'reserved') return null;
@@ -281,7 +300,7 @@ export async function moveHoldToNextHomeProviderInTx(tx: Tx, home: HomeCompute, 
     const maxSeconds = Math.floor((lease.expiresAt.getTime() - input.now.getTime()) / 1000);
     if (teamProvider && maxSeconds > 0) {
         const next = await planHomeComputerStartInTx(tx, home, { size: input.size, now: input.now, accountId: lease.accountId,
-            teamId, retryTeamProvider: lease.provider, maxSeconds });
+            teamId, retryTeamProvider: lease.provider, maxSeconds, encryptedStart: input.encryptedStart });
         if (next.kind === 'ready') {
             if (next.suppliedByTeam) {
                 await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.provider.id } });
@@ -291,7 +310,9 @@ export async function moveHoldToNextHomeProviderInTx(tx: Tx, home: HomeCompute, 
             return next.provider;
         }
     } else if (!teamProvider) {
-        const next = await selectHomeComputeProviderInTx(tx, home, { size: input.size, now: input.now, after: lease.provider });
+        const next = await selectHomeComputeProviderInTx(tx, home, {
+            size: input.size, now: input.now, after: lease.provider, encryptedStart: input.encryptedStart,
+        });
         if (next.kind === 'ready') {
             await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.provider.id } });
             return next.provider;
@@ -310,12 +331,15 @@ export async function moveToNextHomeProviderInTx(tx: Tx, home: HomeCompute, inpu
     if (!row || row.archivedAt !== null || (row.allocation !== 'confirmed-absent' && row.allocation !== 'unsubmitted') || row.desired !== 'start') return null;
     const stored = readStoredOpaquePresetLaunch(row.launch);
     const content = ManagedMachinePresetStoredContentV1Schema.parse(stored.content);
-    if (content.t !== 'plain' || content.v.funding?.kind !== 'home') return null;
-    const next = await moveHoldToNextHomeProviderInTx(tx, home, { managedMachineId: row.id, size: content.v.funding.size,
-        refusal: input.refusal, now: input.now, direct: true });
+    const { homeFunding } = readManagedAdmissionState(row.admittedInput);
+    const funding = content.t === 'plain' ? content.v.funding : homeFunding;
+    if (funding?.kind !== 'home') return null;
+    const next = await moveHoldToNextHomeProviderInTx(tx, home, { managedMachineId: row.id, size: funding.size,
+        refusal: input.refusal, now: input.now, direct: true, encryptedStart: homeFunding !== undefined });
     if (!next || next === 'none_left') return next;
     const moved = await tx.managedMachine.update({ where: { id: row.id }, data: { allocation: 'unsubmitted',
-        launch: storeOpaquePresetLaunch({ ...stored, content: homeComputerContent(content.v, next.launch) }) } });
+        ...(content.t === 'plain' ? { launch: storeOpaquePresetLaunch({ ...stored, content: homeComputerContent(content.v, next.launch) }) } : {}),
+    } });
     await invalidateManagedMachineInTx(tx, moved);
     return moved;
 }

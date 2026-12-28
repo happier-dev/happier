@@ -2,13 +2,14 @@ import { CLOUD_COMPUTER_OFFER_PATH_V1, CloudComputerOfferV1Schema, HomeComputeSi
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { Fastify } from '@/app/api/types';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
-import { readHostedMachineProvisionerSizes } from '@/app/workers/hostedMachineProvisionerTargets';
+import { readEncryptedHomeComputerStartReadiness } from '@/app/machines/managed/restrictedControllerEnrollment';
+import { readHostedMachineProvisionerSizes, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
 import { readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
 import { readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readTeamComputeProviderSlotsInTx, STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 import { resolveHomeComputerPlans } from './homeComputeSettings';
-import { withinComputeProviderLimits } from './homeComputeProviders';
+import { readHomeComputerProvisioners, withinComputeProviderLimits } from './homeComputeProviders';
 import { planHostedSandboxStartInTx, readHomeComputerSourcesInTx, readHomeProviderUsageInTx, readSandboxWalletInTx, resolveSandboxResourceTier } from './sandboxLedger';
 
 function offeredSizes(providers: Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>,
@@ -39,9 +40,15 @@ async function readExistingTeamFundingInTx(tx: Tx, input: Readonly<{
 }
 
 /** The offer is advisory. Direct and private Broker starts each choose in their own admitted transaction. */
-export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now: Date, funding?: 'direct', existingManagedId?: string): Promise<CloudComputerOfferV1> {
+export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now: Date, funding?: 'direct', existingManagedId?: string,
+    encryptedProvisioners?: Awaited<ReturnType<typeof readHomeComputerProvisioners>>): Promise<CloudComputerOfferV1> {
     const env = await readHomeEffectiveEnv({ tx });
-    const sizes = offeredSizes(await readComputeProviderSlotsInTx(tx, { kind: 'home', env }), () => true);
+    const supportsStart = ({ provider }: NonNullable<Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>[number]['entry']>) => {
+        if (!encryptedProvisioners) return true;
+        const key = readHostedMachineProvisionerTargetKey(provider.pluginId, provider.localId);
+        return key !== null && encryptedProvisioners.get(key)?.encryptedStartReady === true;
+    };
+    const sizes = offeredSizes(await readComputeProviderSlotsInTx(tx, { kind: 'home', env }), (_id, entry) => supportsStart(entry));
     if (sizes.length === 0 && !funding) return { sizes, sources: [] };
     const plans = resolveHomeComputerPlans(env, now);
     const seated = funding === 'direct' ? await readSeatedComputeTeamsInTx(tx, accountId, now, plans.plansDecide) : undefined;
@@ -49,7 +56,7 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
     const ids = [...entries.values()].flatMap(slots => slots.filter(({ entry }) => entry?.state === 'active').map(({ id }) => id));
     const usage = ids.length ? await readHomeProviderUsageInTx(tx, ids, now, { includeUnusedHolds: true, suppliedByTeam: true }) : new Map();
     const directSizes = new Map([...entries].map(([id, slots]) => [id, offeredSizes(slots, (entryId, entry) =>
-        withinComputeProviderLimits(entry, usage.get(entryId)!))]));
+        supportsStart(entry) && withinComputeProviderLimits(entry, usage.get(entryId)!))]));
 
     const sources: CloudComputerOfferV1['sources'] = [];
     for (const { team, allowance } of sizes.length ? await readHomeComputerSourcesInTx(tx, accountId, env, now, plans, seated) : []) {
@@ -79,9 +86,19 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
 export function registerCloudComputerOfferRoute(app: Fastify): void {
     app.get(CLOUD_COMPUTER_OFFER_PATH_V1, { preHandler: app.authenticate, schema: { response: { 200: CloudComputerOfferV1Schema } } },
         async request => {
-            const query = request.query as { funding?: unknown; existingManagedId?: unknown };
-            return inReadSnapshot(tx => readCloudComputerOfferInTx(tx, request.userId, new Date(),
-                query?.funding === 'direct' ? 'direct' : undefined,
-                typeof query?.existingManagedId === 'string' ? query.existingManagedId : undefined));
+            const query = request.query as { funding?: unknown; existingManagedId?: unknown; encryptedStartReadiness?: unknown } | undefined;
+            const funding = query?.funding === 'direct' ? 'direct' : undefined;
+            const existingManagedId = typeof query?.existingManagedId === 'string' ? query.existingManagedId : undefined;
+            const provisioners = funding && query?.encryptedStartReadiness === '1' ? await readHomeComputerProvisioners() : undefined;
+            return await inReadSnapshot(async tx => {
+                const account = provisioners ? await tx.account.findUniqueOrThrow({ where: { id: request.userId },
+                    select: { encryptionMode: true } }) : undefined;
+                const encryptedProvisioners = account?.encryptionMode === 'e2ee' ? provisioners : undefined;
+                const offer = await readCloudComputerOfferInTx(tx, request.userId, new Date(), funding, existingManagedId, encryptedProvisioners);
+                return encryptedProvisioners
+                    ? { ...offer, encryptedStartReady: readEncryptedHomeComputerStartReadiness()
+                        && (offer.sizes.length > 0 || offer.sources.some(source => source.directTeamProviderSizes?.length)) }
+                    : offer;
+            });
         });
 }

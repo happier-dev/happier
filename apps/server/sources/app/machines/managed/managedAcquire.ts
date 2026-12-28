@@ -329,12 +329,23 @@ Promise<ManagedAcquireAdmissionResult> {
                 }
                 const requester = params.hostedPreset || params.homeCreation ? await tx.account.findUnique({
                     where: { id: params.requesterAccountId }, select: { status: true, encryptionMode: true } }) : null;
+                const homeFunding = request.input.homeFunding;
+                if (homeFunding && (!params.homeCreation || params.homeCreation.required || params.hostedPreset
+                    || params.homeCreation.agentStart || request.continuationPresent || request.acquisitionMode || request.reuseIdle
+                    || controller || selected.preset.controllerPoolId || request.input.selection.poolId || reuse
+                    || selected.preset.owner.kind !== 'account' || selected.custodianAccountId !== params.requesterAccountId
+                    || requester?.encryptionMode !== 'e2ee' || presetContent.content.t !== 'encrypted'
+                    || request.input.presetContentOverride || request.input.retention !== undefined
+                    || request.input.wakeOnAcceptedMessage !== undefined || request.input.creationScopeRetention !== undefined)) {
+                    throw new ManagedMachineError('acquisition_disabled');
+                }
                 const plainContent = (params.hostedPreset || params.homeCreation) && presetContent.content.t === 'plain'
                     ? ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content) : undefined;
-                const homeCreation = !params.hostedPreset && params.homeCreation && !controller && requester?.encryptionMode === 'plain'
+                const plainHomeCreation = !params.hostedPreset && params.homeCreation && !controller && requester?.encryptionMode === 'plain'
                     && plainContent?.t === 'plain' && canHomeCreateFromPresetContentV1(plainContent.v)
                     ? { pending: true as const, ...(params.homeCreation.agentStart
                         ? { agentStart: projectNativeJsonValueForTransport(params.homeCreation.agentStart) } : {}) } : undefined;
+                const homeCreation = homeFunding ? { pending: true as const } : plainHomeCreation;
                 // A computer waits for this one, so one that nobody would make is refused instead of kept.
                 const runStart = readManagedAcquireRunStartV1(params.homeCreation?.agentStart);
                 if ((params.homeCreation?.required || runStart) && (!homeCreation || !isHomeManagedPreset(selected.preset))) throw new ManagedMachineError('controller_unavailable');
@@ -365,15 +376,15 @@ Promise<ManagedAcquireAdmissionResult> {
                     if (!await hasMachinePresetAcquireCapacityInTx(tx, { homeId: review.homeId, id: preset.id,
                         maximum: selected.preset.simultaneousLimit?.maximum ?? null })) throw new ManagedMachineError('preset_limit_reached');
                 }
-                const hostedContent = params.hostedPreset || homeCreation ? plainContent : undefined;
+                const hostedContent = params.hostedPreset || plainHomeCreation ? plainContent : undefined;
                 // Nobody else makes a computer the Home provides, and it can't finish one for an encrypted Account.
                 const unmadeContent = hostedContent ? undefined : ManagedMachinePresetStoredContentV1Schema.safeParse(presetContent.content).data;
                 if (unmadeContent?.t === 'plain' && unmadeContent.v.funding?.kind === 'home') {
                     throw new ManagedMachineError('acquisition_disabled');
                 }
                 const hostedPresetFacts = escrowCopy?.content ?? (hostedContent?.t === 'plain' ? hostedContent.v : undefined);
-                const homeProvided = !privateAllocationId && hostedPresetFacts?.funding?.kind === 'home' ? hostedPresetFacts.funding : undefined;
-                if (homeProvided && hostedContent?.t !== 'plain') throw new ManagedMachineError('acquisition_disabled');
+                const homeProvided = homeFunding ?? (!privateAllocationId && hostedPresetFacts?.funding?.kind === 'home' ? hostedPresetFacts.funding : undefined);
+                if (homeProvided && !homeFunding && hostedContent?.t !== 'plain') throw new ManagedMachineError('acquisition_disabled');
                 const hostedProviderSecretRef = hostedPresetFacts?.hostedProviderSecretRef;
                 if (hostedProviderSecretRef) await acceptHostedTermsOptInInTx(tx, {
                     accountId: params.requesterAccountId, context: 'provider_key_attachment', additionalContexts: ['cloud_machine'],
@@ -393,8 +404,9 @@ Promise<ManagedAcquireAdmissionResult> {
                     presetContent = { ...presetContent, content: named };
                 }
                 const homeStart = homeProvided ? await requireHomeComputerStartInTx(tx, homeCompute!, {
-                    accountId: params.requesterAccountId, ...homeProvided, now: new Date() }) : undefined;
-                if (homeStart) {
+                    accountId: params.requesterAccountId, ...homeProvided, now: new Date(),
+                    encryptedStart: homeFunding !== undefined }) : undefined;
+                if (homeStart && !homeFunding) {
                     const chosen = ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content);
                     if (chosen.t !== 'plain') throw new ManagedMachineError('account_mode_mismatch');
                     presetContent = { ...presetContent, content: homeComputerContent(chosen.v, homeStart.provider.launch) };
@@ -463,6 +475,7 @@ Promise<ManagedAcquireAdmissionResult> {
                     requestEnvelopeDigest: params.requestEnvelopeDigest,
                     ...(presetContentOverride ? { presetContentOverride } : {}),
                     ...(homeCreation ? { homeCreation } : {}),
+                    ...(homeFunding ? { homeFunding } : {}),
                 };
                 // The key it is made with, which the Home compares with later.
                 const currentKey = hostedProviderSecretRef ? await tx.savedSecretResource.findUnique({
@@ -494,7 +507,7 @@ Promise<ManagedAcquireAdmissionResult> {
                     await bindManagedCreationScopeRetentionInTx(tx, row, { kind: 'run', source: { kind: 'workflow_run', runId: request.requestId } });
                 }
                 // Made for a Run or for a Pool's later work: a restricted one could take neither, and would still cost money.
-                if (!params.hostedPreset && (runStart || (reuse || machinePoolId) && !request.continuationPresent && !homeCreation?.agentStart)
+                if (!params.hostedPreset && (runStart || (reuse || machinePoolId) && !request.continuationPresent && !plainHomeCreation?.agentStart)
                     && (await readManagedEnrollmentAccessInTx(tx, row)).accessClass !== 'full') throw new ManagedMachineError('full_access_required');
                 if (homeStart) await reserveHomeComputerInTx(tx, row.id, homeStart);
                 if (escrowCopy) {

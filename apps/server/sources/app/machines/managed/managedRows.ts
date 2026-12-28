@@ -18,6 +18,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { ManagedCreationScopeRetentionV1Schema, ManagedHostedLifecycleV1Schema, createManagedMachineV1Schema, RetainedManagedLaunchSnapshotV1Schema, type ManagedMachineV1, type ValidatedLaunchSnapshotV1, type RetainedManagedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedAdmissionComputeInputV1Schema, ManagedAdmissionPresetContentV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControlAdmissionInputV1Schema, isManagedPresetAcquireInputV1, type ManagedControllerCurrentnessV1, type ManagedAdmissionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetLaunchNameOverrideV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedForegroundPairingV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedNativeResourceIdentityCommitmentV1Schema } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
 import { ExternalActionRetainedWorkflowRootV1Schema } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedPolicyAdmissionInputV1Schema, type ManagedMachinePolicyChangeHintV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -37,6 +38,7 @@ import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGua
 import { isMachineOperationSupportedForRequester, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
 import { resolveCurrentClaimablePluginMachineMaterializationsTx } from "@/app/plugins/availability/claimableMaterializations";
 import { currentPluginDeclarationKeyV1, resolveCurrentPluginDeclarationsTx, type CurrentPluginDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
+import { HomeComputerFundingV1Schema } from "@happier-dev/protocol/machines/managed/homeComputeV1";
 import { afterTx, inTx, TransactionReplayRequiredError, type ResolvedTransactionResult, type Tx } from "@/storage/inTx";
 import { buildUpdateMachineUpdate, eventRouter } from '@/app/events/eventRouter';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
@@ -165,7 +167,7 @@ export const StoredPrivateProvisionBrokerSchema = z.strictObject({
 });
 export type PrivateProvisionRenewalRefusal = NonNullable<z.infer<typeof StoredPrivateProvisionBrokerSchema>['renewalRefusal']>;
 
-const ManagedPairingBindingSchema = z.strictObject({
+const ManagedControllerPairingBindingSchema = z.strictObject({
     requestId: z.string().check(z.minLength(1)),
     terminalAuthRequestId: z.string().check(z.minLength(1)),
     machineId: z.string().check(z.minLength(1)),
@@ -175,6 +177,11 @@ const ManagedPairingBindingSchema = z.strictObject({
     approvingControllerInstallationId: z.string().check(z.minLength(1)),
     approvingSignInId: z.string().check(z.minLength(1)),
 });
+const ManagedForegroundPairingBindingSchema = z.extend(
+    z.partial(ManagedForegroundPairingV1Schema, { sealedPairing: true }),
+    { kind: z.literal('foreground') },
+);
+const ManagedPairingBindingSchema = z.union([ManagedControllerPairingBindingSchema, ManagedForegroundPairingBindingSchema]);
 export type ManagedPairingBinding = z.infer<typeof ManagedPairingBindingSchema>;
 
 const StoredManagedAdmissionSchema = z.strictObject({
@@ -224,6 +231,7 @@ const StoredManagedAdmissionSchema = z.strictObject({
     hostedTeardownCopyDataKeySealed: z.optional(z.string().check(z.minLength(1))),
     /** Server-sealed key of the connected account this encrypted computer was made with. Only `openMadeComputerCredentialInTx` opens it. */
     hostedWakeCredentialSealed: z.optional(z.string().check(z.minLength(1))),
+    homeFunding: z.optional(HomeComputerFundingV1Schema),
     /** A person pressed for this computer and Home makes it. While `pending`, the Session or Run it starts first waits here;
      * a Run stays beside its failure. */
     homeCreation: z.optional(z.strictObject({ pending: z.optional(z.literal(true)), agentStart: z.optional(StrictJsonValueSchema),

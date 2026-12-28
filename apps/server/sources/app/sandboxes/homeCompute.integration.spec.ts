@@ -1,29 +1,82 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { networkInterfaces } from 'node:os';
+import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { managedMachineActionEndpointPathV1, ManagedForegroundPairingV1Schema, type ManagedAcquireInputV1, type ManagedForegroundPairingV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { CLOUD_COMPUTER_OFFER_PATH_V1, type CloudComputerOfferV1, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
+import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
+import { createFileHomeConnectionDescriptorContinuityStore } from '@/app/features/homeConnectionDescriptorContinuity';
+import { registerTerminalAuthRequestRoutes } from '@/app/api/routes/auth/registerTerminalAuthRequestRoutes';
+import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt } from '@/app/api/routes/auth/terminalAuthRequestPolicy';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { emitHostedPresetWake, subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { admitManagedAcquire } from '@/app/machines/managed/managedAcquire';
+import { readHostedForegroundPairingBinding } from '@/app/machines/managed/hostedForegroundPairing';
+import { readEncryptedHomeComputerStartReadiness } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import { getPlanQuotaSnapshot } from '@/app/plans/planQuotaSnapshot';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { migrateAccountManagedMachinePresetsForModeInTx, readAccountManagedMachinePresetEncryptionMigrationInventoryInTx } from '@/app/machines/managed/machinePresetService';
+import { readHomeProviderRefusalInTx } from './homeComputeProviders';
+import { sealTeamComputeProviderKey } from './homeComputeProviderStorage';
 import { readHomeProviderUsageInTx, recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from './sandboxLedger';
 import { db } from '@/storage/db';
+import { expectHostedForegroundPairingRefusals } from './hostedForegroundPairing.testkit';
 import { inTx } from '@/storage/inTx';
-import { createConversionRecipientFixture } from '@/testkit/accountEncryption';
+import { createConversionRecipientFixture, createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+
+// App approval reaches these native dependencies on import under Node.
+vi.mock('expo-updates', async () => {
+    const { createExpoUpdatesMock } = await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates');
+    return createExpoUpdatesMock();
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('../../../../ui/sources/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('@shopify/react-native-skia', async () => {
+    const { createReactNativeSkiaMock } = await import('../../../../ui/sources/dev/testkit/mocks/reactNativeSkia');
+    return createReactNativeSkiaMock();
+});
+
+// The installed provider package is an input to the Home. Give its real SSH adapter a
+// sized offer so being unsized cannot accidentally make the transport test pass.
+vi.mock('../../../../../packages/plugins/machine-digitalocean/package.json', async (importOriginal) => {
+    const { default: metadata } = await importOriginal<typeof import('../../../../../packages/plugins/machine-digitalocean/package.json')>();
+    const provisioners = metadata.happier.hostedMachineProvisioners;
+    return { default: { ...metadata, happier: { ...metadata.happier, hostedMachineProvisioners: {
+        ...provisioners,
+        digitalocean: { ...provisioners.digitalocean, sizes: {
+            small: { regionSlug: 'nyc3', sizeSlug: 's-1vcpu-1gb', imageId: 1, publicNetworking: { ipv6: false } },
+        } },
+    } } } };
+});
+
+async function loadHostedPairingSigner() {
+    const { installVitestRnShim } = await import('../../../../ui/sources/dev/vitestRnShim');
+    installVitestRnShim();
+    return import('../../../../ui/sources/auth/terminal/approveTerminalPairing');
+}
 
 const homeId = `srv_${'h'.repeat(32)}`;
 const initialEnv = snapshotEnv();
@@ -35,7 +88,7 @@ beforeEach(async () => {
         env: { ...homeGuestCliEnv(), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
             HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
 }, 120_000);
-afterEach(async () => { try { await worker.stop(); await harness?.close(); } finally { restoreEnv(initialEnv); } });
+afterEach(async () => { try { await worker?.stop(); await harness?.close(); } finally { restoreEnv(initialEnv); } });
 
 const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
 const entry = (id: string, more: Partial<HomeComputeProviderV1> = {}): HomeComputeProviderV1 => ({ id, provider, state: 'active', ...more });
@@ -71,12 +124,15 @@ async function openHome(entries: readonly HomeComputeProviderV1[], access?: obje
     const clock = { ahead: 0 };
     /** The way to the provider: `before` holds a request back, `answer` replaces what comes back. */
     const net: { before?: (path: string, init?: RequestInit) => Promise<void> | void; answer?: (path: string, init?: RequestInit) => Response | undefined } = {};
-    worker = startHostedPresetWorker({ redisEnabled: false, fetch: async (url, init) => {
-        const path = new URL(String(url)).pathname;
-        await net.before?.(path, init);
-        const answer = await web.request(url, init);
-        return net.answer?.(path, init) ?? answer;
-    }, onError, now: () => new Date(Date.now() + clock.ahead) });
+    const startWorker = () => {
+        worker = startHostedPresetWorker({ redisEnabled: false, fetch: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            await net.before?.(path, init);
+            const answer = await web.request(url, init);
+            return net.answer?.(path, init) ?? answer;
+        }, onError, now: () => new Date(Date.now() + clock.ahead) });
+    };
+    startWorker();
     const press = async (more: object = {}) => {
         const requestId = randomUUID();
         const input = { selection: { kind: 'preset', homeId, id: presetId, revision }, ...more };
@@ -97,14 +153,14 @@ async function openHome(entries: readonly HomeComputeProviderV1[], access?: obje
         emitHostedPresetWake({ kind: 'machine', machineId: (await row(managedId)).enrolledMachineId! });
         await worker.settled();
     };
-    const offer = async () => {
+    const offer = async (url = CLOUD_COMPUTER_OFFER_PATH_V1) => {
         let answer: unknown;
         await withAuthenticatedTestApp(machinesRoutes, async app => {
-            answer = (await app.inject({ method: 'GET', url: CLOUD_COMPUTER_OFFER_PATH_V1, headers: { authorization: `Bearer ${token}` } })).json();
+            answer = (await app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${token}` } })).json();
         }, { authentication: 'real' });
         return answer;
     };
-    return { savedContent, offer, account, configure, web, net, clock, press, post, row, lease, signedIn, power, control, look, errors };
+    return { presetId, revision, savedContent, offer, account, token, configure, web, net, clock, press, post, row, lease, signedIn, power, control, look, errors, startWorker };
 }
 
 it('makes a computer with the first provider in the operator\'s order for a person without a provider account', async () => {
@@ -338,6 +394,12 @@ it('keeps a computer on past its first hour, stops it, and starts it again at th
     expect(await lease(id)).toMatchObject({ status: 'running' });
     expect((await lease(id)).expiresAt.getTime()).toBeGreaterThan(expiresAt.getTime());
 
+    const saved = (await row(id)).launch as {
+        content: { t: 'plain'; v: { nativeResult: { resource: { value: { sandboxId: string } } } } };
+    };
+    saved.content.v.nativeResult.resource.value.sandboxId = 'conflicting-snapshot-target';
+    await db.managedMachine.update({ where: { id }, data: { launch: saved } });
+
     const stopped = await power(id, 'stop');
     expect(stopped.status, JSON.stringify(stopped.body)).toBe(200);
     await vi.waitFor(async () => { expect(await lease(id)).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
@@ -356,6 +418,7 @@ it('keeps a computer on past its first hour, stops it, and starts it again at th
 
     expect((await control(id, 'delete', { intent: 'delete', reviewedDependencies: true })).status).toBe(200);
     await vi.waitFor(() => { expect(web.sandboxes.size).toBe(0); }, { timeout: 20_000 });
+    expect(web.calls.filter(call => call.includes('conflicting-snapshot-target'))).toEqual([]);
 }, 90_000);
 
 it('goes on with the setup when a person starts a computer they stopped before it was ready', async () => {
@@ -498,7 +561,363 @@ it.each(['creating', 'restarting'] as const)('uses plan hours instead of the sav
     expect(await lease(firstId)).toMatchObject({ status: 'running' });
 }, 90_000);
 
-it('says no to an encrypted Account, for which nobody would finish the computer', async () => {
+it.each(['Home native fallback', 'Team native', 'Team native fallback'] as const)(
+    'reserves an encrypted foreground computer using %s and skips sized SSH', async (placement) => {
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    const team = await db.team.create({ data: { name: 'Paying', paidSeats: 2 } });
+    const ssh = { pluginId: 'happier.machine.digitalocean', localId: 'digitalocean' };
+    const teamNative = placement !== 'Home native fallback';
+    const teamOnly = placement === 'Team native';
+    const { account, presetId, revision, savedContent, lease, row, web, net, press: pressAtHome, errors, offer } = await openHome([
+        entry('ssh-before', { provider: ssh }),
+        ...teamOnly ? [] : [entry('first'), entry('ssh-after', { provider: ssh }), entry('fallback')],
+    ], undefined, { name: 'Private computer name' }, { teamId: team.id });
+    if (teamNative) {
+        const entries = [entry('team-ssh-before', { provider: ssh }), entry('team-native'), entry('team-ssh-after', { provider: ssh })];
+        for (const [position, providerEntry] of entries.entries()) {
+            const { id } = providerEntry;
+            await db.teamComputeProvider.create({ data: { id, teamId: team.id, position, revision: 1, entry: providerEntry,
+                encryptedSecrets: sealTeamComputeProviderKey(team.id, id, `key-of-${id}`) } });
+        }
+    }
+    await db.account.update({ where: { id: account.id }, data: { plan: 'pro', planSource: 'admin' } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
+    const recoverySecret = tweetnacl.randomBytes(32);
+    const { publicKey } = tweetnacl.box.keyPair();
+    const { recipient } = await createConversionRecipientFixture(account.id, recoverySecret);
+    const sealed = (await transitionManagedMachinePresetContentEncryptionModeV1({
+        presetId, fromMode: 'plain', toMode: 'e2ee', source: { content: savedContent, recipientEnvelope: null },
+        accountId: account.id, targetContentPublicKey: publicKey, targetAccountRecipient: recipient, randomBytes: tweetnacl.randomBytes,
+    }))!;
+    const migrated = await inTx(tx => migrateAccountManagedMachinePresetsForModeInTx(tx, {
+        accountId: account.id, fromMode: 'plain', toMode: 'e2ee', ownerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
+        targetRecipient: recipient, directive: { presets: [{ presetId, expectedRevision: revision, replacement: sealed }], snapshots: [] },
+    }));
+    expect(migrated).toEqual({ status: 'applied' });
+    await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
+    const preset = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
+    const press = async (teamId: string, policy?: Pick<Extract<ManagedAcquireInputV1, { selection: { kind: 'preset' } }>,
+        'retention' | 'wakeOnAcceptedMessage' | 'creationScopeRetention'>) => {
+        const input = {
+            selection: { kind: 'preset' as const, homeId, id: presetId, revision: preset.revision },
+            homeFunding: { kind: 'home' as const, size: 'small' as const, teamId },
+            ...policy,
+        };
+        const requestId = randomUUID();
+        return admitManagedAcquire({ requesterAccountId: account.id, custodianAccountId: account.id,
+            homeCreation: {}, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, input }),
+            input: { requestId, input, continuationPresent: false },
+        });
+    };
+    expect(await db.hostedSandboxLease.count()).toBe(0);
+    await expect(press(randomUUID())).rejects.toMatchObject({ code: 'insufficient_credits' });
+    for (const policy of [{ retention: { kind: 'until-delete' } }, { wakeOnAcceptedMessage: false },
+        { creationScopeRetention: { effect: 'stop' } }] as const) {
+        await expect.soft(press(team.id, policy)).rejects.toMatchObject({ code: 'acquisition_disabled' });
+    }
+
+    const inputs = { selection: { kind: 'preset' as const, homeId, id: presetId, revision: preset.revision },
+        homeFunding: { kind: 'home' as const, size: 'small' as const, teamId: team.id } };
+    const ready = readEncryptedHomeComputerStartReadiness();
+    const offerPath = CLOUD_COMPUTER_OFFER_PATH_V1 + '?funding=direct';
+    expect(await offer(offerPath)).not.toHaveProperty('encryptedStartReady');
+    expect(await offer(offerPath + '&encryptedStartReadiness=1')).toMatchObject({
+        sizes: teamOnly ? [] : expect.arrayContaining(['small']),
+        encryptedStartReady: ready,
+        ...(teamNative ? { sources: expect.arrayContaining([expect.objectContaining({
+            team: { id: team.id, name: team.name }, directTeamProviderSizes: expect.arrayContaining(['small']),
+        })]) } : {}),
+    });
+    if (!ready) {
+        expect(await pressAtHome(inputs)).toMatchObject({ status: 409, body: { code: 'acquisition_disabled' } });
+        expect(await db.hostedSandboxLease.count()).toBe(0);
+        expect(web.calls).toEqual([]);
+        return;
+    }
+    const expectedProvider = teamOnly ? 'team-native' : 'fallback';
+    web.state.acceptedKey = `key-of-${expectedProvider}`;
+    const creates = vi.fn();
+    let guestPreparation = false;
+    const releaseGuestPreparation = Promise.withResolvers<void>();
+    net.before = async (path, init) => {
+        if (path === '/v2/sandboxes' && init?.method === 'POST') {
+            creates(JSON.parse(new TextDecoder().decode(init.body as Uint8Array)));
+        }
+        if (path === '/process.Process/Start') {
+            guestPreparation = true;
+            await releaseGuestPreparation.promise;
+            init?.signal?.throwIfAborted();
+        }
+    };
+    const pressed = await pressAtHome(inputs);
+    expect(pressed.status, JSON.stringify(pressed.body)).toBe(200);
+    const { machine } = pressed.body;
+    try {
+        await vi.waitFor(() => expect(guestPreparation, errors()).toBe(true), { timeout: 20_000 });
+        expect(await row(machine.id), errors()).toMatchObject({ allocation: 'bound', enrolledMachineId: null, launch: { content: sealed.content } });
+        expect(JSON.stringify(await row(machine.id))).not.toContain('Private computer name');
+        expect(await db.hostedSandboxLease.count()).toBe(1);
+        const funded = await lease(machine.id);
+        expect(funded).toMatchObject({ provider: expectedProvider, teamId: team.id, providerResourceId: 'sandbox-1' });
+        if (teamOnly) {
+            expect(funded.reservedCredits).toBe(0);
+            expect(await offer(offerPath + `&encryptedStartReadiness=1&existingManagedId=${machine.id}`))
+                .toMatchObject({ encryptedStartReady: true, existingTeamFunding: 'provider' });
+        } else {
+            expect(funded.reservedCredits).toBeGreaterThan(0);
+        }
+        const ids = ['ssh-before', 'first', 'ssh-after', 'team-ssh-before', 'team-native', 'team-ssh-after'];
+        const refusals = await inTx(tx => Promise.all(ids.map(id => readHomeProviderRefusalInTx(tx, id))));
+        const refused = expect.objectContaining({ code: expect.any(String) });
+        expect(refusals).toEqual([null, teamOnly ? null : refused, null, null, placement === 'Team native fallback' ? refused : null, null]);
+        expect(web.calls.every(call => !call.includes('/v2/droplets'))).toBe(true);
+        expect(creates).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            metadata: { 'happier-managed-id': machine.id },
+            templateID: expect.stringMatching(/^happier-base-/),
+        }));
+        expect(JSON.stringify(creates.mock.calls)).not.toMatch(/Private computer name|paying|agentStart|recipient/i);
+        expect(web.calls.every(call => !call.includes('/process.Process/') && !call.includes('/files'))).toBe(true);
+    } finally {
+        const stopped = worker.stop();
+        releaseGuestPreparation.resolve();
+        await stopped;
+    }
+}, 60_000);
+
+type HomeFixture = Awaited<ReturnType<typeof openHome>>;
+type EncryptedNativeGuestFixture = HomeFixture & Readonly<{
+    managedId: string;
+    authClock: { earliestMs: number };
+    read: () => ReturnType<HomeFixture['post']>;
+    pairing: (previousTerminalAuthRequestId?: string) => Promise<ManagedForegroundPairingV1>;
+    expiresAt: (pairing: ManagedForegroundPairingV1) => Promise<number>;
+    approve: (pairing: ManagedForegroundPairingV1, verifyRefusals?: boolean) => Promise<{ status: string; machineId?: string }>;
+}>;
+
+async function withEncryptedNativeGuest(run: (fixture: EncryptedNativeGuestFixture) => Promise<void>): Promise<void> {
+    const home = await openHome([entry('first')]);
+    const { account, token, presetId, savedContent, revision, post, row, web, errors } = home;
+    const recoverySecret = tweetnacl.randomBytes(32);
+    const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+    const { publicKey } = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret));
+    const { recipient } = await createConversionRecipientFixture(account.id, recoverySecret);
+    const sealed = await transitionManagedMachinePresetContentEncryptionModeV1({
+        presetId, fromMode: 'plain', toMode: 'e2ee', source: { content: savedContent, recipientEnvelope: null },
+        accountId: account.id, targetContentPublicKey: publicKey, targetAccountRecipient: recipient, randomBytes: tweetnacl.randomBytes,
+    });
+    if (!sealed) throw new Error('Expected the App to seal the preset');
+    expect(await inTx(tx => migrateAccountManagedMachinePresetsForModeInTx(tx, {
+        accountId: account.id, fromMode: 'plain', toMode: 'e2ee', ownerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
+        targetRecipient: recipient, directive: { presets: [{ presetId, expectedRevision: revision, replacement: sealed }], snapshots: [] },
+    }))).toEqual({ status: 'applied' });
+    await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(publicKey, signing) } });
+    await enrollE2eeFixtureAccount(account.id, recoverySecret);
+    const preset = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
+    const input = {
+        selection: { kind: 'preset' as const, homeId, id: presetId, revision: preset.revision },
+        homeFunding: { kind: 'home' as const, size: 'small' as const },
+    };
+    const requestId = randomUUID();
+    const policy = resolveTerminalAuthRequestPolicyFromEnv(process.env);
+    const authClock = { earliestMs: 0 };
+    if (!harness) throw new Error('Expected the Home SQLite harness');
+    const storageRoot = harness.baseDir;
+    const host = Object.values(networkInterfaces()).flat().find(address => address?.family === 'IPv4' && !address.internal)?.address;
+    if (!host) throw new Error('The hosted pairing fixture needs a non-loopback IPv4 interface');
+    const tls = await createEphemeralTlsServerFixture({ additionalIpAddresses: [host] });
+    try {
+        const [cert, key] = await Promise.all([readFile(tls.leafCertificatePath), readFile(tls.privateKeyPath)]);
+        await withAuthenticatedTestApp(async app => {
+            registerTerminalAuthRequestRoutes(app, { terminalAuthPolicy: policy,
+                isTerminalAuthExpired: createdAt => terminalAuthRequestExpiresAt(createdAt, policy) <= Math.max(authClock.earliestMs, Date.now()) });
+            registerAccountEncryptionRoutes(app);
+            registerAccountProfileRoute(app);
+            await machinesRoutes(app);
+            featuresRoutes(app, { homeConnectionDescriptorContinuityStore: createFileHomeConnectionDescriptorContinuityStore(join(storageRoot, 'descriptor.json')) });
+        }, async app => {
+            const url = await app.listen({ host, port: 0 });
+            process.env.HAPPIER_CANONICAL_SERVER_URL = url;
+            process.env.HAPPIER_PUBLIC_SERVER_URL = url;
+            web.state.sourceGuest = { storageRoot, caCertificatePath: tls.caCertificatePath };
+            // The offer stays closed until the sealed Start continuation also exists.
+            const { machine } = await admitManagedAcquire({ requesterAccountId: account.id, custodianAccountId: account.id,
+                homeCreation: {}, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, input }),
+                input: { requestId, input, continuationPresent: false },
+            });
+            const read = (includeForegroundPairing = true) => post(managedMachineActionEndpointPathV1('machines.managed.get'), {
+                homeId, managedId: machine.id, ...(includeForegroundPairing ? { includeForegroundPairing: true } : {}),
+            });
+            const pairing = async (previousTerminalAuthRequestId?: string) => await vi.waitFor(async () => {
+                const result = await read();
+                expect(result.status).toBe(200);
+                expect((await row(machine.id)).allocation, errors()).toBe('bound');
+                expect(result.body, errors()).toHaveProperty('foregroundPairing');
+                const current = ManagedForegroundPairingV1Schema.parse(result.body.foregroundPairing);
+                expect(current.terminalAuthRequestId).not.toBe(previousTerminalAuthRequestId);
+                return current;
+            }, { timeout: 60_000 });
+            const expiresAt = async (current: ManagedForegroundPairingV1) => terminalAuthRequestExpiresAt(
+                (await db.terminalAuthRequest.findUniqueOrThrow({ where: { id: current.terminalAuthRequestId } })).createdAt, policy);
+            const approve = async (current: ManagedForegroundPairingV1, verifyRefusals = false) => {
+                const { approveHostedManagedTerminalPairing } = await loadHostedPairingSigner();
+                const routes: Array<{ path: string; status: number; pairingStatus?: string }> = [];
+                const outcome = await approveHostedManagedTerminalPairing({
+                    target: { homeServerIdentityId: homeId, createRequest: () => async (path, init) => {
+                        if (verifyRefusals && path === '/v1/auth/response' && typeof init?.body === 'string') {
+                            await expectHostedForegroundPairingRefusals({ app, body: init.body, headers: init.headers, requestingAccountId: account.id });
+                        }
+                        const response = await app.inject({ method: init?.method === 'POST' ? 'POST' : 'GET', url: path,
+                            headers: Object.fromEntries(new Headers(init?.headers)),
+                            ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
+                        const pathname = path.split('?')[0]!;
+                        routes.push({ path: pathname, status: response.statusCode, ...(pathname === '/v1/auth/request/status'
+                            ? { pairingStatus: response.json().status } : {}) });
+                        return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
+                    } },
+                    targetCredentials: { token, secret: Buffer.from(recoverySecret).toString('base64url') },
+                    accountId: account.id, managedId: machine.id, pairing: current,
+                });
+                if (verifyRefusals && outcome.status === 'not_found') {
+                    const remainingMs = (await expiresAt(current).catch(() => 0)) - Date.now();
+                    throw new Error(`The App pairing request disappeared (${remainingMs} ms remaining): ${JSON.stringify(routes)}`);
+                }
+                return outcome;
+            };
+            await run({ ...home, managedId: machine.id, authClock, read, pairing, expiresAt, approve });
+        }, { authentication: 'real', https: { cert, key } });
+    } finally {
+        await tls.cleanup();
+    }
+}
+
+it('pairs the bound native rental with the requesting App and enrolls only that Restricted computer', async () => {
+    await loadHostedPairingSigner();
+    await withEncryptedNativeGuest(async ({ account, managedId, row, lease, signedIn, web, read, pairing, approve }) => {
+        const observed = await pairing();
+        const unrequested = await read(false);
+        expect(unrequested.status).toBe(200);
+        expect(unrequested.body).not.toHaveProperty('foregroundPairing');
+        await expect(approve(observed, true)).resolves.toMatchObject({ status: 'approved', machineId: observed.machineId });
+        await signedIn(managedId);
+        const enrolled = await row(managedId);
+        expect(enrolled.enrolledMachineId).toBe(deriveManagedRestrictedMachineIdV1({ homeId, accountId: account.id,
+            managedId, installationId: observed.installationId }));
+        expect(await db.machine.findUniqueOrThrow({ where: { id: enrolled.enrolledMachineId! } })).toMatchObject({ accessClass: 'restricted' });
+        expect(await lease(managedId)).toMatchObject({ provider: 'first', providerResourceId: 'sandbox-1', status: 'running' });
+        expect(web.sandboxes.size).toBe(1);
+        expect((await read()).body).not.toHaveProperty('foregroundPairing');
+    });
+}, 120_000);
+
+it('replaces an unclaimed native pairing on worker restart while keeping the same rental', async () => {
+    await loadHostedPairingSigner();
+    await withEncryptedNativeGuest(async ({ managedId, lease, row, signedIn, web, startWorker, pairing, expiresAt, approve }) => {
+        const original = await pairing();
+        const originalExpiry = await expiresAt(original);
+        const originalLease = await lease(managedId);
+        await worker.stop();
+        startWorker();
+
+        const current = await pairing(original.terminalAuthRequestId);
+        expect(current).toMatchObject({ installationId: original.installationId, machineId: original.machineId, requestId: original.requestId });
+        expect(current.publicKeyHex).not.toBe(original.publicKeyHex);
+        expect(await expiresAt(current)).toBe(originalExpiry);
+        expect(Date.now()).toBeLessThan(originalExpiry);
+        await expect(approve(original)).resolves.toMatchObject({ status: 'not_found' });
+        await expect(approve(current)).resolves.toMatchObject({ status: 'approved', machineId: current.machineId });
+        await signedIn(managedId);
+        expect((await row(managedId)).enrolledMachineId).toBe(current.machineId);
+        expect(await lease(managedId)).toMatchObject({ id: originalLease.id, providerResourceId: originalLease.providerResourceId, status: 'running' });
+        expect(web.state.created).toBe(1);
+    });
+}, 120_000);
+
+it('ends an unapproved native rental when the requesting App leaves and pairing expires', async () => {
+    await withEncryptedNativeGuest(async ({ managedId, row, lease, web, errors, read, pairing, expiresAt, authClock }) => {
+        const original = await pairing();
+        authClock.earliestMs = await expiresAt(original);
+        await vi.waitFor(async () => {
+            const result = await read();
+            expect(result.status).toBe(200);
+            expect(result.body, errors()).toMatchObject({ machine: { homeCreation: { errorCode: 'auth_request_expired' } } });
+            expect(result.body).not.toHaveProperty('foregroundPairing');
+            expect(await row(managedId)).toMatchObject({ enrolledMachineId: null, allocation: 'confirmed-absent' });
+            expect(web.sandboxes.size).toBe(0);
+        }, { timeout: 20_000 });
+        expect(await lease(managedId)).toMatchObject({ status: 'failed', endedAt: expect.any(Date) });
+    });
+}, 60_000);
+
+it('withdraws expired native pairing when the worker restarts before the provider deletes the rental', async () => {
+    await withEncryptedNativeGuest(async ({ managedId, row, lease, net, web, errors, read, pairing, expiresAt, startWorker }) => {
+        const original = await pairing();
+        const originalExpiry = await expiresAt(original);
+        const providerResourceId = (await lease(managedId)).providerResourceId;
+        await worker.stop();
+
+        let deleting = false;
+        let nativeProbeAttempted = false;
+        const deleteAllowed = Promise.withResolvers<void>();
+        net.before = async (path, init) => {
+            if (path === '/process.Process/Start') {
+                nativeProbeAttempted = true;
+                throw new TypeError('fetch failed');
+            }
+            if (path === '/sandboxes/' + providerResourceId && init?.method === 'DELETE') {
+                deleting = true;
+                await deleteAllowed.promise;
+            }
+        };
+        vi.setSystemTime(new Date(originalExpiry));
+        try {
+            startWorker();
+            await vi.waitFor(async () => {
+                const result = await read();
+                expect(result.status).toBe(200);
+                expect(result.body, errors()).toMatchObject({ machine: { homeCreation: { errorCode: 'auth_request_expired' } } });
+                expect(result.body).not.toHaveProperty('foregroundPairing');
+            }, { timeout: 20_000 });
+            expect(nativeProbeAttempted).toBe(false);
+            await vi.waitFor(() => expect(deleting).toBe(true));
+            expect(web.sandboxes.size).toBe(1);
+            expect(Boolean(readHostedForegroundPairingBinding(await row(managedId))?.sealedPairing)).toBe(false);
+        } finally {
+            deleteAllowed.resolve();
+            vi.useRealTimers();
+        }
+        await vi.waitFor(async () => {
+            expect(await row(managedId)).toMatchObject({ enrolledMachineId: null, allocation: 'confirmed-absent' });
+            expect(web.sandboxes.size).toBe(0);
+        }, { timeout: 20_000 });
+        expect(await lease(managedId)).toMatchObject({ status: 'failed', endedAt: expect.any(Date) });
+    });
+}, 60_000);
+
+it('answers whether the Home is ready for an encrypted cloud computer when asked', async () => {
+    const ssh = entry('ssh', { provider: { pluginId: 'happier.machine.digitalocean', localId: 'digitalocean' } });
+    const e2b = entry('e2b');
+    const boat = entry('boat', { provider: { pluginId: 'happier.machine.boat', localId: 'boat' } });
+    const { account, offer, configure } = await openHome([ssh, e2b, boat]);
+    const directPath = CLOUD_COMPUTER_OFFER_PATH_V1 + '?funding=direct';
+    const readinessPath = directPath + '&encryptedStartReadiness=1';
+    configure([ssh]);
+    const plainOffer = await offer(directPath);
+    expect(plainOffer).toMatchObject({ sizes: ['small'] });
+    expect(await offer(readinessPath)).toEqual(plainOffer);
+
+    await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
+    configure([ssh, e2b, boat]);
+    expect(await offer()).not.toHaveProperty('encryptedStartReady');
+    const ready = readEncryptedHomeComputerStartReadiness();
+    expect(await offer(readinessPath)).toMatchObject({ sizes: expect.arrayContaining(['small']), encryptedStartReady: ready });
+    configure([boat]);
+    expect(await offer(readinessPath)).toMatchObject({ sizes: expect.arrayContaining(['small']), encryptedStartReady: ready });
+    configure([ssh]);
+    expect(await offer()).toMatchObject({ sizes: ['small'] });
+    expect(await offer(readinessPath)).toEqual({ sizes: [], sources: [], encryptedStartReady: false });
+}, 60_000);
+
+it('refuses to create a cloud computer for an encrypted Account from an unsealed preset', async () => {
     const { account, web, press } = await openHome([entry('first')]);
     await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
     expect(await press()).toMatchObject({ status: 409, body: { code: 'acquisition_disabled' } });

@@ -23,6 +23,7 @@ import { listRequesterRoleIdsV1, RequesterRolesV1Schema } from '../../prompts/ro
 import { PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
 import type { PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../../workspaces/workspaceSyncTopology.js';
+import { ManagedMachineForegroundCreationSetupV1Schema } from '../../machines/managed/managedMachinePresetV1.js';
 import type { StartProjectV1 } from '../../projects/projectAccountRowsV1.js';
 import type { PreparedStartProjectV1 } from '../../projects/projectRequestRowsV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetupV1.js';
@@ -204,6 +205,8 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   gitIdentity: z.optional(ScmGitIdentitySchema),
   /** The Session's `startProject` grant brings the person's own Project in its folder. */
   project: z.optional(z.literal(true)),
+  /** Setup for the newly rented computer, carried only inside the sealed first start. */
+  creationSetup: z.optional(ManagedMachineForegroundCreationSetupV1Schema),
   /** For a Session that moves here, or copies another one's conversation: what its person's own computer would know when it writes the Agent's recap. */
   recap: z.optional(z.strictObject({
     maxSeedChars: z.optional(HappierReplayWritableMaxSeedCharsSchema),
@@ -223,6 +226,7 @@ export type RestrictedSessionStartValuesV1 = Readonly<z.infer<typeof RestrictedS
 /** A readable start carries one Role and tool-server names, with no sealed handoff data. */
 export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => RestrictedSessionStartValuesV1Schema.check(
   z.refine(values => values.recap === undefined, 'A readable start carries no handoff recap'),
+  z.refine(values => values.creationSetup === undefined, 'A readable start carries no private creation setup'),
   z.refine(values => !values.mcp?.servers.some(server => server.entry !== undefined), 'A readable start carries only tool-server names'),
   z.refine(values => !values.roles || listRequesterRoleIdsV1(values.roles).length <= 1, 'Such a start brings only the Role it starts with'),
 ));

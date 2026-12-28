@@ -41,6 +41,8 @@ import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCrede
 import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, requireManagedControllerFromFacts, requireManagedHomeInTx, sameManagedInput, readManagedCurrentRequestId, readManagedSettledRebuildRequestId, isAcceptedManagedDelete, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
 import { isHomeProvidedMachine, isHomeRunManagedMachine } from "./managedMachineProjection";
 import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, cancelManagedWaitingRun, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding, revokePendingManagedPairingInTx } from "./managedRead";
+import { readHostedForegroundPairingManagedId } from "./hostedForegroundPairing";
+import { isPairingPresentUserSignIn } from "@/app/api/utils/requirePresentUser";
 import { bindPresetAcquiredMachineToAutomationRunInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
@@ -72,7 +74,7 @@ import { consumeUnclaimedTerminalAuthRequestInTx } from '@/app/api/routes/auth/t
 import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt } from '@/app/api/routes/auth/terminalAuthRequestPolicy';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, issueRestrictedPlainMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx, readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
+import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, issueRestrictedPlainMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx, readManagedEnrollmentAccessInTx, readEncryptedHomeComputerStartReadiness } from './restrictedControllerEnrollment';
 import { listPendingManagedMachineSignInOccurrences, reportManagedMachineSignInOccurrence } from './managedSignInOccurrence';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { MANAGED_HOSTED_SSH_PATH_V1, ManagedHostedSshInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -702,6 +704,9 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             : binding?.actionId === SESSION_HANDOFF_ACTION_ID_V1 && binding.handoffAdmission ? binding.handoffAdmission.targetMachineId : undefined;
         return request.externalActionDeploymentChildAdmission?.snapshotManagedMachine
             ?? getManagedMachine({ actorAccountId: request.userId, input: request.body,
+                includeForegroundPairing: 'includeForegroundPairing' in request.body && request.body.includeForegroundPairing === true
+                    && !request.externalActionExecutionAuthorized
+                    && isPairingPresentUserSignIn(request, request.authMachineId ?? null, undefined),
                 ...(enrolledMachineId ? { enrolledMachineId } : {}) });
     }));
     app.post(managedMachineActionEndpointPathV1("machines.managed.cancel"), { preHandler: app.authenticate, schema: { body: ManagedMachineActionInputSchemasV1["machines.managed.cancel"], response: { 200: ManagedMachineActionOutputSchemasV1["machines.managed.cancel"] } } }, async (request, reply) => respond(reply, async () => {
@@ -808,6 +813,10 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         // A device that makes the computer itself sends the policy it chose along.
         const pressed = ownPress && !request.body.presetPolicy && request.body.originalActionEnvelope?.v === 1
             ? ManagedAcquireInputV1Schema.parse(request.body.originalActionEnvelope.input) : undefined;
+        if ('homeFunding' in request.body.input && request.body.input.homeFunding
+            && (!pressed || !readEncryptedHomeComputerStartReadiness())) {
+            throw new ManagedMachineError('acquisition_disabled');
+        }
         return await admitManagedAcquire({ custodianAccountId, requesterAccountId: request.userId,
             ...(pressed ? { homeCreation: pressed.agentStart ? { agentStart: pressed.agentStart } : {} } : homeMade ? { homeCreation: { required: true } } : {}),
             ...(reviewedSessionAcquire
@@ -1022,6 +1031,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 await acquireAccountSessionOwnerMetadataFenceInTx(tx, row.custodianAccountId, 'content');
                 const terminal = await tx.terminalAuthRequest.findUnique({ where: { publicKey: publicKeyHex } });
                 if (!terminal) throw new ManagedPairingApprovalError({ status: 'not_found' });
+                if (readHostedForegroundPairingManagedId(terminal.id) !== null) throw new ManagedMachineError('enrollment_retired');
                 if (isTerminalAuthExpired(terminal.createdAt)) throw new ManagedPairingApprovalError({ status: 'expired' });
                 if (!terminal.supportsV2 || !terminal.claimSecretHash || terminal.deploymentAppEnrollment !== null) {
                     throw new ManagedPairingApprovalError({ status: 'update_required' });

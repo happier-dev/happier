@@ -14,7 +14,7 @@ import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surf
 import type { OpenedMachinePresetActionOutputV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 type PresetMutationResultV1 = OpenedMachinePresetActionOutputV1<'machines.presets.update'>;
 import { hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { machinePresetCopyDraft, machinePresetEditContinuationDraft, type MachinePresetEditContinuation, type MachinePresetEditDraft, type SavedMachinePresetReference } from './machinePresetEditDraft';
+import { machinePresetCopyDraft, machinePresetEditContinuationDraft, machinePresetEditDraftContent, type MachinePresetEditContinuation, type MachinePresetEditDraft, type SavedMachinePresetReference } from './machinePresetEditDraft';
 import { createManagedCredentialSelectionV1, readManagedCredentialSelectionValueV1, type ManagedControllerV1, type ManagedCredentialSelectionV1, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedConfigurationCost, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { ExternalActionManagedAdmissionReceiptV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -750,7 +750,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 // An Add-to-Preset hand-off for this preset starts from the saved setup plus its item.
                 const handOff = continuation?.preset?.id === row.id;
                 const setup = handOff ? continuationSeed : row.setup;
-                setSetupOnlyDraft(current => current ?? { name: row.name, ...(setup ? { setup } : {}) });
+                setSetupOnlyDraft(current => current ?? (row.funding
+                    ? machinePresetCopyDraft({ ...row, setup }, row.name)
+                    : { name: row.name, ...(setup ? { setup } : {}) }));
                 if (handOff && !continuationEntered.current) {
                     continuationEntered.current = true;
                     if (continuationSetup?.ok === false) setError('machine_setup_conflict', 'save');
@@ -1156,14 +1158,18 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const base = props.presetOnly ? presetDraftBase.current : null;
         // The update replaces authored content. Both editors keep the hidden fields from the revision being saved.
         const retained = base ?? (draft?.preset && preset?.id === draft.preset.id ? preset : null);
-        const result = await presetClient.saveDraft({ draft: {
-            projectFiles: retained?.projectFiles, credentialBroker: retained?.credentialBroker, funding: base?.funding,
-            ...saveDraft,
-        }, ...(base ? {
-            preset: { ...base, revision: continuation?.preset?.id === base.id ? continuation.preset.revision : base.revision },
-        } : then && flowSavedPreset.current ? { preset: flowSavedPreset.current }
-            : { id: randomUUID(), owner: teamId ? { kind: 'team' as const, teamId }
-            : { kind: 'account' as const, accountId: activeBinding.accountId } }) }, callbacks);
+        const savedDraft = { projectFiles: retained?.projectFiles, credentialBroker: retained?.credentialBroker, funding: base?.funding, ...saveDraft };
+        const currentPreset = base ? { ...base, revision: continuation?.preset?.id === base.id ? continuation.preset.revision : base.revision } : null;
+        // This editor doesn't show the policy of a cloud computer the Home pays for, so its update names only the content.
+        const result = setupOnlyEdit && currentPreset?.funding?.kind === 'home' && !currentPreset.launch
+            ? await presetClient.execute('machines.presets.update', {
+                homeId: catalog.homeId, id: currentPreset.id, expectedRevision: currentPreset.revision,
+                patch: { privateContent: machinePresetEditDraftContent(savedDraft).privateContent },
+            }, { ...callbacks, preset: currentPreset })
+            : await presetClient.saveDraft({ draft: savedDraft, ...(currentPreset ? { preset: currentPreset }
+                : then && flowSavedPreset.current ? { preset: flowSavedPreset.current }
+                    : { id: randomUUID(), owner: teamId ? { kind: 'team' as const, teamId }
+                        : { kind: 'account' as const, accountId: activeBinding.accountId } }) }, callbacks);
         if (!abort.signal.aborted) { if (result.kind === 'succeeded') completed(result.value); else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail, result.failure); }
         } catch { if (!abort.signal.aborted) failed('unavailable', 'save'); }
     };

@@ -83,7 +83,7 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
   attribution: RequesterWorkAttributionV1Schema, homeServerIdentityId: z.string().check(z.minLength(1)),
   // The start the Home signed for this person and this installation.
   start: z.optional(ExternalActionExecutionAuthorizationV1Schema),
-  startValues: z.optional(RestrictedSessionStartValuesV1Schema),
+  startValues: z.optional(z.omit(RestrictedSessionStartValuesV1Schema, { creationSetup: true })),
   // The Role the start chose, with its text and notes. A change while the Session runs removes it.
   role: z.optional(SessionRolesV1Schema),
   // Which key the person's device sealed for the Session; not the key.

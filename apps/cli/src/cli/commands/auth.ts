@@ -5,6 +5,8 @@ import { showAuthHelp } from './auth/help';
 import type { SignInFailure } from './auth/exitCodes';
 import { wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
+const PREPARE_HOSTED_MANAGED_PAIRING_AUTH_SUBCOMMAND = 'prepare-hosted-managed-pairing';
+
 /** `login` returns the failure it already reported, so a command that runs it cannot take it for a sign-in. */
 export async function handleAuthCommand(
   args: string[],
@@ -60,6 +62,9 @@ export async function handleAuthCommand(
       return await (await import('./auth/login')).handleAuthLogin(args.slice(1), signal);
     case 'request':
       await (await import('./auth/request')).handleAuthRequest(args.slice(1), signal);
+      return;
+    case PREPARE_HOSTED_MANAGED_PAIRING_AUTH_SUBCOMMAND:
+      await (await import('./auth/request')).handleAuthRequest(args.slice(1), signal, undefined, 'hosted-pairing');
       return;
     case 'approve':
       await (await import('./auth/approve')).handleAuthApprove(args.slice(1), signal, explicitServerSelection);
@@ -137,14 +142,15 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
       } });
       process.exit(exitCode);
     }
-    if ((phase === 'request' || phase === 'wait') && wantsJson(context.args)) {
+    if ((phase === 'request' || phase === PREPARE_HOSTED_MANAGED_PAIRING_AUTH_SUBCOMMAND || phase === 'wait')
+      && wantsJson(context.args)) {
       // Auth errors may carry HTTP bodies and pairing secrets. Finite remote
       // enrollment consumes only this credential-free diagnostic projection.
       const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
       const availability = classifyServerEndpointError(error);
       const registrationRefusal = (await import('@/api/machine/machineRegistrationErrors')).readMachineRegistrationRefusal(error);
       const homeUnavailable = phase === 'wait' && ['network', 'timeout', 'server_error', 'dependency_unavailable', 'rate_limited'].includes(availability.kind);
-      await writeJsonStdout({ v: 1, ok: false, kind: `auth_${phase}`, error: {
+      await writeJsonStdout({ v: 1, ok: false, kind: phase === 'wait' ? 'auth_wait' : 'auth_request', error: {
         code: homeUnavailable ? 'AUTH_WAIT_HOME_UNAVAILABLE'
           : readGuestAuthErrorCode(diagnostic.code) ?? (phase === 'wait' ? 'AUTH_WAIT_FAILED' : 'AUTH_REQUEST_FAILED'),
         category,

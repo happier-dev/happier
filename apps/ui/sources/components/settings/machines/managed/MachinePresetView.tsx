@@ -266,7 +266,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         ? visiblePreset.owner.accountId === detail.accountId
         : Boolean(teamState?.team.capabilities.viewTeam);
     const mark = presentation.mark;
-    // A cloud computer of the Home: the App made this preset for one source of hours, and there is nothing in it to choose.
+    // The App made a cloud computer preset for one source of hours.
     const cloudFunding = visiblePreset?.funding?.kind === 'home' ? visiblePreset.funding : null;
     const cloudComputerOffer = useCloudComputerOffer(catalog.binding, { enabled: cloudFunding !== null && visiblePreset?.archivedAt === undefined });
     const hoursHeld = useCloudComputerHoldsHours(props.serverId, catalog.binding?.accountId, visiblePreset?.archivedAt === undefined ? cloudFunding : null);
@@ -447,9 +447,11 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         </>
     </RowArrivalReveal>;
     // What it puts on a Machine leads the page; whoever can manage it edits it in the one editor.
-    const editSetup = canManage && !archived ? visibleCreation ? () => openConfiguration(true)
+    const canEditSetup = canManage && !archived && (!cloudFunding
+        || visiblePreset.contentEncryptionMode === 'e2ee' && visiblePreset.owner.kind === 'account');
+    const editSetup = canEditSetup ? visibleCreation ? () => openConfiguration(true)
         : () => navigate(`/settings/machines/presets/${encodeURIComponent(visiblePreset.id)}?serverId=${encodeURIComponent(props.serverId)}&edit=true`) : undefined;
-    const setup: MachinePresetDetailModel['setup'] = { value: visiblePreset.setup, scope: detail.scope, ...(editSetup && !cloudFunding ? { onEdit: editSetup } : {}) };
+    const setup: MachinePresetDetailModel['setup'] = { value: visiblePreset.setup, scope: detail.scope, ...(editSetup ? { onEdit: editSetup } : {}) };
     const audience: MachinePresetDetailModel['audience'] = { title: ownerTitle,
         description: visiblePreset.owner.kind === 'account' ? t('machinePresets.audiencePersonalHelp') : undefined,
         leading: <Icon name={visiblePreset.owner.kind === 'team' ? 'users' : 'user-circle'} color={theme.colors.text.secondary} />,
@@ -466,7 +468,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             row.presetRevision !== visiblePreset.revision ? t('machinePresets.historyRevision', { revision: row.presetRevision }) : null,
             row.subtitle ?? joinedPresence(row)].filter(Boolean).join(' · '),
         mark, onPress: () => navigate(row.href) }));
-    // A setup-only preset: what it sets up, who can use it, and archive; nothing about creating Machines.
+    // Setup-only and Home-funded presets share the editor for presets without a provider launch.
     if (!visibleCreation) return <MachinePresetDetail compact={layout?.mode !== 'split'} testID="machine-preset.detail" model={{
         name: visiblePreset.name, setup,
         mark: <ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.header} />,
@@ -480,8 +482,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             spec: cloudFunding ? cloudComputerSizeText(cloudFunding.size) : '',
             facts: cloudFunding && !archived ? describeCloudComputerHours(cloudFunding, cloudComputerOffer, hoursHeld) : [], cost: null, ...(visiblePreset.setup ? { setup: visiblePreset.setup } : {}),
             // The same Edit as a preset that creates Machines, into the one editor.
-            ...(canManage && !cloudFunding && visiblePreset.archivedAt === undefined ? { secondary: [{ label: t('machinePresets.editSetup'), testID: 'machine-preset.edit',
-                onPress: () => navigate(`/settings/machines/presets/${encodeURIComponent(visiblePreset.id)}?serverId=${encodeURIComponent(props.serverId)}&edit=true`),
+            ...(editSetup ? { secondary: [{ label: t('machinePresets.editSetup'), testID: 'machine-preset.edit',
+                onPress: editSetup,
                 disabled: busy }], secondaryNote: t('machinePresets.setupOnlyEditNote') } : {}) },
         archiveHelp: t(cloudFunding ? 'machinePresets.archiveHelp' : 'machinePresets.archiveSetupHelp'),
         ...archiveActions, archivePending: busy, notice,

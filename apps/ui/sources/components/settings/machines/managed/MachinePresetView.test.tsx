@@ -1161,6 +1161,68 @@ describe('reachable preset detail', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('edits an encrypted cloud computer Setup and preserves funding and saved machine policy', async () => {
+    const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+    const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
+    const { applyManagedMachinePresetUpdateFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { openManagedMachinePresetRecipientProjectionWithDataKeyV1, projectManagedMachinePresetForRecipientV1 } =
+      await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+    const credentials = { token: createAccountTokenForTests('owner', { currentAccount: true }),
+      secret: encodeBase64(new Uint8Array(32).fill(41), 'base64url') };
+    const encryption = await createEncryptionFromAuthCredentials(credentials);
+    const homeId = 'srv_cloud-setup-home';
+    const { serverId, currentness } = await addSealingAccountHomeForTests(harness, { name: 'Cloud setup',
+      serverUrl: 'https://cloud-setup.example.test', serverIdentityId: homeId, accountId: 'owner', currentAccount: true, credentials });
+    const recipient = createManagedPresetRecipientCensusFixture({ accountId: 'owner', currentness, contentPublicKey: encryption.contentDataKey });
+    const content = { v: 1 as const, name: 'Cloud build', funding: { kind: 'home' as const, size: 'standard' as const } };
+    const id = 'cloud-build';
+    const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: 'owner', encryption,
+      preset: { presetId: id, content, recipientCensus: [recipient], randomBytes: length => new Uint8Array(length).fill(42) } });
+    const policy = { retention: { kind: 'unused', afterMs: 120_000, effect: 'stop' },
+      wakeOnAcceptedMessage: true, simultaneousLimit: { maximum: 3 } } as const;
+    let stored = ManagedMachinePresetV1Schema.parse({ id, homeId, revision: 1, owner: { kind: 'account', accountId: 'owner' },
+      contentEncryptionMode: 'e2ee', ...sealed, ...policy });
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+    harness.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+    harness.answer(serverId, '/v1/kv/bulk', { body: { values: [] } });
+    harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: { kind: 'ready', contentEncryptionMode: 'e2ee',
+      recipients: [{ ...recipient, envelopeStatus: 'prepared' }] } });
+    harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
+      stored = applyManagedMachinePresetUpdateFixture(stored, ManagedMachinePresetUpdateInputV1Schema.parse(value));
+      return { body: { kind: 'saved', preset: stored } };
+    } });
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+    route.params = { serverId: scopeId, presetId: id };
+    const screen = await renderSettingsView(<MachinePresetScreen />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.tree.findByType(MachinePresetDetail).props.model.name).toBe(content.name));
+      expect(screen.findByTestId('machine-preset.edit')).not.toBeNull();
+      await screen.pressByTestIdAsync('machine-preset.edit');
+      const target = new URL(route.push.mock.lastCall?.[0], 'https://app.test');
+      route.params = { serverId: target.searchParams.get('serverId')!, presetId: id, edit: target.searchParams.get('edit')! };
+      await screen.update(<MachinePresetScreen />);
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.setup.setup.input')).not.toBeNull());
+      const body = 'echo prepared by the approving App';
+      await act(async () => screen.changeTextByTestId('managed-config.setup.setup.input', body));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled, screen.getTextContent()).toBe(false));
+      await screen.pressByTestIdAsync('managed-config.create');
+      await waitForHomeGovernance(() => expect(stored.revision,
+        JSON.stringify({ text: screen.getTextContent(), requests: harness.requests.map(request => request.path) })).toBe(2));
+      const projection = projectManagedMachinePresetForRecipientV1({ ...stored, recipientAccountId: 'owner' });
+      expect(await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: id, projection,
+        openDataKey: encryptedDataKey => encryption.decryptEncryptionKey(encryptedDataKey, {
+          serverId: scopeId, accountId: 'owner', dataKeyPurpose: 'machine-preset', workClass: 'interactive',
+        }) })).toMatchObject({ funding: content.funding, setup: { scripts: [{ body }] } });
+      const update = ManagedMachinePresetUpdateInputV1Schema.parse(harness.requestsFor('/v1/machines/presets/update')[0]?.input);
+      expect(update.patch).not.toHaveProperty('retention');
+      expect(update.patch).not.toHaveProperty('wakeOnAcceptedMessage');
+      expect(update.patch).not.toHaveProperty('simultaneousLimit');
+      expect(stored).toMatchObject(policy);
+      expect(JSON.stringify(update)).not.toContain(body);
+      expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toEqual([]);
+    } finally { await screen.unmount(); }
+  });
+
   it('holds the preset page itself while its first read runs, then lands the preset in place', async () => {
     const serverId = await seed();
     await seedConfiguration(serverId);

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { isJsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { recordHomeComputerResourceInTx } from '@/app/sandboxes/sandboxLedger';
 import { teamOwnsStandingComputeProviderInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import type { PrivateProvisionBrokerOccurrenceV1, PrivateProvisionBrokerOperationReceiptV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
@@ -127,7 +129,7 @@ async function hasPendingManagedCleanupTargetInTx(tx: Tx, row: StoredManagedMach
 async function isSetupLeftUndoneInTx(tx: Tx, row: StoredManagedMachine, admitted: StoredManagedAdmission): Promise<boolean> {
     // The Home may turn an encrypted Account's computer on, but not open its setup to finish it.
     return row.desired === 'stop' && row.enrolledMachineId !== null && !admitted.homeCreation?.pending && !admitted.privateProvisionBroker
-        && admitted.hostedTeardownCopyDataKeySealed === undefined
+        && !admitted.homeFunding && admitted.hostedTeardownCopyDataKeySealed === undefined
         && await tx.machine.count({ where: { id: row.enrolledMachineId, ...NEVER_REPORTED_MACHINE, signInId: { not: null } } }) === 1
         && await tx.automationRun.count({ where: { id: row.admittedActionRequestId, state: 'queued' } }) === 0;
 }
@@ -404,7 +406,7 @@ export async function admitManagedControl(params: Readonly<{
         const homePower = canHomeStartManagedMachine(row);
         // Whoever asks hears it now: the worker could only try the same copy again and again.
         if (homePower && row.allocation === 'bound' && request.action === MANAGED_POWER_SET_ACTION_ID_V1 && admitted.hostedTeardownCopyDataKeySealed !== undefined) {
-            if ((await readHostedNativeTarget(row))?.resource === undefined) throw new ManagedMachineError('computer_unreadable');
+            if ((await readHostedNativeTarget(row, tx))?.resource === undefined) throw new ManagedMachineError('computer_unreadable');
             if (await openMadeComputerCredentialInTx(tx, row) === null) throw new ManagedMachineError('computer_key_unavailable');
         }
         if (!controller && immediateStop && !homePower && !params.accountPowerExecutor) {
@@ -1236,6 +1238,7 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
     requestAuthority?: 'creation' | 'intent';
     cleanupReconciliation?: boolean;
     expectedPresetContentDigest?: string;
+    homeProviderResource?: JsonValue;
 }> = {}) {
     return await inManagedMachinePublicationTx(canonical, async (tx) => {
         const requestAuthority = options.requestAuthority ?? 'creation';
@@ -1261,6 +1264,11 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
             const { presetContentOverride: _override, ...nextAdmission } = admitted;
             if (canonical.result.kind === "bound") {
                 if (row.allocation !== "may-exist" && row.allocation !== "bound") throw new ManagedMachineError("intent_changed");
+                if (options.homeProviderResource !== undefined) {
+                    const resource = options.homeProviderResource;
+                    if (!isHomeProvidedMachine(row) || !isJsonObject(resource)) throw new ManagedMachineError('resource_mismatch');
+                    await recordHomeComputerResourceInTx(tx, row.id, resource);
+                }
                 const commitment = canonical.resourceIdentityCommitment;
                 if (admitted.reuseIdle && !commitment) throw new ManagedMachineError('resource_mismatch');
                 if (commitment) {

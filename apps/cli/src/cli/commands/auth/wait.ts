@@ -52,6 +52,7 @@ type PendingAuthState = Readonly<{
   pairingRequirement: 'v3';
   homeConnectionDescriptor?: HomeConnectionDescriptorV1;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
+  hostedManagedPairingAccountId?: string;
   installationBindingCandidate?: MachineInstallationPairingCandidateV1;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
@@ -166,6 +167,12 @@ function parsePendingAuthState(raw: string): PendingAuthState {
   if (managedEnrollment && (!parsedDescriptor?.success || managedEnrollment.homeId !== normalizedServerIdentityId)) {
     throw new Error('Invalid auth state (managed enrollment Home)');
   }
+  const hostedManagedPairingAccountId = parsed.hostedManagedPairingAccountId;
+  if (hostedManagedPairingAccountId !== undefined && (typeof hostedManagedPairingAccountId !== 'string'
+    || !hostedManagedPairingAccountId || !managedEnrollment || !('managedId' in managedEnrollment)
+    || installationBindingCandidate?.supportsRestrictedMachine !== true)) {
+    throw new Error('Invalid auth state (hosted managed pairing)');
+  }
   const remoteProfileId = parsed.remoteProfileId;
   if (remoteProfileId !== undefined && (typeof remoteProfileId !== 'string' || !remoteProfileId.trim())) {
     throw new Error('Invalid auth state (remote profile)');
@@ -198,6 +205,7 @@ function parsePendingAuthState(raw: string): PendingAuthState {
     pairingRequirement: 'v3',
     ...(parsedDescriptor?.success ? { homeConnectionDescriptor: parsedDescriptor.data } : {}),
     ...(managedEnrollment ? { managedEnrollment } : {}),
+    ...(hostedManagedPairingAccountId ? { hostedManagedPairingAccountId } : {}),
     ...(installationBindingCandidate ? { installationBindingCandidate } : {}),
     ...(parsed.deploymentAppBinding !== undefined ? { deploymentAppBinding: DeploymentAppMachineBindingV1Schema.parse(parsed.deploymentAppBinding) } : {}),
     ...(parsed.initialMachineMetadata !== undefined ? { initialMachineMetadata: ManagedEnrollmentMachineMetadataV1Schema.parse(parsed.initialMachineMetadata) } : {}),
@@ -352,6 +360,9 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
         supportsTokenOnly: true,
         ...(state.installationBindingCandidate?.supportsRestrictedMachine ? { supportsRestrictedMachine: true } : {}),
       });
+      if (state.hostedManagedPairingAccountId && opened.type !== 'restricted' && opened.type !== 'failure') {
+        throw new AuthWaitError('AUTH_RESPONSE_INVALID', 'The Home returned an unrequested sign-in.');
+      }
       // What a restricted answer signed names its Home, and its sign-in reads nothing there before the computer is registered.
       if (target.descriptor && opened.type !== 'restricted') {
         await retryHomeOperation(homeRetry, async () => {
@@ -378,6 +389,7 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
         await removeProtectedLocalStateFile(statePath, PENDING_AUTH_STATE_PROTECTION);
         completion = await completeRestrictedPairing({ token, enrollment: managedMachineEnrollment, claimed: claimData,
           candidate: installationBindingCandidate, accountPqBindingDigest: opened.accountPqBindingDigest,
+          hostedManagedPairingAccountId: state.hostedManagedPairingAccountId,
           runtimeOrigin: acquired.runtime.runtimeOrigin, serverId: configuration.activeServerId, machineDisplayName, initialMachineMetadata,
           timeoutMs: () => Math.max(1, homeRetry.deadlineMs - Date.now()), signal });
       } else {

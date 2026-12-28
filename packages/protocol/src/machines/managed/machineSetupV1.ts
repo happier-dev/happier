@@ -3,7 +3,8 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
-import { SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
+import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference,
+  type SavedSecretReferenceV1, SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import { MachineRecipeSelectionV1Schema, MachineRecipeImpactV1Schema, MachineSetupScriptCheckV1Schema,
   type MachineRecipeReferenceV1, type MachineRecipeSelectionV1 } from '../setup/machineRecipeV1.js';
 import { StoredAppPresetInputV1Schema, type DeploymentTemplateRefV1, type StoredAppPresetInputV1 } from '../../deployments/storedAppInputV1.js';
@@ -79,6 +80,23 @@ export type MachineSetupV1 = Readonly<{
   scripts?: MachineSetupScriptV1[];
   secretRefs?: z.infer<typeof SecretReferenceOverlayV1Schema>;
 }>;
+
+export function readMachineSetupScriptSavedSecretReferencesV1(sources: readonly MachineSetupV1[]): readonly SavedSecretReferenceV1[] {
+  return sources.flatMap(({ scripts, secretRefs }) => scripts?.some(script => script.body) && secretRefs
+    ? listSecretReferenceOverlayV1BindingNames(secretRefs).flatMap(name => {
+      const reference = readSecretReferenceOverlayV1Reference(secretRefs, name);
+      return reference ? [reference] : [];
+    }) : []);
+}
+
+export function hasUnsupportedMachineSetupScriptCheckV1(sources: readonly MachineSetupV1[]): boolean {
+  return sources.some(setup => setup.scripts?.some(script => script.body && script.check?.requiredFacts?.length));
+}
+
+/** Private setup executes on the new computer; an App needs a deployment at its Home. */
+export function readPrivateCreationSetupRefusalV1(setup: MachineSetupV1 | undefined): 'machine_setup_app_preparation_unavailable' | null {
+  return setup?.items?.some(item => item.kind === 'app') ? 'machine_setup_app_preparation_unavailable' : null;
+}
 
 /** Partition the whole-item prefix already selected by the preparation owner. */
 export function splitMachineSetupForPreparationV1(setup: MachineSetupV1, bakedItemCount: number): Readonly<{

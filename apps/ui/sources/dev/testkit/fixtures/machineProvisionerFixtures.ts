@@ -42,10 +42,14 @@ export async function sealManagedPresetForFixtureAccount(input: Readonly<{
     homeId: string;
     accountId: string;
     encryption: Encryption;
+    /** The seal of a device with the Account's content root. Without it the envelope needs only the public key. */
+    provesAccount?: true;
     preset: Omit<Extract<ManagedMachinePresetContentSealParamsV1, { mode: 'e2ee' }>, 'mode' | 'homeId' | 'actor'>;
 }>) {
     return await sealManagedMachinePresetContentV1({ ...input.preset, mode: 'e2ee', homeId: input.homeId,
-        actor: { accountId: input.accountId, readXWingPublicKey: () => input.encryption.readOwnAccountXWingPublicKey() } });
+        actor: { accountId: input.accountId, readXWingPublicKey: () => input.encryption.readOwnAccountXWingPublicKey(),
+            ...(input.provesAccount ? { sealOwnDataKey: async (dataKey: Uint8Array) => encodeBase64(
+                await input.encryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose: 'machine-preset' })) } : {}) } });
 }
 
 /** Borrow the fixture resource key through the same purpose-scoped opener as Action custody. */

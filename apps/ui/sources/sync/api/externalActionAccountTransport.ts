@@ -114,6 +114,8 @@ import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } fr
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isMachineReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import type { ManagedMachinePrivateCreationSetupV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { readManagedCreationSetupSecrets } from '@/sync/api/machines/readManagedCreationSetupSecrets';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readOwnMachineExecutorKeyPinV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { holdsReplacedAccountKeys } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -168,6 +170,12 @@ type HostResourceFrameReceiver = (value: unknown) => void;
 
 /** One persisted manual Start can read its prior birth using this exact request's Account. */
 export type RecoverScopedSessionStart = (account: LazyActionAccountContext) => Promise<ActionExecuteResult | null>;
+/** The retained authored Setup of this App's Cloud Computer Start. */
+export type ForegroundManagedCreationSetup = Readonly<{
+    homeId: string;
+    managedId: string;
+    creationSetup: ManagedMachinePrivateCreationSetupV1;
+}>;
 type ScopedSessionStartRecovery = Readonly<{ recoverScopedSessionStart?: RecoverScopedSessionStart }>;
 
 /** Retained by one UI press, only if its issued response was lost. */
@@ -951,7 +959,8 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
 }
 
 async function executeOriginalAccountActionTransportWithAdmission(params: OriginalAccountActionTransportParams,
-    admitted?: Readonly<{ spawnInput?: SessionSpawnNewActionAuthoringInputV2; machine?: MachinePublishedRowV1 }>,
+    admitted?: Readonly<{ spawnInput?: SessionSpawnNewActionAuthoringInputV2; machine?: MachinePublishedRowV1;
+        foregroundCreationSetup?: ManagedMachinePrivateCreationSetupV1 }>,
     pluginData?: RequestPluginDataExchange): Promise<ActionExecuteResult> {
     const { account, binding } = params;
     if (params.onHostResourceFrame && binding.target.kind === 'machine') {
@@ -1654,8 +1663,18 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (encryptedRestrictedSpawn) {
                 const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: installationRecipient });
                 if (!verified || !spawnInput?.directory) return failure('admission_unavailable');
+                const setup = admitted?.foregroundCreationSetup;
+                if (setup && (root.restrictedTarget !== true || root.sealsRequesterSignIn)) return failure('admission_unavailable');
                 startRecipient = await loadInstallationRecipientV1(verified);
                 try {
+                    if (setup) {
+                        const secrets = await readManagedCreationSetupSecrets(account, setup.setup, params.signal);
+                        account.assertCurrent();
+                        params.signal?.throwIfAborted();
+                        if (!secrets.ok) return secrets;
+                        restrictedStartValues = { ...restrictedStartValues,
+                            creationSetup: { ...setup, ...(secrets.savedSecrets ? { savedSecrets: secrets.savedSecrets } : {}) } };
+                    }
                     // The Account write policy selects the metadata format independently of the Session key wrap.
                     const { material: ownerMaterial, writePolicy } = await resolveActionAccountOwnerCrypto(
                         account, params.signal, 'fresh-authority', undefined, { includeContentRoot: true });
@@ -2170,6 +2189,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
 }
 
 type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSessionStartRecovery & Readonly<{
+    foregroundCreationSetup?: ForegroundManagedCreationSetup;
     account: LazyActionAccountContext;
     actionId: ExternalActionEncryptionBindingV2['actionId'];
     requestId: string;
@@ -2457,6 +2477,17 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     }
     if (!authentication || !account.serverIdentityId) return failure('admission_unavailable');
     const accountMode = workflowMode ?? await account.resolveAccountMode(params.signal);
+    const foreground = params.foregroundCreationSetup;
+    if (foreground && (accountMode !== 'e2ee' || account.credentialAuthorityKind !== 'account'
+        || (params.invocation?.authority ?? params.authority) !== 'present_user'
+        || params.invocation && (params.invocation.caller.kind !== 'host' || params.invocation.surface !== 'ui')
+        || pluginInvocation || params.movesSession || params.copiesSession || !restrictedSpawn
+        || custody?.accessClass !== 'restricted' || custody.sessionStart !== 'scoped'
+        || custody.custodian.accountId !== account.accountId || foreground.homeId !== account.serverIdentityId
+        || row?.managedMachineRef?.homeId !== foreground.homeId || row.managedMachineRef.managedId !== foreground.managedId
+        || sessionInput?.managedCreation?.homeId !== foreground.homeId || sessionInput.managedCreation.managedId !== foreground.managedId)) {
+        return failure('admission_unavailable');
+    }
     if (custody && !scopedController && !foreignCustody && custody.resourceMode !== accountMode) return failure('admission_unavailable');
     if (!telemetryRead && !deploymentCarrierDispatch && needsCustody && !custody?.installationId) return failure('content_unavailable');
     if (!restrictedSpawn && !telemetryRead && !deploymentCarrierDispatch
@@ -2514,5 +2545,6 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     };
     // Managed placement can change the invocation's target and request identity.
     return await executeAndSaveOnDevice(transport, workflowPlacement ? undefined
-        : { spawnInput: params.invocation?.surface === 'ui' ? preparedSpawnInput : undefined, machine: homeRead?.machine ?? undefined });
+        : { spawnInput: params.invocation?.surface === 'ui' ? preparedSpawnInput : undefined, machine: homeRead?.machine ?? undefined,
+            ...(foreground ? { foregroundCreationSetup: foreground.creationSetup } : {}) });
 }

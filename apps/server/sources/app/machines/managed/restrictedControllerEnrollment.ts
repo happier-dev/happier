@@ -13,25 +13,51 @@ import { hasFullControllerInTx, readArmedWorkflowStartForRunInTx, readCurrentHos
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import type { Tx } from '@/storage/inTx';
 import { ManagedMachineError, readManagedEnrollmentAccountId, readManagedAdmissionState, readManagedJsonEqualityOperand, resolveManagedRowDeclarationInTx, sameManagedInput, type StoredManagedMachine } from './managedRows';
-import { isStoredOpaquePresetMachine } from './managedMachineProjection';
+import { isHomeProvidedMachine, isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { readPrivateProvisionBrokerReceiptInTx } from './readPrivateProvisionBrokerReceipt';
+
+/** Foreground encrypted starts require Restricted enrollment and the sealed first start. */
+export function readEncryptedHomeComputerStartReadiness(): boolean {
+    return false;
+}
 
 type Issue = Extract<z.infer<typeof ManagedRestrictedEnrollmentActionV1Schema>['restrictedEnrollment'], { kind: 'issue' }>;
 type EnrolledInstallation = MachineInstallationPublicFactsV1 & Readonly<{ machineId: string }>;
 
+/** Funding is retained with the allocation, including the legacy plain launch shape. */
+export function requiresRestrictedHomeComputerEnrollment(row: Parameters<typeof isHomeProvidedMachine>[0], accountMode: string) {
+    return accountMode === 'e2ee' && isHomeProvidedMachine(row);
+}
+
+/** A new Machine ID at sign-in still carries the guest's retained installation identity. */
+export async function installationRequiresRestrictedHomeComputerEnrollmentInTx(tx: Pick<Tx, 'machine'>,
+    input: Readonly<{ accountId: string; accountMode: string; installationId: string; installationPublicKey: Uint8Array<ArrayBuffer> }>) {
+    if (input.accountMode !== 'e2ee') return false;
+    const installed = await tx.machine.findMany({ where: { accountId: input.accountId, installationId: input.installationId,
+        installationPublicKey: input.installationPublicKey, managedResource: { isNot: null } },
+        select: { managedResource: { select: { launch: true, admittedInput: true } } } });
+    return installed.some(({ managedResource }) => managedResource && requiresRestrictedHomeComputerEnrollment(managedResource, input.accountMode));
+}
+
 /** Resolve enrollment custody once for both controller preparation and pairing. `unattendedSignIn` is what may answer with nobody present. */
 export async function readManagedEnrollmentAccessInTx(tx: Tx, row: StoredManagedMachine) {
+    const admission = readManagedAdmissionState(row.admittedInput);
+    const restrictedHome = { accessClass: 'restricted' as const, controllerPairingAllowed: false, unattendedSignIn: null };
+    if (admission.homeFunding) return restrictedHome;
     // A computer somebody else manages signs in as the member who asked for it: that person's own choice counts, not the managing person's.
     const enrollmentAccountId = readManagedEnrollmentAccountId(row);
-    const member = enrollmentAccountId === row.custodianAccountId ? null
-        : await tx.account.findUniqueOrThrow({ where: { id: enrollmentAccountId }, select: { cloudMachineDefaultAccess: true, encryptionMode: true } });
+    const enrollmentAccount = await tx.account.findUniqueOrThrow({ where: { id: enrollmentAccountId },
+        select: { cloudMachineDefaultAccess: true, encryptionMode: true } });
+    if (requiresRestrictedHomeComputerEnrollment(row, enrollmentAccount.encryptionMode)) return restrictedHome;
+    const member = enrollmentAccountId === row.custodianAccountId ? null : enrollmentAccount;
     // An encrypted member's key goes there only when they press "Give full access" for that computer.
     if (member?.encryptionMode === 'e2ee') return { accessClass: 'restricted' as const, controllerPairingAllowed: false, unattendedSignIn: 'restricted' as const };
     const memberSignIn = !member || member.cloudMachineDefaultAccess === 'full' ? 'full' as const : null;
     const declaration = await resolveManagedRowDeclarationInTx(tx, row);
-    const identity = readManagedAdmissionState(row.admittedInput).computeInput?.enrollmentIdentity;
+    const identity = admission.computeInput?.enrollmentIdentity;
     if (declaration?.billing.location === 'local' && identity?.kind !== 'guestProcess') return { accessClass: 'full' as const, controllerPairingAllowed: true, unattendedSignIn: memberSignIn };
-    const account = await tx.account.findUniqueOrThrow({ where: { id: row.custodianAccountId }, select: { cloudMachineDefaultAccess: true } });
+    const account = member ? await tx.account.findUniqueOrThrow({ where: { id: row.custodianAccountId },
+        select: { cloudMachineDefaultAccess: true } }) : enrollmentAccount;
     const accessClass = account.cloudMachineDefaultAccess === 'full' ? 'full' as const : 'restricted' as const;
     const unattendedSignIn = !member && accessClass !== 'full' ? null : memberSignIn;
     // Full custody pairs through the admitted controller for known local provisioning and for an

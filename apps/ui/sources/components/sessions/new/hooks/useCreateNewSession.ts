@@ -910,6 +910,7 @@ export function useCreateNewSession(params: Readonly<{
         const poolSuppliesLaunchRoute = current.poolLaunchSelection?.suppliesLaunchRoute === true;
         const poolSuppliesAgent = poolSuppliesLaunchRoute && !current.authoringDraft?.agentTarget;
         let managedCreation: SessionManagedCreationV1 | undefined;
+        let foregroundCreationSetup: import('@/sync/api/externalActionAccountTransport').ForegroundManagedCreationSetup | undefined;
         let managedProjectFiles: SessionProjectFilesV1 | undefined;
         let managedChildSessionId: string | undefined;
         /** The first request's id, where its start may have reached the computer: this start is that same one. */
@@ -1256,7 +1257,8 @@ export function useCreateNewSession(params: Readonly<{
                 const canPrepareStart = !cancels && !createsMachineOnly && !acquisition.managedId && !asksAgain;
                 // The member's App sends Start after this computer signs in without the Account key.
                 const appStartsAfterEnrollment = canPrepareStart && managedDraft.presetOrigin !== undefined
-                    && await readStartsWithoutAccountKey(scope, managedDraft.presetOrigin, cancellation.signal);
+                    && (managedDraft.presetOrigin.homeFunding !== undefined
+                        || await readStartsWithoutAccountKey(scope, managedDraft.presetOrigin, cancellation.signal));
                 const preparesStart = canPrepareStart && !appStartsAfterEnrollment;
                 const preparedOrganizationPlacement = preparesStart ? await prepareNewSessionSpaceMembership({
                     spaceMembership: submitted.spaceMembership,
@@ -1385,6 +1387,7 @@ export function useCreateNewSession(params: Readonly<{
                 }
                 managedCreation = { homeId: result.machine.homeId, managedId: result.machine.id,
                     controller: result.machine.controller };
+                foregroundCreationSetup = result.foregroundCreationSetup;
                 managedProjectFiles = result.projectFiles;
                 managedAgentUpdate = result.agentUpdate;
                 managedChildSessionId = result.childSessionId;
@@ -2644,6 +2647,7 @@ export function useCreateNewSession(params: Readonly<{
                         }
                         const execution = await executeManualSessionSpawnNewAction(spawnInput, {
                             surface: 'ui',
+                            ...(foregroundCreationSetup ? { foregroundCreationSetup } : {}),
                             ...(sessionCreationReview === undefined ? {} : { sessionCreationReview }),
                             ...(current.managedDefaultsContext ? { sessionCreationDefaults: {
                                 context: current.managedDefaultsContext,

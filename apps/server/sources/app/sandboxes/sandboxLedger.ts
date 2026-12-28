@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
+import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -692,6 +694,18 @@ export async function recordHostedSandboxResourceInTx(tx: Tx, input: Readonly<{
         id: input.leaseId, fenceToken: input.fenceToken, status: 'reserved', providerResourceId: null,
     }, data: { providerResourceId: input.providerResourceId, resource: input.resource } });
     if (changed.count !== 1) throw new SandboxCreditError('lease_unavailable');
+}
+
+/** A direct provider's binding is retained with the reservation before any guest handoff. */
+export async function recordHomeComputerResourceInTx(tx: Tx, managedMachineId: string, resource: JsonObject): Promise<void> {
+    const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId } });
+    if (!lease) throw new SandboxCreditError('lease_unavailable');
+    const providerResourceId = extractHostedSandboxProviderResourceId(resource, managedMachineId);
+    if (lease.providerResourceId !== null) {
+        if (lease.providerResourceId === providerResourceId && sameStrictJsonValue(lease.resource, resource)) return;
+        throw new SandboxCreditError('lease_unavailable');
+    }
+    await recordHostedSandboxResourceInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken, providerResourceId, resource });
 }
 
 export type LoadedHostedSandboxLeaseForSettlement = Readonly<{

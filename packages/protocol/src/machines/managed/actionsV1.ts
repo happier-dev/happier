@@ -1,4 +1,5 @@
 import { MachineSecurityInspectResultV1Schema } from '../security/machineSecurityInspectV1.js';
+import { HomeComputerFundingV1Schema } from './homeComputeV1.js';
 import { ManagedAdmissionPresetContentV1Schema, type ManagedAdmissionPresetContentV1 } from './managedMachinePresetContentCarrierV1.js';
 export { ManagedAdmissionPresetContentV1Schema, type ManagedAdmissionPresetContentV1 } from './managedMachinePresetContentCarrierV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -586,6 +587,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
         presetContentOverride: z.ZodMiniOptional<typeof ManagedMachinePresetLaunchNameOverrideV1Schema>;
         agentStart: z.ZodMiniOptional<typeof ManagedAcquireStartV1Schema>;
         reuse: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+        homeFunding: z.ZodMiniOptional<typeof HomeComputerFundingV1Schema>;
     }, z.core.$strict>,
 ]> = lazyZodSchema(() => z.union([
   z.strictObject({ selection: ManagedOneOffSelectionV1Schema, creationScopeRetention: z.optional(ManagedCreationScopeRetentionChoiceV1Schema), enrollmentIdentity: ManagedMachineEnrollmentIdentityV1Schema, agentStart: z.optional(ManagedAcquireAgentStartV1Schema),
@@ -596,7 +598,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
     presetContentOverride: z.optional(ManagedMachinePresetLaunchNameOverrideV1Schema),
     agentStart: z.optional(ManagedAcquireStartV1Schema),
     /** For a Run: the Preset's own free computer, asleep or idle, before a new one; a new one then serves later Runs too. */
-    reuse: z.optional(z.literal(true)) }),
+    reuse: z.optional(z.literal(true)), homeFunding: z.optional(HomeComputerFundingV1Schema) }),
 ]));
 /** Selection kind owns the branch; optional policy and sealed deltas do not identify it. */
 export function isManagedPresetAcquireInputV1<T extends ManagedAcquireInputV1>(input: T): input is Extract<T, { selection: { kind: 'preset' } }> {
@@ -636,10 +638,20 @@ export const ManagedListInputV1Schema = lazyZodSchema(() => z.strictObject({ hom
   presetId: mini.optional(id()), enrolledMachineId: mini.optional(id()),
   sandboxController: mini.optional(ManagedControllerV1Schema),
 }));
+export const ManagedForegroundPairingV1Schema = lazyZodSchema(() => z.strictObject({
+  requestId: id(),
+  terminalAuthRequestId: id(),
+  machineId: id(),
+  installationId: id(),
+  publicKeyHex: z.string().check(z.regex(/^[0-9a-f]{64}$/)),
+  sealedPairing: z.strictObject({ t: z.enum(['encrypted', 'encrypted-other']), c: z.string().check(z.minLength(1)) }),
+}));
+export type ManagedForegroundPairingV1 = z.infer<typeof ManagedForegroundPairingV1Schema>;
 /** An Account read of an opaque row carries the exact stored ciphertext and only that Account's envelope. */
 export const ManagedOpaquePresetReadV1Schema = lazyZodSchema(() => z.strictObject({
   machine: ManagedOpaquePresetMachineV1Schema,
   presetContent: ManagedMachinePresetRecipientProjectionV1Schema,
+  foregroundPairing: z.optional(ManagedForegroundPairingV1Schema),
 }));
 export type ManagedOpaquePresetReadV1 = z.infer<typeof ManagedOpaquePresetReadV1Schema>;
 export const ManagedMachineReadV1Schema = lazyZodSchema(() => z.union([
@@ -686,7 +698,7 @@ export const ManagedGetActionOutputV1Schema: z.ZodMiniUnion<[
 });
 export const ManagedResourceTargetV1Schema = lazyZodSchema(() => z.strictObject(target()));
 export const ManagedGetInputV1Schema = lazyZodSchema(() => z.union([
-  ManagedResourceTargetV1Schema,
+  z.strictObject({ ...target(), includeForegroundPairing: z.optional(z.literal(true)) }),
   z.strictObject({ homeId: id(), creationRequestId: id() }),
 ]));
 /** Home transport for already admitted exact Get actions. The public Action remains single-target. */

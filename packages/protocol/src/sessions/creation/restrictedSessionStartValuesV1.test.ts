@@ -16,6 +16,17 @@ import { resolvePromptStackSystemAppendBlocksV1 } from '../../prompts/library/re
 import { createProviderErrorV1 } from '../../providers/errors.js';
 import { prepareRestrictedSessionStartV1, prepareRestrictedStartContentOmissionsV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
+it('accepts private creation setup only in the sealed start', () => {
+  const creationSetup = {
+    preset: { id: 'my-computer-preset', revision: 3, setupRevision: 2 },
+    setup: { scripts: [{ body: 'printf private-setup' }] },
+  };
+  expect(RestrictedSessionStartValuesV1Schema.parse({ creationSetup })).toEqual({ creationSetup });
+  expect(ReadableRestrictedSessionStartValuesV1Schema.safeParse({ creationSetup }).success).toBe(false);
+  expect(RestrictedSessionStartValuesV1Schema.parse({ project: true })).toEqual({ project: true });
+  expect(ReadableRestrictedSessionStartValuesV1Schema.parse({ project: true })).toEqual({ project: true });
+});
+
 const shared = formatSharedSavedSecretRefV1('resource-1');
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'my-agent' };
 

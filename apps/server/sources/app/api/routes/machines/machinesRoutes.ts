@@ -90,7 +90,8 @@ import { registerMachinePoolRoutes } from "./pools/registerMachinePoolRoutes";
 import { prepareMachineRunsEndPoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import { MachineInstallationBindingV2Schema, MachineInstallationKeySelfBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { ManagedEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { confirmHostedRestrictedEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
+import { confirmHostedRestrictedEnrollmentInTx, installationRequiresRestrictedHomeComputerEnrollmentInTx,
+    requiresRestrictedHomeComputerEnrollment } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { registerMachinePresetRoutes } from "./managed/registerMachinePresetRoutes";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { MachineEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -98,7 +99,8 @@ import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRout
 import { requireMachineEnrollmentInTx, linkMachineEnrollmentInTx } from "@/app/machines/machineEnrollment";
 import { revokeUnboundManagedPairingSignInInTx } from '@/app/machines/managed/managedRead';
 import { requiresLegacyMachineRegistrationRePairInTx } from "@/app/machines/machineContentRootReadiness";
-import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, type StoredManagedMachine } from "@/app/machines/managed/managedRows";
+import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, readManagedEnrollmentAccountId,
+    type StoredManagedMachine } from "@/app/machines/managed/managedRows";
 import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -545,7 +547,8 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             }
         }
         const restricted = request.authRestrictedMachine;
-        if (restricted?.managedEnrollment && managedEnrollment && (!('managedId' in managedEnrollment)
+        if (restricted?.managedEnrollment && (!managedEnrollment || !('managedId' in managedEnrollment)
+            || restricted.homeId !== managedEnrollment.homeId
             || restricted.managedEnrollment.managedId !== managedEnrollment.managedId
             || restricted.managedEnrollment.requestId !== managedEnrollment.requestId)) {
             return reply.code(403).send({ error: 'credential_scope_denied' });
@@ -576,9 +579,6 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                 include: { managedResource: true },
             }).then(decodeMachineStoredContent),
         ]);
-        if (restricted?.managedEnrollment && !machine && !managedEnrollment) {
-            return reply.code(403).send({ error: 'credential_scope_denied' });
-        }
         if (!accountStorageState) {
             return reply.code(500).send({ error: "internal" });
         }
@@ -879,6 +879,21 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         const verifiedInstallationIdentity = installationRegistration.identity && verifiedInstallationBinding !== undefined
             ? { ...installationRegistration.identity, installationBinding: verifiedInstallationBinding }
             : installationRegistration.identity;
+        if (!restricted && accountMode === 'e2ee') {
+            const requiresRestricted = machine?.managedResource && requiresRestrictedHomeComputerEnrollment(machine.managedResource, accountMode)
+                || await inReadSnapshot(async tx => {
+                    if (managedEnrollment && 'managedId' in managedEnrollment) {
+                        const managed = await tx.managedMachine.findUnique({ where: { id: managedEnrollment.managedId } });
+                        if (managed?.homeId === managedEnrollment.homeId && readManagedEnrollmentAccountId(managed) === userId
+                            && requiresRestrictedHomeComputerEnrollment(managed, accountMode)) return true;
+                    }
+                    return verifiedInstallationIdentity && await installationRequiresRestrictedHomeComputerEnrollmentInTx(tx, {
+                        accountId: userId, accountMode, installationId: verifiedInstallationIdentity.installationId,
+                        installationPublicKey: verifiedInstallationIdentity.installationPublicKey,
+                    });
+                });
+            if (requiresRestricted) return reply.code(403).send({ error: 'credential_scope_denied' });
+        }
         if (pendingManagedEnrollment
             && verifiedInstallationIdentity?.installationId !== pendingManagedEnrollment.installationId) {
             return rejectPendingManagedRegistration(403);

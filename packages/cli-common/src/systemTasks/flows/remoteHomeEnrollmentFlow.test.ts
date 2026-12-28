@@ -1,6 +1,7 @@
 // Initialize the real Protocol entry before the narrower enrollment graph.
 import '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { parseHomeTargetInput } from '../../homeTarget/homeTarget.js';
@@ -9,6 +10,8 @@ import type { HappierJsonExecutor } from '../executors/happierJsonExecutor.js';
 import { runRemoteHomeEnrollmentFlow } from './remoteHomeEnrollmentFlow.js';
 import { createOpenSshHappierJsonExecutor } from '../executors/openSshHappierJsonExecutor.js';
 import { readRemoteEnrollmentCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { ManagedGuestHomeFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { createSystemTasksRunner } from '../interactiveTaskKinds.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
@@ -347,6 +350,71 @@ describe('runRemoteHomeEnrollmentFlow', () => {
       await vi.advanceTimersByTimeAsync(4 * 60_000);
       await expect(completed).resolves.toMatchObject({ machineId: 'joined' });
       expect(budgets).toEqual([null, 11 * 60_000]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['resume', 'expire'] as const)('uses the original hosted pairing deadline when the native wait ends (%s)', async (outcome) => {
+    vi.useFakeTimers();
+    try {
+      const homeId = descriptor.homeServerIdentityId;
+      const managedId = 'managed-native';
+      const accountId = 'requesting-account';
+      const installationId = 'hosted-installation';
+      const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
+      const createdAtMs = Date.now();
+      const expiresAtMs = createdAtMs + 15 * 60_000;
+      const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(7));
+      xWing.secretKey.fill(0);
+      const request = {
+        kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1,
+        publicKey: PUBLIC_KEY, homeServerIdentityId: homeId, machineId, installationId,
+        pairing: { secretB64Url: PAIRING_SECRET, createdAtMs, expiresAtMs },
+        supportsTokenOnly: true, pairingRequirement: 'v3', remoteProfileId: 'native-home-profile',
+        hostedManagedPairing: {
+          installationBindingCandidate: { v: 1, machineId, installationId, supportsRestrictedMachine: true,
+            installationEd25519Pk: generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x,
+            installationXWingPk: Buffer.from(xWing.publicKey).toString('base64url'), tag: PAIRING_SECRET },
+          claimSecretHash: PAIRING_SECRET,
+        },
+      };
+      const result = {
+        kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true,
+        homeServerIdentityId: homeId, machineId, encryptionType: 'tokenOnly',
+        pairingAuthentication: 'v3', remoteProfileId: 'native-home-profile',
+      };
+      const waits: Array<{ args: readonly string[]; budget: number | null | undefined }> = [];
+      const approvePairingRequest = vi.fn(async () => {});
+      const completed = runRemoteHomeEnrollmentFlow({
+        processIO: 'buffered',
+        homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
+        managedEnrollment: { homeId, managedId, expectedIntentRevision: 1, requestId: 'admitted-start' },
+        hostedManagedPairing: { homeId, accountId, managedId, createdAtMs, expiresAtMs },
+        executor: {
+          runHappierJson: async () => { throw new Error('not used'); },
+          runHappierText: async (args, options) => {
+            if (args[1] === 'prepare-hosted-managed-pairing') return { status: 0, stdout: JSON.stringify(request), stderr: '' };
+            waits.push({ args, budget: options?.timeoutMs });
+            if (waits.length === 1) {
+              vi.setSystemTime(outcome === 'expire' ? expiresAtMs : createdAtMs + 10 * 60_000);
+              if (outcome === 'expire') throw new Error('Provider transport closed at the pairing deadline');
+              throw new SystemTaskExecutionError('native_command_timeout', 'Provider process lifetime ended');
+            }
+            return { status: 0, stdout: JSON.stringify(result), stderr: '' };
+          },
+        },
+        approvePairingRequest,
+      });
+      if (outcome === 'expire') {
+        await expect(completed).rejects.toMatchObject({ code: 'auth_request_expired' });
+        expect(waits).toHaveLength(1);
+      } else {
+        await expect(completed).resolves.toMatchObject({ machineId, encryptionType: 'tokenOnly' });
+        expect(waits).toEqual([
+          { args: expect.arrayContaining(['--public-key', PUBLIC_KEY]), budget: 15 * 60_000 },
+          { args: waits[0]?.args, budget: 5 * 60_000 },
+        ]);
+      }
+      expect(approvePairingRequest).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
   });
 

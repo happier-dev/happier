@@ -34,7 +34,12 @@ UI archives. Turning encryption on also uses SELF for the owner’s existing
 personal Workflows, Machine Presets and Deployment Environments. A paired
 device without the content root continues to use its existing seal. Plain
 Accounts and starts initiated by a person retain their
-existing admission paths. Released 0.2 Automations retain their existing
+existing admission paths, with one exception: an encrypted Account's start on a
+computer its Home provides runs without the person reviewing the content on that
+computer, so the App requires the SELF envelope before the Home is asked for the
+computer. At the handover it requires the envelope again and the same content the
+person picked (`readForegroundCreationRefusal`). Otherwise it sends nothing and
+removes the computer. Released 0.2 Automations retain their existing
 migration and admission. Foreign and Team items retain their shared admission
 path.
 
@@ -139,9 +144,10 @@ details; this list is the overview.
 - **When a saved Workflow starts is the Home's word.** An Action or Workflow that starts by itself
   still needs content your Account made.
 - **An AI account used through its owner's computer** is reached on the computer the Home names.
-- **Computers a Home creates.** When a Home creates a hosted computer (not
-  offered yet), it can prepare that computer's first key itself. Use a computer you connected yourself when the Home must not be
-  able to read its private data.
+- **Computers a Home creates.** Encrypted Accounts can rent a Cloud Computer when their Home offers encrypted starts through Boat or E2B.
+  Those starts require a device signed in with the current recovery key. Keep it open until the Session starts so it can approve
+  the computer's Restricted sign-in and share a key for that Session. The operator can read the Sessions you start on the computer
+  and the data you send with them. Use a computer you connected yourself when the Home must be unable to read that data.
 - **A Run's key proves who made the Run, not every line in it.** Somebody who
   received the key of a shared Run and also controls the Home could present
   their own content under that Run.

@@ -8,7 +8,7 @@ import { appHarnessSpecs } from './vitestAppHarnessSpecs';
 import { serverWorkspacePackageSourcesPlugin } from './vitestWorkspacePackageResolution';
 import { workspacePackageSourcesPlugin as cliWorkspacePackageSourcesPlugin } from '../cli/scripts/vitestWorkspacePackageResolution';
 import { createTestHomeEnvironment } from '../../scripts/testing/testHomeEnvironment.mjs';
-import { generatedFilesPlugin } from '../../scripts/testing/vitestGeneratedFiles';
+import uiConfig from '../ui/vitest.config';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const homeIrohRealIntegrationTest = 'sources/app/iroh/homeIrohEndpoint.composed.real.integration.test.ts';
@@ -16,7 +16,17 @@ const dbProvider = (process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROV
 
 export default defineConfig({
   server: { fs: { allow: [resolve(__dirname, '../..')] } },
+  // Composed Home enrollment and Start load the App under Node. Use the App's
+  // native SDK and packaged asset boundaries while keeping each package's @/.
+  resolve: {
+    alias: uiConfig.resolve.alias.filter(({ find }) => find !== '@'),
+  },
+  oxc: uiConfig.oxc,
+  define: uiConfig.define,
   test: {
+    server: {
+      deps: { inline: [...uiConfig.test.server.deps.inline, /[\/]node_modules[\/]zod[\/]/] },
+    },
     globals: true,
     environment: 'node',
     // Composed specs run CLI modules that load packages through Node's own resolver. Resolve those
@@ -61,7 +71,7 @@ export default defineConfig({
   // its real source boundary. `vite-tsconfig-paths` selects the nearest project
   // for each importer, so server, UI, and CLI `@/` aliases remain separate owners.
   plugins: [
-    generatedFilesPlugin,
+    ...uiConfig.plugins,
     serverWorkspacePackageSourcesPlugin,
     // Composed Action/approval specs consume the CLI's production wiring; use
     // its manifest-derived source closure instead of externalizing stale dist.

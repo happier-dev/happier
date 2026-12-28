@@ -1413,6 +1413,41 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         expect(polled.json().state).toBe("authorized");
     });
 
+    it.each([true, false])("refuses Full pairing for a Home-provided computer with allocation named: %s", async named => {
+        const app = createTestApp();
+        authRoutes(app as any);
+        await app.ready();
+        const account = await createE2eeAccountWithCurrentContentKey();
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge", kind: "account", authority: "present_user" });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const installationKey = deriveEd25519KeyPair(new Uint8Array(32).fill(42)).publicKey;
+        await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
+            installationPublicKey: installationKey, metadata: "opaque", accessClass: "restricted" } });
+        const computer = await db.managedMachine.create({ data: { homeId: serverIdentityId, custodianAccountId: account.id,
+            admittedActionRequestId: randomUUID(), admittedInput: {}, enrolledMachineId: machineId, presetId: randomUUID(),
+            launch: { contentEncryptionMode: "plain", content: { t: "plain", v: { funding: { kind: "home" } } }, recipients: [] },
+            retention: {}, wakeOnAcceptedMessage: false } });
+        const terminal = createTerminalKeypair();
+        const pairingSecret = new Uint8Array(randomBytes(32));
+        const { publicKey: xwing } = await createXWingDraft11Recipient(new Uint8Array(32).fill(43));
+        const candidate = tagMachineInstallationPairingCandidateV1({
+            candidate: { v: 1, installationId, machineId: randomUUID(), installationEd25519Pk: encodeBase64Url(installationKey),
+                installationXWingPk: encodeBase64Url(xwing) }, pairingSecret, terminalPublicKey: terminal.publicKeyRaw,
+        });
+        const requested = await app.inject({ method: "POST", url: "/v1/auth/request", payload: { publicKey: terminal.publicKeyBase64,
+            supportsV2: true, claimSecretHash: sha256Base64Url(randomBytes(32)), installationBindingCandidate: candidate } });
+        expect(requested.statusCode, requested.body).toBe(200);
+        const response = sealTerminalProvisioningV3Response({ pairingSecret, terminalEphemeralPublicKey: terminal.publicKeyRaw,
+            createdAtMs: 1_000, expiresAtMs: 61_000, randomBytes }, { type: "dataKey", key: randomBytes(32), contentRoot: randomBytes(32) });
+        const answered = await app.inject({ method: "POST", url: "/v1/auth/response", headers: { authorization: `Bearer ${token}` },
+            payload: { publicKey: terminal.publicKeyBase64, responseKind: "dataKey", response: privacyKit.encodeBase64(response),
+                ...(named ? { admittedManagedMachine: { homeId: serverIdentityId, managedId: computer.id } } : {}) } });
+        expect(answered.statusCode, answered.body).toBe(named ? 403 : 409);
+        expect(answered.json()).toEqual({ error: named ? "present_user_required" : "enrollment_unavailable" });
+        await app.close();
+    });
+
     it.each([
         { pinSupport: false, version: 1 },
         { pinSupport: true, version: 1 },

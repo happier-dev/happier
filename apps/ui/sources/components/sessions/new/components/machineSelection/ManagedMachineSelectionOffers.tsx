@@ -234,6 +234,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
     const { binding, homeId, presets, serverId } = input;
     const phone = useDeviceType() === 'phone';
     const { offer, loading: offerLoading, failed, retry } = useCloudComputerOffer(binding);
+    const choosesPreset = input.onChoosePreset !== undefined;
     const running = useRunningCloudComputers(offer?.sources.length ? serverId : null, binding.accountId);
     const router = useRouter();
     const openRunning = useEventCallback((managedIds: readonly string[]) => {
@@ -260,9 +261,26 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
         throw new Error(result.kind === 'failed' ? result.code : 'preset_not_saved');
     };
     const choose = useEventCallback(async (funding: CloudComputerFunding, existing: OpenedManagedMachinePresetV1 | null, poolId?: string) => {
-        if (making.current || !binding.isCurrent()) return;
+        if (making.current || !binding.isCurrent() || (offer?.encrypted && poolId)) return;
         making.current = true;
         try {
+            // Creating the first encrypted Preset requires a key too. Leave the actual rental proof to Start.
+            if (offer?.encrypted && !existing) {
+                const [{ captureActionAccountTransport }, { hasActiveTerminalRecoveryKey }] = await Promise.all([
+                    import('@/sync/ops/actions/actionAccountContext'),
+                    import('@/auth/terminal/resolveProvisioningMaterial'),
+                ]);
+                const account = await captureActionAccountTransport(binding.scope);
+                try {
+                    if (!mounted.current || !binding.isCurrent()) return;
+                    if (!hasActiveTerminalRecoveryKey(account.credentials)) {
+                        Modal.alert(t('common.error'), t('managedMachines.creation.needsRecoveryKeyDevice'));
+                        return;
+                    }
+                } finally {
+                    account.dispose();
+                }
+            }
             const preset = existing ?? await make(funding);
             // The picker was closed, or the Account changed, while the preset was made: nothing is chosen any more.
             if (!preset || !mounted.current || !binding.isCurrent()) return;
@@ -271,7 +289,8 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
             input.onUse?.(createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
                 selection: { kind: 'preset', homeId: preset.homeId, id: preset.id, revision: preset.revision, ...(poolId ? { poolId } : {}) },
                 presetContentOverride: { content: preset.recipientProjection.content },
-                presetOrigin: { ...managedMachinePresetOrigin(preset), name: preset.name } }));
+                presetOrigin: { ...managedMachinePresetOrigin(preset), name: preset.name,
+                    ...(offer?.encrypted ? { homeCreates: true, homeFunding: funding } : {}) } }));
         } catch {
             if (mounted.current) Modal.alert(t('common.error'), t('cloudComputers.makeFailed'));
         } finally { making.current = false; }
@@ -280,7 +299,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
         fireAndForget(choose(funding, preset, poolId), { tag: 'ManagedMachineSelectionOffers.cloudComputer' });
     }, [choose]);
     const read = loading ? 'pending' as const : failed ? 'failed' as const : null;
-    const offers = React.useMemo(() => !homeId ? NO_CLOUD_OFFERS : read ? [buildCloudComputerReadRow(homeId, read, retry)] : buildCloudComputerOffers({ homeId, offer, compact: phone, presets: presets ?? [],
+    const offers = React.useMemo(() => !homeId ? NO_CLOUD_OFFERS : read ? [buildCloudComputerReadRow(homeId, read, retry)] : buildCloudComputerOffers({ homeId, offer: choosesPreset && offer?.encrypted ? null : offer, compact: phone, presets: presets ?? [],
         homeName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId), accountId: binding.accountId,
         projectTeamId: project.teamId, running, onStopRunning: openRunning, nowMs: Date.now(),
         partsFor: size => ({
@@ -289,7 +308,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
                 : <MachineSizeColumns size={cloudComputerSizeFacts(size)} metrics={MACHINE_PICKER_METRICS} />,
         }),
         onChoose: choosePreset,
-    }), [homeId, offer, presets, serverId, binding, project.teamId, read, retry, phone, choosePreset, running, openRunning]);
+    }), [homeId, offer, presets, serverId, binding, project.teamId, read, retry, phone, choosePreset, running, openRunning, choosesPreset]);
     const poolPresetId = input.poolPresetId;
     const poolOffer = React.useMemo((): ManagedMachineSelectionOffer | undefined => {
         if (!homeId || !poolPresetId) return undefined;

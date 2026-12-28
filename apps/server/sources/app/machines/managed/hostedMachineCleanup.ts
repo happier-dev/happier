@@ -19,11 +19,12 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { extractHostedSandboxProviderResourceId, recordHostedSandboxResourceInTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
+import { readHomeComputerLeaseLaunch, readHomeComputerLeaseTargetInTx } from '@/app/sandboxes/homeComputeProviders';
 import { openHostedProvider, openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { resealMadeComputerCredential } from './madeComputerCredential';
 import { isHomeProvidedMachine, isManagedMachineObservedAsleep, isNeverReportedMachine, readHostedCredentialRef } from './managedMachineProjection';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
@@ -150,10 +151,30 @@ export async function openHostedPresetSnapshot(
 }
 
 /** The provider, and which of its computers this is once one was made: all that stopping, starting and keeping it takes, and all that leaves the snapshot for it. */
-export async function readHostedNativeTarget(row: HostedPresetSnapshotRow) {
+export async function readHostedNativeTarget(row: HostedPresetSnapshotRow, tx?: Tx) {
+    if (isHomeProvidedMachine(row)) {
+        const read = (scope: Tx) => readHomeComputerLeaseTargetInTx(scope, row.id);
+        return tx ? await read(tx) : await inReadSnapshot(read);
+    }
     const opened = (await openHostedPresetSnapshot(row))?.opened;
     return opened?.launch && { provider: opened.launch.provider,
         resource: opened.nativeResult?.kind === 'bound' ? opened.nativeResult.resource.value : undefined };
+}
+
+/** Lifecycle effects use the Home's target. Keep the saved snapshot for the report. */
+async function readHomeLifecycleSnapshot(row: StoredManagedMachine): Promise<OpenedHostedPresetSnapshot | null> {
+    const target = await inReadSnapshot(tx => readHomeComputerLeaseTargetInTx(tx, row.id));
+    if (!target) return null;
+    const launch = await readHomeComputerLeaseLaunch(target);
+    if (!launch) return null;
+    const { content, recipients } = readStoredOpaquePresetLaunch(row.launch);
+    const parsed = ManagedMachinePresetStoredContentV1Schema.parse(content);
+    const fields = parsed.t === 'plain' ? parsed.v : { v: 1 as const, name: 'Cloud computer' };
+    return { parsed, recipients, opened: { ...fields, launch: { ...launch, name: fields.name },
+        nativeResult: target.resource === undefined ? undefined : AcquireResultV1Schema.parse({
+            kind: 'bound', resource: { origin: 'created', contributionRef: launch.provider, schemaVersion: launch.schemaVersion, value: target.resource },
+        }),
+    } };
 }
 
 /** Settles any active HostedSandboxLease for a hosted Machine at stop/delete/orphan-reap boundaries. */
@@ -299,13 +320,14 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         return true;
     };
 
-    const snapshot = await openHostedPresetSnapshot(row, io.copyDataKey);
+    const homeProvided = isHomeProvidedMachine(row);
+    const snapshot = homeProvided ? await readHomeLifecycleSnapshot(row) : await openHostedPresetSnapshot(row, io.copyDataKey);
     if (!snapshot) {
         return (failingSince !== undefined || row.desired === 'delete' && admitted.hostedTeardownCopyDataKeySealed !== undefined)
             && await endFailedTry(row.intentRevision);
     }
     const { parsed, recipients } = snapshot;
-    const opened = io.reconciledNativeResult && snapshot.opened.launch
+    const opened = !homeProvided && io.reconciledNativeResult && snapshot.opened.launch
         ? {
             ...snapshot.opened,
             launch: { ...snapshot.opened.launch, provider: io.reconciledNativeResult.resource.contributionRef },
@@ -328,7 +350,7 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
             })).machine;
     if (!isManagedOpaquePresetMachineV1(cleanup) || cleanup.desired !== 'delete') return false;
     const machine = hydrateManagedOpaquePresetMachineV1({
-        machine: io.reconciledNativeResult && cleanup.allocation === 'may-exist'
+        machine: (homeProvided || io.reconciledNativeResult) && cleanup.allocation === 'may-exist'
             ? { ...cleanup, allocation: 'bound' }
             : cleanup,
         opened,
@@ -444,11 +466,13 @@ export async function reconcileMayExistHostedPresetOrphan(
     const credentialRef = readHostedCredentialRef(row);
     const machine = projectManagedMachine(row);
     if (!credentialRef || !isManagedOpaquePresetMachineV1(machine)) return false;
-    const snapshot = await openHostedPresetSnapshot(row);
+    const homeProvided = isHomeProvidedMachine(row);
+    const snapshot = homeProvided ? await readHomeLifecycleSnapshot(row) : await openHostedPresetSnapshot(row);
     if (!snapshot) return false;
     const { parsed, recipients, opened } = snapshot;
     const launch = opened.launch;
     if (!launch || !isJsonObject(launch.choices)) return false;
+    if (homeProvided && opened.nativeResult?.kind === 'bound') return await destroyHostedPresetMachine(row, io);
     const openedProvider = await openHostedProvider({
         managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
         pluginId: launch.provider.pluginId, localId: launch.provider.localId,
@@ -477,7 +501,7 @@ export async function reconcileMayExistHostedPresetOrphan(
     if (result.kind === 'rejected' && !await isKeyUnchangedSince(row.createdAt)) return false;
     // For encrypted `may-exist` orphans, keep `allocation: 'may-exist'` until destroy is terminal so
     // a transient destroy failure can re-reconcile from `launch.choices` without rewriting ciphertext.
-    if (parsed.t === 'encrypted' && result.kind === 'bound') {
+    if (parsed.t === 'encrypted' && result.kind === 'bound' && !homeProvided) {
         return await destroyHostedPresetMachine(row, { ...io, reconciledNativeResult: result });
     }
     // For encrypted rows, preserve the existing stored ciphertext unchanged (copyDataKey is strictly read-only).
@@ -501,6 +525,7 @@ export async function reconcileMayExistHostedPresetOrphan(
         result: projectManagedOpaquePresetAcquireResultV1(result),
     }, {
         expectedPresetContentDigest: digestManagedControllerPresetContentV1(parsed),
+        ...(homeProvided && result.kind === 'bound' ? { homeProviderResource: result.resource.value } : {}),
         ...(canceledAbsence ? { requestAuthority: 'intent', cleanupReconciliation: true } : {}),
     });
     if (result.kind === 'pending') return false;
@@ -531,6 +556,7 @@ function hostedManagedMachineWhere(accountId: string, homeId: string) {
         OR: [
             { bootstrapCredentialRef: jsonPathEquals(['kind'], 'shared_resource') },
             { launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'home') },
+            { admittedInput: jsonPathEquals(['homeFunding', 'kind'], 'home') },
             { admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'funding', 'kind'], 'home') },
         ],
     };

@@ -18,7 +18,7 @@ import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, deriveAccountMlDsa65PublicKey } fro
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
-import { ManagedRestrictedRunDeliveryV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
+import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedRunDeliveryV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { RestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
@@ -50,12 +50,15 @@ export async function buildTerminalInstallationBindingCandidate(params: Readonly
     homeServerIdentityId: string;
     /** This terminal can also start with a restricted sign-in, which carries no Account key. */
     supportsRestrictedMachine?: true;
+    hostedAllocation?: Readonly<{ accountId: string; managedId: string }>;
 }>): Promise<MachineInstallationPairingCandidateV1> {
     const installation = await readOrCreateInstallationIdentity();
-    const registration = await readMachineRegistration();
-    const previousAccount = registration.accountId?.trim();
-    const previousMachineId = previousAccount ? keptMachineIdForAccount(registration, previousAccount) : null;
-    const machineId = previousAccount ? randomUUID() : registration.machineId?.trim() || randomUUID();
+    const registration = params.hostedAllocation ? undefined : await readMachineRegistration();
+    const previousAccount = registration?.accountId?.trim();
+    const previousMachineId = registration && previousAccount ? keptMachineIdForAccount(registration, previousAccount) : null;
+    const machineId = params.hostedAllocation ? deriveManagedRestrictedMachineIdV1({
+        ...params.hostedAllocation, homeId: params.homeServerIdentityId, installationId: installation.installationId,
+    }) : previousAccount ? randomUUID() : registration?.machineId?.trim() || randomUUID();
     return tagMachineInstallationPairingCandidateV1({
         candidate: {
             v: 1,

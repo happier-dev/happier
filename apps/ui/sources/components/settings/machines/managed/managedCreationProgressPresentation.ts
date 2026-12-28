@@ -84,7 +84,8 @@ export function describeManagedCreationProgress(
     : operation?.error && (progress.kind !== 'failed' || progress.code === operation.error.errorCode)
     ? describeCreationOperationFailure(machineName, operation)
     : progress.kind === 'failed'
-      ? resolveActionExecutionErrorMessage({ code: progress.code, failureCause: progress.failureCause },
+      ? resolveActionExecutionErrorMessage({ code: progress.code, failureCause: progress.failureCause,
+        ...(progress.details !== undefined ? { details: progress.details } : {}) },
         describeManagedCreationFailureCode({ code: progress.code }) ?? '') || null
       : null;
   const phaseProgress = operation?.progress?.kind === 'phase' ? operation.progress : null;

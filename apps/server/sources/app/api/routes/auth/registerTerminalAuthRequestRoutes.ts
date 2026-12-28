@@ -4,6 +4,7 @@ import { consumeUnclaimedTerminalAuthRequestInTx, isTerminalAuthRequestDeclined,
 import { admitPairingApproverInTx } from "./pairingApproverCurrentness";
 import { readManagedEnrollmentAccountId } from "@/app/machines/managed/managedRows";
 import { readManagedEnrollmentAccessInTx, retainRestrictedKeySelfBindingInTx } from "@/app/machines/managed/restrictedControllerEnrollment";
+import { HOSTED_FOREGROUND_PAIRING_REQUEST_PREFIX, readHostedForegroundPairingManagedId } from "@/app/machines/managed/hostedForegroundPairing";
 import { z } from "zod/mini";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
@@ -195,7 +196,7 @@ export function registerTerminalAuthRequestRoutes(
 
         const supportsV2 = request.body.supportsV2;
         const answer = existing
-            ? typeof supportsV2 === "boolean" && existing.supportsV2 !== supportsV2
+            ? !readHostedForegroundPairingManagedId(existing.id) && typeof supportsV2 === "boolean" && existing.supportsV2 !== supportsV2
                 ? await db.terminalAuthRequest.update({ where: { id: existing.id }, data: { supportsV2 } })
                 : existing
             : await db.terminalAuthRequest.create({
@@ -375,7 +376,10 @@ export function registerTerminalAuthRequestRoutes(
                 });
                 if (!binding || binding === "account_not_enrolled") return null;
                 const { machineId, installationId } = binding;
-                return { proof: current.proof, scope: { v: 1 as const, homeId: serverIdentityId, machineId, installationId } };
+                return { proof: current.proof, scope: { v: 1 as const, homeId: serverIdentityId, machineId, installationId,
+                    ...(managed.status === "current" ? { managedEnrollment: {
+                        managedId: managed.scope.managedId, requestId: managed.scope.requestId,
+                    } } : {}) } };
             })() : null;
             if (restricted && !restrictedCustody) return { status: "evidence_unavailable" } as const;
             const resolved = await resolveApprovedTerminalEvidenceInTx(tx, {
@@ -397,7 +401,7 @@ export function registerTerminalAuthRequestRoutes(
                 && (provisioningKind === "dataKey" || provisioningKind === "rotatedContent");
             const token = await auth.createTokenInTx(tx, responseAccountId, {
                 session: authRequest.id,
-                ...(managed.status === "current" ? { managedEnrollment: managed.scope } : {}),
+                ...(managed.status === "current" && !restrictedCustody ? { managedEnrollment: managed.scope } : {}),
                 ...(authRequest.deploymentAppEnrollment !== null
                     ? { deploymentAppEnrollment: authRequest.deploymentAppEnrollment }
                     : {}),
@@ -450,7 +454,8 @@ export function registerTerminalAuthRequestRoutes(
             return reply.code(401).send({ error: "Invalid public key" });
         }
         const declined = await db.terminalAuthRequest.updateMany({
-            where: { publicKey: publicKeyHex, response: null, responseAccountId: null, claimedAt: null },
+            where: { publicKey: publicKeyHex, response: null, responseAccountId: null, claimedAt: null,
+                NOT: { id: { startsWith: HOSTED_FOREGROUND_PAIRING_REQUEST_PREFIX } } },
             data: { claimedAt: new Date() },
         });
         if (declined.count === 0) {
@@ -472,6 +477,8 @@ export function registerTerminalAuthRequestRoutes(
                 accessClass: z.optional(MachineAccessClassV1Schema),
                 authorizeUnattendedTeamAccess: z.optional(z.boolean()),
                 installationBinding: z.optional(z.unknown()),
+                foregroundManagedPairing: z.optional(z.strictObject({ managedId: z.string(), requestId: z.string(),
+                    terminalAuthRequestId: z.string(), installationKeySelfBindingV1: MachineInstallationKeySelfBindingV1Schema })),
                 /** The computer whose sign-in this answers restricted, or with nobody present. It only ever refuses more. */
                 admittedManagedMachine: z.optional(z.strictObject({ homeId: z.string(), managedId: z.string(),
                     /** The answering device's seal over a Restricted computer's own keys, kept for its registration. */
@@ -522,7 +529,7 @@ export function registerTerminalAuthRequestRoutes(
         if (restricted !== (responseKind === "restricted") || (restricted && requestedUnattendedAccess)) {
             return reply.code(409).send({ error: "provisioning_kind_mismatch" });
         }
-        const { installationBinding: submittedInstallationBinding, admittedManagedMachine } = request.body;
+        const { installationBinding: submittedInstallationBinding, admittedManagedMachine, foregroundManagedPairing } = request.body;
         const bindingHomeId = submittedInstallationBinding === undefined ? null : await getOrCreateServerIdentityId(process.env);
         const outcome = await inTx(async (tx) => {
             const approver = await admitPairingApproverInTx(tx, request);
@@ -542,7 +549,7 @@ export function registerTerminalAuthRequestRoutes(
             const completed = await completeTerminalAuthRequestInTx(tx, {
                 accountId: request.userId, publicKeyHex, response: request.body.response, responseKind,
                 restricted, requestedUnattendedAccess, submittedInstallationBinding, bindingHomeId,
-                requestHomeEnv, authenticationEvidence: request.authTokenAuthenticationEvidence, isTerminalAuthExpired,
+                requestHomeEnv, authenticationEvidence: request.authTokenAuthenticationEvidence, isTerminalAuthExpired, foregroundManagedPairing,
             });
             const seal = admittedManagedMachine?.installationKeySelfBindingV1;
             if (completed.status === "success" && completed.binding && restricted && managed && seal) {

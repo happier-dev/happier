@@ -9,7 +9,7 @@ import type { ProviderErrorV1 } from '@happier-dev/protocol';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, type AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from './savedSecretOperationContext';
-import { savedSecretOperationAdmissionReason, type SavedSecretCatalogResourceInputV1, type SavedSecretMaterializerV1, type SavedSecretOperationAdmissionFailureReason } from './savedSecretCatalog';
+import { savedSecretOperationAdmissionReason, type SavedSecretCatalogResourceInputV1, type SavedSecretExternalAcquisitionV1, type SavedSecretMaterializerV1, type SavedSecretOperationAdmissionFailureReason } from './savedSecretCatalog';
 
 export type LaunchSecretReferenceOverlayFailureReasonV1 = 'undeclared_requirement' | SavedSecretOperationAdmissionFailureReason;
 
@@ -52,11 +52,15 @@ export function attachLaunchSecretReferenceOverlayProviderError<
   return Object.assign(error, { code: providerError.code, details: { providerError } });
 }
 
+type SecretReferenceBindingMaterializer = Pick<SavedSecretMaterializerV1, 'readSharedResourceRevisionRefusal'> & Readonly<{
+  resolve(ref: string): SavedSecretExternalAcquisitionV1;
+}>;
+
 /** Shared exact-reference behavior; Profile default/recovery policy stays in its owner. */
 export function materializeSavedSecretReferenceBinding(params: Readonly<{
   requirementName: string;
   binding: Readonly<{ ref: string; revision?: number }>;
-  materializer: SavedSecretMaterializerV1;
+  materializer: SecretReferenceBindingMaterializer;
   exactReference: boolean;
   required?: boolean;
 }>): string | null {
@@ -93,7 +97,7 @@ export type SecretReferenceOverlayEnvironmentInput = Readonly<{
   accountSettings: Readonly<Record<string, unknown>>;
   settingsSecretsReadKeys: readonly Uint8Array[];
   savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
-  savedSecretMaterializer: SavedSecretMaterializerV1 | null;
+  savedSecretMaterializer: SecretReferenceBindingMaterializer | null;
   secretReferenceOverlay: SecretReferenceOverlayV1;
 }>;
 
@@ -163,8 +167,11 @@ export async function readLaunchSecretReferenceOverlayEnvironment(params: Readon
   }
 }
 
-export type ProjectSecretReferenceEnvironmentInput = Omit<SecretReferenceOverlayEnvironmentInput, 'secretReferenceOverlay'> & Readonly<{
+export type ProjectSecretReferenceEnvironmentInput = Omit<
+  SecretReferenceOverlayEnvironmentInput, 'secretReferenceOverlay' | 'savedSecretMaterializer'
+> & Readonly<{
   requirements: readonly (Pick<EnvVarRequirement, 'name'> & Partial<Pick<EnvVarRequirement, 'kind' | 'required'>>)[];
+  savedSecretMaterializer: SavedSecretMaterializerV1 | null;
   secretReferenceOverlay?: SecretReferenceOverlayV1;
 }>;
 

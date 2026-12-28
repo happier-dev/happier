@@ -33,8 +33,7 @@ import { MachineInstallationBindingV1Schema, readMachineInstallationDelegationCo
   type MachineInstallationBindingPayloadV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { MachineInstallationPublicIdentityV1Schema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { ManagedMachinePresetContentV1Schema } from '../machines/managed/managedMachinePresetContentSchemaV1.js';
-import { MachineSetupV1Schema } from '../machines/managed/machineSetupV1.js';
-import { ManagedMachinePresetRevisionV1Schema, type ManagedMachinePresetV1 } from '../machines/managed/managedMachinePresetV1.js';
+import { ManagedMachinePresetRevisionV1Schema, ManagedMachinePrivateCreationSetupV1Schema, type ManagedMachinePresetV1 } from '../machines/managed/managedMachinePresetV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBrokerSetupV1,
   PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1, sealPrivateProvisionBrokerArmV1,
@@ -764,10 +763,7 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   /** From the person's own arm. The computer seals to this key and to no other the Home may name. */
   ownerWriteRecipient: WorkflowRunOwnerWriteRecipientV1Schema,
   /** The setup of the Preset in the person's own arm. The computer runs it itself; its Home learns only whether it worked. */
-  creationSetup: z.optional(z.strictObject({
-    preset: z.pick(ManagedMachinePresetRevisionV1Schema, { id: true, revision: true, setupRevision: true }),
-    setup: MachineSetupV1Schema,
-  })),
+  creationSetup: z.optional(ManagedMachinePrivateCreationSetupV1Schema),
 }));
 
 export type RestrictedWorkflowFirstStart = Readonly<

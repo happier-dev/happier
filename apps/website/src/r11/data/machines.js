@@ -1200,7 +1200,7 @@ export default {
         ],
         [
           'Can I use a cloud computer without an account at a provider?',
-          'Yes, if your Home provides them. The machine picker then has an entry for your own hours and one for each Team whose plan includes hours for you, with what is left. You need no provider account and see no key. Hours count only while the computer runs. When they run out it stops, and it can start again when they renew. If you leave the Team or the plan no longer includes hours, its files stay for 30 days after the stop. The operator of the Home can technically read what is on them. An encrypted Account uses them for Workflows that run with all your devices off.',
+          'Yes, if your Home provides them. The machine picker then has an entry for your own hours and one for each Team whose plan includes hours for you, with what is left. You need no provider account and see no key. Hours count only while the computer runs. When they run out it stops, and it can start again when they renew. If you leave the Team or the plan no longer includes hours, its files stay for 30 days after the stop. The operator of the Home can technically read what is on them. An encrypted Account uses them for Workflows that run with all your devices off. If your Home offers encrypted Session starts on Boat or E2B, start from a device signed in with your current recovery key and keep it open until the Session starts.',
         ],
         [
           'Can my own Home provide cloud computers to its people?',

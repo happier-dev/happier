@@ -1,5 +1,6 @@
 import { t } from '@/text';
 import { ManagedNativeFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import { VERCEL_RESOURCE_STOPPED_CODE } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { CONCURRENT_COMPUTER_LIMIT_REACHED, HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
@@ -35,6 +36,10 @@ export function describeManagedAcquisitionRefusal(code: string, details?: unknow
         case 'native_billing_required': return t('session.startFailure.cause.provider_bill_unpaid');
         case 'lease_unavailable': return t('session.startFailure.cause.lease_unavailable');
         case HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET: return t('managedOneOff.hostedLaunchRequiresPlainPreset');
+        case 'recipient_key_unavailable':
+        case 'encryption-material-unavailable':
+        case PAIRING_CONTENT_RELINK_REQUIRED: return t('managedMachines.creation.needsRecoveryKeyDevice');
+        case 'machine_setup_app_preparation_unavailable': return t('cloudComputers.appSetupUnavailable');
         case 'controller_pairing_required': return t('session.startFailure.cause.controller_pairing_required');
         case 'controller_retired': return t('session.startFailure.cause.controller_retired');
         case 'request_conflict': return t('session.startFailure.cause.request_conflict');

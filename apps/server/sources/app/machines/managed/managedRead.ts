@@ -28,6 +28,8 @@ import {
     withoutHostedTeardownCopyDataKey,
 } from "./managedRows";
 import { hasUniqueManagedNativeResourceInTx, readManagedNativeResourceCommitmentStatusInTx } from './nativeResourceIdentity';
+import { clearHostedForegroundPairingInTx, projectHostedForegroundPairing } from './hostedForegroundPairing';
+import { consumeUnclaimedTerminalAuthRequestInTx } from '@/app/api/routes/auth/terminalAuthRequestLifecycle';
 
 /** Pairing approval retains one tuple for claim, registration and lifecycle revocation. */
 export function readManagedPairingBinding(admittedInput: unknown): ManagedPairingBinding | null {
@@ -45,7 +47,12 @@ export async function revokePendingManagedPairingInTx(tx: Tx,
     row: Pick<StoredManagedMachine, 'admittedInput' | 'custodianAccountId' | 'enrolledMachineId'>): Promise<void> {
     if (row.enrolledMachineId) return;
     const binding = readManagedPairingBinding(row.admittedInput);
-    if (binding) await revokeUnboundManagedPairingSignInInTx(tx, {
+    if (!binding) return;
+    if ('kind' in binding) {
+        await consumeUnclaimedTerminalAuthRequestInTx(tx, binding.terminalAuthRequestId, 'replace');
+        await clearHostedForegroundPairingInTx(tx, binding.terminalAuthRequestId);
+    }
+    await revokeUnboundManagedPairingSignInInTx(tx, {
         accountId: readManagedEnrollmentAccountId(row), signInId: binding.terminalAuthRequestId,
     });
 }
@@ -256,7 +263,7 @@ function canReadManagedMachine({ roles, creator }: ManagedMachineActorFacts): bo
 }
 
 export async function getManagedMachine(params: Readonly<{ actorAccountId: string; input: ManagedMachineActionInputV1<"machines.managed.get">;
-    enrolledMachineId?: string }>) {
+    enrolledMachineId?: string; includeForegroundPairing?: boolean }>) {
     const { input, actorAccountId } = params;
     return await inReadSnapshot(async tx => {
         await requireHome(tx, input.homeId);
@@ -280,12 +287,19 @@ export async function getManagedMachine(params: Readonly<{ actorAccountId: strin
             if (facts.roles.resourceRole !== 'manage' && !retainedWorkflowRoot && (root || !facts.creator)) {
                 throw new ManagedMachineError('managed_not_found');
             }
-            return { ...await projectManagedMachineReadWithActorFactsInTx(tx, row, facts, actorAccountId),
+            const read = await projectManagedMachineReadWithActorFactsInTx(tx, row, facts, actorAccountId);
+            return { ...withHostedForegroundPairing(read, row, actorAccountId, params.includeForegroundPairing),
                 ...(retainedWorkflowRoot ? { retainedWorkflowRoot } : {}) };
         }
         const row = await readManagedMachineInTx(tx, input);
-        return readExactManagedMachineForActorInTx(tx, row, actorAccountId, params.enrolledMachineId);
+        const read = await readExactManagedMachineForActorInTx(tx, row, actorAccountId, params.enrolledMachineId);
+        return withHostedForegroundPairing(read, row, actorAccountId, params.includeForegroundPairing);
     });
+}
+
+function withHostedForegroundPairing(read: ManagedMachineReadV1, row: StoredManagedMachine, accountId: string, include?: boolean) {
+    const foregroundPairing = include && 'machine' in read ? projectHostedForegroundPairing(row, accountId) : undefined;
+    return foregroundPairing ? { ...read, foregroundPairing } : read;
 }
 
 async function projectManagedMachineReadWithActorFactsInTx(tx: Tx, row: StoredManagedMachine, facts: ManagedMachineActorFacts, actorAccountId: string) {

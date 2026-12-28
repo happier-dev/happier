@@ -22,13 +22,14 @@ import {
     type ManagedMachinePresetContentV1,
     type ManagedMachinePresetLaunchNameOverrideV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { HomeComputerFundingV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import type { ManagedMachinePresetAcquireOriginV1, ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
 /**
  * Public provenance from the exact opened Preset selected by the person. It is
  * local continuation state only: acquire input still contains only the opaque
- * Preset selection and its sealed override.
+ * Preset selection and its sealed override or the Home's funding choice.
  */
 export const ManagedMachinePresetAcquireOriginDraftSchema = z.strictObject({
     id: z.string().check(z.trim(), z.minLength(1)),
@@ -40,6 +41,7 @@ export const ManagedMachinePresetAcquireOriginDraftSchema = z.strictObject({
     retention: z.optional(ReusableRetentionV1Schema),
     wakeOnAcceptedMessage: z.optional(z.boolean()),
     homeCreates: z.optional(z.literal(true)),
+    homeFunding: z.optional(HomeComputerFundingV1Schema),
     teamAcquireDelegated: z.optional(z.literal(true)),
 });
 export type ManagedMachinePresetAcquireOriginDraft = z.infer<typeof ManagedMachinePresetAcquireOriginDraftSchema>;
@@ -116,7 +118,9 @@ export type ManagedMachineCreationIntent =
 
 /** What pays for a start that has no reviewed facts, when this device may read its Preset. */
 export function readManagedMachineSelectionFunding(draft: ManagedMachineCreationIntent): ManagedMachinePresetContentV1['funding'] {
-    if (!isDeferredManagedMachineAuthorPresetDraft(draft) || draft.presetContentOverride.content.t !== 'plain') return undefined;
+    if (!isDeferredManagedMachineAuthorPresetDraft(draft)) return undefined;
+    if (draft.presetOrigin.homeFunding) return draft.presetOrigin.homeFunding;
+    if (draft.presetContentOverride.content.t !== 'plain') return undefined;
     const content = ManagedMachinePresetContentV1Schema.safeParse(draft.presetContentOverride.content.v);
     return content.success ? content.data.funding : undefined;
 }

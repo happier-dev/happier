@@ -1219,7 +1219,9 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+        const changedSecret = caller === 'foreground Cloud Computer Setup with a changed secret';
+        const foreground = caller === 'foreground Cloud Computer Setup' || changedSecret;
         const unfinishedUpgrade = caller === 'unfinished Account upgrade' || caller === 'Team model, unfinished Account upgrade';
         const unopenedModel = caller === 'Team model whose key can\'t be opened';
         const withoutCustodianSignature = caller === 'caller, Full access without a custodian signature';
@@ -1251,7 +1253,7 @@ describe('captured Account Action response decoding', () => {
         const { computeSessionKeyDigestV1, openSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
         const requesterSecret = new Uint8Array(32).fill(71);
         const captured = await captureEncryptedActionHome(requesterSecret, unfinishedUpgrade ? null : 1);
-        const custodianSecret = new Uint8Array(32).fill(72);
+        const custodianSecret = foreground ? requesterSecret : new Uint8Array(32).fill(72);
         const custodianEd = nacl.sign.keyPair.fromSeed(custodianSecret);
         const installedEd = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
         const installedXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
@@ -1262,7 +1264,14 @@ describe('captured Account Action response decoding', () => {
         const machineId = 'machine-1';
         const installationId = 'restricted-installation';
         const homeId = binding.serverIdentityId;
-        const recipient = { homeId, accountId: 'custodian', machineId, installationId };
+        const recipient = { homeId, accountId: foreground ? captured.accountId : 'custodian', machineId, installationId };
+        const managedCreation = { homeId, managedId: 'managed-cloud' };
+        const setupSecret = { ref: 'happier:shared-secret:v1:own-tool-key', revision: changedSecret ? 1 : 2 };
+        // Typed in New Session and saved before the start names it; this computer can't read the person's library.
+        const typedInstructionsId = 'typed-instructions';
+        const creationSetup = { preset: { id: 'authored-cloud-preset', revision: 8, setupRevision: 7 },
+            setup: { scripts: [{ body: 'test -n "$SETUP_LOGIN"' }], secretRefs: { v: 1 as const, bindings: { SETUP_LOGIN: setupSecret } } } };
+        const foregroundCreationSetup = { ...managedCreation, creationSetup };
         const installationPublicKey = encodeBase64(installedEd.publicKey, 'base64url');
         const installationXWingPublicKey = encodeBase64(installedXWing.publicKey, 'base64url');
         const sentSecrets = { machineId, installationId, installationXWingPublicKey, resourceIds: ['own-tool-key'] };
@@ -1279,7 +1288,8 @@ describe('captured Account Action response decoding', () => {
         } };
         const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: recipient.accountId }), accessClass: fullAccess ? 'full' as const : 'restricted' as const,
             installationId, installationPublicKey: encodeBase64(installedEd.publicKey), access: { custodian: { accountId: recipient.accountId, displayName: 'Custodian' },
-                role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' as const } };
+                role: 'use', resourceMode: foreground ? 'e2ee' : 'plain', accessState: 'ready', sessionStart: 'scoped' as const },
+            ...(foreground ? { managedMachineRef: managedCreation } : {}) };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
         }) });
@@ -1307,11 +1317,13 @@ describe('captured Account Action response decoding', () => {
             if (!restrictedSpawnBeforeActionSelection) return { status: 403, body: { error: 'credential_scope_denied' } };
             return { body: { v: 1, token: 'home-restricted-birth', binding: { ...root, machineId, installationId,
                 custodianAccountId: recipient.accountId, accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection,
+                ...(foreground ? { restrictedTarget: true as const } : {}),
                 ...(teamPick || refusedSignIn || fullAccess || caller === 'own connected account' ? { sealsRequesterSignIn: true as const } : {}),
                 ...(moves ? { movesSession: { sessionId: otherMoved ? 'another-session' : sessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 7 } } : {}),
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 installationRecipient: { installationId, installationPublicKey, installationXWingPublicKey,
-                    ...(withoutCustodianSignature ? { accessClass: 'full' } : { installationBinding, custodianRecipient }) } } };
+                    ...(withoutCustodianSignature ? { accessClass: 'full' } : { installationBinding, custodianRecipient,
+                        ...(foreground ? { accessClass: 'restricted' } : {}) }) } } };
         } });
         const sessionId = 'accepted-encrypted-birth';
         let rolesInBox: unknown;
@@ -1319,6 +1331,7 @@ describe('captured Account Action response decoding', () => {
         const ownGitName = { name: 'Guest Person', email: 'guest@example.test' };
         const movedKey = new Uint8Array(32).fill(77);
         let reviewedFirstInput: unknown;
+        let foregroundPayload: { serialized: string; setup: unknown; prompts: unknown; input: unknown } | undefined;
         let sessionDataKey: Uint8Array | undefined;
         let recordedInstallation: unknown;
         // What the started Session's own key opens; the installation's key alone is not enough.
@@ -1377,6 +1390,8 @@ describe('captured Account Action response decoding', () => {
                     ...(moves ? { sentSecrets } : {}) } });
             const openedRequest = openExternalActionRequestV2({ envelope, binding: root, material: opened.material,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+            if (foreground) foregroundPayload = { serialized: JSON.stringify(body), setup: opened.startValues?.creationSetup,
+                prompts: opened.startValues?.prompts, input: openedRequest?.input };
             expect(openedRequest)
                 // The person publishes on the Machine's accepted receipt, so every scoped start asks for it.
                 .toMatchObject({ input: { creationKey: root.requestId, observeSessionCommit: true } });
@@ -1555,15 +1570,29 @@ describe('captured Account Action response decoding', () => {
             return;
         }
         try {
+            if (foreground) {
+                const { createSealingLegacyAccountEncryptionCurrentnessFixture } =
+                    await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+                homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
+                    ...await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: requesterSecret, homeId, accountId: captured.accountId }),
+                    accountScopedWriteV2At: 1,
+                } });
+                await captured.workflowArtifacts.create({ artifactId: typedInstructionsId,
+                    header: { v: 1, kind: 'prompt_doc.v2', title: 'Session instructions' },
+                    body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, markdown: 'Record which checks ran.' }) });
+            }
             const result = executeOriginalAccountMachineAction({ account: captured, actionId: root.actionId, requestId: root.requestId,
                 authority: 'present_user', machineId, restrictedSpawnBeforeActionSelection: beforeRules, signal: cancellation.signal,
+                ...(foreground ? { foregroundCreationSetup } : {}),
                 ...(moves ? { movesSession: { sessionId, sourceMachineId: 'machine-own', dataKey: movedKey, recap: { maxSeedChars: 9000 }, leave: async () => 0, onSecretsSent } } : {}),
                 ...(crewStart ? { invocation: { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
                     admittedSessionRolesV1: crewStart } } : {}),
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-                    ...(caller === 'composer, Full access' ? { initialInput: { text: 'Run the reviewed release check.' } } : {}),
+                    ...(foreground ? { initialInput: { text: 'Read the project notes.' }, managedCreation, promptStack: [{ id: 'session.instructions',
+                        ref: { kind: 'doc', serverId, artifactId: typedInstructionsId }, enabled: true, required: true, placement: 'system_append' }] }
+                        : caller === 'composer, Full access' ? { initialInput: { text: 'Run the reviewed release check.' } } : {}),
                     ...(composer ? { identity: { bot: { kind: 'bot' } } } : {}),
                     ...(fullAccess ? { memoryEnabled: true } : {}),
                     // Only the Agent there knows its options, so one it doesn't have and no Agent mode refuse nothing here.
@@ -1605,15 +1634,27 @@ describe('captured Account Action response decoding', () => {
             } else if (otherMoved) {
                 await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
                 expect(sessionDataKey).toBeUndefined();
+            } else if (changedSecret) {
+                await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
+                    details: { name: 'SETUP_LOGIN', reason: 'unavailable' } });
+                expect(sessionDataKey).toBeUndefined();
+                return;
             } else if (refusedSignIn) {
                 await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
                 expect(sessionDataKey).toBeUndefined();
             } else if (cancelsCaller) {
                 await expect(result).rejects.toMatchObject({ name: 'AbortError' });
             } else {
-                await expect(result).resolves.toMatchObject(retiresAccount
+                const outcome = await result;
+                expect(outcome, JSON.stringify({ outcome, requests: homes.requests.map(request => request.path) })).toMatchObject(retiresAccount
                     ? { ok: false, errorCode: 'action_account_scope_changed' }
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
+            }
+            if (foreground) {
+                expect(foregroundPayload?.input).toMatchObject({ initialInput: { text: 'Read the project notes.' }, managedCreation });
+                expect(foregroundPayload?.serialized).not.toMatch(/own-tool-value|SETUP_LOGIN|Read the project notes|Record which checks ran/u);
+                expect(JSON.stringify(foregroundPayload?.prompts)).toContain('Record which checks ran.');
+                expect(foregroundPayload?.setup).toEqual({ ...creationSetup, savedSecrets: [{ ...setupSecret, value: 'own-tool-value' }] });
             }
             // The Home keeps a moved Session's own record, so the App writes there what this start sent.
             expect(onSecretsSent.mock.calls).toEqual(caller === 'moved Session' ? [[sentSecrets]] : []);

@@ -1,17 +1,21 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { storage } from '@/sync/domains/state/storage';
+import type { ManagedMachineCreationProgress } from './managedMachineCreation';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installApprovalCommonModuleMocks();
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
-const { settleEarlierManagedCreation } = await import('./managedMachineCreation');
+const { runManagedMachineCreation, settleEarlierManagedCreation } = await import('./managedMachineCreation');
 
 beforeEach(async () => { await homes.reset(); });
 afterEach(async () => { await homes.reset(); });
@@ -49,4 +53,104 @@ it.each([
         { requestId: 'earlier-send', selection: { homeId } },
         { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: 'owner' }))
         .resolves.toEqual({ kind: expected, managedId: 'half-installed' });
+});
+
+const funding = { kind: 'home', size: 'small' } as const;
+const setup = { scripts: [{ body: 'echo elected-setup' }] };
+type ForegroundContent = Omit<ManagedMachinePresetContentV1, 'v' | 'name' | 'funding'>;
+
+/** A Start on the Home's computer from this Account's saved Preset. `row` is what the Home answers after the rental. */
+async function startForeground(name: string, row: Readonly<{ content?: ForegroundContent; presetId?: string; byAccount?: false; sameContent?: false }> = {},
+    machineChange: Readonly<Record<string, unknown>> = {}) {
+    const homeId = `srv_sealed_foreground_${name}`;
+    const accountId = 'foreground-owner';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(62), 'base64url') };
+    const { serverId, currentness } = await addSealingAccountHomeForTests(homes, { name: 'Encrypted computer',
+        serverUrl: `https://sealed-foreground-${name}.test`, serverIdentityId: homeId, accountId, currentAccount: true, credentials });
+    const encryption = await createEncryptionFromAuthCredentials(credentials);
+    const selection = { kind: 'preset', homeId, id: 'foreground-preset', revision: 3 } as const;
+    const seal = async (presetId: string, content: ForegroundContent, provesAccount: boolean) => await sealManagedPresetForFixtureAccount({
+        homeId, accountId, encryption, ...(provesAccount ? { provesAccount } : {}), preset: {
+            presetId, content: { v: 1, name: 'Private setup', funding, ...content },
+            recipientCensus: [createManagedPresetRecipientCensusFixture({ accountId, contentPublicKey: encryption.contentDataKey, currentness })],
+            randomBytes: length => crypto.getRandomValues(new Uint8Array(length)), copyDataKey: new Uint8Array(32).fill(8),
+        } });
+    const presetId = row.presetId ?? selection.id;
+    const returned = await seal(presetId, row.content ?? { setup }, row.byAccount !== false);
+    const picked = row.sameContent === false ? await seal(selection.id, { setup }, true) : returned;
+    const presetContent = projectManagedMachinePresetForRecipientV1({ content: returned.content, recipients: returned.recipients,
+        recipientAccountId: accountId });
+    let machine: Record<string, unknown> & { id: string; enrolledMachineId: string } = { id: 'foreground-managed', homeId, custodianAccountId: accountId,
+        preset: { id: presetId, revision: 3, setupRevision: 0, contentEncryptionMode: 'e2ee' }, allocation: 'bound', creationState: 'active',
+        desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        homeCreation: { pending: true }, homeStop: true, enrolledMachineId: `guest-${name}`, ...machineChange };
+    homes.answer(serverId, '/v1/machines/managed/actions/get', { select: () => ({ body: { machine, presetContent } }) });
+    homes.answer(serverId, '/v1/machines/managed/actions/birth.get', { body: { source: null } });
+    homes.answer(serverId, '/v1/machines/managed/actions/references.get', { body: {
+        homeId, machineId: machine.enrolledMachineId, coverage: 'complete', references: [], unavailable: [] } });
+    homes.answer(serverId, '/v1/machines/managed/controller/admit-control', { select: () => {
+        machine = { ...machine, creationState: 'canceled', desired: 'delete', homeCreation: {}, allocation: 'confirmed-absent' };
+        return { body: { machine, presetContent: { content: returned.content, recipients: [] }, replayed: false } };
+    } });
+    const cancel = new AbortController();
+    const progress: ManagedMachineCreationProgress[] = [];
+    const draft = createManagedMachineSelectionDraft({ deferredAuthorPreset: true, selection,
+        presetContentOverride: { content: picked.content },
+        presetOrigin: { homeId, id: selection.id, revision: 3, homeCreates: true, homeFunding: funding } });
+    const result = runManagedMachineCreation({ draft, acquisition: { requestId: 'foreground-start', selection, managedId: machine.id },
+        scope: { serverId, accountId }, signal: cancel.signal, isCurrent: () => true,
+        reviewDelete: async () => { throw new Error('Unexpected delete question'); }, onAcquisitionChange: () => {},
+        onProgress: value => progress.push(value), onApprovalPending: () => { throw new Error('Unexpected approval'); } });
+    const goesOnline = (id: string) => storage.getState().applyMachines(
+        [createMachineFixture({ id, activeAt: Date.now(), daemonStateVersion: 3 })], true, { sourceServerId: serverId });
+    return { result, cancel, progress, machine, homeId, selection, goesOnline };
+}
+
+it('hands the retained encrypted Start back with its admitted Setup when this guest daemon comes online', async () => {
+    const { result, cancel, progress, machine, homeId, selection, goesOnline } = await startForeground('start');
+    const complete = vi.fn();
+    void result.then(complete, complete);
+    try {
+        await vi.waitFor(() => expect(progress.at(-1), JSON.stringify({ progress, requests: homes.requests.map(request => request.path) }))
+            .toMatchObject({ kind: 'enrollment_pending', joined: true }));
+        goesOnline('wrong-machine');
+        expect(complete).not.toHaveBeenCalled();
+        goesOnline(machine.enrolledMachineId);
+        await vi.waitFor(() => expect(complete).toHaveBeenCalled());
+        await expect(result).resolves.toMatchObject({ kind: 'enrolled', machine: { id: machine.id, enrolledMachineId: machine.enrolledMachineId },
+            foregroundCreationSetup: { homeId, managedId: machine.id, creationSetup: { preset: { id: selection.id, revision: 3, setupRevision: 0 }, setup } } });
+        expect(homes.requestsFor('/v1/machines/managed/controller/admit')).toHaveLength(0);
+        expect(homes.requestsFor('/v1/machines/managed/controller/admit-control')).toHaveLength(0);
+    } finally { cancel.abort(); await result.catch(() => {}); }
+});
+
+const secretSetup = { scripts: [{ body: 'test -n "$LOGIN"' }],
+    secretRefs: { v: 1 as const, bindings: { LOGIN: { ref: 'happier:shared-secret:v1:unpicked', revision: 1 } } } };
+const changed = { kind: 'failed', code: 'resource_mismatch' } as const;
+
+it.each([
+    { name: 'forged-setup', what: 'content made only from the public key', row: { content: { setup: secretSetup }, byAccount: false, sameContent: false }, refusal: changed },
+    { name: 'forged-key', what: 'the picked content under a key that proves nobody', row: { byAccount: false }, refusal: { kind: 'failed', code: 'saved_content_authorship_required' } },
+    { name: 'other-preset', what: 'another saved Preset of this Account', row: { presetId: 'other-preset', content: { setup: secretSetup }, sameContent: false }, refusal: changed },
+    { name: 'project-files', what: 'changed Project files', row: { content: { setup, projectFiles: { kind: 'git_clone',
+        gitAccount: { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: 'maya' } } }, sameContent: false }, refusal: changed },
+    { name: 'no-setup', what: 'no Setup', row: { content: {}, sameContent: false }, refusal: changed },
+    { name: 'finished', what: 'a finished creation with other content', row: { content: { setup: secretSetup }, sameContent: false },
+        machine: { homeCreation: {} }, refusal: changed },
+] as const)('refuses a computer that comes back with $what, sends nothing and removes it', async ({ name, row, refusal, ...rest }) => {
+    const { result, cancel, progress, machine, goesOnline } = await startForeground(name, row as Parameters<typeof startForeground>[1],
+        'machine' in rest ? rest.machine : {});
+    try {
+        if (!('machine' in rest)) await vi.waitFor(() => expect(progress.at(-1)).toMatchObject({ kind: 'enrollment_pending', joined: true }));
+        goesOnline(machine.enrolledMachineId);
+        const settled = await result;
+        expect(settled).toMatchObject(refusal);
+        expect(settled).not.toHaveProperty('foregroundCreationSetup');
+        expect(settled).not.toHaveProperty('projectFiles');
+        expect(progress.at(-1)).toMatchObject(refusal);
+        expect(homes.requestsFor('/v1/machines/managed/controller/admit-control').map(request => request.input))
+            .toMatchObject([{ action: 'machines.managed.delete', input: { managedId: machine.id } }]);
+        expect(homes.requests.filter(request => request.path.startsWith('/v1/account/saved-secrets'))).toEqual([]);
+    } finally { cancel.abort(); await result.catch(() => {}); }
 });

@@ -7,6 +7,7 @@ import { readManagedEnrollmentAccountId, readManagedSettledRebuildRequestId, typ
 import { auth } from "./auth";
 import { MANAGED_PAIRING_SIGN_IN_METHOD } from "./accountSignIns";
 import { hasFullControllerInTx } from "@/app/automations/automationArmingGrant";
+import { readActiveHostedForegroundPairingInTx, readHostedForegroundPairingManagedId } from "@/app/machines/managed/hostedForegroundPairing";
 
 const EnrollmentId = z.string().check(z.minLength(1));
 export const ManagedTerminalEnrollmentScopeSchema = z.strictObject({
@@ -54,13 +55,25 @@ export async function resolveManagedTerminalClaimInTx(tx: Tx, input: Readonly<{
     signInMethod: string | null;
 }>) {
     const { authRequest, accountId } = input;
+    const hostedManagedId = readHostedForegroundPairingManagedId(authRequest.id);
+    if (hostedManagedId !== null) {
+        const row = await tx.managedMachine.findUnique({ where: { id: hostedManagedId }, select: { admittedActionRequestId: true } });
+        if (!row || input.signInMethod !== MANAGED_PAIRING_SIGN_IN_METHOD) return { status: "consumed" } as const;
+        const hosted = await readActiveHostedForegroundPairingInTx(tx, {
+            accountId, homeId: input.homeId, managedId: hostedManagedId, requestId: row.admittedActionRequestId,
+            terminalAuthRequestId: authRequest.id, publicKeyHex: authRequest.publicKey,
+        });
+        if (!hosted || hosted.binding.sealedPairing) return { status: "consumed" } as const;
+        const { machineId, installationId, requestId } = hosted.binding;
+        return { status: "current", scope: { homeId: input.homeId, managedId: hostedManagedId, requestId, machineId, installationId } } as const;
+    }
     if (input.signInMethod !== MANAGED_PAIRING_SIGN_IN_METHOD) return { status: "ordinary" } as const;
     const row = await tx.managedMachine.findFirst({ where: { custodianAccountId: accountId,
         admittedInput: jsonPathEquals(["managedPairingBinding", "terminalAuthRequestId"], authRequest.id) } });
     if (!row || row.homeId !== input.homeId || !isPendingManagedEnrollment(row, accountId)) return { status: "consumed" } as const;
     const binding = readCurrentPairingBinding(row);
     const candidate = MachineInstallationPairingCandidateV1Schema.safeParse(authRequest.installationBindingCandidate);
-    if (!binding || binding.terminalAuthRequestId !== authRequest.id
+    if (!binding || 'kind' in binding || binding.terminalAuthRequestId !== authRequest.id
         || binding.publicKeyHex !== authRequest.publicKey || !candidate.success
         || candidate.data.machineId !== binding.machineId || candidate.data.installationId !== binding.installationId
         || row.controllerMachineId !== binding.approvingControllerMachineId

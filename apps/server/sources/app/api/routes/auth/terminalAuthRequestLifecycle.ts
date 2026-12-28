@@ -1,5 +1,6 @@
 import { MANAGED_PAIRING_SIGN_IN_METHOD } from "@/app/auth/accountSignIns";
 import type { Tx } from "@/storage/inTx";
+import { clearHostedForegroundPairingInTx } from "@/app/machines/managed/hostedForegroundPairing";
 
 /** A request consumed without an available response has been declined or replaced. */
 export function isTerminalAuthRequestDeclined(request: Readonly<{
@@ -26,6 +27,7 @@ export async function consumeUnclaimedTerminalAuthRequestInTx(
 export async function removeExpiredTerminalAuthRequestsInTx(tx: Tx, ids: readonly string[]): Promise<void> {
     const unclaimedIds: string[] = [];
     for (const id of ids) {
+        await clearHostedForegroundPairingInTx(tx, id);
         const removed = await tx.terminalAuthRequest.deleteMany({ where: { id, claimedAt: null } });
         if (removed.count === 1) unclaimedIds.push(id);
     }

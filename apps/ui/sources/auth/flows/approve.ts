@@ -55,6 +55,8 @@ type AuthApprovePayload = Readonly<{
     admittedRequest?: AdmittedTerminalAuthRequest;
     /** The created computer this answers for restricted, or with nobody asked: Home leaves the rest to its member. */
     admittedManagedMachine?: Readonly<{ homeId: string; managedId: string }>;
+    /** A foreground-hosted Restricted request correlated by the Home at terminal registration. */
+    foregroundManagedPairing?: Readonly<{ managedId: string; requestId: string; terminalAuthRequestId: string }>;
     signal?: AbortSignal;
 }>;
 
@@ -65,7 +67,7 @@ export type AuthApproveAtEndpointParams = AuthApprovePayload & Readonly<{
 }>;
 
 export type AuthApproveWithTransportParams = AuthApprovePayload & Readonly<{
-    transport: HomeEnrollmentTransport;
+    transport: Pick<HomeEnrollmentTransport, 'createRequest'>;
 }>;
 
 async function authApproveWithRequest(
@@ -91,6 +93,11 @@ async function authApproveWithRequest(
     const restricted = params.responseKind === 'restricted';
     // Only the Account's own signature lets a computer start without its key.
     if (restricted && !installationApproval) throw new TerminalApprovalRefusal('controller_pairing_required');
+    const foreground = params.foregroundManagedPairing;
+    const selfBinding = installationApproval?.installationKeySelfBindingV1;
+    if (foreground && (!restricted || !selfBinding)) {
+        throw new TerminalApprovalRefusal('controller_pairing_required');
+    }
     params.signal?.throwIfAborted();
     const responseBase64 = typeof params.responseBase64 === 'string'
         ? params.responseBase64 : params.responseBase64(installationApproval?.accountMlDsa65PublicKey);
@@ -110,8 +117,8 @@ async function authApproveWithRequest(
             ...(restricted ? { accessClass: 'restricted' } : { authorizeUnattendedTeamAccess: true }),
             ...(installationApproval ? { installationBinding: installationApproval.installationBinding } : {}),
             ...(params.admittedManagedMachine ? { admittedManagedMachine: { ...params.admittedManagedMachine,
-                ...(installationApproval?.installationKeySelfBindingV1
-                    ? { installationKeySelfBindingV1: installationApproval.installationKeySelfBindingV1 } : {}) } } : {}),
+                ...(selfBinding ? { installationKeySelfBindingV1: selfBinding } : {}) } } : {}),
+            ...(foreground && selfBinding ? { foregroundManagedPairing: { ...foreground, installationKeySelfBindingV1: selfBinding } } : {}),
         }),
     }, { includeAuth: false });
     if (!response.ok) {

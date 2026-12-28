@@ -161,6 +161,20 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(await auth.verifyTokenForRoute(person)).not.toBeNull();
     });
 
+    it("refuses an ordinary sign-in for an encrypted Account's Home-provided computer", async () => {
+        const f = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        await db.managedMachine.create({ data: {
+            homeId: 'legacy-registration-home', custodianAccountId: f.account.id,
+            admittedActionRequestId: randomUUID(), admittedInput: {}, enrolledMachineId: f.id,
+            launch: { content: { t: 'plain', v: { funding: { kind: 'home' } } } },
+            retention: {}, wakeOnAcceptedMessage: false,
+        } });
+        const registered = await f.register(f.legacyBearer, f.proposal());
+        expect(registered.statusCode, registered.body).toBe(403);
+        expect(registered.json()).toMatchObject({ error: 'credential_scope_denied' });
+    });
+
     it.each([1, 2])("keeps an upgraded sign-in after %i automatic replacements and old Machine removals", async replacementCount => {
         const f = await fixture();
         await f.storePredecessor(f.installation.publicKey);

@@ -293,6 +293,7 @@ type SandboxProvisionResult = Readonly<{
 }>;
 
 type OpenedProvisioner = ReturnType<typeof openManagedMachineProviderEffectHost>;
+type NativeGuestCli = Pick<HostedGuest, 'guestCli' | 'readHomeUrl' | 'installed'>;
 
 async function readPreparationGuest(input: SandboxProvisionInput, { provisioner, invoke }: OpenedProvisioner) {
     if (!provisioner.actions?.options) return undefined;
@@ -337,10 +338,12 @@ async function selectPreparedExecution(input: SandboxProvisionInput, guest: Host
 }
 
 /** Address this Home's Happier inside a new computer, installing it first when the image does not hold it. */
-async function openHostedGuestCli(input: SandboxProvisionInput, guest: HostedGuest, { provisioner, invoke }: OpenedProvisioner,
-    resource: JsonObject, execution: ManagedMachinePresetPreparationExecutionV1 | undefined): Promise<Readonly<{ argvFor: (args: readonly string[]) => string[]; service?: true }>> {
+async function openHostedGuestCli(input: Pick<SandboxProvisionInput, 'signal' | 'fetch'>, guest: NativeGuestCli, { provisioner, invoke }: OpenedProvisioner,
+    resource: JsonObject, execution?: ManagedMachinePresetPreparationExecutionV1):
+    Promise<Pick<SandboxProvisionResult, 'nativeExecutor' | 'service'>> {
     const { actions, bootstrapTransport: transport } = provisioner;
-    if (!actions?.bootstrap || !transport?.putFile) throw new PluginError({ code: 'provider_unavailable' });
+    if (transport?.kind !== 'native') throw new ManagedMachineNativeRefusal('provider_unavailable');
+    if (!actions?.bootstrap || !transport.putFile) throw new PluginError({ code: 'provider_unavailable' });
     const { exec: execAction, putFile: putFileAction } = transport;
     const { signal } = input;
     const { guestCli } = guest;
@@ -377,40 +380,42 @@ async function openHostedGuestCli(input: SandboxProvisionInput, guest: HostedGue
     // Without a process start of its own, only the computer's enabled services come back after a stop.
     const service = startup.home ? undefined : true;
     if (service && (await exec({ command: buildKeepUserServicesRunningCommand(), signal })).status !== 0) throw new PluginError({ code: 'provider_unavailable' });
-    return { argvFor: args => ['sh', '-c', wrap(buildRemoteHappierInvocationCommand({ binaryPath, args, channel: guestCli.channel }))],
-        ...(service ? { service } : {}) };
+    const nativeExecutor = createNativeExecutor(invoke, execAction, resource,
+        args => ['sh', '-c', wrap(buildRemoteHappierInvocationCommand({ binaryPath, args, channel: guestCli.channel }))]);
+    return { nativeExecutor, ...(service ? { service } : {}) };
 }
 
 /** Run Happier inside a computer whose provider runs commands itself. */
-async function openNativeExecutor(input: SandboxProvisionInput, opened: OpenedProvisioner, nativeResource: JsonObject,
-    execution: ManagedMachinePresetPreparationExecutionV1 | undefined): Promise<Pick<SandboxProvisionResult, 'nativeExecutor' | 'service'>> {
-    const { guest } = input;
-    const { provisioner: { bootstrapTransport: transport }, invoke } = opened;
-    if (!transport) throw new PluginError({ code: 'provider_unavailable' });
-    let argvFor: (args: readonly string[]) => string[];
-    let service: true | undefined;
-    if (guest) {
-        ({ argvFor, service } = await openHostedGuestCli(input, guest, opened, nativeResource, execution));
-    } else {
-        const remoteHomeDir = (await readPreparationGuest(input, opened))?.remoteHomeDir;
-        argvFor = args => [remoteHomeDir ? posix.join(remoteHomeDir, 'bin', 'happier') : 'happier', ...args];
-    }
-    const nativeExecutor = createHappierJsonExecutorFromTextRunner(async (args, options) => {
+function createNativeExecutor(invoke: OpenedProvisioner['invoke'], execAction: string, nativeResource: JsonObject,
+    argvFor: (args: readonly string[]) => string[]): HappierJsonExecutor {
+    return createHappierJsonExecutorFromTextRunner(async (args, options) => {
         options?.signal?.throwIfAborted();
-        const execution = MachineProvisionerNativeExecResultV1Schema.safeParse(await invoke(transport.exec, {
+        const { success, data } = MachineProvisionerNativeExecResultV1Schema.safeParse(await invoke(execAction, {
             resource: nativeResource, argv: argvFor(args), allowWake: false,
             ...(options?.input === undefined ? {} : { inputBase64: encodeBase64(Buffer.from(options.input)) }),
+            ...(options?.timeoutMs == null ? {} : { timeoutMs: options.timeoutMs }),
         }));
-        if (!execution.success || 'kind' in execution.data || execution.data.termination.requestedBy.kind !== 'none'
-            || execution.data.termination.observed.kind !== 'exit'
-            || execution.data.stdoutTruncated || execution.data.stderrTruncated) {
+        options?.signal?.throwIfAborted();
+        if (!success || 'kind' in data) throw new ManagedMachineNativeRefusal('provider_unavailable');
+        const { observed, requestedBy } = data.termination;
+        if (options?.timeoutMs != null && requestedBy.kind === 'timeout') {
+            throw new SystemTaskExecutionError('native_command_timeout', 'The native provider ended the guest command at its execution limit.');
+        }
+        if (requestedBy.kind !== 'none' || observed.kind !== 'exit' || data.stdoutTruncated || data.stderrTruncated) {
             throw new ManagedMachineNativeRefusal('provider_unavailable');
         }
-        return { status: execution.data.termination.observed.exitCode,
-            stdout: UTF8_DECODER.decode(decodeBase64(execution.data.stdoutBase64)),
-            stderr: options?.includeStdoutInError === false ? '' : UTF8_DECODER.decode(decodeBase64(execution.data.stderrBase64)) };
+        return { status: observed.exitCode,
+            stdout: UTF8_DECODER.decode(decodeBase64(data.stdoutBase64)),
+            stderr: options?.includeStdoutInError === false ? '' : UTF8_DECODER.decode(decodeBase64(data.stderrBase64)) };
     });
-    return { nativeExecutor, ...(service ? { service } : {}) };
+}
+
+/** Reopen the already allocated native computer using only its public provider resource. */
+export async function openRetainedHostedNativeGuest(input: Parameters<typeof openManagedMachineProviderEffectHost>[0] & Readonly<{
+    nativeResource: JsonObject;
+    guest: NativeGuestCli;
+}>) {
+    return await openHostedGuestCli(input, input.guest, openManagedMachineProviderEffectHost(input), input.nativeResource);
 }
 
 async function readGuestInstallation(nativeExecutor: HappierJsonExecutor): Promise<MachineInstallationPublicFactsV1> {
@@ -470,19 +475,9 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
     }
 }
 
-export async function runManagedMachineProviderSandboxProvision(input: SandboxProvisionInput): Promise<SandboxProvisionResult> {
-    const { guest } = input;
-    const server = guest?.server;
-    const opened = openManagedMachineProviderEffectHost({ ...input, guestHostPrivateKey: server?.keys.active.host.privateKey });
-    const { context, provisioner, invoke } = opened;
-    const transport = provisioner.bootstrapTransport;
-    if (!provisioner.actions?.acquire || (server ? transport : transport?.kind !== 'native')) {
-        throw new PluginError({ code: 'provider_unavailable' });
-    }
-    // One choice per computer: a computer that already exists keeps the one it was made with.
-    const execution = guest && (guest.preset.preparationExecution
-        ?? (input.retainedResult ? undefined : await selectPreparedExecution(input, guest, opened)));
-    const choices = execution?.launch.choices ?? input.choices;
+async function acquireHostedSandbox(input: SandboxProvisionInput, { context, provisioner, invoke }: OpenedProvisioner,
+    choices: SandboxProvisionInput['choices'], allowContinuation: boolean, execution?: ManagedMachinePresetPreparationExecutionV1) {
+    const server = input.guest?.server;
     const report = async (value: unknown, previous?: AcquireResultV1) => {
         const result = AcquireResultV1Schema.parse(value);
         if (!sameStrictJsonValue(result, previous)) await input.reportResult(result, ...(execution ? [execution] : []));
@@ -494,7 +489,8 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
             managedId: input.managedId, requestId: input.requestId, launch: choices,
         } }), previous);
     };
-    const { acquire: acquireAction } = provisioner.actions;
+    const acquireAction = provisioner.actions?.acquire;
+    if (!acquireAction) throw new PluginError({ code: 'provider_unavailable' });
     const acquire = async () => await report(await invoke(acquireAction,
         { managedId: input.managedId, launch: choices, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }),
             ...(server ? { bootstrapPublicKey: server.keys.active.login.publicKey, guestHostPublicKey: server.keys.active.host.publicKey } : {}) }));
@@ -505,7 +501,7 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
         if (result.kind === 'unknown') {
             // The provider may have created the resource, so a repeated acquire could create a second billable one. Only a
             // provider that continues the same acquire is asked again, or whoever stopped before the create waits for ever.
-            const continues = guest && provisioner.reconciliation?.continueAcquire && result.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1;
+            const continues = allowContinuation && provisioner.reconciliation?.continueAcquire && result.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1;
             await context.services.machineProvisioners.waitForNativeObservation();
             result = continues ? await acquire() : await recoverByCorrelation(result);
         } else {
@@ -517,13 +513,41 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
     }
     if (result.kind === 'rejected') throw new ManagedMachineNativeRefusal(result.code);
     if (result.kind !== 'bound') throw new PluginError({ code: 'provider_unavailable' });
+    return result;
+}
+
+/** Allocate from public launch choices without opening an executor or entering the guest. */
+export async function allocateHostedSandbox(input: Omit<SandboxProvisionInput, 'guest'>) {
+    return await acquireHostedSandbox(input, openManagedMachineProviderEffectHost(input), input.choices, false);
+}
+
+export async function runManagedMachineProviderSandboxProvision(input: SandboxProvisionInput): Promise<SandboxProvisionResult> {
+    const { guest } = input;
+    const server = guest?.server;
+    const opened = openManagedMachineProviderEffectHost({ ...input, guestHostPrivateKey: server?.keys.active.host.privateKey });
+    const { provisioner } = opened;
+    const transport = provisioner.bootstrapTransport;
+    if (!provisioner.actions?.acquire || (server ? transport : transport?.kind !== 'native')) {
+        throw new PluginError({ code: 'provider_unavailable' });
+    }
+    // One choice per computer: a computer that already exists keeps the one it was made with.
+    const execution = guest && (guest.preset.preparationExecution
+        ?? (input.retainedResult ? undefined : await selectPreparedExecution(input, guest, opened)));
+    const choices = execution?.launch.choices ?? input.choices;
+    const result = await acquireHostedSandbox(input, opened, choices, guest !== undefined, execution);
     const parsedResource = StrictJsonValueSchema.safeParse(result.resource.value);
     if (!parsedResource.success || !isJsonObject(parsedResource.data)) {
         throw new PluginError({ code: 'provider_unavailable' });
     }
     const nativeResource = parsedResource.data;
-    const { nativeExecutor, service, close } = guest && server ? { ...await openHostedServerCli(input, guest, server, result.resource, execution), service: true as const }
-        : { ...await openNativeExecutor(input, opened, nativeResource, execution), close: undefined };
+    const remoteHomeDir = guest ? undefined : (await readPreparationGuest(input, opened))?.remoteHomeDir;
+    const { nativeExecutor, service, close } = guest && server
+        ? { ...await openHostedServerCli(input, guest, server, result.resource, execution), service: true as const }
+        : guest
+            ? { ...await openHostedGuestCli(input, guest, opened, nativeResource, execution), close: undefined }
+            : { nativeExecutor: createNativeExecutor(opened.invoke, transport!.exec, nativeResource,
+                args => [remoteHomeDir ? posix.join(remoteHomeDir, 'bin', 'happier') : 'happier', ...args]),
+                service: undefined, close: undefined };
     try {
         const installation = await readGuestInstallation(nativeExecutor);
         return { nativeResource, installationPublicKey: decodeBase64(installation.installationEd25519Pk, 'base64url'), installation, nativeExecutor,
@@ -539,8 +563,16 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
 
 /** One hosted guest bootstrap for the Home-native and Broker-funded paths: register with the Home, then start Happier. */
 export async function runHostedGuestBootstrap({ service, ...params }: Parameters<typeof runManagedBootstrapRegistration>[0] & Readonly<{ service?: boolean }>): Promise<void> {
-    const { executor, signal } = params;
     await runManagedBootstrapRegistration(params);
+    await startEnrolledHostedGuest({ executor: params.executor, signal: params.signal, service });
+}
+
+export async function startEnrolledHostedGuest({ executor, signal, service }: Readonly<{
+    executor: HappierJsonExecutor;
+    signal?: AbortSignal;
+    service?: boolean;
+}>): Promise<void> {
+    signal?.throwIfAborted();
     if (service) await createEnrollMachineFlowExecutorFromHappierJsonExecutor({ executor }).installDaemonService!();
     else await executor.runHappierJson(['daemon', 'start', '--json'], { signal, includeStdoutInError: false });
 }

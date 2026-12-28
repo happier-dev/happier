@@ -1430,6 +1430,8 @@ function deferActionPort<T>(create: () => T): () => T {
           // Requester HTTP and direct Machine RPC consume the same spawn owner's budget.
           timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
           input: wireInput,
+          ...((context as UiActionExecutorContext).foregroundCreationSetup
+            ? { foregroundCreationSetup: (context as UiActionExecutorContext).foregroundCreationSetup } : {}),
           ...((context as UiActionExecutorContext).recoverScopedSessionStart
             ? { recoverScopedSessionStart: (context as UiActionExecutorContext).recoverScopedSessionStart } : {}),
           ...(restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection } : {}),
@@ -7449,6 +7451,7 @@ export type UiActionExecutorContext = import('@/components/plugins/surfaces/plug
   startsWithoutSignIn?: true;
   /** The draft's private recovery read, used only by the encrypted scoped Start transport. */
   recoverScopedSessionStart?: import('@/sync/api/externalActionAccountTransport').RecoverScopedSessionStart;
+  foregroundCreationSetup?: import('@/sync/api/externalActionAccountTransport').ForegroundManagedCreationSetup;
   /** Local read-aloud presentation only; never serialized into Action custody. */
   voiceSpeechSource?: import('@/voice/backends/tts/localVoiceTtsProviderControllers').VoiceReadAloudSource;
   /** Reviewed Delete routing only; the receiving owner still admits expectedRevision and authority. Never serialized. */

@@ -294,6 +294,12 @@ async function openManagedMachineReadSnapshot(read: ManagedMachineReadV1,
     // A name can be opened even when the admitted row has no opened native identity.
     const launchName = hydrated?.launch.name ?? content?.preparationExecution?.launch.name ?? content?.launch?.name
         ?? (content?.funding?.kind === 'home' ? content.name : undefined);
+    const { id, revision, setupRevision } = machine.preset;
+    // A Home-funded encrypted row retains its Setup even before it exposes a native launch.
+    const openedFunding = mode === 'e2ee' && content?.funding?.kind === 'home' ? content : undefined;
+    const foregroundCreationSetup = openedFunding?.setup && setupRevision !== undefined
+        ? { preset: { id, revision, setupRevision }, setup: openedFunding.setup }
+        : openedFunding && !openedFunding.setup ? null : undefined;
     return attachManagedMachineReadSnapshotBasis(hydrated ?? machine, {
         originalRead: read,
         ...(launchName === undefined ? {} : { launchName }),
@@ -301,6 +307,7 @@ async function openManagedMachineReadSnapshot(read: ManagedMachineReadV1,
             recipientProjection: presetContent, resize: content.resize } } : {}),
         ...(imageRevision === undefined ? {} : { imageRevision }),
         ...(content?.projectFiles ? { projectFiles: content.projectFiles } : {}),
+        ...(foregroundCreationSetup === undefined ? {} : { foregroundCreationSetup }),
         // The Home runs only included-hours Machines itself; for any other, the sealed funding says who pays.
         ...(content?.funding?.kind === 'home' ? { includedHours: content.funding } : machine.homeStop === true ? { includedHours: {} } : {}),
     });

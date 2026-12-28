@@ -5165,6 +5165,7 @@ export async function startDaemonSessionControlRuntime(
                 sessionHost: sessionHostPlacement.place(),
                 onInFlightHostLaunchCancellation,
                 readAccountChangesCheckpoint: () => spawnParams.getApiMachineForSessions()?.readAccountChangesCheckpoint(),
+                readPrivateCreationSetupHost: spawnParams.getApiMachineForSessions,
                 onRestrictedBirthReadiness: (sessionId, listener) =>
                   spawnParams.getApiMachineForSessions()?.onRestrictedSessionBirthReadiness(sessionId, listener) ?? (() => {}),
                 machineId: spawnParams.machineId,

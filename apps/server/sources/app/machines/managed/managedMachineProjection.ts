@@ -139,8 +139,8 @@ export const managedMachineProjectionSelect = {
 type ManagedMachineProjectionRow = Pick<StoredManagedMachine, keyof typeof managedMachineProjectionSelect>;
 
 /** Home owns a controllerless Broker-funded row's Start, Stop, Delete and Cancel, with or without a Broker receipt. */
-export function hasManagedHomeLifecycle(row: Pick<StoredManagedMachine, 'controllerMachineId'>, admitted: Pick<StoredManagedAdmission, 'privateProvisionBroker'>): boolean {
-    return row.controllerMachineId === null && admitted.privateProvisionBroker !== undefined;
+export function hasManagedHomeLifecycle(row: Pick<StoredManagedMachine, 'controllerMachineId'>, admitted: Pick<StoredManagedAdmission, 'privateProvisionBroker' | 'homeFunding'>): boolean {
+    return row.controllerMachineId === null && (admitted.privateProvisionBroker !== undefined || admitted.homeFunding !== undefined);
 }
 
 /** Home alone runs a controllerless preset computer: funded, or created with a provider key its owner let the Home use. */
@@ -153,7 +153,7 @@ export function isHomeRunManagedMachine(row: Pick<StoredManagedMachine, 'control
 
 /** What opens the provider for a computer the Home runs: the Home's own key, or the one its owner let the Home use. */
 export type HostedCredentialRef = Readonly<{ kind: 'home' } | { kind: 'saved_secret'; resourceId: string; resourceRevision: number }>;
-export function readHostedCredentialRef(row: Pick<StoredManagedMachine, 'bootstrapCredentialRef' | 'launch'>): HostedCredentialRef | undefined {
+export function readHostedCredentialRef(row: Pick<StoredManagedMachine, 'bootstrapCredentialRef'> & Parameters<typeof isHomeProvidedMachine>[0]): HostedCredentialRef | undefined {
     if (isHomeProvidedMachine(row)) return { kind: 'home' };
     const ref = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef).data;
     return ref?.resourceRevision === undefined ? undefined
@@ -161,7 +161,8 @@ export function readHostedCredentialRef(row: Pick<StoredManagedMachine, 'bootstr
 }
 
 /** The Home pays for this one and made it with one of its own providers. */
-export function isHomeProvidedMachine(row: Pick<StoredManagedMachine, 'launch'>): boolean {
+export function isHomeProvidedMachine(row: Pick<StoredManagedMachine, 'launch'> & Partial<Pick<StoredManagedMachine, 'admittedInput'>>): boolean {
+    if (row.admittedInput != null && readManagedAdmissionState(row.admittedInput).homeFunding) return true;
     const launch = row.launch as { content?: { t?: unknown; v?: { funding?: { kind?: unknown } } } } | null;
     return launch?.content?.t === 'plain' && launch.content.v?.funding?.kind === 'home';
 }

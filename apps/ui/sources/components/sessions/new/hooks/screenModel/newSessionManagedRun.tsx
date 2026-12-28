@@ -88,8 +88,9 @@ export function presentNewSessionManagedRun(
   const made = draft.retainedMachine?.machine;
   const deleting = made?.desired === 'delete';
   // A Home refusal remains the result of Send while the Home removes the computer.
-  const refusedByHome = deleting && readManagedHomeCreationProgress(made)?.kind === 'failed';
-  if (deleting && !refusedByHome && (progress.kind === 'idle' || progress.kind === 'failed' && !removalFailed)) return null;
+  // So does this app's own refusal of the computer the Home returned.
+  const refused = deleting && readManagedHomeCreationProgress(made)?.kind === 'failed' || progress.kind === 'failed' && progress.removed === true;
+  if (deleting && !refused && (progress.kind === 'idle' || progress.kind === 'failed' && !removalFailed)) return null;
   const receipt = readManagedMachineSelectionReceipt(selection);
   const machineName =
     readManagedMachineSelectionName(selection) ?? t('common.machine');
@@ -106,7 +107,7 @@ export function presentNewSessionManagedRun(
   const forward = {
     onChooseAnother: draft.changeMachine,
     onEditSettings: editSettings ? () => editSettings(draft.creationScope) : undefined,
-    onCancel: refusedByHome ? undefined : draft.cancel,
+    onCancel: refused ? undefined : draft.cancel,
     // Nothing runs anymore, so what the button does is delete the computer that is left.
     ...((made ? made.allocation === 'bound' || made.allocation === 'may-exist' : progress.kind === 'failed' && progress.managedId)
       ? { cancelLabel: t('common.delete') } : {}),

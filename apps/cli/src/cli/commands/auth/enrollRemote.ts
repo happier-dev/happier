@@ -3,6 +3,7 @@ import {
   createTransferableHomeTargetInput,
   type HomeTargetInput,
 } from '@happier-dev/cli-common/homeTarget';
+import type { HostedManagedPairingPreparationSchema } from '@happier-dev/cli-common/systemTasks';
 import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV1Schema, ManagedBootstrapRegistrationV1Schema, type ManagedBootstrapRegistrationV1, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineAdminAccessV1Schema, type MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
@@ -75,22 +76,29 @@ async function readStandaloneEnrollmentInputFromStdin(input?: Readable): Promise
     initialAdminAccess: MachineAdminAccessV1Schema.parse(value.initialAdminAccess) };
 }
 
-export async function readManagedEnrollmentInputFromStdin(input?: Readable): Promise<Readonly<{
+export async function readManagedEnrollmentInputFromStdin(input?: Readable, mode?: 'hosted-pairing'): Promise<Readonly<{
   homeTarget: HomeTargetInput;
   managedEnrollment: MachineEnrollmentCorrelationV1;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
   deploymentAppBinding?: DeploymentAppMachineBindingV1;
   bootstrapRegistration?: ManagedBootstrapRegistrationV1;
+  hostedManagedPairing?: ReturnType<typeof HostedManagedPairingPreparationSchema.parse>;
 }>> {
-  const value: unknown = JSON.parse(await readBoundedStdin(input));
+  const value = await readHomeTargetJson(input);
+  const fields = ['homeTarget', 'managedEnrollment', 'machineDisplayName', 'initialMachineMetadata',
+    ...(mode === 'hosted-pairing' ? ['hostedManagedPairing'] : ['deploymentAppBinding', 'bootstrapRegistration'])];
   if (!value || typeof value !== 'object' || Array.isArray(value)
-    || Object.keys(value).some((key) => key !== 'homeTarget' && key !== 'managedEnrollment' && key !== 'machineDisplayName' && key !== 'initialMachineMetadata' && key !== 'deploymentAppBinding' && key !== 'bootstrapRegistration')) {
+    || Object.keys(value).some(key => !fields.includes(key))) {
     throw new Error('Invalid managed enrollment input.');
   }
   const envelope = value as Record<string, unknown>;
+  const hostedManagedPairing = mode === 'hosted-pairing'
+    ? (await import('@happier-dev/cli-common/systemTasks')).HostedManagedPairingPreparationSchema.parse(envelope.hostedManagedPairing)
+    : undefined;
   return {
     homeTarget: parseHomeTargetInput(envelope.homeTarget),
+    ...(hostedManagedPairing ? { hostedManagedPairing } : {}),
     ...(envelope.bootstrapRegistration !== undefined ? { bootstrapRegistration: ManagedBootstrapRegistrationV1Schema.parse(envelope.bootstrapRegistration) } : {}),
     ...(envelope.deploymentAppBinding !== undefined ? { deploymentAppBinding: DeploymentAppMachineBindingV1Schema.parse(envelope.deploymentAppBinding) } : {}),
     managedEnrollment: MachineEnrollmentCorrelationV1Schema.parse(envelope.managedEnrollment),

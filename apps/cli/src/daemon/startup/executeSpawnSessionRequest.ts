@@ -204,6 +204,8 @@ import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
 import { addScopedSessionHomeCallProof } from '../spawn/scopedSessionHomeCalls';
 import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, resolveScopedSessionCredentialRefusal, type ScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import type { OwnCreationSetupHost } from '@/machines/setup/armedCreationSetup';
 import { readProfileSettingsFromAccountSnapshot,
     readAccountLaunchProfiles, ProfileCatalogUnavailableError } from '@/settings/profiles/readProfilesFromAccountSettings';
 import {
@@ -246,6 +248,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     prepareAgentIsolationMember?: import('../spawn/prepareDaemonConnectedServices').PrepareAgentIsolationMember;
     prepareNativeFilesystemEffect?: import('@/api/apiMachine').ApiMachineClient['prepareNativeSessionFilesystemEffect'];
     onRestrictedBirthReadiness?: import('@/api/apiMachine').ApiMachineClient['onRestrictedSessionBirthReadiness'];
+    readPrivateCreationSetupHost?: () => OwnCreationSetupHost | null;
     prepareNativeTeamCredentialBinding?: (input: Readonly<{
         sessionId: string;
         created: boolean;
@@ -496,6 +499,22 @@ export async function executeSpawnSessionRequest(
         : options.requesterSessionBootstrap?.attribution ?? options.requesterWorkAttributionV1;
     const credentialAccountId = readAccountIdFromToken(params.credentials.token);
     const requesterAccountId = requesterAttribution?.accountId ?? (scopedSession ? null : credentialAccountId);
+    const openedStart = scopedStartAuthorization && readRestrictedSessionBirthCarrier(scopedStartAuthorization);
+    const creationSetup = openedStart?.startValues?.creationSetup;
+    const creationBinding = creationSetup && scopedStartAuthorization?.binding;
+    if (creationBinding) {
+        const creation = options.sessionCreationCorrespondence?.recipe.managedCreation ?? options.managedCreation;
+        const scope = readRestrictedMachineCredentialScope(params.credentials.token);
+        // Setup changes the whole computer. Only its person's fresh start on the selected rental can supply it.
+        if (!scopedSessionRequester || creationBinding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1
+            || creationBinding.accountId !== creationBinding.custodianAccountId || creationBinding.accountId !== credentialAccountId
+            || creationBinding.movesSession || openedStart?.workflowStep || options.existingSessionId || options.scopedSessionReopen
+            || !scope?.managedEnrollment || !creation || creation.homeId !== scope.homeId
+            || creation.managedId !== scope.managedEnrollment.managedId) {
+            return projectSpawnValidationFailure('credential_scope_denied');
+        }
+        options = { ...options, managedCreation: creation };
+    }
     const requesterAdmissionFailure = await resolveRequesterLaunchAdmissionFailure(options);
     if (requesterAdmissionFailure) {
         const detail = requesterAdmissionFailure.errorDetail;
@@ -1473,6 +1492,25 @@ export async function executeSpawnSessionRequest(
             let lentConnectedAccounts: LentConnectedAccounts = new Map();
             let birthAccountCheckpoint: AccountChangesCheckpoint | undefined;
             if (!normalizedExistingSessionId) {
+                if (creationSetup && creationBinding) {
+                    const host = params.readPrivateCreationSetupHost?.();
+                    const { freshCallerDemand, signal } = params;
+                    const setupSignal = preparationSignal ?? (freshCallerDemand && signal
+                        ? AbortSignal.any([freshCallerDemand, signal]) : freshCallerDemand ?? signal);
+                    if (!host || !setupSignal) return await refuseSpawn(projectSpawnValidationFailure('machine_setup_operation_unavailable'));
+                    const { finishPrivateCreationSetup } = await import('@/machines/setup/armedCreationSetup');
+                    const { spawnActionContext } = options;
+                    const failure = await finishPrivateCreationSetup({ creationSetup, host, signal: setupSignal,
+                        homeId: creationBinding.serverIdentityId, machineId: creationBinding.machineId, accountId: creationBinding.accountId,
+                        installationId: creationBinding.installationId, requestId: creationBinding.requestId,
+                        ...(spawnActionContext ? { agentInstallAdmission: {
+                            machineAdmission: spawnActionContext.machineAdmission,
+                            verifyMachineAdmissionCurrent: spawnActionContext.verifyMachineAdmissionCurrent,
+                            callerInputAuthorization: spawnActionContext.callerInputAuthorization ?? scopedStartAuthorization,
+                        } } : {}),
+                    });
+                    if (failure) return await refuseSpawn(projectSpawnValidationFailure(failure));
+                }
                 if (resolveEffectiveSpawnTerminalRequest(selectedTerminalRequest, terminalPresentation).requested === 'plain') {
                     prestartHost();
                 }

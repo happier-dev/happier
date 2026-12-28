@@ -19,7 +19,7 @@ export type XWingBoxPurpose = EncryptedDataKeyPurpose
   | 'runner-launch' | 'runner-reply' | 'runner-endpoint-facts' | 'team-credential' | 'quota-broker-material'
   | 'webhook-delivery' | 'connected-service-oauth' | 'connected-service-device-auth'
   | 'home-directory-approval' | 'embed-options' | 'qr-token' | 'private-deployment-broker'
-  | 'private-provision-broker' | 'public-artifact-review-email';
+  | 'private-provision-broker' | 'public-artifact-review-email' | 'managed-foreground-pairing';
 
 export type XWingDraft11Recipient = Readonly<{ publicKey: Uint8Array; secretKey: Uint8Array }>;
 

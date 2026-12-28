@@ -139,9 +139,10 @@ export async function verifyRestrictedPairingEnrollment(input: Readonly<{
   enrollment: ManagedEnrollmentCorrelationV1;
   candidate: MachineInstallationPairingCandidateV1;
   accountPqBindingDigest: Uint8Array;
+  hostedManagedPairingAccountId?: string;
   claimed: Readonly<{ accountPqBinding?: unknown; installationBinding?: unknown }>;
 }>) {
-  const { token, enrollment } = input;
+  const { token, enrollment, hostedManagedPairingAccountId } = input;
   const { homeId } = enrollment;
   const accountId = readAccountIdFromToken(token);
   const expected = accountId ? selectMachineInstallationBindingPayloadV1({ candidate: input.candidate, homeId, accountId }) : null;
@@ -149,7 +150,9 @@ export async function verifyRestrictedPairingEnrollment(input: Readonly<{
   const installationBinding = MachineInstallationStoredBindingSchema.safeParse(input.claimed.installationBinding);
   if (!expected || !account.success || !installationBinding.success
     || !Buffer.from(computeAccountPqBindingDigest(account.data.binding)).equals(input.accountPqBindingDigest)
-    || !isRestrictedEnrollmentSignIn(token, { homeId, machineId: expected.machineId, installationId: expected.installationId, enrollment: null })) mismatch();
+    || (hostedManagedPairingAccountId !== undefined && (accountId !== hostedManagedPairingAccountId || installationBinding.data.v !== 1))
+    || !isRestrictedEnrollmentSignIn(token, { homeId, machineId: expected.machineId, installationId: expected.installationId,
+      enrollment: hostedManagedPairingAccountId === undefined ? null : enrollment })) mismatch();
   const { mlDsa65Pk: accountMlDsa65Pk, xWingDraft11Pk } = account.data.binding;
   const accountRecipient = decodeCanonicalBase64UrlFixedLength(xWingDraft11Pk, XWING_DRAFT11_PUBLIC_KEY_BYTES);
   if (!accountRecipient || !await verifyMachineInstallationBindingV1({ binding: installationBinding.data, expected, accountMlDsa65Pk })) mismatch();

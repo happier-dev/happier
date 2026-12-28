@@ -108,6 +108,7 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     ['preset_limit_reached', 'machinePresets.limitWaits', {}],
     ['full_access_required', 'managedMachines.creation.fullAccessRequired', {}],
     ['full_access_required', 'managedMachines.creation.fullAccessAfterCreation', { startsWithoutAccountKey: true }],
+    ['saved_content_authorship_required', 'errors.presetAuthorshipRequired', { details: { savedContentKind: 'preset' } }],
   ] as const)(
     'says what stopped an acquire refused before any operation exists (%s)',
     (code, expected, facts) => {
@@ -339,6 +340,21 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
       scope: { accountId: 'owner', machineId: 'controller' }, title: 'Create Guest', createdAt: 1, cancellation: 'supported' } as const;
     for (const progress of [{ kind: 'idle' }, { kind: 'failed', code: 'creation_canceled', managedId: row.id, operation }] as const)
       expect(presentNewSessionManagedRun(draft({ cancel: vi.fn(), retryCreation: 'send', progress, retainedMachine: deleted }))).toBeNull();
+  });
+
+  it('still says why this app refused the computer the Home returned, once that computer is gone', () => {
+    const run = presentNewSessionManagedRun(draft({ cancel: vi.fn(), retryCreation: 'send',
+      progress: { kind: 'failed', code: 'resource_mismatch', removed: true },
+      retainedMachine: { machine: { ...row, enrolledMachineId: 'guest', desired: 'delete', allocation: 'confirmed-absent' } } }));
+    if (run?.kind !== 'run' || !run.failure) throw new Error('Expected a failed run');
+    expect(run.failure.cause).toBe(t('session.startFailure.cause.resource_mismatch'));
+    expect(run.onCancel).toBeUndefined();
+  });
+
+  it('names the saved secret a refused start needs', () => {
+    const run = presentNewSessionManagedRun(draft({ progress: { kind: 'failed', code: 'saved_secret_unavailable',
+      details: { name: 'SETUP_LOGIN', reason: 'unavailable' } } }));
+    expect(run?.kind === 'run' && run.failure?.cause).toBe(t('newSession.startSecretUnavailable', { name: 'SETUP_LOGIN' }));
   });
 
   it('keeps the card of a Delete that failed: it names what failed and Retry deletes again', () => {
