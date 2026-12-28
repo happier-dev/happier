@@ -144,12 +144,12 @@ function countSavedTodayRows(rows: readonly ArtifactBrowserRow[], nowMs: number)
 export function ArtifactsBrowserScreen(): React.ReactElement {
     const artifacts = useArtifacts('browserListed');
     const loaded = useArtifactsLoaded('browserListed');
-    const { inventory, status, failure, retry: retryStorage } = useStorageInventoryRead({ kinds: [] });
+    const { inventory, failure, retry: retryStorage } = useStorageInventoryRead({ kinds: [] });
     const { value: folders } = usePromptLibraryCatalogValue('folders');
     // The browser opening is the intent to read the list; the sync owner keeps it fresh after that.
     const { failed: loadFailed, retry } = useArtifactInventoryRead(true, 'browserListed', { includeProvenance: true });
     return <ArtifactsBrowser artifacts={artifacts} folders={folders} loaded={loaded} loadFailed={loadFailed} onRetry={retry}
-        usage={inventory} storageStatus={status} storageFailure={failure} onStorageRetry={retryStorage} />;
+        usage={inventory} storageFailure={failure} onStorageRetry={retryStorage} />;
 }
 
 /** The browser itself, over the artifacts and budget it is given (the screen binds the store; `/dev/artifacts` binds fixtures). */
@@ -160,7 +160,6 @@ export function ArtifactsBrowser(props: Readonly<{
     loadFailed: boolean;
     onRetry: () => void;
     usage: StorageInventoryV1 | null;
-    storageStatus?: StorageInventoryRead['status'];
     storageFailure?: StorageInventoryRead['failure'];
     onStorageRetry?: StorageInventoryRead['retry'];
     /** Opens this artifact beside the grid on arrival (the specimen's selected state). */
@@ -261,7 +260,6 @@ export function ArtifactsBrowser(props: Readonly<{
                 wholeLibrary={!query.trim() && (kind === 'home' || kind === 'all')}
                 savedToday={savedToday}
                 usage={usage}
-                storageStatus={props.storageStatus}
                 storageFailure={props.storageFailure}
                 onStorageRetry={props.onStorageRetry}
                 // A count is a fact about a list that has been read: never "0 artifacts" over the skeleton. The
@@ -529,7 +527,6 @@ function BrowserHeader(props: Readonly<{
     wholeLibrary: boolean;
     savedToday: number;
     usage: StorageInventoryV1 | null;
-    storageStatus?: StorageInventoryRead['status'];
     storageFailure?: StorageInventoryRead['failure'];
     onStorageRetry?: StorageInventoryRead['retry'];
     showPresent: boolean;
@@ -562,15 +559,16 @@ function BrowserHeader(props: Readonly<{
     const openStorage = useOpenArtifactStorage(shownUsage !== null || overQuota, t('artifacts.browser.storageView.openStorage'));
     const usageAction = { label: t('artifacts.browser.storageView.seeUsage'), onPress: openStorage };
     const hasPendingStorageSlot = props.usage === null && (props.showPresent || props.reservePresent);
-    const storageFailure = hasPendingStorageSlot && props.storageStatus === 'failed' ? props.storageFailure : null;
-    const retryStorage = storageFailure ? props.onStorageRetry : null;
+    const storageFailure = shownUsage !== null || hasPendingStorageSlot ? props.storageFailure : null;
+    const storageRecovery = storageFailure && props.onStorageRetry ?
+        <StorageReadRetryLine testID="artifacts:storageRead" presentation="inline"
+            reason={t(shownUsage ? 'surfaceState.couldNotUpdate' : 'artifacts.browser.storageView.say.failed')}
+            failure={storageFailure} onRetry={props.onStorageRetry} /> : null;
     const meter = shownUsage !== null
         ? limit !== null
             ? <StorageMeter usedBytes={limit.usedBytes} limitBytes={limit.limitBytes} state={limit.state} usageAction={usageAction} />
             : <StorageTotal inventory={shownUsage} onOpenStorage={openStorage} />
-        : storageFailure && retryStorage ? <StorageReadRetryLine testID="artifacts:storageRead" presentation="inline"
-            reason={t('artifacts.browser.storageView.say.failed')} failure={storageFailure} onRetry={retryStorage} />
-            : hasPendingStorageSlot ? <StorageLinePending /> : null;
+        : !storageRecovery && hasPendingStorageSlot ? <StorageLinePending /> : null;
     return (
         // The main-screen head (owner 11-11): the title row ends with the magnifier and the "+" (the bar's "+" runs the
         // same action); the kind and order chips sit right under it on every width (owner O5), the count line last.
@@ -580,7 +578,7 @@ function BrowserHeader(props: Readonly<{
             alwaysShowTitle
             description={phone && (props.showPresent || props.reservePresent) ? undefined : t('artifacts.browser.description')}
             // The total (or the meter) stands under the title on every width, above the chips (lab scene 4, 390 too).
-            details={meter ?? undefined}
+            details={storageRecovery ? <>{meter}{storageRecovery}</> : meter ?? undefined}
             {...(count === undefined ? {} : { count })}
             countPending={!props.showPresent && props.reservePresent}
             search={props.search}

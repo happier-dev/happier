@@ -261,6 +261,25 @@ function decodeSkillBase64(contentBase64: string): string {
     return new TextDecoder('utf-8', { fatal: false }).decode(decodeBase64(contentBase64, 'base64'));
 }
 
+/** Find the active index in a JSON prefix, skipping strings and fields nested in other values. */
+function readClippedMemoryIndex(stored: string): string {
+    let depth = 0;
+    let start = -1;
+    for (const token of stored.matchAll(/("index"\s*:\s*\[)|"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|[{}\[\]]/g)) {
+        const value = token[0];
+        if (token[1] || value === '[') {
+            if (token[1] && depth === 1) start = token.index + value.length;
+            depth++;
+        } else if (value === ']' || value === '}') {
+            depth--;
+            if (start >= 0 && depth === 1) return stored.slice(start, token.index);
+        } else if (value === '{') {
+            depth++;
+        }
+    }
+    return start < 0 ? '' : stored.slice(start);
+}
+
 /** The authored text inside a kind's stored envelope; a list read only has the excerpt, so a long one arrives clipped. */
 function readClippedEnvelopeText(kind: string, stored: string): string | undefined {
     switch (kind) {
@@ -273,7 +292,7 @@ function readClippedEnvelopeText(kind: string, stored: string): string | undefin
             return entries === undefined ? undefined
                 : readRoleInlineInstructionsV1(readClippedEnvelopeStrings(entries, 'text').flatMap(roleInstructionsFromTextV1));
         }
-        case 'memory_doc.v1': return readFactLines(readClippedEnvelopeStrings(stored, 'text'));
+        case 'memory_doc.v1': return readFactLines(readClippedEnvelopeStrings(readClippedMemoryIndex(stored), 'text'));
         case 'prompt_bundle.v2': {
             const entry = stored.indexOf('"path":"SKILL.md"');
             const content = entry < 0 ? undefined : readClippedEnvelopeStrings(stored.slice(entry), 'contentBase64')[0];
@@ -613,7 +632,7 @@ export function projectArtifactBrowserTreeFromClassifiedRows<T extends ArtifactB
     const append = (parentId: string | null, depth: number) => {
         const parentKey = parentId === null ? null : `folder:${parentId}`;
         for (const folder of children.get(parentId) ?? []) {
-            const expanded = !organization.collapsedFolderIds?.has(folder.id);
+            const expanded = searching || !organization.collapsedFolderIds?.has(folder.id);
             nodes.push({ key: `folder:${folder.id}`, parentKey, depth, kind: 'branch', expanded, title: folder.name, folder });
             if (expanded) append(folder.id, depth + 1);
         }

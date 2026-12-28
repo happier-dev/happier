@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
+import { MEMORY_ARCHIVE_TOPIC_SUMMARY_V1, MEMORY_ARCHIVE_TOPIC_TITLE_V1 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets/widgetPresentationV1';
 import { readInboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { readBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
@@ -165,10 +166,11 @@ describe('artifactBrowserModel', () => {
         expect(filtered.map(node => node.key)).toEqual(['folder:empty', 'folder:root', 'folder:child', 'artifact:p']);
         const onlyOtherKinds = projectArtifactBrowserTree(artifacts, { query: '', kind: 'board', sort: 'title_asc' }, { folders });
         expect(onlyOtherKinds.map(node => node.key)).toEqual(['folder:empty']);
-        const searched = projectArtifactBrowserTree(artifacts, { query: 'review', kind: 'prompt', sort: 'title_asc' }, { folders });
+        const organization = { folders, collapsedFolderIds: new Set(['root', 'child']) };
+        const searched = projectArtifactBrowserTree(artifacts, { query: 'review', kind: 'prompt', sort: 'title_asc' }, organization);
         expect(searched.map(node => node.key)).toEqual(['folder:root', 'folder:child', 'artifact:p']);
         const collapsed = projectArtifactBrowserTree(artifacts, { query: '', kind: 'all', sort: 'title_asc' },
-            { folders, collapsedFolderIds: new Set(['root']) });
+            organization);
         expect(collapsed.map(node => node.key)).toEqual(['folder:empty', 'folder:root', 'artifact:orphan']);
     });
 
@@ -490,6 +492,23 @@ describe('artifactBrowserModel', () => {
         const facts = deriveArtifactExcerptV1(JSON.stringify({ v: 1, index: [{ id: 'a', text: 'Prefers pnpm' }, { id: 'b', text: `Uses ${'x'.repeat(700)}` }] }));
         const memory = readArtifactPreview(artifact('memory', { kind: 'memory_doc.v1', excerpt: facts }));
         expect(memory.kind === 'markdown' && memory.text.startsWith('- Prefers pnpm\n- Uses x')).toBe(true);
+    });
+
+    it('omits archived Memory facts even when the excerpt ends inside one', () => {
+        const fact = (id: string, text: string) => ({ id, text, createdAtMs: 1, sourceSessionRef: null });
+        const topics = [{ title: MEMORY_ARCHIVE_TOPIC_TITLE_V1, summary: MEMORY_ARCHIVE_TOPIC_SUMMARY_V1,
+            facts: [fact('old', `Forgotten ${'x'.repeat(700)}`)] }];
+        const text = 'Keeps "]" and "index": [ inside a fact';
+        const withActiveFact = deriveArtifactExcerptV1(JSON.stringify({ v: 1, index: [fact('kept', text)], topics }));
+        expect(readArtifactPreview(artifact('active-memory', { kind: 'memory_doc.v1', excerpt: withActiveFact })))
+            .toEqual({ kind: 'markdown', text: `- ${text}` });
+        for (const body of [
+            { v: 1, index: [], topics },
+            { v: 1, topics, index: [fact('new', 'Not in the excerpt')] },
+        ]) {
+            const excerpt = deriveArtifactExcerptV1(JSON.stringify(body));
+            expect(readArtifactPreview(artifact('memory', { kind: 'memory_doc.v1', excerpt }))).toEqual({ kind: 'none' });
+        }
     });
 
     it('previews a Widget or launch profile by what it says it is for, and by its mark when it says nothing', () => {
