@@ -148,6 +148,12 @@ export const DesignLayerEditV1Schema = z.discriminatedUnion('op', [
 ]);
 export type DesignLayerEditV1 = z.infer<typeof DesignLayerEditV1Schema>;
 
+export function designImageBindingEdit(nodeId: string, assetId: string | undefined) {
+    return assetId === undefined
+        ? { op: 'clear_asset', nodeId } as const
+        : { op: 'set_asset', nodeId, assetId } as const;
+}
+
 /** The explicit Action batch size comes from the approved Design input contract. */
 export const DesignLayerEditBatchV1Schema = z.array(DesignLayerEditV1Schema).min(1);
 
@@ -640,7 +646,7 @@ type DesignLayerEditForLock = Pick<Extract<DesignLayerEditV1, { op: 'set_attribu
     | { op: Exclude<DesignLayerEditV1['op'], 'set_attributes'> };
 
 function designLayerEditChangesContent(edit: DesignLayerEditForLock) {
-    return edit.op === 'set_text' || edit.op === 'set_asset'
+    return edit.op === 'set_text' || edit.op === 'set_asset' || edit.op === 'clear_asset'
         || (edit.op === 'set_attributes' && Object.keys(edit.attributes).every(name => contentAttributes.has(name)));
 }
 
@@ -810,16 +816,19 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
                 selected.text = edit.text;
                 break;
             }
-            case 'set_asset': {
+            case 'set_asset':
+            case 'clear_asset': {
                 const selected = mutableNode(edit.nodeId);
                 if (selected.kind !== 'element' || selected.namespace !== 'html' || selected.tag !== 'img') {
                     invalidEdit('The selected layer is not an HTML image.');
                 }
-                const previousAssetId = selected.assetId;
-                if (previousAssetId === undefined) invalidEdit('The selected image has no asset to swap.');
-                if (!assets?.includes(edit.assetId)) invalidEdit('The replacement asset is missing from the Design work.');
-                selected.assetId = edit.assetId;
-                inverse.push([{ op: 'set_asset', nodeId: edit.nodeId, assetId: previousAssetId }]);
+                inverse.push([designImageBindingEdit(edit.nodeId, selected.assetId)]);
+                if (edit.op === 'clear_asset') {
+                    delete selected.assetId;
+                } else {
+                    if (!assets?.includes(edit.assetId)) invalidEdit('The replacement asset is missing from the Design work.');
+                    selected.assetId = edit.assetId;
+                }
                 break;
             }
             case 'set_styles':

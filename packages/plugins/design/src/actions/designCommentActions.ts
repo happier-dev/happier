@@ -95,6 +95,7 @@ function changeDetail(edit: DesignLayerEditV1): string {
         case 'set_text': return `Now reads ${quoted(edit.text.trim())}`;
         case 'set_styles': case 'set_frame_styles': return `New ${Object.keys(edit.styles).map(name => name.replaceAll('-', ' ')).join(', ')}`;
         case 'set_asset': return 'New image';
+        case 'clear_asset': return 'Without its image';
         case 'move': return 'Moved';
         case 'delete': return 'Removed';
         case 'duplicate': return 'Duplicated';

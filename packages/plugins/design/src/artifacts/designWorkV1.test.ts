@@ -78,7 +78,7 @@ describe('set_asset layer edit', () => {
         ['text layer', 'caption', 'replacement'],
         ['HTML non-image layer', 'box', 'replacement'],
         ['SVG layer', 'vector', 'replacement'],
-        ['unbound image', 'placeholder', 'replacement'],
+        ['unknown asset on blank image', 'placeholder', 'missing'],
         ['unknown asset', 'hero', 'missing'],
     ])('rejects an invalid swap (%s)', (_case, nodeId, assetId) => {
         const operation = DesignLayerEditV1Schema.parse({ op: 'set_asset', nodeId, assetId });
@@ -121,6 +121,7 @@ describe('Work parameters and brand locks', () => {
     it.each([
         { op: 'set_text', nodeId: 'caption', text: 'Changed' },
         { op: 'set_asset', nodeId: 'hero', assetId: 'replacement' },
+        { op: 'clear_asset', nodeId: 'hero' },
         { op: 'set_attributes', nodeId: 'hero', attributes: { alt: 'Updated alt' } },
         { op: 'set_styles', nodeId: 'box', styles: { width: '10px' } },
         { op: 'move', nodeId: 'box', parentId: null, index: 0 },

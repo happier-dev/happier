@@ -4,7 +4,7 @@ import { placeDesignBlock } from './designBlocks.js';
 import { importDesignHtml } from './designMarkup.js';
 import { createDesignPackageAssetV1 } from './designPackageV1.js';
 import { applyDesignParameters, planDesignPlacementParameterEdit, planDesignPlacementParameterReset, projectDesignPlacementParameters } from './designParameters.js';
-import { DesignWorkV1Schema, editDesignWorkLayers } from './designWorkV1.js';
+import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from './designWorkV1.js';
 
 const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
 const original = createDesignPackageAssetV1('image/png', png);
@@ -215,25 +215,34 @@ describe('placed Design parameters', () => {
     });
 });
 
-// An empty source image has no asset that the reversible asset writer can restore.
-describe('placed image reset availability', () => {
-    it('does not mark a filled empty-image slot edited or offer an ineffective reset', () => {
-        const source = template();
-        const placed = placeDesignBlock({ id: 'hero', title: 'Hero', revision: 1,
-            layerTree: importDesignHtml('<img data-design-param="hero" alt="">'),
-            parameters: [{ key: 'hero', kind: 'image', label: 'Hero' }] }, 'library', id => `placed-${id}`);
-        const root = placed.layerTree.roots[0]!;
-        const unfilled = DesignWorkV1Schema.parse({ ...source, parameters: placed.parameters,
-            frames: { ...source.frames, og: { ...source.frames.og, layerTree: placed.layerTree } } });
-        const key = placed.parameters[0]!.key;
-        const [filled] = applyDesignParameters(unfilled, media, { frameIds: ['og'], rows: [{ values: {
-            [key]: { kind: 'asset', assetId: original.assetId, alt: 'New artwork' },
-        } }] });
-        const { work, frames } = filled!;
-        const frameId = frames[0]!.frameId;
-        expect(projectDesignPlacementParameters(work, frameId, root)).toMatchObject([
-            { value: { kind: 'asset', assetId: original.assetId }, edited: false },
-        ]);
-        expect(planDesignPlacementParameterReset(work, frameId, root, key).operations).toEqual([]);
-    });
+it('fills an empty placement, undoing, redoing and resetting its image through reopened Works', () => {
+    const source = template();
+    const placed = placeDesignBlock({ id: 'hero', title: 'Hero', revision: 1,
+        layerTree: importDesignHtml('<img data-design-param="hero" alt="">'),
+        parameters: [{ key: 'hero', kind: 'image', label: 'Hero' }] }, 'library', id => `placed-${id}`);
+    const root = placed.layerTree.roots[0]!;
+    const reopen = (work: unknown) => DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(work)));
+    const frameId = 'og';
+    const unfilled = reopen({ ...source, parameters: placed.parameters,
+        frames: { ...source.frames, og: { ...source.frames.og, layerTree: placed.layerTree } } });
+    const key = placed.parameters[0]!.key;
+    const value = { kind: 'asset', assetId: original.assetId, alt: 'New artwork' };
+    const plan = planDesignPlacementParameterEdit(unfilled, frameId, root, key, value, media);
+    const commit = (work: typeof unfilled, operations: typeof plan.operations) =>
+        editDesignWorkLayers(work, frameId, DesignLayerEditV1Schema.array().parse(JSON.parse(JSON.stringify(operations))),
+            work.frames[frameId]!.frameRevision + 1);
+    const filled = commit(unfilled, plan.operations);
+    const opened = reopen(filled.work);
+    expect(projectDesignPlacementParameters(opened, frameId, root)).toMatchObject([
+        { value: { kind: 'asset', assetId: original.assetId }, edited: true },
+    ]);
+    const image = (work: typeof unfilled) => work.frames[frameId]!.layerTree.nodes[root];
+    const undone = commit(opened, filled.inverse);
+    expect(image(reopen(undone.work))).toEqual(image(unfilled));
+    const redone = commit(reopen(undone.work), undone.inverse);
+    expect(image(reopen(redone.work))).toEqual(image(opened));
+    const reset = planDesignPlacementParameterReset(redone.work, frameId, root, key);
+    const resetWork = reopen(commit(redone.work, reset.operations).work);
+    expect(image(resetWork)).toEqual(image(unfilled));
+    expect(projectDesignPlacementParameters(resetWork, frameId, root)).toMatchObject([{ value: undefined, edited: false }]);
 });

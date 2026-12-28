@@ -9,7 +9,7 @@ import { isDesignColorValue } from './designParameterSchema.js';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_RASTER_MIME_TYPES, isRasterImage } from './designMediaImport.js';
 import {
-    collectDesignLayerSubtree, designLayerLocks, designPlacementScopedKey, isDesignLayerEditLocked, isDesignParameterRangeValue,
+    collectDesignLayerSubtree, designImageBindingEdit, designLayerLocks, designPlacementScopedKey, isDesignLayerEditLocked, isDesignParameterRangeValue,
     type DesignFrameV1, type DesignLayerEditV1, type DesignLayerTreeV1, type DesignParameterV1, type DesignWorkV1,
 } from './designWorkV1.js';
 
@@ -274,11 +274,9 @@ function readPlacementParameterReset(placement: NonNullable<ReturnType<typeof pl
     if (original?.kind !== 'element' || designBlockParameterKey(original) !== parameter.key
         || isDesignLayerEditLocked(placement.locks.get(nodeId), isPlacementContentParameter(parameter))) return;
     if (parameter.kind === 'image') {
-        // An empty source slot has no asset that set_asset can restore.
-        if (!original.assetId) return;
         const operations: DesignLayerEditV1[] = [];
-        if (layer.assetId && original.assetId && layer.assetId !== original.assetId) {
-            operations.push({ op: 'set_asset', nodeId, assetId: original.assetId });
+        if (layer.assetId !== original.assetId) {
+            operations.push(designImageBindingEdit(nodeId, original.assetId));
         }
         if (layer.attributes.alt !== original.attributes.alt) {
             operations.push({ op: 'set_attributes', nodeId, attributes: { alt: original.attributes.alt ?? null } });
@@ -385,7 +383,7 @@ export function planDesignPlacementParameterEdit(work: DesignWorkV1, frameId: st
                 operations.push({ op: 'set_styles', nodeId, styles: { [effect.property]: effect.value } });
             }
         } else if (effect.kind === 'image') {
-            if (effect.assetId !== layer.assetId) operations.push({ op: 'set_asset', nodeId, assetId: effect.assetId });
+            if (effect.assetId !== layer.assetId) operations.push(designImageBindingEdit(nodeId, effect.assetId));
             if (effect.alt !== undefined && effect.alt !== layer.attributes.alt) {
                 operations.push({ op: 'set_attributes', nodeId, attributes: { alt: effect.alt } });
             }
