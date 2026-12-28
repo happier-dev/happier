@@ -503,6 +503,8 @@ export type SessionSendRequest =
       Readonly<{ kind: 'sessionSubagentLaunch' | 'sessionSubagentCommand' }>
     >, 'sessionId' | 'message'> & {
     kind: 'userText';
+    /** Queue this input for its own turn, even when the Agent can accept a steer. */
+    needsOwnTurn?: boolean;
     text: Exclude<
         PluginActionInputById['session.message.send'],
         Readonly<{ kind: 'sessionSubagentLaunch' | 'sessionSubagentCommand' }>

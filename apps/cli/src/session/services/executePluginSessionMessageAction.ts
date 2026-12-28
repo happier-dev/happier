@@ -2,6 +2,7 @@ import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/c
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { PluginSessionInputRequestV1Schema, SessionInputAdmissionResultV1Schema, derivePluginSessionInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ActionCaller, ActionExecuteResult, ActionExecutorContext, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, SessionInputAdmissionResultV1 } from '@happier-dev/protocol';
+import { sessionInputEnqueue } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
 import type { ActionPluginCaller } from '@happier-dev/protocol/actions';
 
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
@@ -102,6 +103,7 @@ export async function executePluginSessionMessageAction(params: Readonly<{
             },
       {
         ...params.admittedAuthority,
+        ...(request.data.kind === 'userText' && request.data.needsOwnTurn ? { [sessionInputEnqueue]: true } : {}),
         surface: 'plugin',
         authority: 'account_automation',
         actionCaller,

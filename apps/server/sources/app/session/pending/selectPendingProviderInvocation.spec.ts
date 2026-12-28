@@ -104,6 +104,23 @@ describe('selectPendingProviderInvocation', () => {
         })).toEqual(expected);
     });
 
+    it('keeps the second enqueued input out of the first input’s turn even if both waited together', () => {
+        const first = row('first', 'steer_if_active', 1);
+        const second = row('second', 'enqueue', 2);
+        const select = (
+            rows: Array<typeof first>,
+            foregroundState: 'ready' | 'active_steerable',
+            activity: 'idle' | 'active',
+        ) => selectPendingProviderInvocation({
+            rows, foregroundState, deliveryTiming: 'after_runtime_idle', readRuntimeActivity: () => activity,
+        });
+
+        expect(select([first, second], 'ready', 'idle')).toEqual({ localId: 'first', providerAction: 'send' });
+        expect(select([second], 'active_steerable', 'active')).toEqual({ deferredReason: 'waiting_for_foreground_turn' });
+        expect(select([second], 'ready', 'active')).toEqual({ deferredReason: 'waiting_for_runtime_activity' });
+        expect(select([second], 'ready', 'idle')).toEqual({ localId: 'second', providerAction: 'send' });
+    });
+
     it('admits steering past an ordinary row waiting for background work, while preserving eligible FIFO order', () => {
         const rows = [row('fifo', 'enqueue', 1), row('selected', 'steer_if_active', 2)];
         expect(selectPendingProviderInvocation({

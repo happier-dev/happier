@@ -29,7 +29,7 @@ import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceS
 import { isProjectWorkerCopyInspectActionIdV1, isProjectWorkerCopyRetireActionIdV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
-import { sessionInputHandoffSend } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
+import { sessionInputEnqueue } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/operations/addressV1';
@@ -1783,7 +1783,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
               // The private requester relay carries the host's queue intent in the
               // admitted Send. Restore it behind the ordinary plugin caller binder.
               value = authoredInput;
-              const handoffContext = { ...executionContext, [sessionInputHandoffSend]: true };
+              const handoffContext = { ...executionContext, [sessionInputEnqueue]: true };
               executionContext = handoffContext;
             }
           }

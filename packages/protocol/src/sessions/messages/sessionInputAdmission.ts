@@ -246,6 +246,7 @@ const PluginSessionUserTextInputRequestV1Schema = lazyZodSchema(() => z.strictOb
    * is the single gate; a `.min(1)` here would restore the divergence.
    */
   text: z.string(),
+  needsOwnTurn: z.optional(z.boolean()),
   ...PluginSessionUserTextAuthoredFieldSchemasV1,
 }).check(z.superRefine(requireSessionInputContent)));
 

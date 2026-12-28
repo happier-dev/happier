@@ -4880,10 +4880,15 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       : target.approvalProfileId;
     const text = forgeEvidence === undefined ? prepared.text
       : renderSessionInputContextPromptV1({ transformedUserText: carried.length ? prepared.text : transformedUserText, forgeEvidence });
-    assertNotAborted(input.context.signal);
-    const result = await session.send({
+    const needsOwnTurn = await needsOwnConversationTurn({
+      stateCollection: requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION),
+      connectionId: input.connectionId, bindingId: input.bindingId, sessionId: target.sessionId,
+      obligationId: obligation.value.id, endpoint: fullText.endpoint, signal: input.context.signal,
+    });
+    const send = (ownTurn: boolean) => session.send({
       kind: 'userText',
       text,
+      ...(ownTurn ? { needsOwnTurn: true } : {}),
       ...(forgeEvidence === undefined ? {} : { forgeEvidence }),
       idempotencyKey: target.idempotencyKey,
       ...(attachments.length ? { attachments } : {}),
@@ -4903,6 +4908,15 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       if (fullText.endpoint.kind === 'thread' && isPluginError(error) && error.code === 'machine_admission_transport_unavailable') return null;
       throw error;
     });
+    assertNotAborted(input.context.signal);
+    let result = await send(needsOwnTurn);
+    if (obligation.value.payload.lifecycle.attemptCount > 1
+      && result?.status === 'rejected' && result.code === 'session_input_idempotency_conflict') {
+      // Replies may have been projected since this send's outcome became unknown.
+      // Rejoin the original Pending input with its other possible policy and the
+      // same content and key. Pending still rejects any real intent mismatch.
+      result = await send(!needsOwnTurn);
+    }
     if (result?.status === 'accepted' || result?.status === 'alreadyAccepted') {
       const carriedAskerPrincipalIds = [...new Set(carried.flatMap(({ observation }) =>
         observation.actor.principalId === null ? [] : [observation.actor.principalId]))];
@@ -5907,6 +5921,46 @@ type SessionInputReplyRelation = Readonly<{
   value: IngressObligationRecord;
   replyContext: ConversationDeliveryReplyContextV1;
 }>;
+
+/** Separate destinations only while an input is still awaiting a reply. */
+async function needsOwnConversationTurn(input: Readonly<{
+  stateCollection: Pick<SessionReplyStateCollection, 'query'>;
+  connectionId: string;
+  bindingId: string;
+  sessionId: string;
+  obligationId: string;
+  endpoint: ConversationObservationV1['endpoint'];
+  signal: AbortSignal;
+}>): Promise<boolean> {
+  let cursor: string | undefined;
+  // The binding index does not sort ingress obligations by creation time.
+  let latestAnsweredAt = -1;
+  let latestUnansweredOtherDestinationAt: number | undefined;
+  do {
+    const page = await input.stateCollection.query({
+      index: CHANNEL_STATE_INDEX_ID.bySessionKindBindingUpdateV1,
+      prefix: [input.sessionId, CHANNEL_STATE_RECORD_KIND.ingressObligation, input.bindingId],
+      order: 'asc', limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+      ...(cursor === undefined ? {} : { cursor }),
+    }, { signal: input.signal });
+    for (const raw of page.rows) {
+      const prior = asIngressObligation(readStateRow(raw) ?? null)?.value;
+      if (prior === undefined || prior.id === input.obligationId || prior['connection-id'] !== input.connectionId) continue;
+      const accepted = prior.payload.sessionInput;
+      if (accepted?.sessionId !== input.sessionId) continue;
+      const createdAt = prior['created-at'];
+      if (accepted.projectedReplySeq !== null) {
+        latestAnsweredAt = Math.max(latestAnsweredAt, createdAt);
+      } else if (createdAt >= latestAnsweredAt && createdAt > (latestUnansweredOtherDestinationAt ?? -1)
+        && !areConversationEndpointIdentitiesEqual(prior.payload.observationShell.endpoint, input.endpoint)) {
+        latestUnansweredOtherDestinationAt = createdAt;
+      }
+    }
+    cursor = page.nextCursor;
+  } while (cursor !== undefined);
+  // A shared millisecond does not establish that the unanswered input came first.
+  return latestUnansweredOtherDestinationAt !== undefined && latestUnansweredOtherDestinationAt >= latestAnsweredAt;
+}
 
 /** Exact accepted-input correlation stays with ingress, after terminal body compaction. */
 export async function readConversationSessionInputReplyRelations(input: Readonly<{
