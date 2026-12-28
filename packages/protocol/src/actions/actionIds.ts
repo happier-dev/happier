@@ -85,6 +85,17 @@ export const BILLING_REFRESH_ACTION_ID_V1 = 'billing.refresh' as const;
 export const SUPPORTER_CODE_APPLY_ACTION_ID_V1 = 'supporter.code.apply' as const;
 export const SUPPORTER_GITHUB_LINK_ACTION_ID_V1 = 'supporter.github.link' as const;
 export const SUPPORTER_ASK_CLOSE_ACTION_ID_V1 = 'supporter.ask.close' as const;
+export const SUPPORTER_CREDITS_LIST_ACTION_ID_V1 = 'supporter.credits.list' as const;
+export const SUPPORTER_PROFILE_GET_ACTION_ID_V1 = 'supporter.profile.get' as const;
+export const SUPPORTER_PROFILE_UPDATE_ACTION_ID_V1 = 'supporter.profile.update' as const;
+export type SupporterHomeActionIdV1 = typeof SUPPORTER_CREDITS_LIST_ACTION_ID_V1
+  | typeof SUPPORTER_PROFILE_GET_ACTION_ID_V1 | typeof SUPPORTER_PROFILE_UPDATE_ACTION_ID_V1;
+
+export function isSupporterHomeActionIdV1(id: string): id is SupporterHomeActionIdV1 {
+  return id === SUPPORTER_CREDITS_LIST_ACTION_ID_V1
+    || id === SUPPORTER_PROFILE_GET_ACTION_ID_V1 || id === SUPPORTER_PROFILE_UPDATE_ACTION_ID_V1;
+}
+
 export const SUPPORTER_RING_SET_ACTION_ID_V1 = 'supporter.ring.set' as const;
 export const ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 = 'billing.alwaysOn.addOns.set' as const;
 export const ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1 = 'machines.alwaysOn.enrollment.set' as const;
@@ -853,9 +864,9 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     BILLING_RESTORE_ACTION_ID_V1,
     BILLING_REFRESH_ACTION_ID_V1,
     SUPPORTER_CODE_APPLY_ACTION_ID_V1,
-    'supporter.profile.get',
-    'supporter.profile.update',
-    'supporter.credits.list',
+    SUPPORTER_PROFILE_GET_ACTION_ID_V1,
+    SUPPORTER_PROFILE_UPDATE_ACTION_ID_V1,
+    SUPPORTER_CREDITS_LIST_ACTION_ID_V1,
     SUPPORTER_RING_SET_ACTION_ID_V1,
     SUPPORTER_GITHUB_LINK_ACTION_ID_V1,
     SUPPORTER_ASK_CLOSE_ACTION_ID_V1,

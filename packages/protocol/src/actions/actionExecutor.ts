@@ -582,6 +582,7 @@ import { MachinePoolResolveInputV1Schema, MachinePoolViewV1Schema } from '../mac
 import { resolveMachinePoolWorkerCandidateV1 } from '../machines/pools/machinePoolWorkerPlacement.js';
 import { EphemeralRunnerActionIdV1Schema } from '../ephemeralRunner/actionIdsV1.js';
 import { EphemeralRunnerActionInputSchemasV1 } from '../ephemeralRunner/actionsV1.js';
+import { isSupporterHomeActionIdV1 } from './actionIds.js';
 import { isHomeDomainActionIdV1 } from './homeDomainActionFamily.js';
 import { isPluginCollectionSharingActionIdV1 } from '../plugins/data/collectionSharingActionIdsV1.js';
 import type { PluginCollectionSharingActionRequestV1 } from '../plugins/data/collectionSharingActionsV1.js';
@@ -8363,7 +8364,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
       // A host with its own Follow transport keeps it for the Follow preferences.
       if (isHomeDomainActionIdV1(actionId) && !(isSessionFollowActionIdV1(actionId) && deps.sessionFollowAction)) {
+        const legacySupporter = isSupporterHomeActionIdV1(actionId) ? deps.planActions?.[actionId] as
+          ((args: Readonly<{ input: typeof parsed.data; context: ActionExecutorContext }>) => Promise<unknown>) | undefined : undefined;
+        const runLegacySupporter = async (): Promise<ActionExecuteResult> => {
+          if (!legacySupporter) return clientActionUnavailable(actionId);
+          const answer = await legacySupporter({ input: parsed.data, context: ctx });
+          return readActionFailureEnvelope(answer) ?? { ok: true, result: answer };
+        };
         if (!deps.homeDomainAction) {
+          if (legacySupporter) return runLegacySupporter();
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         }
         const homeDomainAction = deps.homeDomainAction;
@@ -8425,6 +8434,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         });
         const failure = readActionFailureEnvelope(result)
           ?? (actionId === 'review.get' ? await readOtherPersonReviewRefusal(result, ctx, deps) : null);
+        if (isSupporterHomeActionIdV1(actionId) && failure?.errorCode === 'supporter_action_route_missing') {
+          if (legacySupporter) return runLegacySupporter();
+          // Carry the existing admission to the old App only when Home proved
+          // this route was absent. The effect never retries an uncertain write.
+          const surface = ctx.surface;
+          if (surface && deps.clientActionExecute && !existingAdmission?.clientExecutionContinued) return deps.clientActionExecute({
+            actionId, input: parsed.data, context: { ...ctx, surface, authority: resolveHostStampedAuthority(ctx) },
+            execute: runLegacySupporter,
+          });
+        }
         return failure ?? { ok: true, result };
       }
 
@@ -11382,12 +11401,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
   const executeAdmittedClientAction = (actionId: ActionId, input: unknown, context: ActionExecutorContext): Promise<ActionExecuteResult> => {
     const spec = getActionSpec(actionId);
-    if (resolveActionExecutionPlacementForInput(spec, input, context.actionCaller, context.surface ?? 'ui') !== 'client') {
+    const legacySupporter = isSupporterHomeActionIdV1(actionId);
+    if (!legacySupporter
+      && resolveActionExecutionPlacementForInput(spec, input, context.actionCaller, context.surface ?? 'ui') !== 'client') {
       return Promise.resolve(clientActionUnavailable(actionId));
     }
     const children = context.admittedHostReviewedChildren;
-    return executeCoreTerminal(actionId, input, context, true, undefined,
-      { actionId, input, context, clientExecutionContinued: true,
+    const domainInput = legacySupporter ? withoutClientActionInput(input) : input;
+    return executeCoreTerminal(actionId, domainInput, context, true, undefined,
+      { actionId, input: domainInput, context, clientExecutionContinued: true,
         ...(children ? { hostReviewedChildren: children.plan, hostReviewedChildPolicies: children.policies,
           ...(children.reviewAdmitted ? { reviewAdmitted: true as const } : {}) } : {}) });
   };

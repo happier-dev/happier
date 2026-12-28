@@ -70,8 +70,12 @@ import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1, PLUGIN_WEBHOOK_ST
 import { HOSTED_DATA_VIEW_ACTION_IDS_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import { HostedDataViewActionFailureV1Schema } from '../dataViews/hostedDataViewActionsV1.js';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
-import { ACCOUNT_PLAN_GET_ACTION_ID, CUSTOMER_REFERRAL_CLAIM_ACTION_ID, CUSTOMER_REFERRAL_LINK_ACTION_ID, PLANS_RESET_REDEEM_ACTION_ID, SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1, SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1, SUPPORTER_ASK_CLOSE_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from './actionIds.js';
-import { SupporterRingSetRefusalV1Schema } from '../plans/supporterV1.js';
+import { ACCOUNT_PLAN_GET_ACTION_ID, CUSTOMER_REFERRAL_CLAIM_ACTION_ID, CUSTOMER_REFERRAL_LINK_ACTION_ID, PLANS_RESET_REDEEM_ACTION_ID, SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1, SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1, SUPPORTER_ASK_CLOSE_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1,
+  SUPPORTER_CREDITS_LIST_ACTION_ID_V1, SUPPORTER_PROFILE_GET_ACTION_ID_V1, SUPPORTER_PROFILE_UPDATE_ACTION_ID_V1 } from './actionIds.js';
+import {
+  SUPPORTER_CREDITS_PATH_V1, SUPPORTER_PROFILE_PATH_V1, SupporterCreditsUnavailableV1Schema,
+  SupporterProfileActionRefusalV1Schema, SupporterRingSetRefusalV1Schema,
+} from '../plans/supporterV1.js';
 import { SessionLeavingKeepRefusalV1Schema } from '../retention/sessionLeavingV1.js';
 import { CommunityIndexActionErrorV1Schema, CommunityIndexNotFoundV1Schema, CommunityIndexRestrictedV1Schema } from '../registries/communityIndexV1.js';
 import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
@@ -108,6 +112,9 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1,
   ACCOUNT_PLAN_GET_ACTION_ID,
   SUPPORTER_RING_SET_ACTION_ID_V1,
+  SUPPORTER_CREDITS_LIST_ACTION_ID_V1,
+  SUPPORTER_PROFILE_GET_ACTION_ID_V1,
+  SUPPORTER_PROFILE_UPDATE_ACTION_ID_V1,
   SUPPORTER_ASK_CLOSE_ACTION_ID_V1,
   SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1,
   SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1,
@@ -243,6 +250,8 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   HomeMonitorPlacementSetFailureV1Schema,
   PlanResetRedeemFailureV1Schema,
   SupporterRingSetRefusalV1Schema,
+  SupporterProfileActionRefusalV1Schema,
+  SupporterCreditsUnavailableV1Schema,
   SessionLeavingKeepRefusalV1Schema,
   CustomerReferralFailureV1Schema,
   ReviewHumanErrorV1Schema,
@@ -288,7 +297,16 @@ const communityIndexReadRefusalSchema = lazyZodSchema(() => z.union([
 ]));
 
 /** Every code accepted by the canonical Home-domain error reader. */
+// Released Homes identify a missing route with all three fields. A business
+// refusal or a disabled feature must never run the old write after Home answered.
+const missingSupporterRoute = lazyZodSchema(() => z.strictObject({
+  error: z.literal('Not found'),
+  path: z.enum([SUPPORTER_CREDITS_PATH_V1, SUPPORTER_PROFILE_PATH_V1]),
+  method: z.enum(['GET', 'PATCH']),
+}));
+
 export type HomeDomainActionErrorCodeV1 =
+  | 'supporter_action_route_missing'
   | HomeDomainActionObjectErrorV1['error']
   | z.infer<typeof AccountIdentityDisconnectRefusalV1Schema>['reason']
   | z.infer<typeof communityIndexReadRefusalSchema>['status']
@@ -315,6 +333,7 @@ export function readHomeDomainActionErrorV1(value: unknown): Readonly<{
   details: unknown;
   actionDetails?: ReturnType<typeof projectAccountErasureDeploymentActionDetailsV1>;
 }> | null {
+  if (missingSupporterRoute.safeParse(value).success) return { code: 'supporter_action_route_missing', details: null };
   const copiedStock = CopiedStockMediaHomeRefusalV1Schema.safeParse(value);
   if (copiedStock.success) return { code: copiedStock.data.code, details: copiedStock.data };
   const hostedDataView = HostedDataViewActionFailureV1Schema.safeParse(value);

@@ -49,7 +49,7 @@ export async function readProvenSupporterRecord(tx: Tx, proof: SupporterProof) {
 }
 
 const httpsLinkSchema = z.url({ protocol: /^https$/ });
-const profilePatchSchema = z.safeExtend(supporterProofSchema, {
+const profilePatchFields = {
     publicName: z.optional(z.nullable(z.pipe(
         z.string(),
         z.pipe(
@@ -59,7 +59,35 @@ const profilePatchSchema = z.safeExtend(supporterProofSchema, {
     ))),
     publicLink: z.optional(z.nullable(httpsLinkSchema.check(z.maxLength(191)))),
     githubLogin: z.optional(z.null()),
+};
+const profilePatchSchema = z.safeExtend(supporterProofSchema, profilePatchFields);
+export const accountSupporterProfilePatchSchema = z.strictObject({
+    publicName: profilePatchFields.publicName, publicLink: profilePatchFields.publicLink, label: z.optional(z.boolean()),
 });
+
+export async function writeProvenSupporterProfile(
+    proof: SupporterProof,
+    patch: Omit<z.infer<typeof profilePatchSchema>, 'code'>,
+    requireLinkedGithub = false,
+): Promise<"updated" | "not_a_supporter" | "github_link_required"> {
+    return await inTx(async (tx) => {
+        const result = await readProvenSupporterRecord(tx, proof);
+        if (result.status === "refused" || !result.record || !isActiveSupporterRecord(result.record)) return "not_a_supporter";
+        const { record } = result;
+        if (requireLinkedGithub && !record.githubLogin) return "github_link_required";
+        const data = {
+            ...(patch.publicName !== undefined && patch.publicName !== record.publicName ? { publicName: patch.publicName } : {}),
+            ...(patch.publicLink !== undefined && patch.publicLink !== record.publicLink ? { publicLink: patch.publicLink } : {}),
+            ...(patch.githubLogin === null && record.githubLogin !== null ? { githubLogin: null } : {}),
+        };
+        if (Object.keys(data).length === 0) return "updated";
+        const mutation = await tx.supporterRecord.updateMany({
+            where: { id: record.id, accountId: record.accountId, revokedAt: null },
+            data,
+        });
+        return mutation.count === 1 ? "updated" : "not_a_supporter";
+    });
+}
 
 const publicEntrySchema = z.strictObject({
     number: z.int().check(z.positive()),
@@ -79,23 +107,8 @@ export function registerSupporterPerkRoutes(app: Fastify, env: NodeJS.ProcessEnv
         const { code, ...patch } = request.body as z.infer<typeof profilePatchSchema>;
         const proof = await readSupporterProof(() => app.authenticate(request, reply), () => request.userId, code);
         if (!proof || reply.sent) return;
-        const updated = await inTx(async (tx) => {
-            const result = await readProvenSupporterRecord(tx, proof);
-            if (result.status === "refused" || !result.record || !isActiveSupporterRecord(result.record)) return false;
-            const { record } = result;
-            const data = {
-                ...(patch.publicName !== undefined && patch.publicName !== record.publicName ? { publicName: patch.publicName } : {}),
-                ...(patch.publicLink !== undefined && patch.publicLink !== record.publicLink ? { publicLink: patch.publicLink } : {}),
-                ...(patch.githubLogin === null && record.githubLogin !== null ? { githubLogin: null } : {}),
-            };
-            if (Object.keys(data).length === 0) return true;
-            const mutation = await tx.supporterRecord.updateMany({
-                where: { id: record.id, accountId: record.accountId, revokedAt: null },
-                data,
-            });
-            return mutation.count === 1;
-        });
-        return updated ? reply.send({ ok: true }) : reply.code(404).send({ error: "not_found" });
+        const updated = await writeProvenSupporterProfile(proof, patch);
+        return updated === "updated" ? reply.send({ ok: true }) : reply.code(404).send({ error: "not_found" });
     });
 
     app.get("/v1/supporters/public", {

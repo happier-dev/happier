@@ -1931,7 +1931,7 @@ export type ActionApprovedOperationAdmissionV1 = WorkflowApprovedOperationV1 & R
 }>;
 
 type PlanClientActionDeps = {
-  [Id in PlanClientActionId]: (args: Readonly<{
+  [Id in PlanClientActionId | import('../actionIds.js').SupporterHomeActionIdV1]: (args: Readonly<{
     input: AdmittedActionInputById[Id];
     context: ActionExecutorContext;
   }>) => Promise<unknown>;

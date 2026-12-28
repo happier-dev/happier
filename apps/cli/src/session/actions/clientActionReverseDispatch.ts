@@ -33,7 +33,7 @@ import { isSettingsDeclarationActionIdV1 } from '@happier-dev/protocol/actions/s
 import { isUpdatesActionId } from '@happier-dev/protocol/actions/updatesActionFamily';
 import { isWorkspaceActionId } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import { ACCOUNT_APP_SHELL_ACTION_IDS } from '@happier-dev/protocol/actions/appShellActionIdsV1';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, CONVERSATION_SEARCH_ACTION_ID_V1, isCurrentUiContextActionId, isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, CONVERSATION_SEARCH_ACTION_ID_V1, isCurrentUiContextActionId, isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, isSupporterHomeActionIdV1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWidgetActionSessionTargetV1, readWidgetActionSurfaceV1 } from '@happier-dev/protocol/widgets/actionsV1';
 
 export type ClientActionMachineRpc = Readonly<{
@@ -61,7 +61,7 @@ export function createClientActionReverseDispatcher(
     const clientNotAvailable = () => ({ ok: false as const, errorCode: 'client_not_available', error: 'client_not_available' });
     const sideChatAction = isSideChatActionId(actionId);
     const requesterPlanAppAction = actionId === APP_ICON_LIST_ACTION_ID_V1 || actionId === APP_ICON_SET_ACTION_ID_V1
-      || actionId === SUPPORTER_CODE_APPLY_ACTION_ID_V1;
+      || actionId === SUPPORTER_CODE_APPLY_ACTION_ID_V1 || isSupporterHomeActionIdV1(actionId);
     // The owning Voice Run frontdoor is the owner speaking.
     const requesterRefusal = voiceRun ? null : currentUiContextAction || sideChatAction || requesterPlanAppAction
       ? readClientActionRequesterRefusal(context) : readContributorClientActionRefusal(context);
@@ -122,7 +122,7 @@ export function createClientActionReverseDispatcher(
       || actionId === PROFILE_DRAFT_DISCARD_ACTION_ID_V1
       || ACTION_ID_FAMILIES_V1.clipboard.some(id => id === actionId)
       || ACTION_ID_FAMILIES_V1.command_palette.some(id => id === actionId)
-      || isPlanClientActionId(actionId)
+      || isPlanClientActionId(actionId) || isSupporterHomeActionIdV1(actionId)
       || requesterAppReview
       || isSessionClientControlActionId(actionId)
       || isSessionOrganizationAppearanceActionId(actionId)

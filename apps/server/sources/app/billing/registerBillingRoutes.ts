@@ -73,7 +73,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     const revenueCat = config.revenueCat ? createRevenueCatClient(config.revenueCat.secret, deps.fetchImpl) : null;
     const verifyAffiliate = config.affonsoApiKey ? createAffonsoReferralValidator(config.affonsoApiKey, deps.fetchImpl) : undefined;
     registerStarAskRoutes(app, env);
-    registerSupporterRoutes(app, { billingConfigured: config.billingReference === "account" });
+    registerSupporterRoutes(app, { billingConfigured: config.billingReference === "account", fetchImpl: deps.fetchImpl });
     registerSupporterDiscordLinks(app, env);
     if (config.billingReference !== "account") return;
     const referralPlans = (homeEnv: NodeJS.ProcessEnv) => {
