@@ -1982,7 +1982,7 @@ describe('fetchAndApplySessionById', () => {
     });
     expect(initializeSessions).toHaveBeenCalledWith(
       new Map([['s1', sessionDataKey()]]),
-      { sessionId: 's1', shouldContinue: expect.any(Function), mayRefreshOwnKey: expect.any(Function) },
+      { sessionId: 's1', shouldContinue: expect.any(Function), mayRefreshOwnKey: expect.any(Function), mayWriteHistoricalRecipientKey: expect.any(Function) },
     );
     expect(sessionDataKeys.get('s1')).toEqual(sessionDataKey());
 
@@ -2206,7 +2206,7 @@ describe('fetchAndApplySessionById', () => {
     expect(decryptEncryptionKey).not.toHaveBeenCalled();
     expect(initializeSessions).toHaveBeenCalledWith(
       new Map([['s_cached', cachedKey]]),
-      { sessionId: 's_cached', shouldContinue: expect.any(Function), mayRefreshOwnKey: expect.any(Function) },
+      { sessionId: 's_cached', shouldContinue: expect.any(Function), mayRefreshOwnKey: expect.any(Function), mayWriteHistoricalRecipientKey: expect.any(Function) },
     );
     expect(sessionDataKeys.get('s_cached')).toBe(cachedKey);
     expect(sessionDataKeyEnvelopes.get('s_cached')).toBe('cached-envelope');
