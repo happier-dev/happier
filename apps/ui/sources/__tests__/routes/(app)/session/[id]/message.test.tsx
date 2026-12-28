@@ -51,9 +51,8 @@ let sync: typeof import('@/sync/sync').sync;
 let syncOnSessionVisibleSpy: MockInstance<typeof sync.onSessionVisible>;
 let syncLoadOlderMessagesSpy: MockInstance<typeof sync.loadOlderMessages>;
 let mockSearchParams: any = { id: 'session-1', messageId: 'message-1' };
-let loadOlderDeferred: DeferredPromise<Response> | null = null;
+let answerOlderPage: ((beforeSeq: string) => Promise<Response>) | null = null;
 let initialMessagesDeferred: DeferredPromise<Response> | null = null;
-let olderHistoryAvailable = false;
 let coldSource = false;
 let sourceStatus = 200;
 let sourceReads = 0;
@@ -116,9 +115,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
         message: { role: 'assistant', content: [{ type: 'text', text: 'Exact inactive source answer' }] },
       } } } },
     }], hasMore: false, nextBeforeSeq: null });
-    if (address.searchParams.has('beforeSeq') && loadOlderDeferred) return (await loadOlderDeferred.promise).clone();
+    const beforeSeq = address.searchParams.get('beforeSeq');
+    if (beforeSeq !== null && answerOlderPage) return answerOlderPage(beforeSeq);
     if (initialMessagesDeferred) return (await initialMessagesDeferred.promise).clone();
-    return Response.json({ messages: [], hasMore: olderHistoryAvailable, nextBeforeSeq: olderHistoryAvailable ? 2 : null });
+    return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null });
   },
 });
 
@@ -194,9 +194,8 @@ describe('Session message route hydration', () => {
     mockMessage = null;
     mockMessagesById = {};
     mockCommittedMessages = [];
-    loadOlderDeferred = null;
+    answerOlderPage = null;
     initialMessagesDeferred = null;
-    olderHistoryAvailable = false;
     coldSource = false;
     sourceStatus = 200;
     sourceReads = 0;
@@ -220,7 +219,6 @@ describe('Session message route hydration', () => {
     }
     await standardCleanup();
     coldSource = false;
-    loadOlderDeferred?.resolve(Response.json({ messages: [], hasMore: false, nextBeforeSeq: null }));
     initialMessagesDeferred?.resolve(Response.json({ messages: [], hasMore: false, nextBeforeSeq: null }));
     syncOnSessionVisibleSpy.mockRestore();
     syncLoadOlderMessagesSpy.mockRestore();
@@ -477,6 +475,59 @@ describe('Session message route hydration', () => {
     expect(screen.findAllByTestId('tool-fullview-transcript-message-meaningful')).toHaveLength(1);
     expect(screen.findAllByTestId('tool-fullview-transcript-message-lifecycle-1')).toHaveLength(0);
     expect(screen.findAllByTestId('tool-fullview-transcript-message-lifecycle-2')).toHaveLength(0);
+  });
+
+  it('waits for Retry after a failed history page, then resumes from the same cursor', async () => {
+    mockSearchParams = { id: 'session-1', messageId: 'server:older-answer' };
+    mockSession.seq = 3;
+    const textRow = (id: string, seq: number, text: string) => ({
+      id, seq, localId: null, sidechainId: null, createdAt: seq, updatedAt: seq,
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+    });
+    initialMessagesDeferred = createDeferredPromise<Response>();
+    initialMessagesDeferred.resolve(Response.json({
+      messages: [textRow('recent-message', 3, 'A recent message')], hasMore: true, nextBeforeSeq: 3,
+    }));
+    const failure = createDeferredPromise<Response>();
+    const olderRequests: string[] = [];
+    let recovered = false;
+    answerOlderPage = async beforeSeq => {
+      olderRequests.push(beforeSeq);
+      if (!recovered) return (await failure.promise).clone();
+      if (beforeSeq === '3') return Response.json({ messages: [{
+        id: 'lifecycle-only', seq: 2, localId: null, sidechainId: null, createdAt: 2, updatedAt: 2,
+        content: { t: 'plain', v: { role: 'agent', content: {
+          type: 'acp', agentId: 'kimi', data: { type: 'turn_aborted', id: 'task-2' },
+        } } },
+      }], hasMore: true, nextBeforeSeq: 2 });
+      return Response.json({
+        messages: [textRow('older-answer', 1, 'The linked older message')], hasMore: false, nextBeforeSeq: null,
+      });
+    };
+
+    const screen = await renderMessageScreen(MessageScreen);
+    await waitForHomeGovernance(() => expect(olderRequests).toEqual(['3']));
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    failure.resolve(Response.json({ error: 'History unavailable' }, { status: 503 }));
+    await flushHookEffects({ cycles: 1, advanceTimersMs: 500 });
+    vi.useRealTimers();
+
+    expect(olderRequests).toEqual(['3']);
+    expect(screen.findByTestId('transcript.olderLoad.failed.retry')).not.toBeNull();
+
+    recovered = true;
+    await screen.pressByTestIdAsync('transcript.olderLoad.failed.retry');
+    await waitForHomeGovernance(() => {
+      const loaded = Object.values(storage.getState().sessionMessages['session-1']!.messagesById)
+        .find(message => message.realID === 'older-answer');
+      expect(loaded).toBeDefined();
+      expect(screen.findAllByTestId(`transcript-message-${loaded?.id}`)).toHaveLength(1);
+    });
+    expect(olderRequests).toEqual(['3', '3', '2']);
+    expect(screen.findByTestId('transcript.olderLoad.failed.retry')).toBeNull();
+    expect(routerBackSpy).not.toHaveBeenCalled();
+    expect(routerReplaceSpy).not.toHaveBeenCalled();
   });
 
   it('keeps waiting when older paging is not ready instead of redirecting away from the deep link', async () => {
