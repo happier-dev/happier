@@ -462,7 +462,7 @@ async function executeArchiveAction(params: Readonly<{
                 return createPermissionDeniedResult(target);
             }
 
-            if (target.active === true) {
+            if (target.active === true || target.hasRecoverableTerminalHost === true) {
                 if (!stopSession || !stopSessionAndMaybeArchive) {
                     return createTargetResult(target, 'failed', {
                         reasonCode: 'missing_active_archive_adapter',

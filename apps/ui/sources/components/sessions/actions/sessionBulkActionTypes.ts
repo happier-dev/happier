@@ -52,6 +52,7 @@ export type SessionBulkActionTarget = Readonly<{
     sessionId: string;
     serverId?: string | null;
     active?: boolean;
+    hasRecoverableTerminalHost?: boolean;
     archived?: boolean;
     pinned?: boolean;
     canUnarchive?: boolean;

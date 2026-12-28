@@ -388,6 +388,7 @@ function buildSessionBulkActionTargetFromSessionItem(params: Readonly<{
         sessionId: params.session.id,
         serverId,
         active: actionTarget.isActive,
+        hasRecoverableTerminalHost: actionTarget.hasRecoverableTerminalHost,
         archived: actionTarget.isArchived,
         pinned: actionTarget.isPinned,
         canUnarchive: actionTarget.canUnarchive,

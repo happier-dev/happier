@@ -279,12 +279,13 @@ describe('executeSessionBulkAction', () => {
         expect(result.skipped.map(entry => entry.target.sessionId)).toEqual(['ordinary']);
     });
 
-    it('archives active sessions through the stop-and-archive flow and archives inactive sessions directly', async () => {
+    it('stops active sessions and recoverable terminals before archiving a mixed selection', async () => {
         const effects: Array<{ sessionId: string; effect: string }> = [];
         const result = await executeSessionBulkAction({
             action: { id: SESSION_BULK_ACTION_IDS.archive },
             targets: [
                 target({ key: 'server-a:active', sessionId: 'active', active: true, pinned: true }),
+                target({ key: 'server-a:kept', sessionId: 'kept', hasRecoverableTerminalHost: true }),
                 target({ key: 'server-a:inactive', sessionId: 'inactive', active: false }),
             ],
             context: {
@@ -297,10 +298,12 @@ describe('executeSessionBulkAction', () => {
         expect(effects).toEqual([
             { sessionId: 'active', effect: 'stop' },
             { sessionId: 'active', effect: 'archive' },
+            { sessionId: 'kept', effect: 'stop' },
+            { sessionId: 'kept', effect: 'archive' },
             { sessionId: 'inactive', effect: 'archive' },
         ]);
         expect(result.failed).toEqual([]);
-        expect(result.succeeded.map(entry => entry.target.sessionId)).toEqual(['active', 'inactive']);
+        expect(result.succeeded.map(entry => entry.target.sessionId)).toEqual(['active', 'kept', 'inactive']);
     });
 
     it('captures all optional Homes before queued archive effects can change focus and rejects repeated targets', async () => {
