@@ -9,6 +9,10 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { collectNodeText } from '@/dev/testkit/harness/toolViewTestHelpers';
 import { renderScreen as renderHostScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { ProviderConnectionV1Schema } from '@happier-dev/protocol/providers/connections/v1';
+import { applyProviderCatalogSnapshot, resetProviderCatalogSnapshotsForTests } from '@/sync/store/settings/providerCatalogSnapshot';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { WorkflowTriggerBlock } from '../triggers/WorkflowTriggerBlock';
 import { editWorkflowTriggerDraft } from '../triggers/workflowTriggerDraft';
@@ -7936,19 +7940,34 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(artifactReads).toHaveLength(2);
     });
 
-    it('offers Share for a saved workflow, opening the one document share sheet with its Artifact', async () => {
+    it.for(['private', 'team'] as const)('opens saved Workflow Share with a %s model', async (source, { onTestFinished }) => {
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+        const connection = ProviderConnectionV1Schema.parse({
+            v: 1, id: 'pc_studio', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+            role: 'named', displayName: 'Studio', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+        });
+        applyProviderCatalogSnapshot({ serverId: 'server-a', accountId: 'account-a' }, {
+            status: 'ready', revision: 1, catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection] },
+        }, true);
+        onTestFinished(resetProviderCatalogSnapshotsForTests);
+        const model = { agentTargetKey: buildBackendTargetKeyV2(agentTarget), modelId: 'reviewer' };
         definitionActions.get.mockResolvedValueOnce({
             definitionId: 'shared-definition-id',
             access: 'owner',
             revision: { headerVersion: 1, bodyVersion: 1 },
             metadata: { title: 'Nightly review' },
             definition: {
-                version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-                blocks: [{ kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+                version: 1, inputs: [], defaults: { agentTarget, modelSelection: {
+                    v: 2, updatedAt: 1, ref: source === 'private'
+                        ? { source: 'account_provider_connection', providerConnectionId: connection.id, ...model }
+                        : { source: 'team_resource', resourceId: 'studio-team-model', teamId: 'team-a', expectedResourceRevision: 1,
+                            deliveryMode: 'brokered', ...model },
+                } },
+                blocks: [{ kind: 'step', id: 'review', name: 'Review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
             },
         } satisfies WorkflowDefinitionGetResultV1);
         const { WorkflowEditorHostScreen } = await import('./WorkflowEditorHostScreen');
-        await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: 'shared-definition-id' }} />);
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: 'shared-definition-id' }} />);
         await act(async () => {});
 
         const ids = (readBodyProps()?.menuActions ?? []).map((action) => action.id);
@@ -7962,8 +7981,16 @@ describe('WorkflowEditorHostScreen composition', () => {
             props: { kind: 'workflow-definition.v1', artifactId: 'shared-definition-id', linkPath: '/workflows/shared-definition-id' },
             chrome: { testID: 'document-share-modal' },
         });
-        // "Send a copy instead" is the editor's existing JSON export.
+        const summary = screen.findByTestId('document-share-summary')!.findAllByType('Text' as React.ElementType).flatMap(collectNodeText).join(' ');
+        if (source === 'private') expect(summary).toContain('shareSheet.documents.notes.privateWorkflowConnection(step=Review,connection=Studio)');
+        else expect(summary).not.toContain('shareSheet.documents.notes.privateWorkflowConnection');
+        expect(screen.findByTestId('document-share-tab:people')).not.toBeNull();
+        expect(screen.findByTestId('document-share-public-link')).not.toBeNull();
+        expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull();
+        expect(screen.findByTestId('document-share-send-copy')).not.toBeNull();
         expect(typeof readCustomModal('document-share-modal')?.props?.onSendCopy).toBe('function');
+        await screen.pressByTestIdAsync('document-share-public-link');
+        expect(screen.findByTestId('document-share-pane:link')).not.toBeNull();
     });
 
     it('offers no Share for a draft that has never been saved', async () => {

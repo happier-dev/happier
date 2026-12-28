@@ -3,10 +3,8 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
-import { collectWorkflowLeavesV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { listRefusedRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { listWorkflowRunLentAccountsV1, readWorkflowStepAccountsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -17,12 +15,12 @@ import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/
 import { signInNeedsDevices, useSignInNeedingDevices } from '@/hooks/server/connectedServices/useSignInNeedingDevices';
 import { getBundledAgentDeclaration, resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
+import { readAuthoredWorkflowSteps } from '@/sync/domains/workflows/workflowAuthoredSteps';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { readHeldSignInChoicesInContext } from '@/sync/ops/connectedAccounts/lendConnectedAccounts';
 import { t } from '@/text';
 
-type HeldStep = Readonly<{ name: string }> & Pick<ReturnType<typeof resolveWorkflowStepSelectionV1>['selection'], 'agentTarget' | 'connectedServices' | 'modelSelection'>;
+type HeldStep = Readonly<{ name: string }> & Pick<ReturnType<typeof readAuthoredWorkflowSteps>[number]['selection'], 'agentTarget' | 'connectedServices' | 'modelSelection'>;
 type Choices = Awaited<ReturnType<typeof readHeldSignInChoicesInContext>>;
 /** A saved key of a Provider connection, and whether its owner lets the Home read it. `null`: the Home couldn't say. */
 type ProviderKey = Readonly<{ resourceId: string; name: string; allowed: boolean | null }>;
@@ -30,10 +28,9 @@ const readProviderConnectionId = ({ modelSelection }: HeldStep) => modelSelectio
 
 /** Each Agent step with what it signs in with, as text: an edit that changes neither reads nothing again. */
 export function readHeldWorkflowSteps(definition: Pick<WorkflowDefinitionV1, 'blocks' | 'defaults'> | undefined): string {
-  const steps: HeldStep[] = !definition ? [] : collectWorkflowLeavesV1(definition).flatMap(leaf => {
-    if (leaf.kind !== 'step') return [];
-    const { agentTarget, connectedServices, modelSelection } = resolveWorkflowStepSelectionV1({ defaults: definition.defaults, step: leaf.execution, purpose: 'authoring' }).selection;
-    return agentTarget || connectedServices || modelSelection ? [{ name: workflowBlockCardName(leaf), agentTarget, connectedServices, modelSelection }] : [];
+  const steps: HeldStep[] = !definition ? [] : readAuthoredWorkflowSteps(definition).flatMap(({ name, selection }) => {
+    const { agentTarget, connectedServices, modelSelection } = selection;
+    return agentTarget || connectedServices || modelSelection ? [{ name, agentTarget, connectedServices, modelSelection }] : [];
   });
   return JSON.stringify(steps);
 }

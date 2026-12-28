@@ -100,6 +100,8 @@ import { formatWorkflowAnnouncement } from '../accessibility/useWorkflowAnnounce
 import { useWorkflowRunNowController } from '../run/useWorkflowRunNowController';
 import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { readPrivateWorkflowShareConnections } from '@/sync/domains/workflows/workflowShareConnections';
+import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import {
     resolveAdmittedWorkflowExecutionTarget,
     resolveWorkflowRunAsTargets,
@@ -2981,18 +2983,27 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 id: 'share',
                 title: t('workflows.destination.rowMenu.share'),
                 testID: 'workflow-editor-menu-share',
-                onSelect: (intent) => showDocumentShareSheet({
-                    anchor: intent?.anchor,
-                    kind: 'workflow-definition.v1',
-                    ...(activeAccountScope ? { scope: activeAccountScope } : {}),
-                    artifactId: saved.definitionId,
-                    name: readShareName() || t('workflows.page.untitled'),
-                    subtitle: savedDraftRef.current
-                        ? t('workflows.examples.stepCount', { count: countWorkflowStepsV1(savedDraftRef.current.blocks) }) : undefined,
-                    linkPath: createWorkflowDefinitionRoute(saved.definitionId, props.accountLifetime?.scope.serverId),
-                    // "Send a copy instead" is the existing JSON export (INT I2).
-                    onSendCopy: () => editorCommandsRef.current?.exportJson(),
-                }),
+                onSelect: (intent) => {
+                    const connections = definitionAccess === 'owner' ? readPrivateWorkflowShareConnections(savedDraftRef.current,
+                        getProviderCatalogSnapshot(activeAccountScope)?.catalog) : [];
+                    const [first] = connections;
+                    const ownerNote = !first ? undefined
+                        : connections.length === 1 ? t('shareSheet.documents.notes.privateWorkflowConnection', first)
+                            : t('shareSheet.documents.notes.privateWorkflowConnections', { count: connections.length });
+                    showDocumentShareSheet({
+                        anchor: intent?.anchor,
+                        kind: 'workflow-definition.v1',
+                        ...(activeAccountScope ? { scope: activeAccountScope } : {}),
+                        artifactId: saved.definitionId,
+                        ownerNote,
+                        name: readShareName() || t('workflows.page.untitled'),
+                        subtitle: savedDraftRef.current
+                            ? t('workflows.examples.stepCount', { count: countWorkflowStepsV1(savedDraftRef.current.blocks) }) : undefined,
+                        linkPath: createWorkflowDefinitionRoute(saved.definitionId, props.accountLifetime?.scope.serverId),
+                        // "Send a copy instead" is the existing JSON export (INT I2).
+                        onSendCopy: () => editorCommandsRef.current?.exportJson(),
+                    });
+                },
             });
         }
         actions.push({
@@ -3033,7 +3044,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         }
         return actions;
     }, [accountLifetime, activeAccountScope, accessResolved, applyStoreCopyUpdate, canEditDefinition, compareStoreCopyUpdate, detailsPaneAvailable,
-        canManagePersonalTriggers, editWithAgent, handleCopyDocument, handleDelete, handleCopyTo, handlePasteWorkflow, mention, presentDraftCommand, readShareName,
+        canManagePersonalTriggers, definitionAccess, editWithAgent, handleCopyDocument, handleDelete, handleCopyTo, handlePasteWorkflow, mention, presentDraftCommand, readShareName,
         currentStoreCopyUpdate, routeDraftDirty, savePending, deletePending, saved, storeCopyUpdatePending]);
 
     React.useEffect(() => {

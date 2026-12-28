@@ -36,6 +36,7 @@ export type DocumentShareSheetProps = Readonly<{
     /** Everyone who can view this document can comment on it: only the document itself tells prose from code. */
     readersComment?: boolean;
     description?: string;
+    ownerNote?: string;
     /** A saved-copy handoff stays bound to the Account that acknowledged it. */
     scope?: ServerAccountScope;
     /** The document's in-app route for Copy link. */
@@ -134,6 +135,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const signedInLinkAllowed = sharingPolicy.signedInLinkAllowed;
     const canManageLinks = controller.model.owner !== null && controller.model.editable
         && !controller.loading && !controller.issue && !controller.model.stale;
+    const note = canManageLinks ? props.ownerNote : undefined;
     const canManagePublicLink = publicLinkAllowed && canManageLinks;
     const signedInRow = signedInLinkAllowed && canManageLinks;
     const { artifactId, scope } = props;
@@ -178,7 +180,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         artifactId: props.artifactId,
         kind: props.kind,
         readersComment: props.readersComment,
-        description: props.description,
+        description: note ? [props.description, note].filter(Boolean).join('\n') : props.description,
         grants: controller.grants,
         grantRows: controller.model.grants,
         privateChoices: controller.privateChoices,
@@ -252,6 +254,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             composition: 'people' as const,
             summary: [
                 { icon: props.description ? 'info' as const : 'live' as const, text: props.description ?? t('shareSheet.documents.summary.live') },
+                ...(note ? [{ icon: 'info' as const, text: note }] : []),
                 ...(props.sealed ? [{ icon: 'lock' as const, text: t('shareSheet.documents.summary.sealed') }] : []),
                 ...(settled && accessFact ? [{ icon: 'users' as const, text: accessFact }] : []),
             ],

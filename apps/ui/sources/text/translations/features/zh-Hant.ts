@@ -19766,6 +19766,8 @@ const shareSheetTranslations = { 'zh-Hant': {
             },
             notes: {
                 personalRuns: '執行與觸發器歸啟動它們的人所有。',
+                privateWorkflowConnection: ({ step, connection }) => `步驟「${step}」使用你的私人連線 ${connection}。請選擇共用模型或使用「來自輸入」，讓其他人也能執行這個步驟。`,
+                privateWorkflowConnections: ({ count }) => `有 ${count} 個步驟使用你的私人連線。請選擇共用模型或使用「來自輸入」，讓其他人也能執行這些步驟。`,
                 teamRuns: '團隊能看到每次執行。',
                 roleLive: '你的變更會同步給所有共享對象。',
                 profileSecrets: '預設參照已儲存的機密；機密值不會傳輸。',
