@@ -948,6 +948,17 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                     },
                 },
                 {
+                    // After its connection to a plain http Home closed, each process asks once which Home answers before it
+                    // sends the sign-in again. That follows the pause, not the message: any one Turn can carry it.
+                    name: 'Home identity after a closed connection',
+                    max: 1,
+                    key(request: Candidate, turn: TurnRequests, turnIndex: number) {
+                        if (request.method !== 'GET' || request.recorded.statusCode !== 200 || request.recorded.path !== '/v1/features') return undefined;
+                        const get = witnessForTurn(request, turn);
+                        return get?.owner === 'home-identity-check' ? `${turnIndex}:${get.pid}` : undefined;
+                    },
+                },
+                {
                     // The daemon reads its own Machine again after that record changed. The change falls into any one Turn;
                     // a message that caused it would show in the next Turn too, and only one is free.
                     name: 'changed Machine record',
