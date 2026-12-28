@@ -478,13 +478,12 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                 </ItemGroup>
             </SettingSection>
 
-            {scmWriteOperationsEnabled ? <>
-            {/* The layout row exists only with the Pierre renderer; the section (with its Renderer row) answers otherwise. */}
             <SettingSection section={SOURCE_CONTROL_SETTINGS.sectionRefs.files}>
             <ItemGroup
                 title={t('settingsSourceControl.page.files.title')}
                 description={t('settingsSourceControl.page.files.description')}
             >
+                {scmWriteOperationsEnabled ? <>
                 {(Platform.OS === 'web' || String(Platform.OS) === 'node') ? (
                     <SettingAnchor setting={SOURCE_CONTROL_SETTINGS.settings.diffRenderer}>
                         <SegmentedChoiceItem<'pierre' | 'happier'>
@@ -570,6 +569,7 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                     showChevron={false}
                     onPress={() => setWrapLinesInDiffs(wrapLinesInDiffs !== true)}
                 />
+                </> : null}
                 <SettingRow
                     subtitleLines={0}
                     setting={SOURCE_CONTROL_SETTINGS.settings.trackAgentEdits}
@@ -594,7 +594,6 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                 <ImageBackgroundRow value={filesImageBackgroundByKind} onChange={setFilesImageBackgroundByKind} />
             </ItemGroup>
             </SettingSection>
-            </> : null}
 
             <ResourceOpenLocationSetting>
                 {scmWriteOperationsEnabled ? <>

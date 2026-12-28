@@ -309,6 +309,28 @@ describe('SourceControlSettingsView', () => {
             vi.unstubAllEnvs();
         }
     });
+    it('reveals each Files preference from settings search when SCM writes are disabled', async () => {
+        const { SOURCE_CONTROL_SETTINGS } = await import('./sourceControlSettings');
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', 'scm.writeOperations');
+        try {
+            const { trackAgentEdits, askWithoutSessionTarget, imageBackground } = SOURCE_CONTROL_SETTINGS.settings;
+            for (const setting of [trackAgentEdits, askWithoutSessionTarget, imageBackground]) {
+                searchParamsState.value = { setting: setting.anchor };
+                const screen = await renderView(<SourceControlSettingsView />);
+                try {
+                    expect(screen.findRowByTitle(setting.titleKey)).not.toBeNull();
+                    expect(screen.findAllHostsByTestId(`setting-reveal.${setting.anchor}`)).toHaveLength(1);
+                    expect(screen.findRowByTitle('settingsSourceControl.page.commitStrategy.title')).toBeNull();
+                    expect(screen.findRowByTitle('settingsAppearance.showLineNumbersInDiffs')).toBeNull();
+                } finally {
+                    await screen.unmount();
+                }
+            }
+        } finally {
+            searchParamsState.value = {};
+            vi.unstubAllEnvs();
+        }
+    });
     it('turns the Walkthrough controls off together while Explain changes is off', async () => {
         const screen = await renderView(React.createElement(SourceControlSettingsView));
         try {
