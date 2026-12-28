@@ -9920,6 +9920,7 @@ const zhHant: typeof en = {
         takesNew: '接收新電腦',
         key: '金鑰',
         keyBody: '儲存在此 Home 的伺服器上，啟動電腦時需要用到。任何人都無法再讀取它。',
+        keyBroker: '私有 Broker 使用自己的金鑰啟動電腦。請在那裡也新增或取代此提供者的金鑰。',
         keyStored: '已儲存',
         replaceKey: '更換',
         lastStart: '上次啟動',

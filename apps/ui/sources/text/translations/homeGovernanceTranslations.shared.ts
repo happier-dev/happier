@@ -1123,6 +1123,7 @@ export const en = {
         takesNew: 'Takes new computers',
         key: 'Key',
         keyBody: 'Stored on this Home’s server, which needs it to start computers. Nobody can read it back.',
+        keyBroker: 'A private Broker starts computers with its own key. Add or replace this provider’s key there too.',
         keyStored: 'Stored',
         replaceKey: 'Replace',
         lastStart: 'Last start',

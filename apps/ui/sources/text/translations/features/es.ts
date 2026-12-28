@@ -9897,6 +9897,7 @@ const es: typeof en = {
         takesNew: 'Acepta ordenadores nuevos',
         key: 'Clave',
         keyBody: 'Se guarda en el servidor de este Home, que la necesita para iniciar ordenadores. Nadie puede volver a leerla.',
+        keyBroker: 'Un Broker privado inicia ordenadores con su propia clave. Añade o sustituye la clave de este proveedor también allí.',
         keyStored: 'Guardada',
         replaceKey: 'Sustituir',
         lastStart: 'Último inicio',

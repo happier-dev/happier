@@ -10011,6 +10011,7 @@ const de: typeof en = {
         takesNew: 'Nimmt neue Computer an',
         key: 'Schlüssel',
         keyBody: 'Liegt auf dem Server dieses Homes, der ihn zum Starten von Computern braucht. Niemand kann ihn wieder auslesen.',
+        keyBroker: 'Ein privater Broker startet Computer mit seinem eigenen Schlüssel. Hinterlege oder ersetze den Schlüssel dieses Anbieters auch dort.',
         keyStored: 'Gespeichert',
         replaceKey: 'Ersetzen',
         lastStart: 'Letzter Start',

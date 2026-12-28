@@ -311,14 +311,23 @@ export function useAccountPlan<T>(select: (entry: AccountPlanEntry) => T, option
     return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+const readPrivateBrokerConfigured = (entry: AccountPlanEntry) => entry.data?.offers?.privateBrokerConfigured ?? entry.privateBrokerConfigured;
+
 const selectPrivateBrokerAvailable = (entry: AccountPlanEntry): boolean => {
-    const configured = entry.data?.offers?.privateBrokerConfigured ?? entry.privateBrokerConfigured;
+    const configured = readPrivateBrokerConfigured(entry);
     // Older Homes omit this offer. Allow their existing flows after the first plan read settles.
     return configured ?? (entry.status !== 'idle' && entry.status !== 'loading');
 };
 
 export function usePrivateBrokerAvailable(serverId: string | undefined, enabled: boolean): boolean {
     return useAccountPlan(selectPrivateBrokerAvailable, { serverId, enabled });
+}
+
+const selectPrivateBrokerConfigured = (entry: AccountPlanEntry): boolean => readPrivateBrokerConfigured(entry) === true;
+
+/** True only once the Home said that it has a private Broker. */
+export function usePrivateBrokerConfigured(serverId: string, enabled: boolean): boolean {
+    return useAccountPlan(selectPrivateBrokerConfigured, { serverId, enabled });
 }
 
 /** Selects without adding demand: for leaves under a surface that already retains the read. */

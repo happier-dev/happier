@@ -10035,6 +10035,7 @@ const fr: typeof en = {
         takesNew: 'Accepte de nouveaux ordinateurs',
         key: 'Clé',
         keyBody: 'Conservée sur le serveur de ce Home, qui en a besoin pour démarrer des ordinateurs. Personne ne peut la relire.',
+        keyBroker: 'Un Broker privé démarre des ordinateurs avec sa propre clé. Ajoute ou remplace la clé de ce fournisseur là-bas aussi.',
         keyStored: 'Enregistrée',
         replaceKey: 'Remplacer',
         lastStart: 'Dernier démarrage',

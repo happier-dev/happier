@@ -32,7 +32,7 @@ import { ComputeStateNotices } from './ComputeStateNotices';
  * One provider (lab cloud-machines-r2 a5): whether it takes new computers, its key, its limits, and removing it.
  * `denied` stands in place of all of it for somebody who may not see it.
  */
-export function ComputeProviderPage(props: Readonly<{ owner: ComputeOwner; providerId: string; banners: React.ReactNode; denied?: React.ReactNode }>) {
+export function ComputeProviderPage(props: Readonly<{ owner: ComputeOwner; providerId: string; banners: React.ReactNode; denied?: React.ReactNode; keyNote?: string }>) {
   const { owner, denied } = props;
   const { read } = owner.state;
   const row = denied ? undefined : read?.providers.find(({ entry }) => entry.id === props.providerId);
@@ -42,7 +42,7 @@ export function ComputeProviderPage(props: Readonly<{ owner: ComputeOwner; provi
       {props.banners}
       {denied ?? (
         <ComputeStateNotices owner={owner}>
-          {(current) => row ? <ProviderSections owner={owner} read={current} row={row} /> : (
+          {(current) => row ? <ProviderSections owner={owner} read={current} row={row} keyNote={props.keyNote} /> : (
             <ItemGroup>
               <SurfaceStateCard testID={`${owner.testID}-provider-gone`} kind="unavailable" size="line" title={t('homeGovernance.compute.refusedGone')} />
             </ItemGroup>
@@ -73,7 +73,7 @@ function ProviderHeader(props: Readonly<{ owner: ComputeOwner; read: ComputeRead
   );
 }
 
-function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRead; row: ComputeProviderRow }>) {
+function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRead; row: ComputeProviderRow; keyNote?: string }>) {
   const { owner, read, row } = props;
   const { testID } = owner;
   const { entry } = row;
@@ -127,7 +127,7 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
           testID={`${testID}-key`}
           mode="info"
           title={t(row.hasKey ? 'homeGovernance.compute.keyStored' : 'homeGovernance.compute.keyMissing')}
-          subtitle={t('homeGovernance.compute.keyBody')}
+          subtitle={[t('homeGovernance.compute.keyBody'), props.keyNote].filter(Boolean).join('\n')}
           subtitleLines={0}
           showChevron={false}
           rightElement={row.service ? (

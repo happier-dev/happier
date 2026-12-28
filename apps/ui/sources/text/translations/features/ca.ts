@@ -10002,6 +10002,7 @@ const ca: typeof en = {
         takesNew: 'Accepta ordinadors nous',
         key: 'Clau',
         keyBody: 'Es desa al servidor d’aquesta Home, que la necessita per iniciar ordinadors. Ningú no la pot tornar a llegir.',
+        keyBroker: 'Un Broker privat inicia ordinadors amb la seva pròpia clau. Afegeix o substitueix la clau d’aquest proveïdor també allà.',
         keyStored: 'Desada',
         replaceKey: 'Substitueix',
         lastStart: 'Últim inici',

@@ -9959,6 +9959,7 @@ const ja: typeof en = {
         takesNew: '新しいコンピューターの受け入れ',
         key: 'キー',
         keyBody: 'コンピューターの起動に必要なため、このホームのサーバーに保存されます。誰も読み出せません。',
+        keyBroker: 'プライベート Broker は独自のキーでコンピューターを起動します。このプロバイダーのキーは Broker 側でも追加または置き換えてください。',
         keyStored: '保存済み',
         replaceKey: '置き換える',
         lastStart: '前回の起動',

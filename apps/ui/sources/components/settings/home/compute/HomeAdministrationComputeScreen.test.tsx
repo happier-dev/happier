@@ -240,6 +240,16 @@ describe('Cloud computers', () => {
         expect([...new Set(ids(page).filter((id) => order.includes(id)))]).toEqual(order);
     });
 
+    it.each([['with', true], ['without', false]] as const)('says that the key is needed at the private Broker too, only on a Home %s one', async (_which, configured) => {
+        const home = await openHome({ read: { providers: [provider('first', boat)] } });
+        harness.answer(home.serverId, '/v1/account/plan', { status: 404, body: { error: 'not_found',
+            offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: configured } } });
+        const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
+        await appears(page, 'home-compute-key');
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/account/plan')).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(page.getTextContent().includes('homeGovernance.compute.keyBroker')).toBe(configured));
+    });
+
     it('drains a provider and saves its limits, a spending limit only with a price', async () => {
         const home = await openHome({ read: { providers: twoProviders() } });
         const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);

@@ -9899,6 +9899,7 @@ const zhHans: typeof en = {
         takesNew: '接收新电脑',
         key: '密钥',
         keyBody: '保存在此 Home 的服务器上，启动电脑时需要用到。任何人都无法再读取它。',
+        keyBroker: '私有 Broker 使用自己的密钥启动电脑。请在那里也添加或替换此提供商的密钥。',
         keyStored: '已保存',
         replaceKey: '更换',
         lastStart: '上次启动',

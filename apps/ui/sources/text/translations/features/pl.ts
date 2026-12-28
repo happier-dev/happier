@@ -10030,6 +10030,7 @@ const pl: typeof en = {
         takesNew: 'Przyjmuje nowe komputery',
         key: 'Klucz',
         keyBody: 'Przechowywany na serwerze tego Home, który potrzebuje go do uruchamiania komputerów. Nikt nie może go odczytać.',
+        keyBroker: 'Prywatny Broker uruchamia komputery własnym kluczem. Dodaj lub zmień klucz tego dostawcy także tam.',
         keyStored: 'Zapisany',
         replaceKey: 'Zastąp',
         lastStart: 'Ostatnie uruchomienie',

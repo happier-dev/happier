@@ -9996,6 +9996,7 @@ const pt: typeof en = {
         takesNew: 'Aceita novos computadores',
         key: 'Chave',
         keyBody: 'Guardada no servidor deste Home, que precisa dela para iniciar computadores. Ninguém a pode voltar a ler.',
+        keyBroker: 'Um Broker privado inicia computadores com a sua própria chave. Adicione ou substitua a chave deste fornecedor também lá.',
         keyStored: 'Guardada',
         replaceKey: 'Substituir',
         lastStart: 'Último início',
