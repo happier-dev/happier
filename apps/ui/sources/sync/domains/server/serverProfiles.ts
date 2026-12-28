@@ -2070,9 +2070,9 @@ function resolveSavedHomeConnectionProfile(target: SavedHomeConnectionTarget): S
 }
 
 /** The carrier policy consumes the profile owner's one selected-address reader. */
-export function getSavedHomeConnectionAddress(target: SavedHomeConnectionTarget): string {
+export function getSavedHomeConnectionAddress(target: SavedHomeConnectionTarget, fallbackAddress = target.canonicalServerUrl): string {
     const profile = resolveSavedHomeConnectionProfile(target);
-    return profile ? resolveWebServerEntryOrigin(profile) ?? resolveHomeConnectionAddress(profile) : target.canonicalServerUrl;
+    return profile ? resolveWebServerEntryOrigin(profile) ?? resolveHomeConnectionAddress(profile) : fallbackAddress;
 }
 
 /** The address the web app was opened with for this Home, whether or not the Home is reached there. */

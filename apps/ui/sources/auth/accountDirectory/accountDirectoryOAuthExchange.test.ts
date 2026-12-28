@@ -13,7 +13,22 @@ import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/aut
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { IrohError } from '@happier-dev/iroh-native';
+import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
+
 installTokenStorageWebPlatformMocks();
+const certificate = vi.hoisted(() => ({ origin: '', prepared: [] as string[] }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(origin: string): Promise<HomeCertificateBindingResolution> {
+            certificate.prepared.push(origin);
+            return origin === certificate.origin
+                ? { status: 'ready', bindingId: 'directory-binding' } : { status: 'unbound' };
+        },
+        async startEndpoint() { return { handle: 'directory-listener', port: 49176, capability: 'directory-admission' }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
 const boundary = vi.hoisted(() => ({ request: vi.fn<(endpoint: string, path: string, init?: RequestInit) => Promise<Response>>() }));
 vi.mock('@/utils/system/runtimeFetch', () => {
     // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
@@ -43,7 +58,47 @@ describe('Account Directory OAuth exchange custody', () => {
         boundary.request.mockReset();
         boundary.request.mockImplementation(fixture.request);
     });
-    afterEach(() => { vi.unstubAllGlobals(); restoreLocks(); restore(); });
+    afterEach(() => {
+        certificate.origin = '';
+        certificate.prepared.length = 0;
+        vi.unstubAllGlobals();
+        restoreLocks();
+        restore();
+    });
+
+    it('uses the public Account Service certificate for both legs of a provider sign-in', async () => {
+        const { service } = fixture;
+        const canonicalServerUrl = 'https://canonical-directory.test';
+        certificate.origin = service.endpointUrl;
+        boundary.request.mockImplementation(async (endpoint, path, init) => {
+            if (endpoint !== 'http://127.0.0.1:49176'
+                || new Headers(init?.headers).get('x-happier-home-client-certificate-admission') !== 'directory-admission') {
+                return Response.json({ error: 'client_certificate_required' }, { status: 403 });
+            }
+            if (path.includes('/params?')) return Response.json({
+                url: 'https://github.com/login/oauth/authorize', purpose: 'account_directory', credentialTarget: 'account_directory',
+                endpointUrl: service.endpointUrl, endpointServerIdentityId: service.serverIdentityId,
+                canonicalServerUrl, expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            });
+            if (path === '/v1/features') return Response.json({
+                ...service.snapshot.features,
+                capabilities: { ...service.snapshot.features.capabilities, server: { canonicalServerUrl } },
+            });
+            return fixture.request(service.endpointUrl, path, init);
+        });
+        const started = await accountDirectoryAuthClient.startOAuth({
+            endpointUrl: service.endpointUrl, endpointServerIdentityId: service.serverIdentityId,
+            canonicalServerUrl, providerId: 'github', mode: 'keyless',
+            entryIntent: { kind: 'refresh' }, returnTo: '/settings/account',
+        });
+        const result = await accountDirectoryAuthClient.exchangeOAuth({
+            providerId: 'github', purpose: 'account_directory', credentialTarget: 'account_directory',
+            endpointUrl: service.endpointUrl, serverIdentityId: service.serverIdentityId, canonicalServerUrl,
+            pendingKey: 'server-pending', mode: 'keyless', pending: started.pending,
+        });
+        expect(result).toMatchObject({ kind: 'authenticated' });
+        expect(certificate.prepared).toEqual([service.endpointUrl, service.endpointUrl]);
+    });
     it('stops after native self transport rejects the exact descriptor instead of offering retry', async () => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => { throw new IrohError('invalid_descriptor', 'Rejected descriptor'); } });
         await adoptHomeProfile({

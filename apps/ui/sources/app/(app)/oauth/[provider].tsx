@@ -1935,9 +1935,7 @@ function OAuthProviderReturnBody() {
             const signal = attempt.controller.signal;
             setBusy(true);
             try {
-                const { transport, close } = await acquireAccountServiceAuthTransport({
-                    serverIdentityId: pending.serverIdentityId, canonicalServerUrl: pending.canonicalServerUrl,
-                });
+                const { transport, close } = await acquireAccountServiceAuthTransport({ ...pending, signal });
                 try {
                     const discovery = await accountDirectoryAuthClient.discoverAuthenticationMethods({
                         endpointUrl: pending.endpoint, expectedServerIdentityId: pending.serverIdentityId, ...transport, signal,

@@ -272,6 +272,8 @@ type HomeAuthenticationTarget = (
         canonicalServerUrl: string;
         /** Reach a saved Home at exactly this address instead of the way its connection policy picks. */
         savedAddress?: string;
+        /** Contact address to use when the device has no saved connection. */
+        fallbackAddress?: string;
     }>
     | Readonly<{ runtimeOrigin: string }>
 ) & Readonly<{
@@ -345,7 +347,7 @@ export async function acquireHomeAuthenticationTransport(
             signal?.throwIfAborted();
             checkedOrigin = acquired.runtimeOrigin;
         }
-        address = checkedOrigin ?? getSavedHomeConnectionAddress(target);
+        address = checkedOrigin ?? getSavedHomeConnectionAddress(target, target.fallbackAddress);
     }
     if (!address) throw new TypeError('An exact Home address is required');
     const certificateEndpoint = await prepareHomeClientCertificateEndpoint(address, null, signal, certificateScope).catch((error: unknown) => {

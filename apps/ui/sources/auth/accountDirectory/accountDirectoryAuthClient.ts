@@ -446,12 +446,15 @@ export async function acquireAccountServiceAuthTransport(
         serverIdentityId: string;
         canonicalServerUrl: string;
         savedAddress?: string;
+        endpoint?: string;
         signal?: AbortSignal;
         certificateScope?: 'home' | 'accountService';
     }>,
     transport?: AccountDirectoryAuthTransport,
 ): Promise<Readonly<{ transport: AccountDirectoryAuthTransport; close: () => Promise<void> }>> {
-    return acquireHomeAuthenticationTransport({ ...target, certificateScope: target.certificateScope ?? 'accountService' }, transport);
+    return acquireHomeAuthenticationTransport({
+        ...target, fallbackAddress: target.endpoint, certificateScope: target.certificateScope ?? 'accountService',
+    }, transport);
 }
 
 async function commitAccountDirectoryCredentials(
@@ -930,7 +933,9 @@ export const accountDirectoryAuthClient = {
             : null;
         let closeTransport = async () => {};
         try {
-        const acquired = await acquireAccountServiceAuthTransport({ serverIdentityId: endpointServerIdentityId, canonicalServerUrl, signal: input.signal }, input.transport);
+        const acquired = await acquireAccountServiceAuthTransport({
+            serverIdentityId: endpointServerIdentityId, canonicalServerUrl, endpoint: endpointUrl, signal: input.signal,
+        }, input.transport);
         closeTransport = acquired.close;
         input.signal?.throwIfAborted();
         const request = createServerFetchAtEndpoint({
