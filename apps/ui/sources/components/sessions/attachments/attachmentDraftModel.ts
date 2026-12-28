@@ -26,10 +26,6 @@ export type AttachmentDraft = Readonly<{
     targetUploadedCheckpoints?: readonly AttachmentTargetUploadedDraftCheckpoint[];
 }>;
 
-export function sendableAttachmentDrafts(drafts: readonly AttachmentDraft[]): readonly AttachmentDraft[] {
-    return drafts.filter(draft => draft.source.kind !== 'folder' || draft.status !== 'error');
-}
-
 /** Recovery keeps missing occurrences visible, but no submission may turn them into empty files. */
 export function assertAttachmentDraftSourcesAvailable(drafts: readonly AttachmentDraft[]): void {
     const missing = drafts.find(draft => draft.errorCode === 'attachment_source_missing');

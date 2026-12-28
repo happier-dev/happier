@@ -1,7 +1,9 @@
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import 'fake-indexeddb/auto';
+import { act } from 'react-test-renderer';
+import { renderHook } from '@/dev/testkit';
 import { createPartialFolderAttachmentUpload } from '@/dev/testkit/harness/partialFolderAttachmentUpload';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -45,7 +47,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { createExistingSessionComposerDocumentOwner } = await import('./existingSessionComposerDocumentOwner');
 const { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, resetSessionDraftRepositoryForTests } =
     await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-const { writeSessionAttachmentDrafts, readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope } =
+const { writeSessionAttachmentDrafts, readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } =
     await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
 const { submitSessionDraft } = await import('./submitSessionDraft');
 const originalState = storage.getState();
@@ -769,15 +771,14 @@ describe('submitSessionDraft', () => {
         expect(order).toEqual(outcome === 'refuses to start' ? ['start'] : []);
     });
 
-    it('retries a partially uploaded folder in an existing Session and admits one message', async () => {
+    it('includes an eagerly failed folder on Send in an existing Session', async () => {
         const scope = target();
         const ref = { kind: 'session', sessionId } as const;
         const owner = createExistingSessionComposerDocumentOwner({ scope, ref });
         const text = 'Inspect the project';
         owner.replaceDocument({ text, composerAttachments: [], structuredInputMentions: [] });
         const draftScope = resolveSessionAttachmentDraftScope(scope);
-        const folder = createPartialFolderAttachmentUpload(sessionId);
-        writeSessionAttachmentDrafts(draftScope, [{ id: 'project-draft', source: folder.source, status: 'pending' }]);
+        const folder = createPartialFolderAttachmentUpload(sessionId, RPC_ERROR_CODES.OUTCOME_UNKNOWN);
         const attempt = getOrCreateSessionMessagingDraftMutationAttempt({ scope, sessionId,
             currentness: captureSessionDraftCurrentness({ scope, address: ref }), intent: { kind: 'send', target: sessionId } });
         const sent: Array<ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>['envelope']> = [];
@@ -789,21 +790,32 @@ describe('submitSessionDraft', () => {
                 execution: { ok: true, result: SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: attempt!.localId }) } } };
         } });
 
-        expect(await submitSessionDraft({ sessionTarget: scope })).toMatchObject({ ok: false });
+        const { useAttachmentDraftManager } = await import('../attachments/useAttachmentDraftManager');
+        const manager = await renderHook(() => useAttachmentDraftManager({
+            enabled: true, maxFileBytes: 1024, memoryKey: sessionAttachmentDraftKey(draftScope),
+            eagerUpload: { sessionId, config: { uploadLocation: 'workspace', workspaceRelativeDir: '.uploads',
+                vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 },
+                transferContext: { kind: 'sessionBound', sessionId,
+                    call: async <T,>(method: string, input: unknown): Promise<T> => folder.answer(method, input) as T } },
+        }));
+        onTestFinished(() => manager.unmount());
+        await act(async () => { manager.getCurrent().addWebFiles([], { sources: [folder.source] }); });
+        await vi.waitFor(() => expect(readSessionAttachmentDrafts(draftScope)[0]).toMatchObject({
+            status: 'error', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN,
+        }));
+        const draftId = readSessionAttachmentDrafts(draftScope)[0]!.id;
         const originalPath = folder.completionAttempts[0]!.path;
         expect([...folder.committed]).toEqual([[originalPath, [11]]]);
-        expect(folder.completionAttempts[1]?.errorCode).toBe(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
         expect(sent).toEqual([]);
         expect(owner.read().document.text).toBe(text);
 
         const retried = await submitSessionDraft({ sessionTarget: scope });
         expect(retried, JSON.stringify(folder.completionAttempts)).toMatchObject({ ok: true, result: { status: 'accepted', localId: attempt!.localId } });
+        expect(folder.folder).toMatchObject({ id: draftId, path: expect.stringMatching(/\/project$/) });
         const root = folder.folder!.path;
-        expect(root).toMatch(/\/project$/);
         expect(`${root}/a.txt`).not.toBe(originalPath);
         expect([...folder.committed]).toEqual([[originalPath, [11]], [`${root}/a.txt`, [11]], [`${root}/b.txt`, [22]], [root, []]]);
-        expect([...folder.uploads.values()].map(({ request }) => request.messageLocalId)).toEqual(Array(5).fill(attempt!.localId));
-        expect(folder.folder?.id).toBe('project-draft');
+        expect([...folder.uploads.values()].slice(2).map(({ request }) => request.messageLocalId)).toEqual(Array(3).fill(attempt!.localId));
         expect(sent).toMatchObject([{ input: { message: text, localId: attempt!.localId,
             structuredInput: { sessionAttachments: [folder.folder!.attachmentHandle] } } }]);
         expect(owner.read().document.text).toBe('');

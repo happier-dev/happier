@@ -4,7 +4,7 @@ import { SessionAttachmentUploadInitRequestV1Schema } from '@happier-dev/protoco
 
 import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 
-export function createPartialFolderAttachmentUpload(sessionId: string) {
+export function createPartialFolderAttachmentUpload(sessionId: string, interruptionCode: string = RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
     const source: AttachmentUploadSource = { kind: 'folder', name: 'project', mimeType: 'inode/directory', entries: [
         { relativePath: 'a.txt', source: { kind: 'memory', name: 'a.txt', bytes: new Uint8Array([11]) } },
         { relativePath: 'b.txt', source: { kind: 'memory', name: 'b.txt', bytes: new Uint8Array([22]) } },
@@ -38,8 +38,8 @@ export function createPartialFolderAttachmentUpload(sessionId: string) {
         const path = upload.request.relativePath;
         if (interruptSecondFile && upload.request.fileName === 'b.txt') {
             interruptSecondFile = false;
-            completionAttempts.push({ path, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
-            return { success: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, error: 'Second child upload interrupted' };
+            completionAttempts.push({ path, errorCode: interruptionCode });
+            return { success: false, errorCode: interruptionCode, error: 'Second child upload interrupted' };
         }
         // The daemon finalizes without replacing a path that already exists.
         if (committed.has(path)) {

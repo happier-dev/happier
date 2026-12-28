@@ -554,7 +554,11 @@ function readStartFailure(launch: Readonly<{ startFailureLine: StartFailureLine 
   return { text: line.text, openDetails: () => press('approvals.technicalDetails'), retry: () => press('common.retry') };
 }
 
-async function setupApprovalAttachmentLaunch(askOnUi = true, folder?: ReturnType<typeof createPartialFolderAttachmentUpload>) {
+async function setupApprovalAttachmentLaunch(
+  askOnUi = true,
+  folder?: ReturnType<typeof createPartialFolderAttachmentUpload>,
+  docked = false,
+) {
   let phase = 'restore Account';
   const observedHttpPaths: string[] = [];
   const observedRpcMethods: string[] = [];
@@ -591,7 +595,8 @@ async function setupApprovalAttachmentLaunch(askOnUi = true, folder?: ReturnType
   const { writeNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts, newSessionAttachmentDraftKey } = await import('@/components/sessions/new/attachments/newSessionAttachmentDraftStore');
   const { subscribeAttachmentDraftsForKey, flushAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
   const draftId = `approval-attachment-draft-${++approvalAttachmentCase}`;
-  const flowId = `approval-attachment-flow-${context.scope.serverId}-${approvalAttachmentCase}`;
+  const { resolveNewSessionDraftAttachmentFlowId } = await import('../attachments/newSessionDraftAttachmentFlowId');
+  const flowId = resolveNewSessionDraftAttachmentFlowId(draftId);
   const selectedPath = `/tmp/${draftId}`;
   const promptStore = createNewSessionPromptStore('Inspect the attached note');
   writeNewSessionDraft({ scope: context.scope, draftId, patch: { text: promptStore.getPrompt() }, materializationIntent: 'userEdit' });
@@ -686,8 +691,9 @@ async function setupApprovalAttachmentLaunch(askOnUi = true, folder?: ReturnType
   const emptyEntries = {};
   const canSubmitRef = { current: true };
   let creationSettled = false;
+  const onStartAnother = vi.fn();
   phase = 'render composed owners';
-  const hook = await renderHook(() => {
+  function useAttachmentLaunch() {
     const [isCreating, setIsCreating] = React.useState(false);
     const [launchRequestId, setLaunchRequestId] = React.useState<string | null>(null);
     const reconciliation = useNewSessionActionOperationReconciliation({ draftId, draftScope: context.scope, requestId: launchRequestId,
@@ -700,6 +706,7 @@ async function setupApprovalAttachmentLaunch(askOnUi = true, folder?: ReturnType
       launchIntentSignature: draftId,
       selectedPath,
       selectedMachine: machine, promptStore, router, setIsCreating,
+      ...(docked ? { onStartAnother } : {}),
       onLaunchUserAttemptIdChange: id => { requestId = id; setLaunchRequestId(id); },
       onLaunchApprovalPending: reconciliation.launchApproval.request,
     }));
@@ -714,7 +721,33 @@ async function setupApprovalAttachmentLaunch(askOnUi = true, folder?: ReturnType
       },
     });
     return { attachments, reconciliation, composerDocument, isCreating };
-  });
+  }
+  const hook = docked ? null : await renderHook(useAttachmentLaunch);
+  const composer = docked ? await (async () => {
+    const { AgentInput } = await import('@/components/sessions/agentInput/AgentInput');
+    const { projectAgentInputAttachmentRowItems } = await import('@/components/sessions/agentInput/agentInputContracts');
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    function Composer() {
+      const { attachments, composerDocument, isCreating } = useAttachmentLaunch();
+      return React.createElement(AgentInput, {
+        value: promptStore.getPrompt(), onChangeText: promptStore.setPrompt, placeholder: 'Message',
+        onSend: attachments.handleSend, isSendDisabled: isCreating,
+        attachmentRowItems: projectAgentInputAttachmentRowItems({
+          items: [...composerDocument.attachmentRowItems, ...attachments.attachmentRowItems],
+          transferAttachments: attachments.agentInputAttachments,
+        }),
+        hasSendableAttachments: attachments.hasSendableAttachments,
+        autocompleteKinds: [], autocompleteSuggestions: async () => [],
+      });
+    }
+    const host = { kind: 'docked' as const, params: {}, demanded: true,
+      createdSessionPresentation: 'inPlace' as const, setParams: () => {}, openDraft: () => {}, onHandedOff: () => {} };
+    const screen = await renderScreen(React.createElement(NewSessionEmbeddedHostProvider, { host,
+      children: React.createElement(Composer),
+    }));
+    onTestFinished(() => screen.unmount());
+    return screen;
+  })() : null;
   const { Modal } = await import('@/modal');
   const confirm = vi.mocked(Modal.confirm);
   confirm.mockClear();
@@ -728,7 +761,8 @@ async function setupApprovalAttachmentLaunch(askOnUi = true, folder?: ReturnType
   });
   phase = 'submit attachment';
   await act(async () => {
-    hook.getCurrent().attachments.handleSend();
+    if (composer) composer.pressByTestId('new-session-composer-send');
+    else hook!.getCurrent().attachments.handleSend();
     await flushHookEffects({ cycles: 8, turns: 4 });
   });
   if (askOnUi) {
@@ -736,7 +770,7 @@ async function setupApprovalAttachmentLaunch(askOnUi = true, folder?: ReturnType
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
   }
   expect(artifacts.list()).toEqual([]);
-  return { ...context, hook, settlement, router, uploadedBytes, submittedMessages, observedRpcMethods, confirm,
+  return { ...context, hook: hook!, composer, onStartAnother, settlement, router, uploadedBytes, submittedMessages, observedRpcMethods, confirm,
     decide: (accepted: boolean) => decision.resolve(accepted),
     artifacts,
     draftSnapshot: () => getSessionDraftSnapshot(context.scope, { kind: 'newSession', draftId }),
@@ -1681,6 +1715,37 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     } finally {
       await launch.hook.unmount();
     }
+  });
+
+  it('keeps the docked composer for Retry after the folder connection is interrupted', async () => {
+    const { screen } = await renderPostCreateRetryDialog();
+    const folder = createPartialFolderAttachmentUpload('approved-note-session', RPC_ERROR_CODES.OUTCOME_UNKNOWN);
+    const launch = await setupApprovalAttachmentLaunch(false, folder, true);
+    await vi.waitFor(() => expect(folder.completionAttempts[1]?.errorCode).toBe(RPC_ERROR_CODES.OUTCOME_UNKNOWN));
+    const abandonedPath = folder.completionAttempts[0]!.path;
+    expect([...folder.committed]).toEqual([[abandonedPath, [11]]]);
+    expect(launch.submittedMessages).toEqual([]);
+    expect(launch.onStartAnother).not.toHaveBeenCalled();
+    expect(readDraftComposerText(launch.draftSnapshot())).toBe('Inspect the attached note');
+    expect(launch.fileDrafts()).toMatchObject([{ id: 'note-file', source: { kind: 'folder', name: 'project' } }]);
+    await vi.waitFor(() => expect(screen.findByTestId('web-modal-button-0')).not.toBeNull());
+
+    await act(async () => { screen.pressByTestId('web-modal-button-0'); });
+    await launch.waitForCreation();
+    expect(launch.settlement).toHaveBeenLastCalledWith({ status: 'accepted', sessionId: 'approved-note-session' });
+    expect(launch.sessionSpawnNewActionBoundarySpy).toHaveBeenCalledOnce();
+    expect(launch.onStartAnother).toHaveBeenCalledOnce();
+    const root = folder.folder!.path;
+    expect([...folder.committed].filter(([path]) => path.startsWith(root + '/'))).toEqual([
+      [root + '/a.txt', [11]], [root + '/b.txt', [22]],
+    ]);
+    expect(launch.submittedMessages).toEqual([expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+      content: { type: 'text', text: 'Inspect the attached note' },
+      meta: expect.objectContaining({ happier: { kind: 'attachments.v1', payload: {
+        attachments: [expect.objectContaining({ id: 'note-file', path: root })],
+      } } }),
+    }) } })]);
+    expect(launch.fileDrafts()).toEqual([]);
   });
 
   it('keeps the submitted attachment draft editable after native launch consent is declined', async () => {

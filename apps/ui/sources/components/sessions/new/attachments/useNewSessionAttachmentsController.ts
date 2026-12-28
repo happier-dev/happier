@@ -201,7 +201,6 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         applyDraftPatch,
         removeSubmittedDrafts,
         getDraftsSnapshot,
-        getSendableDraftsSnapshot,
     } = attachmentDraftManager;
     const attachmentDropHint = params.isTemporaryComputer ? t('entityDragDrop.runner.filesOnly') : undefined;
     const addWebFiles = React.useCallback<ReturnType<typeof useAttachmentDraftManager>['addWebFiles']>((files, options) => {
@@ -655,7 +654,6 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         clearDraftsForFlow,
         discoverableReviewCommentsScope,
         getDraftsSnapshot,
-        getSendableDraftsSnapshot,
         attachmentDraftManager.retainDraftsForSubmit,
         attachmentDraftManager.prepareDraftsForSubmit,
         hasReviewCommentDrafts,

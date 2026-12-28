@@ -19,7 +19,6 @@ import { createExistingSessionComposerDocumentOwner } from './existingSessionCom
 import { captureSessionDraftCurrentness, clearSessionMessagingDraftMutationAttempt, saveSessionDraftsForSend,
     getOrCreateSessionMessagingDraftMutationAttempt } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { resolveAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
-import { sendableAttachmentDrafts } from '@/components/sessions/attachments/attachmentDraftModel';
 import { captureSessionComposerMessageAttachments } from './sessionComposerMessaging';
 import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 import { readSessionComposerMessageAdmission, type AdmittedSessionComposerMessageResult } from './readSessionComposerMessageAdmission';
@@ -116,7 +115,7 @@ async function submitRetainedSessionDraft(input: Parameters<typeof submitSession
             ref: sourceComposerRef, isCurrent });
         const document = owner.read().document;
         const currentness = owner.captureCurrentness();
-        const drafts = sendableAttachmentDrafts(getAttachmentDraftsSnapshotForKey(key));
+        const drafts = getAttachmentDraftsSnapshotForKey(key);
         const attempt = getOrCreateSessionMessagingDraftMutationAttempt({ scope: sessionTarget, sessionId: sessionTarget.sessionId,
             currentness: captureSessionDraftCurrentness({ scope: sessionTarget, address: sourceComposerRef }),
             intent: { kind: 'send', target: sessionTarget.sessionId } });

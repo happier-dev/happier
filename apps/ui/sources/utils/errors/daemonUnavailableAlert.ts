@@ -15,6 +15,7 @@ import {
     SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE,
 } from '@/sync/runtime/sessionMachineRpcErrorCodes';
 import { isCreatedSessionLocalReadinessErrorMessage } from '@/sync/runtime/sessionMessageDeliveryErrors';
+import { classifyTransferFailure } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferFailureCode';
 
 export type MachineStatusLineInput =
     | Readonly<{
@@ -215,7 +216,7 @@ export type LaunchRetryFailurePhase = 'spawn' | 'upload' | 'send';
 export type LaunchRetryFailureClassification =
     | Readonly<{
         kind: 'retryable';
-        reason: 'daemon_unavailable' | 'session_target_unavailable' | 'launch_still_pending';
+        reason: 'daemon_unavailable' | 'session_target_unavailable' | 'launch_still_pending' | 'transfer_interrupted';
         titleKey: TranslationKey;
         bodyKey: TranslationKey;
         retryButtonKey: TranslationKey;
@@ -318,6 +319,17 @@ export function classifyLaunchRetryFailure(params: Readonly<{
         || (message ? isCreatedSessionLocalReadinessErrorMessage(message) : false)
     ) {
         return buildRetryableLaunchFailureClassification(params.phase, 'session_target_unavailable');
+    }
+
+    if (params.phase === 'upload' && classifyTransferFailure({ errorCode: normalizedCode }) === 'carrierInterrupted') {
+        return {
+            kind: 'retryable',
+            reason: 'transfer_interrupted',
+            titleKey: 'files.transfers.uploadFailed',
+            bodyKey: 'files.transfers.failureReasons.carrierInterrupted',
+            retryButtonKey: 'common.retry',
+            cancelButtonKey: 'common.cancel',
+        };
     }
 
     if (

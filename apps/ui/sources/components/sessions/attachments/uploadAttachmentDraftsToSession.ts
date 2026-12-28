@@ -17,7 +17,7 @@ import { classifyTransferFailure, readTransferFailureCode } from '@/sync/domains
 import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { SessionAttachmentsUploadFinalizeResponse, SessionAttachmentTransferContext } from '@/sync/domains/transfers/runtime/transferRuntime/families/sessionAttachmentTransfers';
 
-import { assertAttachmentDraftSourcesAvailable, sendableAttachmentDrafts, type AttachmentDraft } from './attachmentDraftModel';
+import { assertAttachmentDraftSourcesAvailable, type AttachmentDraft } from './attachmentDraftModel';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import type { BrowserAnnotationPicture } from '@/sync/domains/session/input/browserContext';
 
@@ -230,10 +230,8 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
 
     assertAttachmentDraftSourcesAvailable(args.drafts);
 
-    for (const draft of sendableAttachmentDrafts(args.drafts)) {
+    for (const stillPresent of args.drafts) {
         throwIfAttachmentUploadCancelled(args.signal);
-        const stillPresent = args.drafts.find((d) => d.id === draft.id);
-        if (!stillPresent) continue;
 
         const described = describeAttachmentUploadSource(stillPresent.source);
         const retainedHandle = SessionAttachmentHandleV1Schema.safeParse(stillPresent.attachmentHandle);

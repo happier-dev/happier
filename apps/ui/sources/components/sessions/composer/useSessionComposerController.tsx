@@ -303,7 +303,6 @@ import { areServerProfileIdentifiersEquivalent, getServerProfileById } from "@/s
 import { useAttachmentsUploadConfig } from "@/components/sessions/attachments/useAttachmentsUploadConfig";
 import { useAttachmentDraftManager } from "@/components/sessions/attachments/useAttachmentDraftManager";
 import { SessionDraftAdmissionContext } from "@/components/sessions/drafts/sessionDraftAdmission";
-import { sendableAttachmentDrafts } from "@/components/sessions/attachments/attachmentDraftModel";
 import { clearSessionAttachmentDrafts, readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey, type SessionAttachmentDraftScope, writeSessionAttachmentDrafts } from "@/components/sessions/attachments/sessionAttachmentDraftStore";
 import { buildAttachmentUploadWaitingBadge } from '@/components/sessions/attachments/attachmentUploadWaitingBadge';
 import {
@@ -7863,7 +7862,7 @@ export function useSessionComposerController({
                 onExpressionAttachment={canAttachExpression ? handleExpressionAttachment : null}
                 hasSendableAttachments={
                     (!pendingComposerDocument && hasIncludedReviewCommentDrafts)
-                    || (!pendingComposerDocument && sendableAttachmentDrafts(attachmentDrafts).length > 0)
+                    || (!pendingComposerDocument && attachmentDrafts.length > 0)
                     || composerAttachmentViews.some((attachment) => attachment.availability.status === 'ready')
                 }
                 permissionRequests={pendingPermissionRequests}
@@ -8011,7 +8010,7 @@ export function useSessionComposerController({
                     if (sendOptions?.sendNextQueued) {
                         const message = pendingMessages[0];
                         if (!canChooseComposerSendActions || activePendingEdit || composerMessage.trim()
-                            || sendableAttachmentDrafts(getAttachmentDraftsSnapshot()).length > 0 || hasIncludedReviewCommentDrafts
+                            || getAttachmentDraftsSnapshot().length > 0 || hasIncludedReviewCommentDrafts
                             || !message || !canUseDirectPendingDeliveryActions(message, undefined, session)
                             || (sendOptions.deliveryIntent !== 'agent_queue' && sendOptions.deliveryIntent !== 'interrupt')) return;
                         setIsComposerSending(true);
@@ -8214,7 +8213,7 @@ export function useSessionComposerController({
                     const uneditedFirstTurn = redirectTargets || (resolved !== null && resolved.kind !== 'send')
                         || sendOptions?.resetStart || recipientState.recipient
                         || recipientState.sessionMessage || recipientState.scmDiffSummaryDiscussion || hasIncludedReviewCommentDrafts
-                        || sendableAttachmentDrafts(getAttachmentDraftsSnapshot()).length > 0 ? null
+                        || getAttachmentDraftsSnapshot().length > 0 ? null
                         : findUneditedFirstTurn(storage.getState().sessionPending[sessionId]?.messages ?? [],
                             outboundAccountLifetime.scope, composerMessage);
                     if (uneditedFirstTurn) {

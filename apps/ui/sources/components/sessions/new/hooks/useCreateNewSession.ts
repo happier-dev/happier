@@ -1780,8 +1780,10 @@ export function useCreateNewSession(params: Readonly<{
                 ? readNewSessionDraftFromRepository({ scope: current.draftScope, draftId: current.draftId })?.creationReview
                 : undefined;
             const hasSeededPostCreateAction = sourceDraft?.localSupplement.newSessionLocalState?.postCreateAction !== undefined;
-            // Keep the submitted draft available for its one-shot Action and notice before handing it off.
-            const handOffBeforeFollowUp = hasSeededPostCreateAction ? undefined : handOffAdmittedLaunch;
+            // Files need this page to upload them: keep the composer and its Retry until they and the first turn are through.
+            const waitsForComposerFollowUp = hasSeededPostCreateAction
+                || Boolean(opts?.afterCreated && opts.temporaryComputerSubmission?.attachmentDrafts.length);
+            const handOffBeforeFollowUp = waitsForComposerFollowUp ? undefined : handOffAdmittedLaunch;
             submittedDraftCurrentness = current.draftScope && current.draftId && !keepsEditedDraft && !recoveredManagedStart
                 ? captureNewSessionDraftWorkflowCurrentness({
                     scope: current.draftScope,
@@ -3438,7 +3440,7 @@ export function useCreateNewSession(params: Readonly<{
                     if (retryFailureClassification.kind !== 'retryable') {
                         break;
                     }
-                    current.setIsCreating(false);
+                    // Recovery must not consume the draft while this launch still owns the first turn.
                     const retryResolution = await promptDaemonUnavailableRetry({
                         titleKey: retryFailureClassification.titleKey,
                         bodyKey: retryFailureClassification.bodyKey,
@@ -3457,7 +3459,6 @@ export function useCreateNewSession(params: Readonly<{
                         break;
                     }
 
-                    current.setIsCreating(true);
                     const retryFollowUp = postSpawnFollowUpRetryRef.current;
                     try {
                         await retryFollowUp();
@@ -3539,7 +3540,7 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     launchedDraftCleared = isLaunchScopeStillCurrent();
                     await clearCompletedDraft(launchAttempt.attemptId);
-                    if (hasSeededPostCreateAction) handOffAdmittedLaunch();
+                    if (waitsForComposerFollowUp) handOffAdmittedLaunch();
                     if (opts?.onAfterCreatedSettled && isLaunchScopeStillActive()) {
                         reportAfterCreatedSettlement(initialInputWasNotAccepted || reopensManagedSession && opts.deferAcceptedDraftClearToDocument
                             ? { status: 'rejected' }
