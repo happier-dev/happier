@@ -1096,7 +1096,7 @@ function SpokenRepliesSetting(props: Readonly<{ voice: VoiceSettings; setVoice: 
 }
 
 /**
- * What Voice does while you talk, for every Voice service: the waiting sound (once a service is on)
+ * What Voice does while you talk, for every Voice service: the waiting sound
  * and whether the Voice agent may answer a pending request for the person (A-VI04-2). Both follow the
  * conversation rather than one service's pipeline, so they share one titled section at the end of the page.
  */
@@ -1107,19 +1107,17 @@ export function VoiceDuringConversationSection(props: Readonly<{ voice: VoiceSet
       title={t('settingsVoice.pages.conversations.duringConversationTitle')}
       description={t('settingsVoice.pages.conversations.duringConversationDescription')}
     >
-      {voice.providerId === null ? null : (
-        <SettingRow
-          setting={VOICE_CONVERSATIONS_SETTINGS.settings.waitingSound}
-          rightElement={(
-            <Switch
-              testID="settings.voice.waitingSound"
-              accessibilityLabel={t(VOICE_CONVERSATIONS_SETTINGS.settings.waitingSound.titleKey)}
-              value={voice.audibleWaitingCue}
-              onValueChange={(audibleWaitingCue) => props.setVoice({ ...voice, audibleWaitingCue })}
-            />
-          )}
-        />
-      )}
+      <SettingRow
+        setting={VOICE_CONVERSATIONS_SETTINGS.settings.waitingSound}
+        rightElement={(
+          <Switch
+            testID="settings.voice.waitingSound"
+            accessibilityLabel={t(VOICE_CONVERSATIONS_SETTINGS.settings.waitingSound.titleKey)}
+            value={voice.audibleWaitingCue}
+            onValueChange={(audibleWaitingCue) => props.setVoice({ ...voice, audibleWaitingCue })}
+          />
+        )}
+      />
       <SpokenRepliesSetting voice={voice} setVoice={props.setVoice} />
       <SettingRow
         setting={VOICE_CONVERSATIONS_SETTINGS.settings.canApproveRequests}

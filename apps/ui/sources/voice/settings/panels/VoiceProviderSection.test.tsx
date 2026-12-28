@@ -435,6 +435,17 @@ await import('./VoiceProviderSection');
 await import('./BundledConversationSettingsSection');
 
 describe('VoiceProviderSection', () => {
+    it('can change the waiting sound before choosing a Voice service', async () => {
+        const { VoiceDuringConversationSection } = await import('./VoiceProviderSection');
+        const voice = { ...accountFixture.settings.voice, providerId: null, audibleWaitingCue: true };
+        const setVoice = vi.fn();
+        const screen = await renderScreen(<VoiceDuringConversationSection voice={voice} setVoice={setVoice} />);
+        const waitingSound = screen.findByTestId('settings.voice.waitingSound');
+        expect(waitingSound).not.toBeNull();
+        await act(async () => { waitingSound!.props.onValueChange(false); });
+        expect(setVoice).toHaveBeenCalledWith({ ...voice, audibleWaitingCue: false });
+    });
+
     it('explains the missing machine catalog while bundled External Realtime remains selectable', async () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         accountFixture.replaceVoice({ ...accountFixture.settings.voice, providerId: null,

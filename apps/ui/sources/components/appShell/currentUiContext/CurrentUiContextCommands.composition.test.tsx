@@ -272,7 +272,7 @@ describe('mounted current-context descendant commands', () => {
             { turnOrigin: 'person' }));
         expect(listed).toMatchObject({ ok: true, result: { items: expect.arrayContaining([expect.objectContaining({ anchor: setting.anchor })]) } });
         expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: setting.anchor }, { turnOrigin: 'person' })))
-            .toMatchObject({ ok: true, revealed: true });
+            .toEqual({ ok: true, opening: true });
         expect(push).toHaveBeenCalledExactlyOnceWith(`/settings/voice/conversations?setting=${encodeURIComponent(setting.anchor)}`);
         expect(storage.getState().settings).toEqual(before);
         expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: 'nowhere.unknown' }, { turnOrigin: 'person' })))

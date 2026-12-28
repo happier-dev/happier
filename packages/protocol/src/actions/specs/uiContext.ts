@@ -231,7 +231,7 @@ function createUiContextActionSpecs() {
   {
     id: CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, executionPlacement: 'client', approval: { result: 'required' },
     title: 'Reveal current UI target',
-    description: 'Show the person one control without pressing or changing it: a target of the current UI context by targetId, or any setting by the anchor settings.list returned, which opens its page. The control is scrolled into view and highlighted.',
+    description: 'Show the person a control without pressing or changing it. Use targetId for a control on this screen, or a setting anchor from settings.list to open its page. An opening result means the page is on its way. The setting is highlighted when it arrives.',
     safety: 'safe',
     sideEffectClass: 'write',
     placements: [],
@@ -243,7 +243,7 @@ function createUiContextActionSpecs() {
       { path: 'settingAnchor', title: 'Setting anchor from settings.list', widget: 'text' },
     ] },
     inputSchema: CurrentUiContextRevealInputSchema,
-    outputSchema: lazyZodSchema(() => z.strictObject({ revealed: z.literal(true) })),
+    outputSchema: lazyZodSchema(() => z.union([z.strictObject({ revealed: z.literal(true) }), z.strictObject({ opening: z.literal(true) })])),
   } satisfies PreNormalizedActionSpec,
 ] as const);
 }

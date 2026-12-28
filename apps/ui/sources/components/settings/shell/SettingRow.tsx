@@ -7,6 +7,7 @@ import { useDestinationInstanceKey } from '@/components/appShell/workspace/Desti
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { t, usePreferredLanguage } from '@/text';
+import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { usePopoverScrollSourceRef } from '@/components/ui/popover';
 import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
@@ -103,6 +104,7 @@ export function useSettingReveal(
     active: boolean | string | null,
     delayMs: number,
     revealRequest?: number,
+    announcement?: string,
 ) {
     const focused = useIsFocused();
     const reducedMotion = useReducedMotionPreference();
@@ -124,7 +126,9 @@ export function useSettingReveal(
         const timer = setTimeout(() => {
             lastRevealRequest.current = revealRequest;
             // Land before pulsing: a long smooth scroll can outlast the entire highlight.
-            revealInScrollSource(hostRef.current, scrollSourceRef, { reducedMotion });
+            revealInScrollSource(hostRef.current, scrollSourceRef, { reducedMotion,
+                ...(announcement ? { onRevealed: () => announceAccessibilityMessage(announcement) } : {}),
+            });
             if (reducedMotion) {
                 value.setValue(1);
                 Animated.timing(value, { toValue: 0, duration: 0, delay: REVEAL_PULSE_MS * 2, useNativeDriver }).start();
@@ -142,7 +146,7 @@ export function useSettingReveal(
             value.stopAnimation();
             value.setValue(0);
         };
-    }, [active, focused, delayMs, reducedMotion, scrollSourceRef, revealRequest]);
+    }, [active, focused, delayMs, reducedMotion, scrollSourceRef, revealRequest, announcement]);
 
     return { hostRef, highlight, focused };
 }
@@ -284,12 +288,13 @@ function SettingAnchorHost(props: Readonly<{
     useRegisterRequestedAnchor(setting.anchor, isTarget);
     usePreferredLanguage();
     const [revealCount, setRevealCount] = React.useState(0);
-    const { hostRef, highlight, focused } = useSettingReveal(isTarget, REVEAL_DELAY_MS, revealCount);
+    const title = setting.title ?? t(setting.titleKey);
+    const { hostRef, highlight, focused } = useSettingReveal(isTarget, REVEAL_DELAY_MS, revealCount, title);
     const revealTarget = React.useMemo<CurrentUiContextRevealTarget>(() => ({
         kind: 'hostReveal',
         reveal: () => setRevealCount(count => count + 1),
     }), [setting.anchor]);
-    useCurrentUiContextMountedCommand(focused ? revealTarget : null, setting.title ?? t(setting.titleKey));
+    useCurrentUiContextMountedCommand(focused ? revealTarget : null, title);
     return (
         <View ref={hostRef} nativeID={`setting-${setting.anchor}`} style={styles.host}>
             {props.children}

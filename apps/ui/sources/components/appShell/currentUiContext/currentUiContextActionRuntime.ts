@@ -185,7 +185,7 @@ export async function executeCurrentUiContextAction(
             if (request.context.signal?.aborted || port.readCurrentUiContext(undefined, requesterScope) === null) return rendererUnavailable();
             // The row marks itself on arrival, exactly as it does for a person who opened it from search.
             router.push(href as Parameters<typeof router.push>[0]);
-            return { ok: true, result: { revealed: true } };
+            return { ok: true, result: { opening: true } };
         }
         const target = targetId === undefined ? null : port.resolveCurrentUiCommand(targetId, route?.recordPin, requesterScope, 'reveal');
         if (target?.command.kind !== 'hostReveal' || target.retirementSignal.aborted) {

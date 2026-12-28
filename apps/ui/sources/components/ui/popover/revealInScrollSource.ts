@@ -34,13 +34,21 @@ function revealWebBlock(host: unknown): 'center' | 'start' {
 export function revealInScrollSource(
   host: unknown,
   scrollSource: ReturnType<typeof usePopoverScrollSourceRef>,
-  options: Readonly<{ reducedMotion: boolean; /** Web: move no further than it takes to show the host. */ nearest?: boolean }>,
+  options: Readonly<{
+    reducedMotion: boolean;
+    /** Web: move no further than it takes to show the host. */
+    nearest?: boolean;
+    onRevealed?: () => void;
+  }>,
 ): void {
   const node = host as RevealHost | null;
   if (!node) return;
   if (Platform.OS === 'web') {
     // Land at once: a long smooth scroll can outlast whatever the reveal is for.
-    node.scrollIntoView?.({ block: options.nearest ? 'nearest' : revealWebBlock(host), behavior: 'instant' });
+    if (node.scrollIntoView) {
+      node.scrollIntoView({ block: options.nearest ? 'nearest' : revealWebBlock(host), behavior: 'instant' });
+      options.onRevealed?.();
+    }
     return;
   }
   const scroll = scrollSource?.current as
@@ -57,10 +65,11 @@ export function revealInScrollSource(
     // The inner node is a numeric handle, which native measuring refuses; the ref is the content view itself.
     scroll?.getInnerViewRef?.() ?? scroll?.getInnerViewNode?.() ?? scroll,
     (_x, y) => {
-      scroll?.scrollTo?.({
-        y: Math.max(0, y - 120),
-        animated: !options.reducedMotion,
-      });
+      if (scroll?.scrollTo) {
+        // A reveal with a completion callback must land before the callback runs.
+        scroll.scrollTo({ y: Math.max(0, y - 120), animated: !options.reducedMotion && !options.onRevealed });
+        options.onRevealed?.();
+      }
     },
     () => {},
   );
