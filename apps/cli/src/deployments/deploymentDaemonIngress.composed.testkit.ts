@@ -22,6 +22,7 @@ import { createHostActionOperationRuntime, registerActionOperationRpcHandlers } 
 import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
+import { projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
 import { registerExternalActionRpcHandler, type ExternalActionRpcRegistrationOptions, type ExternalActionIngressOwner } from '@/rpc/handlers/externalAction';
 import type { DaemonExternalActionExecutorFactory } from '@/daemon/externalActions/execution';
 import { registerDaemonLocalServicesMachineRpcHandlers } from '@/rpc/handlers/daemonLocalServices';
@@ -275,9 +276,9 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         return installed ? { ...executor, ...installed } : executor;
     };
     const resolveEncryption: NonNullable<ExternalActionRpcRegistrationOptions['resolveEncryption']> = async () => {
-        if (home.encryptionMode !== 'e2ee' || !home.encryption || input.restrictedSignIn) return null;
-        if (home.encryption.type !== 'dataKey') throw new Error('Expected the current Account key material');
-        return { serverIdentityId: home.serverId, material: home.encryption };
+        // The daemon's own projection: an older (legacy) sign-in seals with its Account data key.
+        const own = home.encryptionMode === 'e2ee' && !input.restrictedSignIn ? projectInstalledAccountEncryption(credentials) : null;
+        return own && { serverIdentityId: home.serverId, ...own };
     };
     const resolveTarget = createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: home.baseUrl });
     const executor = createExecutor(credentials);
