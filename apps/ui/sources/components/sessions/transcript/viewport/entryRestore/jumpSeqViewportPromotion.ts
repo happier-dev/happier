@@ -9,13 +9,14 @@ export type JumpSeqViewportPromotionState = Readonly<{
     shouldRestoreViewport: boolean;
 }>;
 
-export function resolveJumpSeqViewportPromotionState(params: Readonly<{
+function resolveJumpSeqViewportPromotionState(params: Readonly<{
     distanceFromBottom: number;
     metrics: WebTranscriptScrollMetrics;
     pinThresholdPx: number;
+    hasNewerBeyondRenderedWindow: boolean;
 }>): JumpSeqViewportPromotionState {
     const distanceFromBottom = Math.max(0, Math.trunc(params.distanceFromBottom));
-    const isPinned = distanceFromBottom <= params.pinThresholdPx;
+    const isPinned = !params.hasNewerBeyondRenderedWindow && distanceFromBottom <= params.pinThresholdPx;
     const anchor = isPinned
         ? null
         : captureWebTranscriptViewportAnchor({ container: params.metrics.element });
@@ -48,6 +49,7 @@ export function resolveJumpSeqViewportPromotion(params: Readonly<{
     pendingSeq: number;
     pendingSessionId: string;
     pinThresholdPx: number;
+    hasNewerBeyondRenderedWindow: boolean;
     requireRestorableAnchor?: boolean;
     resolveAnchorSeq: (anchor: SessionViewportAnchorSnapshot | null) => number | null;
     scrollOffsetPx: number;

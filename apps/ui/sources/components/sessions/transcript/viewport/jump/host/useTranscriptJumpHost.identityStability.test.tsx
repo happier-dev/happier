@@ -726,6 +726,42 @@ describe('useTranscriptJumpHost actual owner lifetime and identity', () => {
         }
     });
 
+    it.each(['settled', 'exit'] as const)('preserves the history anchor at a clamped %s landing', async (phase) => {
+        const harness = createTranscriptJumpHostTestHarness({
+            rows: [row(42)],
+            messages: { 'message-42': { kind: 'user-text', id: 'message-42', localId: null,
+                createdAt: 42, seq: 42, text: 'Older question' } },
+        });
+        const published: TranscriptViewportChangeState[] = [];
+        const metrics = createTranscriptJumpWebMetrics({ scrollTop: 1500, rows: [{ id: 'row-42', top: 0 }] });
+        harness.metrics.current = metrics;
+        harness.base.pendingJumpSeqViewportPromotionRef.current = {
+            seq: 42, sessionId: 's1', emitViewportChange: state => { published.push(state); },
+        };
+        const hook = await harness.render({ platformOS: 'web', targetWindowHasNewerBeyondRenderedWindow: true });
+        try {
+            if (phase === 'exit') {
+                expect(hook.getCurrent().flushPendingJumpSeqViewportPromotionForExit()?.viewport).toMatchObject({
+                    anchor: { itemId: 'row-42', seq: 42 }, isPinned: false, shouldRestoreViewport: true,
+                });
+                await Promise.resolve();
+            } else {
+                await act(async () => {
+                    expect(hook.getCurrent().promotePendingJumpSeqViewportSnapshot({
+                        metrics, distanceFromBottom: 0, scrollOffsetPx: metrics.scrollTop,
+                        phase: 'settled', requireRestorableAnchor: true,
+                    })).toBe(true);
+                });
+            }
+            expect(published).toEqual([
+                expect.objectContaining({ anchor: expect.objectContaining({ itemId: 'row-42', seq: 42 }),
+                    isPinned: false, shouldRestoreViewport: true }),
+            ]);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('attests and scrolls the exact route row instead of a neighbor sharing its seq', async () => {
         const target = { kind: 'route-message-id' as const, routeMessageId: 'local:target', seqHint: 500 };
         const messages: Record<string, Message> = Object.fromEntries(['wrong', 'target'].map(id => [id, {

@@ -27,7 +27,6 @@ import type {
 } from '@/components/sessions/transcript/chatListTypes';
 import {
     resolveJumpSeqViewportPromotion,
-    resolveJumpSeqViewportPromotionState,
 } from '@/components/sessions/transcript/viewport/entryRestore/jumpSeqViewportPromotion';
 import { normalizeDurableViewportSeq } from '@/components/sessions/transcript/viewport/entryRestore/entryRestoreAnchorUtilities';
 import { resolveTranscriptViewportAnchorDescriptor } from '@/components/sessions/transcript/viewport/entryRestore/transcriptViewportAnchorResolution';
@@ -482,6 +481,8 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     useCommittedTranscriptRef(isTranscriptPresentedRef, isTranscriptPresented);
     const transcriptNavigationEntriesRef = React.useRef(transcriptNavigationEntries);
     useCommittedTranscriptRef(transcriptNavigationEntriesRef, transcriptNavigationEntries);
+    const newerGapRef = React.useRef(targetWindowHasNewerBeyondRenderedWindow);
+    useCommittedTranscriptRef(newerGapRef, targetWindowHasNewerBeyondRenderedWindow);
     const pendingTargetRenderRef = React.useRef<PendingTargetRenderWait | null>(null);
     const revealTranscriptMessageRef = React.useRef(deps.revealTranscriptMessage);
     useCommittedTranscriptRef(revealTranscriptMessageRef, deps.revealTranscriptMessage);
@@ -704,6 +705,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
             pendingSeq: pending.seq,
             pendingSessionId: pending.sessionId,
             pinThresholdPx: pinThresholdPxRef.current,
+            hasNewerBeyondRenderedWindow: newerGapRef.current,
             requireRestorableAnchor: params.requireRestorableAnchor,
             resolveAnchorSeq: (anchor) => normalizeDurableViewportSeq(anchor?.seq),
             scrollOffsetPx: params.scrollOffsetPx,
@@ -773,15 +775,24 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     const flushPendingJumpSeqViewportPromotionForExit = React.useCallback((): TranscriptExitSnapshotSelection | null => {
         const pending = pendingJumpSeqViewportPromotionRef.current;
         if (!pending) return null;
-        if (pending.sessionId !== currentSessionIdRef.current) return null;
         if (platformOS !== 'web') return null;
         const metrics = resolveWebScrollMetrics();
         if (!metrics) return null;
-        const viewportState = resolveJumpSeqViewportPromotionState({
+        const promotion = resolveJumpSeqViewportPromotion({
+            currentSessionId: currentSessionIdRef.current,
             distanceFromBottom: getWebTranscriptDistanceFromBottom(metrics),
             metrics,
+            pendingSessionId: pending.sessionId,
+            pendingSeq: pending.seq,
             pinThresholdPx: pinThresholdPxRef.current,
+            hasNewerBeyondRenderedWindow: newerGapRef.current,
+            requireRestorableAnchor: true,
+            resolveAnchorSeq: (anchor) => normalizeDurableViewportSeq(anchor?.seq),
+            scrollOffsetPx: metrics.scrollTop,
+            stampAnchor: (anchor) => stampViewportAnchorForEmit(anchor) ?? null,
         });
+        if (promotion.status !== 'promote') return null;
+        const { state: viewportState } = promotion;
         pendingJumpSeqViewportPromotionRef.current = null;
         invalidateViewportAnchorCapture();
         promotedJumpSeqViewportProtectionRef.current = viewportState.isPinned
@@ -826,6 +837,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         platformOS,
         promotedJumpSeqViewportProtectionRef,
         resolveWebScrollMetrics,
+        stampViewportAnchorForEmit,
     ]);
 
     const shouldSuppressGenericViewportStateForProtectedJumpSeq = React.useCallback((): boolean => {

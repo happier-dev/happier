@@ -33,6 +33,7 @@ const baseParams = {
     pendingSeq: 331,
     pendingSessionId: 'session-1',
     pinThresholdPx: 40,
+    hasNewerBeyondRenderedWindow: false,
     scrollOffsetPx: 9_000,
 };
 
