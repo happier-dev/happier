@@ -13,6 +13,7 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { HomeCarrierAuthenticationRefusal } from '@/sync/runtime/homeCarrier';
 import { parseToken } from '@/utils/auth/parseToken';
 
 export type AuthenticatedHomeLinkProvisionResult =
@@ -44,11 +45,21 @@ class HomeLinkTransportUnavailableError extends Error {}
 /** The Home itself refused its stored sign-in, as opposed to the Account Service refusing its own. */
 class HomeLinkCredentialsRefusedError extends Error {}
 
-type HomeLinkUnavailableReason = Extract<AuthenticatedHomeLinkProvisionResult, { kind: 'unavailable' }>['reason'];
+type HomeLinkUnavailableResult = Extract<AuthenticatedHomeLinkProvisionResult, { kind: 'unavailable' }>;
+
+function toHomeLinkUnavailableResult(error: unknown): HomeLinkUnavailableResult | undefined {
+    if (error instanceof HomeLinkCredentialsRefusedError || error instanceof HomeCarrierAuthenticationRefusal) {
+        return { kind: 'unavailable', reason: 'home_credentials_unavailable' };
+    }
+    if (error instanceof HomeLinkTransportUnavailableError) {
+        return { kind: 'unavailable', reason: 'home_transport_unavailable' };
+    }
+    return undefined;
+}
 
 export type AuthenticatedHomeLinkRevocationResult =
     | Readonly<{ kind: 'unlinked'; homeServerIdentityId: string }>
-    | Readonly<{ kind: 'unavailable'; reason: HomeLinkUnavailableReason }>
+    | Readonly<{ kind: 'unavailable'; reason: HomeLinkUnavailableResult['reason'] }>
     | Readonly<{ kind: 'failed'; error?: unknown }>;
 
 /**
@@ -91,7 +102,9 @@ export async function revokeAuthenticatedHomeLink(input: Readonly<{
     const resolvedTransport = await resolveHomeEnrollmentTransport(linked.descriptor, {
         verification: { kind: 'authenticated', token: credential.token },
     });
-    if (!resolvedTransport.ok) return { kind: 'unavailable', reason: 'home_transport_unavailable' };
+    if (!resolvedTransport.ok) {
+        return toHomeLinkUnavailableResult(resolvedTransport.cause) ?? { kind: 'unavailable', reason: 'home_transport_unavailable' };
+    }
     try {
         if (input.shouldCancel?.() === true) return { kind: 'failed' };
         await deleteHomeDirectoryLink(resolvedTransport.transport, issuerServerIdentityId, { credentials: credential });
@@ -180,7 +193,10 @@ export async function provisionAuthenticatedHomeLink(
                 const resolvedTransport = await resolveHomeEnrollmentTransport(descriptor, {
                     verification: { kind: 'authenticated', token: credential.token },
                 });
-                if (!resolvedTransport.ok) throw new HomeLinkTransportUnavailableError();
+                if (!resolvedTransport.ok) {
+                    if (resolvedTransport.cause instanceof HomeCarrierAuthenticationRefusal) throw resolvedTransport.cause;
+                    throw new HomeLinkTransportUnavailableError();
+                }
                 try {
                     if (shouldCancel()) throw new Error('Account Service credential custody superseded');
                     await putHomeDirectoryLink(
@@ -216,12 +232,8 @@ export async function provisionAuthenticatedHomeLink(
             ? { kind: 'unavailable', reason: 'home_credentials_unavailable' }
             : { kind: 'failed' };
     }
-    if (result.error instanceof HomeLinkTransportUnavailableError) {
-        return { kind: 'unavailable', reason: 'home_transport_unavailable' };
-    }
-    if (result.error instanceof HomeLinkCredentialsRefusedError) {
-        return { kind: 'unavailable', reason: 'home_credentials_unavailable' };
-    }
+    const unavailable = toHomeLinkUnavailableResult(result.error);
+    if (unavailable) return unavailable;
     if (input.relink !== true && isAccountDirectoryRelinkConflict(result.error)) {
         return { kind: 'relink_required', homeServerIdentityId };
     }

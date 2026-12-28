@@ -13,7 +13,7 @@ import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirecto
 import { isSelectedHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, getSavedHomeConnectionSnapshot, getServerProfileById, resolveLinkOnlyHomeDescriptor, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { createServerFetchAtEndpoint, type ServerResponseRequest } from '@/sync/http/client';
-import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
+import { HomeCarrierAuthenticationRefusal, ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { acquireEligibleHomeCarrier, readHomeApplicationCarrierEligibility, type HomeCarrierAcquisitionInput } from '@/sync/runtime/homeCarrierPolicy';
 import type { IrohHomeTunnelVerification } from '@/sync/runtime/nativeIrohTunnels/types';
 import { HappyError } from '@/utils/errors/errors';
@@ -65,7 +65,7 @@ export type HomeEnrollmentTransportResolution =
         homeServerIdentityId: string;
         reason: HomeEnrollmentTransportFailureReason;
         certificateRepair?: HomeClientCertificateRepair;
-        cause?: HomeCarrierPolicyError;
+        cause?: HomeCarrierPolicyError | HomeCarrierAuthenticationRefusal;
     }>;
 
 /**
@@ -184,7 +184,8 @@ export async function resolveHomeEnrollmentTransport(
                     certificateRepair: acquired.certificateRepair,
                 };
             }
-            const cause = acquired.error instanceof HomeCarrierPolicyError && isHomeIdentityMismatch(acquired.error)
+            const cause = acquired.error instanceof HomeCarrierAuthenticationRefusal
+                || (acquired.error instanceof HomeCarrierPolicyError && isHomeIdentityMismatch(acquired.error))
                 ? acquired.error : undefined;
             return {
                 ok: false,
