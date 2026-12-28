@@ -189,21 +189,22 @@ export function ProjectScriptsBody({
     ? (inspectedEffective?.kind === 'available' ? inspectedEffective.value.effectiveManifest : null)
       ?? (currentReadValue.definition.document?.status === 'valid' ? currentReadValue.definition.document.manifest : null)
     : null;
-  const hasPortableScripts = Boolean(inspectedManifest && Object.values(inspectedManifest.scripts ?? {})
-    .some(declaration => declaration.execution === 'portable'));
+  const inspectedScripts = React.useMemo(
+    () => Object.entries(inspectedManifest?.scripts ?? {}),
+    [inspectedManifest],
+  );
+  const hasPortableScripts = inspectedScripts.some(([, declaration]) => declaration.execution === 'portable');
   // Start worker preference in parallel with projects.inspect on the Scripts page instead of waiting for DeclaredScripts.
   const workers = useWorkspaceWorkerPreference(workspace, { enabled: page || hasPortableScripts });
   const definition = read && 'value' in read ? read.value.definition : null;
   // Refresh retains its old definition; do not replay those pre-save bytes into the editor.
   const editorDefinition = React.useMemo(() => definition && editor?.key === key
     ? ProjectManifestFileSnapshotSchema.parse(definition) : null, [definition, editor?.key, key]);
-  const runChoiceKeys = React.useMemo(() => {
-    if (!read || !('value' in read)) return undefined;
-    const document = read.value.definition.document;
-    return document?.status === 'valid' ? Object.entries(document.manifest.scripts ?? {})
-      .filter(([, declaration]) => declaration.execution === 'portable')
-      .map(([name]) => projectScriptRowKey(workspace, name)) : [];
-  }, [read, workspace]);
+  const hasInspected = currentReadValue !== null;
+  const runChoiceKeys = React.useMemo(() => hasInspected
+    ? inspectedScripts.filter(([, declaration]) => declaration.execution === 'portable')
+      .map(([name]) => projectScriptRowKey(workspace, name))
+    : undefined, [hasInspected, inspectedScripts, workspace]);
   const controller = useProjectScriptsController(workspace, retry, binding, { runChoiceKeys, environmentBindingsEnabled: presentation !== 'widget', sessionId });
   const lastScript = useLatestProjectScriptActionOperation(runLastScript && accountId ? { accountId, workspace } : null);
   const rerunConsumed = React.useRef(false);
@@ -299,13 +300,12 @@ export function ProjectScriptsBody({
       />
     );
   } else if (page && workersKey === key) {
-    const document = read.value.definition.document;
-    const manifestScripts = document?.status === 'valid' ? Object.entries(document.manifest.scripts ?? {}) : [];
     content = (
       <WorkspaceWorkerSettings
         testID={`${testID}.workers`}
         workspace={workspace}
-        scripts={manifestScripts.map(([name, declaration]) => ({ name, portable: declaration.execution === 'portable' }))}
+        preference={workers}
+        scripts={inspectedScripts.map(([name, declaration]) => ({ name, portable: declaration.execution === 'portable' }))}
         onBack={() => setWorkersKey(null)}
       />
     );

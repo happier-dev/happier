@@ -35,7 +35,10 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { countReadBorrowers } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import {
+  createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture,
+  createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture,
+} from '@/dev/testkit/fixtures/machineFixtures';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -93,6 +96,12 @@ vi.mock('expo-router', async () => {
   return createExpoRouterMock({ router: { push: shared.navigate } }).module;
 });
 
+// The test renderer supplies the worker picker's native viewport and overlay.
+vi.mock('@legendapp/list/react-native', async () =>
+  (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+  (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+
 // The person accepts the platform confirmation; Action policy and approval custody stay real.
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -141,6 +150,7 @@ vi.mock('@/text', async () => {
       || key === 'projects.scripts.layers.shared'
       || key === 'projects.scripts.sharedUpdate.env'
       || key === 'projects.scripts.sharedUpdate.sharedBy'
+      || key === 'projectWorkers.scriptsRowOn'
       ? parameterized.t(key, params) : key,
   });
 });
@@ -407,6 +417,7 @@ async function render(
     onOpenServices?: () => void;
     workspaceRefs?: readonly WorkspaceRefV1[];
     worker?: ExternalActionAccountHttpBoundary;
+    savedWorkerPreference?: boolean | 'enabled';
     onCommit?: React.ProfilerOnRenderCallback;
   }> = {},
 ) {
@@ -414,9 +425,13 @@ async function render(
     machineId: workspace.machineId, rootPath: workspace.rootPath, createdAtMs: 1, projectKey: workspace.workspaceId }];
   const authoredMetadata = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
   // This Home serves embedded terminals; each case chooses whether its host mounts one.
-  const fixtureSettings = { actionsSettingsV1: { v: 1 as const, actions: shared.actionSettings },
+  const fixtureSettings = { actionsSettingsV1: { v: 1 as const, actions: shared.actionSettings,
+    ...(host.savedWorkerPreference && { approvalWaivedSurfaces: { 'projects.worker.preferences.set': ['ui'] } }) },
     featureToggles: { 'terminal.embeddedPty': true } };
   let authoredSeeded = false;
+  let workerRevision = 1;
+  let workerPreference: unknown = { enabled: host.savedWorkerPreference === 'enabled', unavailable: 'ask', allowAdHoc: false,
+    scriptOverrides: {}, services: {}, destination: { kind: 'machine', machineId: 'm2' } };
   connection ??= await restoreServerAccountForTest({
     serverUrl: workspaceServerUrl,
     serverIdentityId: workspace.serverId,
@@ -436,12 +451,26 @@ async function render(
         }));
       }
       if (path === '/v1/machines') return Response.json([
-        createPlainMachineRowFixture({ id: 'm1', accountId: 'account-1' }), ...(host.worker ? [host.worker.machine] : []),
+        createPlainMachineRowFixture({ id: 'm1', accountId: 'account-1' }),
+        ...(host.worker ? [host.worker.machine] : host.savedWorkerPreference
+          ? ['m2', 'm3'].map(id => createPlainMachineRowFixture({ id, accountId: 'account-1',
+            machine: createMachineFixture({ id, activeAt: Date.now(), metadata: createMachineMetadataFixture({ host: id }) }),
+          })) : []),
       ]);
       const workerResponse = await host.worker?.handle(requestUrl, init);
       if (workerResponse) return workerResponse;
       const machineRead = createPlainMachineReadHttpResponseFixture(path, init, 'account-1');
       if (machineRead) return machineRead;
+      if (host.savedWorkerPreference && path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) return Response.json({
+        status: 'present', revision: workerRevision, content: { t: 'plain', v: workerPreference },
+      });
+      if (host.savedWorkerPreference && path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/mutate`) {
+        const mutation = JSON.parse(String(init?.body));
+        expect(mutation.expectedRevision).toBe(workerRevision);
+        workerPreference = mutation.content.v;
+        workerRevision += 1;
+        return Response.json({ status: 'updated', revision: workerRevision, cursor: workerRevision });
+      }
       if (path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) return Response.json(host.worker
         ? { status: 'present', revision: 1, content: { t: 'plain', v: { enabled: true, unavailable: 'fail',
           allowAdHoc: false, scriptOverrides: {}, services: {}, destination: { kind: 'machine', machineId: host.worker.machine.id } } } }
@@ -3250,6 +3279,128 @@ describe('Project setup layers on the Scripts page (plan A L6)', () => {
         onDecide={() => {}} onClose={() => {}} />);
       expect(textOf(screen, 'project-shared-setup-update.byline')).toContain('Mara Lind');
     }
+  });
+
+  it('offers the effective portable scripts in Workers, including a repository override', async () => {
+    const portable = { source: nativeRef('test'), execution: 'portable' as const };
+    shared.inspection = { definition: presentDefinition(declared), detection, importCandidates: [],
+      effectiveDefinition: { effectiveManifest: { version: 1, scripts: {
+        test: portable, seed: portable, lint: portable,
+      } },
+        sharedBasis: { sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 3 }, digest: hash },
+        origins: [
+          { path: ['scripts', 'test'], layer: 'shared', overridden: true },
+          { path: ['scripts', 'seed'], layer: 'shared', overridden: false },
+          { path: ['scripts', 'lint'], layer: 'personal', overridden: false },
+        ] } };
+    const screen = await render('page', 'scripts.workers', { savedWorkerPreference: true });
+    await screen.pressByTestIdAsync('scripts.workers');
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.workers.adHoc.switch')).not.toBeNull());
+    for (const name of ['test', 'seed', 'lint']) {
+      expect(screen.findByTestId(`scripts.workers.script:${name}:workers`)).not.toBeNull();
+    }
+    const workerChoice = (name: string) => `scripts.workers.script:${name}:workers`;
+    const isWorkerSelected = (name: string) => screen.findByTestId(workerChoice(name))?.props.accessibilityState?.checked;
+    for (const name of ['test', 'seed']) {
+      await screen.pressByTestIdAsync(workerChoice(name));
+      await vi.waitFor(() => expect(isWorkerSelected(name)).toBe(true));
+    }
+    await screen.pressByTestIdAsync('scripts.workers.back');
+    await screen.pressByTestIdAsync('scripts.workers');
+    expect(isWorkerSelected('test')).toBe(true);
+    expect(isWorkerSelected('seed')).toBe(true);
+    expect(isWorkerSelected('lint')).toBe(false);
+  });
+
+  it('keeps effective script Run on choices through an inspection refresh and drops a removed script choice', async () => {
+    const portable = { source: nativeRef('test'), execution: 'portable' as const };
+    const effectiveRead = (revision: string, seed: boolean) => ({
+      revision, definition: presentDefinition(declared), detection, importCandidates: [],
+      effectiveDefinition: {
+        effectiveManifest: { version: 1, scripts: { ...(seed && { seed: portable }), lint: portable } },
+        sharedBasis: { sourceId: 'src-acme-web', contentRevision: { headerVersion: 1, bodyVersion: 3 }, digest: hash },
+        origins: [
+          ...(seed ? [{ path: ['scripts', 'seed'], layer: 'shared', overridden: false }] : []),
+          { path: ['scripts', 'lint'], layer: 'personal', overridden: false },
+        ],
+      },
+    });
+    shared.inspection = effectiveRead('r1', true);
+    const screen = await render('page', 'scripts.script:seed.run.target', { savedWorkerPreference: 'enabled' });
+    const caret = (name: string) => `scripts.script:${name}.run.target`;
+    const option = (name: string) => `${caret(name)}.list-option:primary`;
+    for (const name of ['seed', 'lint']) {
+      await screen.pressByTestIdAsync(caret(name));
+      await vi.waitFor(() => expect(screen.findByTestId(option(name))).not.toBeNull());
+      await screen.pressByTestIdAsync(option(name));
+    }
+
+    const readCount = () => shared.calls.filter(call => call.actionId === 'projects.inspect' && call.input.read.kind === 'scripts').length;
+    const publish = async (revision: number) => {
+      const previousReads = readCount();
+      await act(async () => actionOperationStore.mergeSnapshots({ serverId: workspace.serverId,
+        snapshots: [{ ...operation('succeeded', revision), operationId: `op-refresh-${revision}` }] }));
+      await vi.waitFor(() => expect(readCount()).toBeGreaterThan(previousReads));
+    };
+    const reply = createDeferred<unknown>();
+    shared.inspectionPending = reply.promise;
+    try {
+      await publish(2);
+      shared.inspection = effectiveRead('r2', true);
+      await act(async () => reply.resolve(shared.inspection));
+    } finally {
+      reply.resolve(shared.inspection);
+      shared.inspectionPending = null;
+    }
+    const checkSelection = async (name: string, selected: boolean) => {
+      await screen.pressByTestIdAsync(caret(name));
+      await vi.waitFor(() => expect(screen.findByTestId(option(name))?.props.accessibilityState?.selected).toBe(selected));
+      await screen.pressByTestIdAsync(caret(name));
+    };
+    await checkSelection('seed', true);
+    await checkSelection('lint', true);
+
+    shared.inspection = effectiveRead('r3', false);
+    await publish(3);
+    await vi.waitFor(() => expect(screen.findByTestId(caret('seed'))).toBeNull());
+    shared.inspection = effectiveRead('r4', true);
+    await publish(4);
+    await vi.waitFor(() => expect(screen.findByTestId(caret('seed'))).not.toBeNull());
+    await checkSelection('seed', false);
+    await checkSelection('lint', true);
+  });
+
+  it('shows the saved worker switch and destination in Scripts immediately after Back', async () => {
+    shared.inspection = { definition: presentDefinition({ ...declared, scripts: {
+      test: { source: nativeRef('test'), execution: 'portable' },
+    } }), detection, importCandidates: [] };
+    const worker = await createExternalActionAccountHttpBoundary({
+      serverUrl: workspaceServerUrl, serverIdentityId: workspace.serverId, accountId: 'account-1',
+      actionId: 'projects.worker.status', machineId: 'm3', tokenEpoch: 0, requesterInvocation: 'credentials',
+      machine: { metadata: createMachineMetadataFixture({ host: 'm3' }) },
+      execute: () => ({ eligible: true, candidate: { serverId: workspace.serverId, machineId: 'm3' },
+        load: { kind: 'unknown' }, explanation: 'load_unknown' }),
+    });
+    const screen = await render('page', 'scripts.workers', { savedWorkerPreference: true, worker });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('projectWorkers.scriptsRowOff'));
+    await screen.pressByTestIdAsync('scripts.workers');
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.workers.enabled.switch')).not.toBeNull());
+    await act(async () => screen.findByTestId('scripts.workers.adHoc.switch')!.props.onValueChange(true));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.workers.adHoc.switch')?.props.value).toBe(true));
+    await act(async () => screen.findByTestId('scripts.workers.enabled.switch')!.props.onValueChange(true));
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.workers.enabled.switch')?.props.value).toBe(true));
+    await screen.pressByTestIdAsync('scripts.workers.destination');
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.workers.picker-option:m3')?.props.disabled, screen.getTextContent()).toBe(false));
+    await screen.pressByTestIdAsync('scripts.workers.picker-option:m3');
+    await vi.waitFor(() => {
+      expect(screen.findByTestId('scripts.workers.picker-option:m3')).toBeNull();
+      expect(screen.getTextContent()).toContain('m3');
+    });
+    await screen.pressByTestIdAsync('scripts.workers.back');
+    expect(textOf(screen, 'scripts.workers')).toContain('projectWorkers.scriptsRowOn');
+    expect(textOf(screen, 'scripts.workers')).toContain('m3');
+    await screen.pressByTestIdAsync('scripts.script:test.run.target');
+    await vi.waitFor(() => expect(screen.findByTestId('scripts.script:test.run.target.list-option:m3')?.props.accessibilityState?.selected).toBe(true));
   });
 
   it('lists the scripts that run from every layer and names where each non-repository one comes from', async () => {

@@ -147,23 +147,27 @@ async function setup(
     machineId: 'devbox',
     rootPath: '/src/happier',
   };
-  const { WorkspaceWorkerSettings } = await import('./WorkspaceWorkerSettings');
+  const { WorkspaceWorkerSettings, useWorkspaceWorkerPreference } = await import('./WorkspaceWorkerSettings');
   const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
   const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
   let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
   let backCount = 0;
   function Observe() { reader = useOptionalCurrentUiContextReader(); return null; }
-  const body = <WorkspaceWorkerSettings
+  function Body() {
+    const preference = useWorkspaceWorkerPreference(workspace);
+    return <WorkspaceWorkerSettings
       testID="workers"
       workspace={workspace}
+      preference={preference}
       scripts={[
         { name: 'test', portable: true },
         { name: 'lint', portable: false },
       ]}
       onBack={() => { backCount++; }}
     />;
+  }
   const screen = await renderScreen(
-    options.mounted ? <><Observe />{body}</> : body,
+    options.mounted ? <><Observe /><Body /></> : <Body />,
     options.mounted ? { wrapper: await createMountedCurrentUiContextWrapper() } : undefined,
   );
   await vi.waitFor(() =>

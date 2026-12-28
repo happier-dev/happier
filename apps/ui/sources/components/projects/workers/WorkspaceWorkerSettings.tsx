@@ -189,6 +189,7 @@ export function WorkspaceWorkerSettings(
   props: Readonly<{
     testID?: string;
     workspace: WorkspaceAddressV1;
+    preference: ReturnType<typeof useWorkspaceWorkerPreference>;
     scripts: ReadonlyArray<WorkspaceWorkerScript>;
     onBack: () => void;
   }>,
@@ -196,7 +197,7 @@ export function WorkspaceWorkerSettings(
   const testID = props.testID ?? 'workspace-worker-settings';
   const { theme } = useUnistyles();
   const columnMaxWidth = useLayoutMaxWidth();
-  const preference = useWorkspaceWorkerPreference(props.workspace);
+  const { preference } = props;
   const runOnAnchor = React.useRef<View>(null);
   const [pickerOpen, setPickerOpen] = React.useState(false);
   // Turning workers on without a destination first asks where; the switch alone never saves an invalid row.
