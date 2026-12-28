@@ -103,7 +103,7 @@ const loader = createScopedSnapshotLoader<Target>({
         if (exact && !entry.fullDemand && !event.entityIds!.some(id => entry.descriptorIds.has(id))) return false;
         if (exact && entry.snapshot.rows && entry.changedIds !== null) {
             for (const id of event.entityIds!) entry.changedIds.add(id);
-        } else if (exact && entry.snapshot.rows && !entry.snapshot.stale) {
+        } else if (exact && entry.snapshot.rows && !entry.snapshot.stale && !entry.snapshot.unavailable) {
             entry.changedIds = new Set(event.entityIds);
         } else entry.changedIds = null;
         return true;
@@ -118,8 +118,9 @@ const loader = createScopedSnapshotLoader<Target>({
             publish(entry, { rows: emptyRows, descriptors, stale: false, unavailable: false });
             return;
         }
-        const changedIds = entry.changedIds;
+        const changedIds = entry.snapshot.rows && entry.changedIds?.size ? entry.changedIds : null;
         entry.changedIds = new Set();
+        let retained = false;
         let account: Account | undefined;
         try {
             account = await captureLazyActionAccountContext(target.serverId, context.signal);
@@ -165,17 +166,18 @@ const loader = createScopedSnapshotLoader<Target>({
                 const reason = classifyAccountStorageReadFailure(error, context.signal);
                 const offline = reason === 'unreachable';
                 // Neither an unreachable Home nor an unnamed failure withdraws what was already read.
-                const retained = offline || reason === 'failed';
+                retained = offline || reason === 'failed';
                 publish(entry, { ...entry.snapshot, rows: retained ? entry.snapshot.rows : null,
                     descriptors: retained ? entry.snapshot.descriptors : copyDescriptors(),
                     stale: !offline || (entry.fullDemand && entry.snapshot.rows === null), unavailable: true });
             }
             throw error;
         } finally {
-            // A later push supersedes this read; its refresh must still cover
-            // the changed IDs whose results this read could no longer publish.
-            if (!context.isCurrent() && changedIds && entry.changedIds) {
-                for (const id of changedIds) entry.changedIds.add(id);
+            // Retained rows still owe the reads that failed or were superseded.
+            if ((retained || !context.isCurrent()) && entry.changedIds !== null) {
+                if (changedIds) {
+                    for (const id of changedIds) entry.changedIds.add(id);
+                } else entry.changedIds = null;
             }
             account?.dispose();
         }
