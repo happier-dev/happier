@@ -5191,6 +5191,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.devcontainer.actions.inspect": "保持済みの Devcontainer を確認",
   "plugins.devcontainer.actions.install-cli": "Dev Containers CLI をインストール",
   "plugins.devcontainer.actions.install-runtime": "コンテナランタイムをインストール",
+  "plugins.devcontainer.actions.observe-cleanup": "Devcontainer の削除を監視",
   "plugins.devcontainer.actions.options": "Devcontainer の変更内容を確認",
   "plugins.devcontainer.actions.power": "Devcontainer の稼働状態を変更",
   "plugins.devcontainer.actions.prepare-build": "コンテナイメージを準備",

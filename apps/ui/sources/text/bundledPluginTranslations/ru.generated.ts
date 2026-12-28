@@ -5191,6 +5191,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.devcontainer.actions.inspect": "Посмотреть сведения о сохранённом Devcontainer",
   "plugins.devcontainer.actions.install-cli": "Установить Dev Containers CLI",
   "plugins.devcontainer.actions.install-runtime": "Установить среду выполнения контейнеров",
+  "plugins.devcontainer.actions.observe-cleanup": "Наблюдать за удалением Devcontainer",
   "plugins.devcontainer.actions.options": "Проверить, что изменит Devcontainer",
   "plugins.devcontainer.actions.power": "Изменить состояние питания Devcontainer",
   "plugins.devcontainer.actions.prepare-build": "Подготовить образ контейнера",

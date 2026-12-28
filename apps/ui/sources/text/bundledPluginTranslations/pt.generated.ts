@@ -5191,6 +5191,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.devcontainer.actions.inspect": "Inspecionar Devcontainer mantido",
   "plugins.devcontainer.actions.install-cli": "Instalar CLI do Dev Containers",
   "plugins.devcontainer.actions.install-runtime": "Instalar runtime de contêineres",
+  "plugins.devcontainer.actions.observe-cleanup": "Observar a exclusão do Devcontainer",
   "plugins.devcontainer.actions.options": "Revisar efeitos do Devcontainer",
   "plugins.devcontainer.actions.power": "Alterar estado de energia do Devcontainer",
   "plugins.devcontainer.actions.prepare-build": "Preparar imagem de contêiner",

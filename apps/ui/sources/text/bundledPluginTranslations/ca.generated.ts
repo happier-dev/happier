@@ -5191,6 +5191,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.devcontainer.actions.inspect": "Inspecciona el contenidor de desenvolupament conservat",
   "plugins.devcontainer.actions.install-cli": "Instal·la la CLI de Dev Containers",
   "plugins.devcontainer.actions.install-runtime": "Instal·la l'entorn d'execució de contenidors",
+  "plugins.devcontainer.actions.observe-cleanup": "Observa la supressió del Devcontainer",
   "plugins.devcontainer.actions.options": "Revisa els efectes del contenidor de desenvolupament",
   "plugins.devcontainer.actions.power": "Canvia l'estat d'engegada del contenidor de desenvolupament",
   "plugins.devcontainer.actions.prepare-build": "Prepara una imatge de contenidor",
