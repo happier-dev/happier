@@ -256,6 +256,7 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
   const connectTitle = t('plugins.database.connect.open', 'Connect a database');
   const error = openError ?? (pending ? undefined : readError);
   const queries = useSavedQueryList(teamId);
+  useTeamCatalogueRefresh(teamId, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, queries.retry);
   // One cause (no computer to ask) stops both reads: say it once, and try both again.
   const queriesShareFailure = Boolean(error) && queries.status === 'unavailable'
     && isSameCatalogueReadFailure(error, queries.error, t);
@@ -306,21 +307,21 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
       {nextCursor ? <Item title={t('plugins.database.catalogue.next', 'More connections')} showChevron
         onPress={() => { setOpenError(undefined); readPage(nextCursor); }} /> : null}
     </ItemGroup>
-    {queriesShareFailure ? null
-      : <SavedQueryCatalogue key={teamId ?? ''} hostApi={hostApi} client={client} list={queries} connections={page?.targets} teamId={teamId} />}
+    <SavedQueryCatalogue key={teamId ?? ''} hostApi={hostApi} client={client} list={queries}
+      connections={page?.targets} teamId={teamId} suppressReadFailure={queriesShareFailure} />
   </Stack>;
 }
 
 /** The catalogue's saved queries, each once at its latest revision with its trust word; a Team shows what it was given. */
-function SavedQueryCatalogue({ hostApi, client, list, connections, teamId }: Readonly<{
+function SavedQueryCatalogue({ hostApi, client, list, connections, teamId, suppressReadFailure }: Readonly<{
   hostApi: RenderContext['hostApi'];
   client: ReturnType<typeof createHostTargetCatalogueClient>;
   list: ReturnType<typeof useSavedQueryList>;
   connections?: readonly DatabaseDescriptorV1[];
   teamId?: string;
+  suppressReadFailure: boolean;
 }>) {
   const t = usePluginTranslation();
-  useTeamCatalogueRefresh(teamId, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, list.retry);
   const [failedOpen, setFailedOpen] = React.useState<{ query: SavedQuery; error: unknown }>();
   const connectionFor = (query: SavedQuery) => connections?.find(descriptor => descriptor.target.kind === 'connection'
     && descriptor.target.ownerAccountId === query.connectionRef.ownerAccountId
@@ -340,7 +341,7 @@ function SavedQueryCatalogue({ hostApi, client, list, connections, teamId }: Rea
     description={teamId ? t('plugins.database.catalogue.teamQueries', 'Shared with this Team for viewing. They run with your own database access.')
       : t('plugins.database.catalogue.queriesDetail', 'Save a query from a database’s Console.')}>
     {list.status === 'loading' ? <LoadingState layout="line" rows={2} /> : null}
-    {list.status === 'unavailable' ? <CatalogueReadFailure error={list.error} refresh={list.retry} /> : null}
+    {list.status === 'unavailable' && !suppressReadFailure ? <CatalogueReadFailure error={list.error} refresh={list.retry} /> : null}
     {failedOpen ? <CatalogueReadFailure error={failedOpen.error} refresh={() => open(failedOpen.query)} /> : null}
     {list.status === 'ready' && list.unavailable ? <ErrorState kind="unavailable" layout="line"
       title={t('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.')}

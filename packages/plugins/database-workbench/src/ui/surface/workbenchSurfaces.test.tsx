@@ -25,7 +25,10 @@ import {
     UI_DATABASE_NAVIGATE_ACTION_ID_V1,
     UI_DATABASE_OPEN_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
-import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
+import {
+  DATABASE_CONNECTION_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SavedDatabaseQueryReadResultV1Schema,
+} from '@happier-dev/database-protocol/v1';
+import { SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 } from '../../actionIdsSavedQueries.js';
 import { databaseActionLocalIdV1, type PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automations';
 import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
@@ -762,14 +765,25 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('updates an open Team database catalogue when a connection is shared and unshared', async () => {
+  it('retries both Team catalogue reads once and receives grant changes while visible', async () => {
     const teamId = 'analytics';
     const shared = {
       ...descriptor, label: 'Shared billing database',
       target: { kind: 'connection' as const, ownerAccountId: 'owner-account', connectionId: 'billing' },
     };
-    let grantActive = false;
-    const observers = new Set<() => void>();
+    const query = SavedDatabaseQueryReadResultV1Schema.parse({
+      ownerAccountId: shared.target.ownerAccountId, rowId: 'billing-query:1', queryId: 'billing-query', revision: 1,
+      label: 'Shared billing query', connectionRef: {
+        ownerAccountId: shared.target.ownerAccountId, connectionId: shared.target.connectionId,
+      },
+      visibility: 'shared', status: 'verified', access: 'view', parameters: [], contentDigest: 'a'.repeat(64),
+    });
+    let active = true;
+    let reachable = false;
+    let grantActive = true;
+    const connectionsRecovered = createDeferred();
+    const reads = { connections: 0, queries: 0 };
+    const observers = new Map<() => void, string>();
     const dataClient: PluginUiDataClient = {
       ...completePresentationPluginUiDataClient({
         collection() { throw new Error('Unexpected collection client'); },
@@ -777,8 +791,8 @@ describe('Database workbench surfaces', () => {
       }),
       async watchAccountData(selection, listener, options) {
         const dispose = () => { observers.delete(listener); };
-        if (selection.kind === 'collection' && selection.collectionId === DATABASE_CONNECTION_COLLECTION_ID_V1 && !options?.signal?.aborted) {
-          observers.add(listener);
+        if (selection.kind === 'collection' && !options?.signal?.aborted) {
+          observers.set(listener, selection.collectionId);
           options?.signal?.addEventListener('abort', dispose, { once: true });
         }
         return { dispose };
@@ -791,26 +805,43 @@ describe('Database workbench surfaces', () => {
       capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
       admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } },
     }], nextCursor: null });
+    const surfaceContext = { ...createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+      pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+    }, container: 'appPage' }, target: { kind: 'app' } }), accountScope: { serverId: 'server', accountId: scope.accountId } };
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'catalogue-team-share', mountNonce: 'catalogue-team-share' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: context => {
-        const entry = renderPage(context);
+        const entry = renderPage({ ...context, activity: { active } });
         if (!isValidElement<{ dataClient?: PluginUiDataClient }>(entry)) throw new Error('Expected the mounted surface provider');
         return cloneElement(entry, { dataClient });
       },
-      surfaceContext: { ...createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
-        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
-      }, container: 'appPage' }, target: { kind: 'app' } }), accountScope: { serverId: 'server', accountId: scope.accountId } },
+      surfaceContext,
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: { executeAction: async request => {
         if (request.action === TEAM_LIST_ACTION_ID_V1) return projectNativeJsonValueForTransport(teams);
-        if (request.action !== databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)) return { queries: [] };
-        const { scope } = DatabaseTargetsListInputV1Schema.parse(request.input);
-        return projectNativeJsonValueForTransport({
-          targets: grantActive && scope.kind === 'catalog' && scope.teamId === teamId ? [shared] : [],
-          completeness: { complete: true },
-        });
+        if (request.action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)) {
+          const { scope } = DatabaseTargetsListInputV1Schema.parse(request.input);
+          const isTeam = scope.kind === 'catalog' && scope.teamId === teamId;
+          if (isTeam) {
+            reads.connections++;
+            if (!reachable) throw new PluginError({ code: 'offline' });
+            await connectionsRecovered.promise;
+          }
+          return projectNativeJsonValueForTransport({
+            targets: grantActive && isTeam ? [shared] : [],
+            completeness: { complete: true },
+          });
+        }
+        if (request.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1) {
+          const isTeam = (request.input as { teamId?: string }).teamId === teamId;
+          if (isTeam) {
+            reads.queries++;
+            if (!reachable) throw new PluginError({ code: 'offline' });
+          }
+          return projectNativeJsonValueForTransport({ queries: grantActive && isTeam ? [query] : [] });
+        }
+        throw new Error('Unexpected catalogue action');
       } },
     });
     try {
@@ -818,16 +849,47 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.findByRole('menuitemradio', { name: 'Analytics' }));
       await fixture.findByRole('button', { name: 'Show: Analytics' });
       await settle();
-      expect(await fixture.getByText('No saved connections')).toBeTruthy();
+      const retryButtons = await fixture.queryAllByRole('button', { name: 'Try again' });
+      expect(retryButtons).toHaveLength(1);
+      const beforeRetry = { ...reads };
+      reachable = true;
+      await fixture.press(retryButtons[0]!);
+      await settle();
+      expect(await fixture.getByText(query.label)).toBeTruthy();
+      const connectionIsVisible = async () => (await fixture.queryAllByRole('button'))
+        .some(button => button.name?.startsWith(shared.label));
+      expect(await connectionIsVisible()).toBe(false);
+      expect(reads).toEqual({ connections: beforeRetry.connections + 1, queries: beforeRetry.queries + 1 });
 
-      grantActive = true;
-      await act(async () => { for (const notify of observers) notify(); });
-      expect(await fixture.queryByText(shared.label)).toBeTruthy();
+      await act(async () => connectionsRecovered.resolve());
+      expect(await connectionIsVisible()).toBe(true);
+      expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
 
+      const push = async (collectionId: string) => {
+        await act(async () => { for (const [notify, id] of observers) if (id === collectionId) notify(); });
+      };
       grantActive = false;
-      await act(async () => { for (const notify of observers) notify(); });
-      expect(await fixture.queryByText(shared.label)).toBeUndefined();
+      await push(SAVED_DATABASE_QUERY_COLLECTION_ID_V1);
+      expect(await fixture.queryByText(query.label)).toBeUndefined();
+      expect(await connectionIsVisible()).toBe(true);
+      await push(DATABASE_CONNECTION_COLLECTION_ID_V1);
       expect(await fixture.getByText('No saved connections')).toBeTruthy();
+      expect(await fixture.getByText('Nothing shared with this Team yet')).toBeTruthy();
+
+      const beforeHiding = { ...reads };
+      active = false;
+      await fixture.updateSurface(surfaceContext);
+      expect(observers.size).toBe(0);
+      grantActive = true;
+      await push(DATABASE_CONNECTION_COLLECTION_ID_V1);
+      await push(SAVED_DATABASE_QUERY_COLLECTION_ID_V1);
+      expect(reads).toEqual(beforeHiding);
+
+      active = true;
+      await fixture.updateSurface(surfaceContext);
+      await settle();
+      expect(await connectionIsVisible()).toBe(true);
+      expect(await fixture.getByText(query.label)).toBeTruthy();
     } finally { await fixture.dispose(); }
     expect(observers.size).toBe(0);
   });
@@ -858,13 +920,10 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it.each([
-    { queriesCode: 'offline', notices: 1 },
-    { queriesCode: 'rate_limited', notices: 2 },
-  ])('says once why neither connections nor saved queries could be read, and tries both again ($queriesCode)', async ({ queriesCode, notices }) => {
+  it('keeps separate Retry actions for distinct catalogue read failures', async () => {
     let reachable = false;
     const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'catalogue-refused', mountNonce: queriesCode },
+      identity: { instanceId: 'catalogue-refused', mountNonce: 'distinct-causes' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: defineUiSurface(renderPage),
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
@@ -874,7 +933,7 @@ describe('Database workbench surfaces', () => {
       handlers: {
         executeAction: async request => {
           const connections = request.action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
-          if (!reachable && request.action !== TEAM_LIST_ACTION_ID_V1) throw new PluginError({ code: connections ? 'offline' : queriesCode });
+          if (!reachable && request.action !== TEAM_LIST_ACTION_ID_V1) throw new PluginError({ code: connections ? 'offline' : 'rate_limited' });
           return connections ? projectNativeJsonValueForTransport({ targets: [], completeness: { complete: true } })
             : { items: [], nextCursor: null, queries: [] };
         },
@@ -882,12 +941,14 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await settle(20);
-      expect(await fixture.queryAllByRole('button', { name: 'Try again' })).toHaveLength(notices);
+      const retryButtons = await fixture.queryAllByRole('button', { name: 'Try again' });
+      expect(retryButtons).toHaveLength(2);
       reachable = true;
-      await fixture.press((await fixture.queryAllByRole('button', { name: 'Try again' }))[0]!);
+      await fixture.press(retryButtons[0]!);
       await settle(20);
       expect(await fixture.getByText('No saved connections')).toBeTruthy();
-      expect(Boolean(await fixture.queryByText('No saved queries yet'))).toBe(notices === 1);
+      expect(await fixture.queryByText('No saved queries yet')).toBeUndefined();
+      expect(await fixture.queryAllByRole('button', { name: 'Try again' })).toHaveLength(1);
     } finally { await fixture.dispose(); }
   });
 
