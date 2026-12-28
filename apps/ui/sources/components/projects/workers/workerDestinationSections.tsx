@@ -106,10 +106,9 @@ export function shapeWorkerDestinationSections(
                             ...(input.servicePresentation
                               ? {
                                   label: t('projectServices.anyWorker'),
-                                  subtitle: t(
-                                    'projectServices.anyWorkerDetail',
-                                    { pool: option.label },
-                                  ),
+                                  subtitle: [t('projectServices.anyWorkerDetail', { pool: option.label }), option.subtitle]
+                                    .filter(Boolean)
+                                    .join(' · '),
                                 }
                               : {}),
                             icon: (
