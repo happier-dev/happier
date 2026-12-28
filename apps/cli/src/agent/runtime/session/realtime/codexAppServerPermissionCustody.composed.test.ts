@@ -511,6 +511,8 @@ describe('Codex global Voice permission custody composition', () => {
                 expect(repeatedOrStaleResponse).toEqual({
                     ok: false,
                     errorCode: 'permission_request_not_found',
+                    errorMessage: `Already answered: ${response.decision}`,
+                    details: { decision: response.decision },
                     requestId: permissionRequestId,
                 });
             }
@@ -541,6 +543,8 @@ describe('Codex global Voice permission custody composition', () => {
             await expect(respondPermission(conflictingResponse)).resolves.toEqual({
                 ok: false,
                 errorCode: 'permission_request_not_found',
+                errorMessage: `Already answered: ${response.decision}`,
+                details: { decision: response.decision },
                 requestId: permissionRequestId,
             });
             expect(vendorResponseSettlements).toBe(1);
