@@ -159,7 +159,7 @@ export function isAccountProvisionModePermittedByHomePolicy(
 }
 
 /**
- * The narrowing half of the persisted Home policy (plan `2026-09-26-home-owner-console` §3.4).
+ * Narrows the action table to the deployment's storage policy and persisted Home rules.
  *
  * The widening half never reaches this function as a special case: a document value for a key the
  * deployment left unset is already in the env the decision was built from
@@ -184,8 +184,7 @@ export function applyHomePolicyToAuthMethodDecision(
                 : action),
         };
     }
-    if (!homePolicy || homePolicy.status === "inherited") return decision;
-    if (homePolicy.status === "unreadable") {
+    if (homePolicy?.status === "unreadable") {
         return {
             ...decision,
             actions: decision.actions.map((action) => ({
@@ -198,12 +197,12 @@ export function applyHomePolicyToAuthMethodDecision(
         };
     }
 
-    const policy = homePolicy.policy;
-    const enabledMethodIds = policy.enabledMethodIds?.map(normalizeId);
+    const policy = homePolicy?.status === "narrowed" ? homePolicy.policy : undefined;
+    const enabledMethodIds = policy?.enabledMethodIds?.map(normalizeId);
     const methodEnabled = !enabledMethodIds || enabledMethodIds.includes(normalizeId(decision.id));
     const allowedProvisionModes = decision.allowedProvisionModes
         .filter((mode) => isAccountProvisionModePermittedByHomePolicy(homePolicy, mode));
-    const recommendedProvisionMode = policy.recommendedProvisioningMode
+    const recommendedProvisionMode = policy?.recommendedProvisioningMode
         ? (allowedProvisionModes.includes(policy.recommendedProvisioningMode)
             ? policy.recommendedProvisioningMode
             : null)
@@ -216,15 +215,15 @@ export function applyHomePolicyToAuthMethodDecision(
         actions: decision.actions.map((action) => {
             if (!action.enabled) return action;
             if (!methodEnabled) return { ...action, enabled: false, reason: "method_not_enabled" as const };
-            // Persisted permitted Account modes govern construction of new
-            // Accounts only. Existing Accounts retain their stored mode, so
-            // applying this narrowing to login/connect would strand a valid
-            // Account merely because the Home later changed its provisioning
-            // policy.
-            if (action.id === "provision" && !actionHasPermittedAccountMode(action, allowedProvisionModes)) {
+            // The legacy Home key challenge authenticates with a signing key
+            // even when that Home creates a Plain Account. Directory key signup
+            // separately uses the allowed modes on this same decision.
+            const legacyHomeKeyProvision = decision.id === "key_challenge" && !policy?.permittedAccountModes;
+            if (action.id === "provision" && !legacyHomeKeyProvision
+                && !actionHasPermittedAccountMode(action, allowedProvisionModes)) {
                 return { ...action, enabled: false, reason: "account_mode_unavailable" as const };
             }
-            if (action.id === "provision" && policy.admission && policy.admission !== "self_service"
+            if (action.id === "provision" && policy?.admission && policy.admission !== "self_service"
                 && !(admission && policy.admission === "invitation_only")) {
                 return { ...action, enabled: false, reason: "provisioning_not_enabled" as const };
             }

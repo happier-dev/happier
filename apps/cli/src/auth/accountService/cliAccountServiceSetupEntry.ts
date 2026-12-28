@@ -494,13 +494,19 @@ export async function runCliAccountServiceSetupEntry(
     : resolveEffectiveSignInService({
         targetContext: context.kind === 'none'
           ? { kind: 'none' }
-          : { kind: 'home', target: context.target, ...(contextPolicy ? { policy: contextPolicy } : {}) },
+          : {
+              kind: 'home',
+              target: context.target,
+              selfEndpoint: contextTarget?.canonicalAuthUrl,
+              ...(contextPolicy ? { policy: contextPolicy } : {}),
+            },
         ...(persistedSelection
           ? { deviceSelection: { endpoint: persistedSelection.endpoint, expectedServerIdentityId: persistedSelection.serverIdentityId } }
           : input.deviceSelection ? { deviceSelection: input.deviceSelection } : {}),
         ...(builtInNoTargetDefault ? { builtInNoTargetDefault } : {}),
       });
   if (effectiveService.kind === 'not_offered') {
+    if (selfTransport) await selfTransport.close().catch(() => undefined);
     return { kind: context.kind === 'none' ? 'home_unavailable' : 'account_service_unavailable' };
   }
   if (context.kind !== 'none') {
@@ -713,7 +719,7 @@ export async function runCliAccountServiceSetupEntry(
       const outcome = typeof auth.error === 'object' && auth.error !== null && 'outcome' in auth.error
         ? (auth.error as { outcome?: unknown }).outcome
         : null;
-      if (outcome === RestrictedMachineRecoveryKeySignInError.code || outcome === 'key_required' || outcome === 'account-not-found') return { kind: outcome };
+      if (outcome === RestrictedMachineRecoveryKeySignInError.code || outcome === 'key_required' || outcome === 'account-not-found' || outcome === 'signup-disabled') return { kind: outcome };
       if (outcome === 'update_required') return { kind: 'update_required' };
       if (outcome === 'account_service_unavailable') return { kind: 'account_service_unavailable' };
       if (outcome === 'identity_mismatch') return { kind: 'identity_mismatch' };

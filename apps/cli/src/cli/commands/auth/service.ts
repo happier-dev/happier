@@ -32,6 +32,8 @@ function describeUnfinishedSignIn(outcome: Exclude<CliAccountServiceSetupEntryOu
       return RestrictedMachineRecoveryKeySignInError.message;
     case 'key_required':
       return 'That account needs its account key to sign in on this computer.';
+    case 'signup-disabled':
+      return 'This sign-in service does not allow creating an account with that method.';
     case 'account-not-found':
       return 'No account on that sign-in service uses this account key. Check the key, or that this is the right sign-in service.';
     case 'update_required':

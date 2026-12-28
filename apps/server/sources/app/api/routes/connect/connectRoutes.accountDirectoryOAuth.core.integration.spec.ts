@@ -7,6 +7,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 // The GitHub endpoints and avatar host are faked through the global fetch stub below.
 vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
 import { createHash, randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -26,10 +28,15 @@ import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { authRoutes } from "@/app/api/routes/auth/authRoutes";
 import { accountRoutes } from "@/app/api/routes/account/accountRoutes";
-import { buildAccountDirectoryHomeLoginAssertionHttpPathV1, getHomeLoginAdmissionId, HOME_LOGIN_HTTP_PATH_V1, HomeLoginAssertionResponseV1Schema, HomeLoginRedemptionResponseV1Schema } from "@happier-dev/protocol/auth/accountDirectory";
+import { ACCOUNT_DIRECTORY_ERROR_CODES_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1, HomeConnectionDescriptorV1Schema, getHomeLoginAdmissionId, HOME_LOGIN_HTTP_PATH_V1, HomeLoginAssertionResponseV1Schema, HomeLoginRedemptionResponseV1Schema } from "@happier-dev/protocol/auth/accountDirectory";
 import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 import { openDirectoryHomeLoginToken } from "@happier-dev/cli-common/accountService";
+import { projectAuthenticationMethodCatalogFromAuthEntry } from "@happier-dev/cli-common/authentication/authMethodCatalog";
+import { fetchCliHomeAuthEntry } from "../../../../../../cli/src/auth/accountService/cliAuthEntryClient";
 import { authenticateCliAccountService } from "../../../../../../cli/src/auth/accountService/cliAccountServiceAuth";
+
+import { startServerLight } from "../../../../../../../packages/tests/src/testkit/process/serverLight";
+import { reserveAvailablePort } from "../../../../../../../packages/tests/src/testkit/network/reserveAvailablePort";
 
 const DIRECTORY_PROOF = "directory-proof-secret";
 const DIRECTORY_PROOF_HASH = createHash("sha256").update(DIRECTORY_PROOF, "utf8").digest("hex");
@@ -134,6 +141,34 @@ async function runCallback(app: any, authorizeUrl: string) {
         method: "GET",
         url: `/v1/oauth/github/callback?code=c1&state=${encodeURIComponent(state!)}`,
     });
+}
+
+async function readHomeModeAfterDirectoryLogin(
+    request: (path: string, init?: RequestInit) => Promise<Response>,
+    serverIdentityId: string,
+    directoryToken: string,
+) {
+    const recipient = await createHomeEnrollmentTokenRecipient(
+        getHomeEnrollmentTokenRecipientProfile(), (size) => new Uint8Array(randomBytes(size)));
+    const post = (path: string, body: object, token?: string) => request(path, {
+        method: "POST", body: JSON.stringify(body),
+        headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    });
+    const assertionResponse = await post(buildAccountDirectoryHomeLoginAssertionHttpPathV1(serverIdentityId), {
+        v: 1, homeServerIdentityId: serverIdentityId, clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(recipient.publicKey)),
+    }, directoryToken);
+    const assertion = HomeLoginAssertionResponseV1Schema.parse(await assertionResponse.json());
+    const entered = await post(HOME_LOGIN_HTTP_PATH_V1, { v: 1, assertion });
+    const redemption = HomeLoginRedemptionResponseV1Schema.parse(await entered.json());
+    if (!("homeAccountId" in redemption)) throw new Error("The Home did not name its Account");
+    const home = await openDirectoryHomeLoginToken({
+        redemption, assertion, secretKey: recipient.secretKey,
+        admission: { homeId: serverIdentityId, accountId: redemption.homeAccountId, admissionId: getHomeLoginAdmissionId(assertion) },
+    });
+
+    const homeEncryption = await request("/v1/account/encryption", { headers: { authorization: `Bearer ${home!.token}` } });
+    expect(homeEncryption.status).toBe(200);
+    return (await homeEncryption.json() as { mode: unknown }).mode;
 }
 
 describe("connectRoutes (Account Directory OAuth purpose)", () => {
@@ -857,8 +892,18 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         await app.close();
     });
 
-    it("lets a first CLI sign-up with a key read its encryption mode at the same Home", async () => {
-        applyDirectoryOAuthEnv(harness);
+    it.each([
+        { storagePolicy: "plaintext_only", mode: "plain", oauthMode: "keyless", serviceMode: "self" },
+        { storagePolicy: "required_e2ee", mode: "e2ee", oauthMode: "keyed", serviceMode: "self" },
+        { storagePolicy: "plaintext_only", mode: "plain", oauthMode: "keyless", serviceMode: "disabled" },
+    ] as const)("applies $storagePolicy to first CLI provider sign-up with Home service mode $serviceMode", async ({
+        storagePolicy, mode, oauthMode, serviceMode,
+    }) => {
+        applyDirectoryOAuthEnv(harness, {
+            HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: serviceMode,
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: storagePolicy,
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_AUTO_PROVISION: "1",
+        });
         stubGithubProviderNetwork({ id: 790, login: "directory-cli-user" });
         const serverIdentityId = await getOrCreateServerIdentityId(process.env);
         const app = createTestApp();
@@ -874,43 +919,213 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
             return new Response(response.body, { status: response.statusCode });
         };
 
+        const entry = await fetchCliHomeAuthEntry({
+            serverUrl: SERVING_ENDPOINT_URL, purpose: "account_service",
+            fetchImpl: (url, init) => {
+                const target = new URL(String(url));
+                return request(target.pathname + target.search, init);
+            },
+        });
+        if (entry.kind !== "ready" || entry.projection.state !== "ready") {
+            throw new Error("The Account Service did not publish an authentication catalog");
+        }
+        const catalog = projectAuthenticationMethodCatalogFromAuthEntry(entry.projection);
+        const provision = catalog.methods.find(({ id }) => id === "github")?.enabledActions
+            .filter(({ id }) => id === "provision");
+        expect.soft(provision?.map(({ mode }) => mode)).toEqual([oauthMode]);
+        const selected = provision?.find(({ mode }) => mode === oauthMode);
+        if (!selected) throw new Error("Missing provider sign-up method");
+
         const signedUp = await authenticateCliAccountService({
             service: {
                 endpoint: SERVING_ENDPOINT_URL, serverIdentityId, canonicalServerUrl: CANONICAL_SERVER_URL,
                 advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: ["github"], preferredProvisionProviderId: "github" },
             },
-            method: { kind: "provider", providerId: "github", action: "provision", mode: "keyed" },
+            method: { kind: "provider", providerId: "github", action: "provision", mode: oauthMode },
         }, {
             request,
-            runBrowserCallback: async ({ expected, resolveAuthorizationUrl }) => {
+            runBrowserCallback: async ({ resolveAuthorizationUrl }) => {
                 const callback = await runCallback(app, await resolveAuthorizationUrl("http://127.0.0.1:34567"));
-                return { ...expected, pending: new URL(callback.headers.location!).searchParams.get("pending")! };
+                const params = new URL(callback.headers.location!).searchParams;
+                return {
+                    pending: params.get("pending")!,
+                    purpose: params.get("purpose")!,
+                    credentialTarget: params.get("credentialTarget")!,
+                    endpointUrl: params.get("endpointUrl")!,
+                    endpointServerIdentityId: params.get("endpointServerIdentityId")!,
+                    canonicalServerUrl: params.get("canonicalServerUrl")!,
+                    provisioning: params.get("provisioning") ?? undefined,
+                };
             },
         });
+        if (serviceMode === "disabled") {
+            expect(signedUp.kind).toBe("signup-disabled");
+            expect(await db.account.count()).toBe(0);
+            return;
+        }
         if (!("credential" in signedUp)) throw new Error(`CLI sign-up ended as ${signedUp.kind}`);
+        expect(Boolean(signedUp.recoveryKey)).toBe(mode === "e2ee");
 
-        const recipient = await createHomeEnrollmentTokenRecipient(
-            getHomeEnrollmentTokenRecipientProfile(), (size) => new Uint8Array(randomBytes(size)));
-        const post = (path: string, body: object, token?: string) => request(path, {
-            method: "POST", body: JSON.stringify(body),
-            headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-        });
-        const assertionResponse = await post(buildAccountDirectoryHomeLoginAssertionHttpPathV1(serverIdentityId), {
-            v: 1, homeServerIdentityId: serverIdentityId, clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(recipient.publicKey)),
-        }, signedUp.credential.token);
-        const assertion = HomeLoginAssertionResponseV1Schema.parse(await assertionResponse.json());
-        const entered = await post(HOME_LOGIN_HTTP_PATH_V1, { v: 1, assertion });
-        const redemption = HomeLoginRedemptionResponseV1Schema.parse(await entered.json());
-        if (!("homeAccountId" in redemption)) throw new Error("The Home did not name its Account");
-        const home = await openDirectoryHomeLoginToken({
-            redemption, assertion, secretKey: recipient.secretKey,
-            admission: { homeId: serverIdentityId, accountId: redemption.homeAccountId, admissionId: getHomeLoginAdmissionId(assertion) },
-        });
-
-        const mode = await request("/v1/account/encryption", { headers: { authorization: `Bearer ${home!.token}` } });
-        await expect(mode.json()).resolves.toMatchObject({ mode: "e2ee" });
-        expect(mode.status).toBe(200);
+        await expect(readHomeModeAfterDirectoryLogin(request, serverIdentityId, signedUp.credential.token))
+            .resolves.toBe(mode);
     });
+
+    it.each(["plaintext_only", "required_e2ee"] as const)("enforces %s for a new CLI Directory Account key", async (storagePolicy) => {
+        applyDirectoryOAuthEnv(harness, {
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: storagePolicy,
+            AUTH_ANONYMOUS_SIGNUP_ENABLED: "1",
+        });
+        const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+        const app = createTestApp();
+        authRoutes(app);
+        accountRoutes(app);
+        await app.ready();
+        const request = async (path: string, init: RequestInit = {}) => {
+            const response = await app.inject({
+                method: init.method ?? "GET", url: path,
+                headers: Object.fromEntries(new Headers(init.headers)), payload: init.body,
+            });
+            return new Response(response.body, { status: response.statusCode });
+        };
+        const entry = await fetchCliHomeAuthEntry({
+            serverUrl: SERVING_ENDPOINT_URL, purpose: "account_service",
+            fetchImpl: (url, init) => request(new URL(String(url)).pathname, init),
+        });
+        if (entry.kind !== "ready" || entry.projection.state !== "ready") {
+            throw new Error("The Account Service did not publish an authentication catalog");
+        }
+        const catalog = projectAuthenticationMethodCatalogFromAuthEntry(entry.projection);
+        const offered = catalog.methods.find(({ id }) => id === "key_challenge")?.enabledActions
+            .some(({ id }) => id === "provision");
+        expect.soft(Boolean(offered)).toBe(storagePolicy === "required_e2ee");
+
+        const outcome = await authenticateCliAccountService({
+            service: {
+                endpoint: SERVING_ENDPOINT_URL, serverIdentityId, canonicalServerUrl: CANONICAL_SERVER_URL,
+                advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null },
+            },
+            method: { kind: "key", action: "provision", mode: "keyed" },
+        }, { request });
+        if (storagePolicy === "plaintext_only") {
+            expect(outcome.kind).toBe("signup-disabled");
+            expect(await db.account.count()).toBe(0);
+        } else {
+            if (outcome.kind !== "authenticated") throw new Error(`CLI sign-up ended as ${outcome.kind}`);
+            expect(Boolean(outcome.recoveryKey)).toBe(true);
+            expect(await db.account.count({ where: { encryptionMode: "e2ee" } })).toBe(1);
+            await expect(readHomeModeAfterDirectoryLogin(request, serverIdentityId, outcome.credential.token))
+                .resolves.toBe("e2ee");
+        }
+    });
+
+    it.each([
+        { servicePolicy: "required_e2ee", homePolicy: "plaintext_only" },
+        { servicePolicy: "optional", homePolicy: "required_e2ee" },
+    ] as const)("refuses an unlinked $homePolicy Home after CLI signup on a separate $servicePolicy Account Service", async ({
+        servicePolicy, homePolicy,
+    }) => {
+        applyDirectoryOAuthEnv(harness, {
+            HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: "disabled",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: servicePolicy,
+            AUTH_ANONYMOUS_SIGNUP_ENABLED: "1",
+        });
+        const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+        const service = createTestApp();
+        authRoutes(service);
+        accountRoutes(service);
+        const serviceAddress = await service.listen({ host: "127.0.0.1", port: 0 });
+
+        const serviceRequest = (path: string, init?: RequestInit) => fetch(new URL(path, serviceAddress), init);
+        const entry = await fetchCliHomeAuthEntry({
+            serverUrl: SERVING_ENDPOINT_URL, purpose: "account_service",
+            fetchImpl: (url, init) => serviceRequest(new URL(String(url)).pathname, init),
+        });
+        if (entry.kind !== "ready" || entry.projection.state !== "ready") {
+            throw new Error("The separate Account Service did not publish its authentication catalog");
+        }
+        const catalog = projectAuthenticationMethodCatalogFromAuthEntry(entry.projection);
+        expect(catalog.methods.find(({ id }) => id === "key_challenge")?.enabledActions)
+            .toContainEqual(expect.objectContaining({ id: "provision", mode: "keyed" }));
+        const signedIn = await authenticateCliAccountService({
+            service: {
+                endpoint: SERVING_ENDPOINT_URL, serverIdentityId, canonicalServerUrl: CANONICAL_SERVER_URL,
+                advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null },
+            },
+            method: { kind: "key", action: "provision", mode: "keyed" },
+        }, { request: serviceRequest });
+        if (signedIn.kind !== "authenticated") throw new Error(`CLI sign-up ended as ${signedIn.kind}`);
+        const accounts = await db.account.findMany({ select: { id: true, encryptionMode: true } });
+        expect(accounts).toEqual([{ id: expect.any(String), encryptionMode: "e2ee" }]);
+        const [serviceAccount] = accounts;
+
+        const port = await reserveAvailablePort();
+        const homeAddress = `http://127.0.0.1:${port}`;
+        const homeOrigin = "https://separate-home.example.test";
+        const homeIdentityId = "srv_directory_oauth_external_home";
+        const home = await startServerLight({
+            testDir: join(harness.baseDir, `external-home-${homePolicy}`),
+            dbProvider: "sqlite",
+            port,
+            extraEnv: {
+                HAPPIER_CANONICAL_SERVER_URL: homeOrigin,
+                HAPPIER_PUBLIC_SERVER_URL: homeOrigin,
+                HAPPIER_SERVER_IDENTITY_ID: homeIdentityId,
+                HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: "external",
+                HAPPIER_AUTH_SIGN_IN_SERVICE_URL: SERVING_ENDPOINT_URL,
+                HAPPIER_AUTH_SIGN_IN_SERVICE_SERVER_IDENTITY_ID: serverIdentityId,
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: homePolicy,
+            },
+        });
+        try {
+            expect(home.baseUrl).toBe(homeAddress);
+            expect(home.baseUrl).not.toBe(serviceAddress);
+            const descriptor = await vi.waitFor(async () => {
+                const response = await fetch(new URL("/v1/features", home.baseUrl));
+                expect(response.status).toBe(200);
+                const features = await response.json() as { homeConnectionDescriptor?: unknown; capabilities?: unknown };
+                expect(features.capabilities).toMatchObject({ encryption: { storagePolicy: homePolicy } });
+                return HomeConnectionDescriptorV1Schema.parse(features.homeConnectionDescriptor);
+            }, { timeout: 10_000 });
+            expect(descriptor).toMatchObject({ homeServerIdentityId: homeIdentityId, canonicalServerUrl: homeOrigin });
+
+            // Model a retained Directory listing for a Home with no local link for this Account.
+            await db.accountHomeDirectoryEntry.create({
+                data: {
+                    accountId: serviceAccount!.id, homeServerIdentityId: homeIdentityId,
+                    canonicalServerUrl: homeOrigin, connectionDescriptor: descriptor, label: "",
+                },
+            });
+            const post = (body: object, bearer?: string): RequestInit => ({
+                method: "POST", body: JSON.stringify(body),
+                headers: { "content-type": "application/json", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+            });
+            const recipient = await createHomeEnrollmentTokenRecipient(
+                getHomeEnrollmentTokenRecipientProfile(), (size) => new Uint8Array(randomBytes(size)));
+            const issued = await serviceRequest(buildAccountDirectoryHomeLoginAssertionHttpPathV1(homeIdentityId),
+                post({
+                    v: 1, homeServerIdentityId: homeIdentityId,
+                    clientBoxPublicKeyBase64: privacyKit.encodeBase64(new Uint8Array(recipient.publicKey)),
+                }, signedIn.credential.token));
+            expect(issued.status).toBe(200);
+            const assertion = HomeLoginAssertionResponseV1Schema.parse(await issued.json());
+            const entered = await fetch(new URL(HOME_LOGIN_HTTP_PATH_V1, home.baseUrl), post({ v: 1, assertion }));
+            expect(entered.status).toBe(401);
+            expect(await entered.json()).toEqual({ error: ACCOUNT_DIRECTORY_ERROR_CODES_V1.directoryLinkNotFound });
+
+            const homeDb = new DatabaseSync(join(home.dataDir, "happier-server-light.sqlite"), { readOnly: true });
+            try {
+                const state = homeDb.prepare(`SELECT
+                    (SELECT count(*) FROM "Account") AS accounts,
+                    (SELECT count(*) FROM "AccountDirectoryLink") AS links,
+                    (SELECT count(*) FROM "Machine") AS machines`).get();
+                expect(state).toMatchObject({ accounts: 0, links: 0, machines: 0 });
+            } finally {
+                homeDb.close();
+            }
+        } finally {
+            await home.stop();
+        }
+    }, 240_000);
 
     it.each(["keyless", "keyed"] as const)("finishes a %s Directory sign-in when only the Home's settings hold its address", async (mode) => {
         applyDirectoryOAuthEnv(harness, { HAPPIER_PUBLIC_SERVER_URL: undefined });

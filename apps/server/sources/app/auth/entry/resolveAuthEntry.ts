@@ -83,6 +83,7 @@ type HomeActionRequestContext = Readonly<{
     env: NodeJS.ProcessEnv;
     principal: AuthEntryPrincipal | null;
     requestIp?: unknown;
+    purpose?: 'home' | 'account_service';
     /** Whether a password-reset link can be mailed now; said on the password sign-in action. */
     emailDeliveryReady?: boolean;
 }>;
@@ -329,7 +330,11 @@ function projectHomeAuthEntryProjection(
     request: HomeActionRequestContext,
     allowAutoRedirect: boolean,
 ): AuthEntryProjectionV1 {
-    const actions = projectHomeAuthenticationActions(homeMethods, request);
+    const hasEncryptedAccountKeySignup = homeMethods.decisions.find(({ id }) => id === 'key_challenge')
+        ?.allowedProvisionModes.includes('e2ee');
+    const actions = projectHomeAuthenticationActions(homeMethods, request)
+        .filter((action) => request.purpose !== 'account_service' || hasEncryptedAccountKeySignup
+            || action.methodId !== 'key_challenge' || action.action !== 'provision');
     const autoRedirectAction = allowAutoRedirect && request.principal === null
         ? selectAuthAutomaticStart(request.env, actions)
         : null;
@@ -891,6 +896,7 @@ export async function resolveAuthEntry(
     const email = input.scope.kind === 'home' && 'email' in input ? input.email : undefined;
     const request: HomeActionRequestContext = {
         env: context.env,
+        ...(input.purpose ? { purpose: input.purpose } : {}),
         principal: context.principal ?? null,
         ...(context.requestIp === undefined ? {} : { requestIp: context.requestIp }),
         emailDeliveryReady,

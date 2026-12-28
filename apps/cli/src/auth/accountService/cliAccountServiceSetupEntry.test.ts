@@ -636,7 +636,7 @@ describe('production CLI Account Service approval continuation', () => {
     authAndSetupMachineIfNeededMock.mockClear();
     registerMachineWithAuthenticatedHomeRuntimeMock.mockClear();
     closeHomeTransportMock.mockClear();
-    promptMultipleChoiceMock.mockClear();
+    promptMultipleChoiceMock.mockReset();
     authenticateCliAccountServiceMock.mockClear();
     runCliAccountServiceHomeEntryMock.mockReset().mockImplementation(
       (...args) => runCliAccountServiceHomeEntryActual.fn!(...args),
@@ -1170,6 +1170,34 @@ describe('production CLI Account Service approval continuation', () => {
 
     expect(fetchServerFeaturesSnapshotMock).not.toHaveBeenCalled();
     expect(acquireTerminalAuthEnrollmentRuntimeMock).not.toHaveBeenCalled();
+    expect(authenticateCliAccountServiceMock).not.toHaveBeenCalled();
+  });
+
+  it('offers direct sign-in on a private HTTP Home that advertises self mode', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-private-home-'));
+    roots.push(happyHomeDir);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    const homeUrl = 'http://10.200.95.2:3005';
+    const snapshot = readyAccountServiceFeatures({ ...accountService, canonicalServerUrl: homeUrl });
+    fetchServerFeaturesSnapshotMock.mockResolvedValue({
+      ...snapshot,
+      features: { ...snapshot.features, signInService: { v: 1, mode: 'self' } },
+    });
+    promptMultipleChoiceMock.mockResolvedValueOnce('direct');
+
+    await expect(runCliAccountServiceSetupEntry({
+      context: {
+        kind: 'explicit',
+        target: { kind: 'https_url', url: homeUrl },
+      },
+      promptInputFn: async () => 'd',
+    })).resolves.toEqual({ kind: 'direct_home_selected' });
+    expect(promptMultipleChoiceMock).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.arrayContaining([expect.objectContaining({ id: 'direct' })]),
+      expect.objectContaining({ defaultId: 'direct' }),
+    );
+    expect(fetchCliHomeAuthEntryMock).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: homeUrl, purpose: 'home' }));
     expect(authenticateCliAccountServiceMock).not.toHaveBeenCalled();
   });
 

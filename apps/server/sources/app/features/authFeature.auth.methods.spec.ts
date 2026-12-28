@@ -148,6 +148,19 @@ describe("resolveAuthFeature (auth.methods)", () => {
         expect(misconfig).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: "auth_mtls_keyless_unavailable" })]));
     });
 
+    it("tells the operator when the encryption settings leave no kind of account to create", () => {
+        const misconfigFor = (keylessAccounts: string) => resolveAuthFeature({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "plaintext_only",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: keylessAccounts,
+        } as NodeJS.ProcessEnv)?.capabilities?.auth?.misconfig ?? [];
+
+        expect(misconfigFor("0")).toEqual([expect.objectContaining({
+            code: "auth_no_account_mode",
+            envVars: ["HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED"],
+        })]);
+        expect(misconfigFor("1")).toEqual([]);
+    });
+
     it("enables keyless OAuth provisioning on optional servers regardless of DEFAULT_ACCOUNT_MODE", () => {
         const feature = resolveAuthFeature({
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",

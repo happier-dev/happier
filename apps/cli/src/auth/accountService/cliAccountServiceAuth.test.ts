@@ -501,12 +501,40 @@ describe('CLI Account Service authentication', () => {
       .toEqual({ kind: 'key_required' });
   });
 
-  it('gives a person who creates a Plain Account with a provider their key', async () => {
+  it('does not give a person a recovery key for a new Plain Account', async () => {
     const { outcome } = await continueWithGitHub({ action: 'provision', encryptionMode: 'plain',
       finalize: () => Response.json({ success: true, token: 'new-directory-token', accountCreated: true }) });
 
-    expect(outcome).toEqual({ kind: 'authenticated', credential: { token: 'new-directory-token' },
-      recoveryKey: new Uint8Array(32).fill(11) });
+    expect(outcome.kind).toBe('authenticated');
+    expect('recoveryKey' in outcome).toBe(false);
+  });
+
+  it.each(['account key', 'provider'] as const)('still hands over the key of an Account it just made when the service stops answering (%s)', async (way) => {
+    const key = new Uint8Array(32).fill(11);
+    const outcome = await authenticateCliAccountService({
+      service: selection,
+      method: way === 'provider'
+        ? { kind: 'provider', providerId: 'github', action: 'provision', mode: 'keyed' }
+        : { kind: 'key', action: 'provision', mode: 'keyed' },
+    }, {
+      randomBytes: () => key,
+      request: async (path) => {
+        if (path === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) throw new TypeError('fetch failed');
+        if (path === '/v1/auth/challenge' || path === '/v1/auth/account-directory/challenge') return Response.json(keyChallenge('new-account'));
+        return Response.json({ success: true, token: 'new-directory-token', accountCreated: true });
+      },
+      runBrowserCallback: async ({ expected }) => ({ pending: 'pending_github', ...expected }),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'authenticated',
+      credential: {
+        token: 'new-directory-token',
+        accountContentPrivateKey: deriveAccountMachineKeyFromRecoverySecret(key),
+        accountContentRoot: deriveAccountContentRootV2(key),
+      },
+      recoveryKey: key,
+    });
   });
 
   // Services from before `accountCreated` also can't check this proof: they refuse before they create an Account.

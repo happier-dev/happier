@@ -11,6 +11,7 @@ import {
     resolveEffectiveAuthMethodDecisions,
     toPublishedAuthMethods,
 } from "@/app/auth/methods/effectiveAuthMethods";
+import { resolveAllowedAccountProvisionModes } from "@/app/auth/methods/accountProvisionModes";
 import { resolveMtlsHomeAdmissionForDecisions } from "@/app/auth/methods/mtlsHomeAdmission";
 import { resolveKeylessAccountsEnabled } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 import { resolveKeylessAutoProvisionEligibility } from "@/app/auth/keyless/resolveKeylessAutoProvisionEligibility";
@@ -149,6 +150,15 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
                 providerId: resolver.id,
             });
         }
+    }
+
+    if (resolveAllowedAccountProvisionModes(env).length === 0) {
+        misconfig.push({
+            code: "auth_no_account_mode",
+            message: "Nobody can create an account by email or with a provider: only unencrypted accounts are allowed, but they are turned off. Set HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED=1 or allow encrypted accounts with HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=optional.",
+            kind: "auth-account-mode",
+            envVars: ["HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED"],
+        });
     }
 
     if (mtlsEnv.enabled && !mtlsGateEnabled && !mtlsAdmission.provision.e2ee && !mtlsAdmission.restoreExisting) {

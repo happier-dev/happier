@@ -307,7 +307,7 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
     it.each([
         { home: "permits only encrypted Accounts", policy: { permittedAccountModes: ["e2ee"] }, born: "e2ee" },
         { home: "admits new Accounts only by invitation", policy: { admission: "invitation_only" }, born: null },
-        { home: "names no rule", policy: null, born: "plain" },
+        { home: "names no rule", policy: null, born: "e2ee" },
     ])("applies the Home's rules to a new Account asked for through the account service when the Home $home", async ({ policy, born }) => {
         harness.resetEnv({
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "1",

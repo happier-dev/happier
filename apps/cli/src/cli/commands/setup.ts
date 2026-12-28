@@ -171,6 +171,8 @@ function describeAccountServiceEntryOutcome(result: AccountServiceEntryOutcome):
             return RestrictedMachineRecoveryKeySignInError.message;
         case 'key_required':
             return 'That account needs its account key to sign in on this computer. You can still connect directly to a Home.';
+        case 'signup-disabled':
+            return 'This sign-in service does not allow creating an account with that method.';
         case 'account-not-found':
             return 'No account on that sign-in service uses this account key. Check the key, or connect directly to a Home.';
         case 'update_required':
@@ -1066,6 +1068,7 @@ export async function handleSetupCommand(
             || result.kind === RestrictedMachineRecoveryKeySignInError.code
             || result.kind === 'key_required'
             || result.kind === 'account-not-found'
+            || result.kind === 'signup-disabled'
             || result.kind === 'update_required'
             || result.kind === 'identity_mismatch'
             || result.kind === 'destination_mismatch'

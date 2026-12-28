@@ -568,15 +568,20 @@ function registerKeyChallengeAuthRoutesForPurpose(
                     if (!provisionAction?.enabled || provisionAction.mode !== "keyed") {
                         throw new Error("signup-disabled");
                     }
-                    // The effective decision that admitted this request also says which mode the
-                    // Home wants. The deployment default stands only where the Home names no mode
-                    // and permits that default.
+                    // A new Directory Account key always protects an encrypted
+                    // Account. A regular Home key challenge retains its existing default.
                     const homePolicy = homeAuthenticationPolicy.authentication;
                     const homeDecidesMode = (homePolicy.status === "narrowed"
                             && homePolicy.policy.recommendedProvisioningMode !== undefined)
                         || !isAccountProvisionModePermittedByHomePolicy(homePolicy, effectiveDefaultEncryptionMode);
-                    const freshEncryptionMode = (homeDecidesMode ? keyChallengeDecision?.recommendedProvisionMode : null)
-                        ?? effectiveDefaultEncryptionMode;
+                    if (purpose.tokenKind === "account_directory"
+                        && !keyChallengeDecision?.allowedProvisionModes.includes("e2ee")) {
+                        throw new Error("signup-disabled");
+                    }
+                    const freshEncryptionMode = purpose.tokenKind === "account_directory"
+                        ? "e2ee"
+                        : (homeDecidesMode ? keyChallengeDecision?.recommendedProvisionMode : null)
+                            ?? effectiveDefaultEncryptionMode;
                     if (freshEncryptionMode === "e2ee" && !contentKeyBinding) {
                         throw new Error("content_public_key_required");
                     }
