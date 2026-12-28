@@ -45,7 +45,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function makeArtifacts(count: number): DecryptedArtifact[] {
+function makeArtifacts(count: number): Extract<DecryptedArtifact, { isDecrypted: true }>[] {
   return Array.from({ length: count }, (_, index) => ({
     id: `art-${index}`,
     title: `Document ${index}`,

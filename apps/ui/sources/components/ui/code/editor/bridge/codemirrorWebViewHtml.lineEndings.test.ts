@@ -224,7 +224,11 @@ describe('native CodeMirror WebView line endings', () => {
                 fileEditorFeatureEnabled: true, filesEditorWebMonacoEnabled: true, filesEditorNativeCodeMirrorEnabled: true,
                 filesEditorAutoSave: false, filesEditorChangeDebounceMs: 10, mountedRef, refreshAll: async () => {} });
             observed.current = editor;
-            return editor.isEditingFile ? React.createElement(CodeMirrorWebViewSurface, { ref: editor.editorHandleRef,
+            const { editorHandleRef } = editor;
+            const publishHandle = React.useCallback((handle: CodeEditorHandle | null) => {
+                editorHandleRef.current = handle;
+            }, [editorHandleRef]);
+            return editor.isEditingFile ? React.createElement(CodeMirrorWebViewSurface, { ref: publishHandle,
                 resetKey: String(editor.editorResetKey), value: editor.editorSeedText, language: null,
                 history: editor.history, onChange: editor.onEditorChange }) : null;
         }

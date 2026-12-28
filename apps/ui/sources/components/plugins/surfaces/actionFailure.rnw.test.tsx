@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -40,7 +41,7 @@ describe('unknown Action settlement at the existing manual Retry surface', () =>
                 adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, overlays: true }),
                 handlers: {
                     publishCurrentUiContext: () => undefined,
-                    executeAction: async ({ action }) => {
+                    executeAction: async ({ action }): Promise<JsonValue> => {
                         // Independent Account state remains readable; only the list read is under test.
                         if (action === TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1) return { v: 1, availability: 'absent', views: [], revision: 'revision-1' };
                         if (action === TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1) return { v: 1, pins: [] };

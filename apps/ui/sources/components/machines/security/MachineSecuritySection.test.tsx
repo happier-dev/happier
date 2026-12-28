@@ -25,6 +25,7 @@ function model(
 ): MachineUpdatesModel {
   return {
     observation,
+    checkedAt: null,
     status: observation?.status ?? 'unknown',
     reason: observation?.reason ?? null,
     backend: observation?.backend ?? null,

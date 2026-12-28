@@ -96,7 +96,7 @@ describe('Terminal page renderer ownership', () => {
         const splitTabs = [{ ...tabs[0]!, tabId: 'split', title: 'Server', members: [half('server', 'Server'), half('tests', 'Tests')] }];
         const split: SessionTerminalWorkspaceV1 = { v: 1, activeTabId: 'split', showList: false, tabs: [{ id: 'split', focusedTerminalId: 'tests',
             terminals: [{ id: 'server', target: { kind: 'workspace_shell' } }, { id: 'tests', target: { kind: 'workspace_shell' } }],
-            root: { kind: 'split', id: 'halves', axis: 'horizontal', ratio: 0.5,
+            root: { kind: 'split', id: 'halves', ratio: 0.5,
                 first: { kind: 'leaf', terminalId: 'server' }, second: { kind: 'leaf', terminalId: 'tests' } } }] };
         const ran: Array<readonly [string, Readonly<Record<string, unknown>> | undefined]> = [];
         const run = (actionId: string, input?: Readonly<Record<string, unknown>>) => { ran.push([actionId, input]); };

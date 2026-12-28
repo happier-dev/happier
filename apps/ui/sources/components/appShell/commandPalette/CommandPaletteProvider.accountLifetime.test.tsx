@@ -244,15 +244,18 @@ it('keeps an Action opened from Home Search current after the palette is dismiss
     const pluginId = 'qa.account-dismissed';
     const sourceCustody = { kind: 'account_release' as const, pluginId, version: '1.0.0', archiveDigestSha256: `sha256:${'b'.repeat(64)}` };
     const hostAccountOrigin = { serverId, accountId: lifetime.scope.accountId, custodyId: 'account-dismissed-release', sourceCustody };
+    const actionProjection = {
+        id: 'echo', pluginId, occurrenceId: hostAccountOrigin.custodyId,
+        hostAccountOrigin, title: 'Account Dismissed Echo', scopes: ['global'], surfaces: ['ui'], placementBindings: ['commandPalette'],
+        execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'echo' }, invokingUi: true },
+        dangerLevel: 'safe', available: true,
+        inputHints: { fields: [{ path: 'message', title: 'Message', widget: 'text', required: true }] },
+    } satisfies PluginUiActionProjection;
     const projection = normalizePluginUiProjection({ v: 2, generation: 1,
         installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Account Dismissed', enabled: true, version: '1.0.0',
             source: { kind: 'archive', locator: 'account-dismissed.tgz' }, occurrenceId: hostAccountOrigin.custodyId, sourceCustody } },
         agentsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [], familiesById: {},
-        actionsById: { [`${pluginId}/echo`]: { id: 'echo', pluginId, occurrenceId: hostAccountOrigin.custodyId,
-            hostAccountOrigin, title: 'Account Dismissed Echo', scopes: ['global'], surfaces: ['ui'], placementBindings: ['commandPalette'],
-            execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'echo' }, invokingUi: true },
-            dangerLevel: 'safe', available: true,
-            inputHints: { fields: [{ path: 'message', title: 'Message', widget: 'text', required: true }] } } satisfies PluginUiActionProjection },
+        actionsById: { [`${pluginId}/echo`]: actionProjection },
     });
     let paletteShown = true;
     function Wrapper({ children }: React.PropsWithChildren) {

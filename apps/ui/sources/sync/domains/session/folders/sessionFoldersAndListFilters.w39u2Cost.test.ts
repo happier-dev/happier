@@ -364,7 +364,7 @@ describe('W39-U2 session folders, row view models & list filter cost contracts',
             scm: {
                 pullRequestNumber: 42,
                 pullRequestState: 'open' as const,
-                pullRequestChecks: 'passing' as const,
+                pullRequestChecks: 'success' as const,
                 changedFiles: 3,
                 linesAdded: 10,
                 linesRemoved: 2,
@@ -382,7 +382,7 @@ describe('W39-U2 session folders, row view models & list filter cost contracts',
         })).not.toBe(vm0);
         expect(buildSessionListRowViewModel({
             ...singleBase,
-            scm: { ...singleBase.scm, pullRequestChecks: 'failing' as const },
+            scm: { ...singleBase.scm, pullRequestChecks: 'failure' as const },
         })).not.toBe(vm0);
     });
 

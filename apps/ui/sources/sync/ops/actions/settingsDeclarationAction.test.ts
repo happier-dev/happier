@@ -1521,7 +1521,9 @@ describe('keyboard and desktop Settings Actions', () => {
         const desktopKind = vi.spyOn(desktopHostBoundary, 'desktopHostKind').mockReturnValue('electron');
         const desktopHost = vi.spyOn(desktopHostBoundary, 'isDesktopHost').mockReturnValue(true);
         const invoke = vi.spyOn(desktopHostBoundary, 'invokeDesktopHost').mockImplementation(async (command, args) => {
-            if (command === 'desktop_set_native_title_bar') useNativeTitleBar = args?.useNativeTitleBar === true;
+            if (command === 'desktop_set_native_title_bar' && args && typeof args === 'object' && 'useNativeTitleBar' in args) {
+                useNativeTitleBar = args.useNativeTitleBar === true;
+            }
             return { strategy: 'custom-controls', canSetNativeTitleBar: true, useNativeTitleBar,
                 nativeTitleBarRestartRequired: useNativeTitleBar };
         });

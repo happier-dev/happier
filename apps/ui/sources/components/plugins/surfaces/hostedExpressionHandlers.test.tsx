@@ -7,6 +7,7 @@ import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/art
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { hashRegistryCopyContentV1, makeRegistryPublishedAssetPackIdV1, projectRegistryAssetPackListingV1 } from '@happier-dev/protocol/registries';
 import { PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1 } from '@happier-dev/protocol/plugins/ui';
+import { SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev/plugin-sdk/testing';
 import type { PluginHostedWebBridgeEnvelopeV1, PluginUiHostApiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { createGifMediaSourceFixture } from '@/dev/testkit/fixtures/gifMediaSourceFixture';
@@ -104,7 +105,7 @@ it('adds an authenticated Studio reaction and opens the expression picker only f
         const identity = { instanceId: 'studio-instance', mountNonce: 'studio-mount' };
         const context = {
             mount: { kind: 'destination', destination: { pluginId: surface.pluginId, localId: surface.contributionId }, container: 'rightPane' },
-            target: { kind: 'app' },
+            target: { kind: 'app' }, accountEncryptionMode: 'plain', theme: SURFACE_CONTEXT_THEME_FIXTURE,
             platform: 'web', locale: 'en', direction: 'ltr', colorScheme: 'light', contrast: 'normal',
             textScale: 1, reducedMotion: false, screenReaderEnabled: false,
             safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 }, translations: {},
@@ -308,7 +309,7 @@ it.each(['get', 'manage'] as const)('opens a posted Studio sticker’s pack with
     const identity = { instanceId: 'sticker-instance', mountNonce: 'sticker-mount' };
     const context = {
         mount: { kind: 'destination', destination: { pluginId: surface.pluginId, localId: surface.contributionId }, container: 'rightPane' },
-        target: { kind: 'app' },
+        target: { kind: 'app' }, accountEncryptionMode: 'plain', theme: SURFACE_CONTEXT_THEME_FIXTURE,
         platform: 'web', locale: 'en', direction: 'ltr', colorScheme: 'light', contrast: 'normal',
         textScale: 1, reducedMotion: false, screenReaderEnabled: false,
         safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 }, translations: {},

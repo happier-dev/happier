@@ -138,7 +138,7 @@ describe('W30-A UI Inbox Projection & Activity Badge Selector Cost Contracts', (
 
         // With 1 snoozed standing out of 200 sessions, snoozed retains exact array identity across unrelated updates
         const standings = {
-            [buildSessionOrganizationSessionKey('server-1', 'sess-42')]: { standing: true as const, remindAt: 99_999_999, updatedAt: 1 },
+            [buildSessionOrganizationSessionKey('server-1', 'sess-42')]: { sessionId: 'sess-42', standing: true, remindAt: 99_999_999, updatedAt: 1 },
         };
         const withSnooze1 = deriveInboxSnoozedSessions(sessionsById, standings, 20_000, snoozed1);
         expect(withSnooze1).toHaveLength(1);

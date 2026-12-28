@@ -2904,7 +2904,7 @@ describe('Plugin Account Availability reader', () => {
             hostBundledUi: [{
                 pluginId: manifest.id,
                 pluginVersion: manifest.version,
-                displayName: manifest.displayName,
+                displayName: typeof manifest.displayName === 'string' ? manifest.displayName : manifest.displayName.fallback,
                 packageName: '@happier-dev/plugins-fixture',
                 normalizedManifest: declaredManifest,
                 entriesById: {},
@@ -2916,10 +2916,10 @@ describe('Plugin Account Availability reader', () => {
             kind: 'available', availabilityCursor: 42,
         });
         expect(readerFor(true).readCurrentAccountDataCapability({ pluginId: manifest.id }).kind).toBe('unavailable');
-        const optionalStorage = {
+        const optionalStorage = PluginPortableReleaseManifestV1Schema.parse({
             ...manifest,
             hostAccess: { required: [], optional: manifest.hostAccess.required },
-        };
+        });
         expect(readerFor(false, optionalStorage).readCurrentAccountDataCapability({ pluginId: manifest.id }).kind).toBe('unavailable');
     });
 

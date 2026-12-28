@@ -10,6 +10,7 @@ import type { SplitCanvasHostControls } from '../../splitCanvas/components/Split
 import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from '../WorkspaceNavigationContext';
 import { WorkspaceShell } from '../WorkspaceShell';
 import { createWorkspaceState, reduceWorkspaceState, type WorkspaceState, type WorkspaceTab } from '../workspaceState';
+import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import { WorkspaceTitleBar } from './WorkspaceTitleBar';
 import { createWorkspaceBarGeometry, WorkspaceBarGeometryContext } from './workspaceBarGeometry';
 import { createWorkspaceNavigationAdapter } from '../workspaceNavigationAdapter';
@@ -137,7 +138,7 @@ function threePanes(): WorkspaceState {
 describe('WorkspaceTitleBar', () => {
     it.each([
         { query: '', title: 'Pull Requests', icon: 'git-pull-request' },
-        { query: '?view=tasks', title: 'Tasks', icon: 'task' },
+        { query: '?view=tasks', title: 'Tasks', icon: 'check-square' },
         { query: '?view=missing', title: 'Pull Requests', icon: 'git-pull-request' },
     ])('shows the declared title and glyph for a plugin tab with query "$query"', async ({ query, title, icon }) => {
         const page: PluginPage = {
@@ -148,7 +149,7 @@ describe('WorkspaceTitleBar', () => {
         };
         const tasks: PluginPage = {
             ...page, id: 'plugin:acme.triage:tasks', descriptorId: 'tasks', localId: 'tasks',
-            label: 'Tasks', icon: 'task', routePath: '/plugins/acme.triage/tasks',
+            label: 'Tasks', icon: resolvePluginUiIconName('task'), routePath: '/plugins/acme.triage/tasks',
         };
         const catalog = resolveCompactAppDestinations({ pages: [page, tasks],
             builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });

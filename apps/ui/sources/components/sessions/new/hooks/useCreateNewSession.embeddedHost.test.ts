@@ -19,6 +19,7 @@ import { SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2} from '@happi
 import { sealEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/schemas';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -294,9 +295,9 @@ describe('useCreateNewSession (embedded new chat)', () => {
     const selectedProfileId = 'builtin:work';
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
     // Nobody picked it for this draft; it runs through a connected Provider.
-    const modelSelection = { v: 2 as const, updatedAt: 1, ref: {
-      source: 'account_provider_connection' as const, agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'glm-4.7',
-    } };
+    const modelSelection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
+      source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'glm-4.7',
+    } });
     const authoringDraft = buildNewSessionAuthoringDraftFromResolvedInputs({
       directory: '/tmp', prompt: 'Summarize the document', connectedServices: null, profileId: selectedProfileId, modelSelection,
     });

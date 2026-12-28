@@ -1510,9 +1510,9 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
                     stageTranscriptMessage: async () => { throw new Error('setup_has_no_session_messages'); },
                 },
                 getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
-                trackedSessionsByKey: new Map(), pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
-                getApiMachineForSessions: () => client, spawnResourceCleanupByPid: new Map(), sessionAttachCleanupByPid: new Map(),
-                connectedServicesRestartRequestedPids: new Set(),
+                trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+                getApiMachineForSessions: () => client, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
                 resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
                     serverUrl: server.baseUrl, resolveCurrentMachineId: () => machine.id,
                     resolveCurrentServerIdentityId: () => server.homeId }),

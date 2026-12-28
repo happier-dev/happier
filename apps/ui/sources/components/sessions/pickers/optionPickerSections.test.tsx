@@ -55,7 +55,9 @@ describe('Option picker descriptor publication', () => {
         type Value = string | null;
         const status = (key: string, label: string) => ({ value: null as Value, key, label, description: 'Broker offline',
             disabled: true, availability: 'unavailable' as const });
-        const folded = foldUnavailableRows<OptionPickerOption<Value>, OptionPickerSection<Value>>({
+        type ModelOption = OptionPickerOption<Value> & { availability: 'available' | 'unavailable' };
+        type ModelSection = Omit<OptionPickerSection<Value>, 'options'> & { options: readonly ModelOption[] };
+        const folded = foldUnavailableRows<ModelOption, ModelSection>({
             sections: [
                 { id: 'native', options: [{ value: 'model-a' as Value, label: 'Model A', availability: 'available' as const }] },
                 { id: 'team-resource:t1:muse', options: [status('team-resource:t1:muse', 'Muse')] },

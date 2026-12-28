@@ -130,7 +130,7 @@ describe('SessionDetailsPanel browser product mount', () => {
         expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
             serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false,
         })).kind).toBe('available');
-        const input = await renderInput(createWorkspaceGalleryDetailsTab({ kind: 'gallery', path: 'media/screenshots' }));
+        const input = await renderInput({ ...createWorkspaceGalleryDetailsTab({ kind: 'gallery', path: 'media/screenshots' }), isPinned: true, isPreview: false });
         const renderer = (await renderers({ scopeId })).find(candidate => candidate.id === 'session-gallery')!;
         let destination: ReturnType<typeof useAppPaneScope> | undefined;
         function GalleryDestination() {

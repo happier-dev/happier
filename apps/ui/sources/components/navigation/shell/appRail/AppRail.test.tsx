@@ -20,7 +20,7 @@ import { t } from '@/text';
 import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import type { PluginPage } from '@/components/plugins/pages/pluginPages';
 import { AppRail, AppRailSurface } from './AppRail';
-import { navigationPlacementPatch } from '@/sync/domains/settings/navigationPlacement';
+import { navigationPlacementPatch, StoredNavigationSurfacePlacementsV1Schema } from '@/sync/domains/settings/navigationPlacement';
 import { AppShellPeekProvider } from './AppShellPeek';
 import { AppRailAccount } from './AppRailAccount';
 import { AppRailSlot } from './AppRailSlot';
@@ -341,11 +341,11 @@ describe('AppRail measured room', () => {
         await feature.unmount();
         const renderRail = (placement: 'pinned' | 'overflow') => {
             getStorage().getState().applyLocalSettings({
-                navigationSurfacePlacementsV1: navigationPlacementPatch('appRail', {
+                navigationSurfacePlacementsV1: StoredNavigationSurfacePlacementsV1Schema.parse(navigationPlacementPatch('appRail', {
                     orderedIds: [],
                     placements: { 'app-rail-usage': 'hidden', 'app-rail-machines': 'hidden',
                         'app-rail-account': 'hidden', [id]: placement },
-                }),
+                })),
             }, { source: 'ui' });
             return renderScreen(
                 <InjectedAuthProvider credentials={null}><InboxSummaryProvider>

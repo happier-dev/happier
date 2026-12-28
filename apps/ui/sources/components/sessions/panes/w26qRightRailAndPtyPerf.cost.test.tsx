@@ -97,7 +97,7 @@ describe('W26-Q right-rail & PTY UI cost contracts', () => {
         vi.setSystemTime(noon);
 
         const entries = Array.from({ length: 12 }, (_, index) => makeOutlineEntry(index, noon - (12 - index) * 10_000));
-        const onEntryPress = vi.fn(() => ({ status: 'jumped' as const }));
+        const onEntryPress = vi.fn(() => ({ status: 'scrolled' as const }));
         const WrappedList = (props: { newestTurn: 'working' | 'waiting' | null }) => (
             <TranscriptNavigationEntryList
                 entries={entries}

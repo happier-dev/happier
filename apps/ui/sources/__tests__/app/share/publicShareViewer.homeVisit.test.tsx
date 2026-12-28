@@ -11,7 +11,7 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { captureActiveServerRuntimeTarget, publishActiveServerRuntimeOrigin, setActiveServerId, setServerProfileIdentityForUrl, setServerProfileShareableUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { installPublicShareViewerCommonModuleMocks } from './publicShareViewerTestHelpers';
 
-(globalThis as typeof globalThis & { expo?: unknown }).expo = { EventEmitter: class {} };
+vi.stubGlobal('expo', { EventEmitter: class {} });
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('public-share-home-visit');
 installPublicShareViewerCommonModuleMocks();

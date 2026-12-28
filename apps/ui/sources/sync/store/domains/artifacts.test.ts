@@ -34,8 +34,8 @@ describe('createArtifactsDomain', () => {
     it('reads only the requested subject for pending approvals, independent of Inbox size', () => {
         const store = createHarness();
         const subject = 'service_start:source';
-        const rows = Array.from({ length: 1002 }, (_, index) => ({ ...artifact(index), header: {
-            kind: 'approval_request.v1', approvalStatus: index === 1 ? 'executing' : 'approved',
+        const rows = Array.from({ length: 1002 }, (_, index): DecryptedArtifact => ({ ...artifact(index), header: {
+            kind: 'approval_request.v1', title: `Artifact ${index}`, approvalStatus: index === 1 ? 'executing' : 'approved',
             subjectIndexKey: index < 2 ? subject : `unrelated-${index}`,
         } }));
         store.getState().applyArtifacts(rows);

@@ -308,7 +308,7 @@ describe('the Role carried by a Bot template', () => {
             candidates: { skills: [], memoryRules: [] } };
         const seedRow = (id: string, title: string, header: Record<string, unknown>, body: unknown) =>
             home!.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id, title, isDecrypted: true,
-                header, body: JSON.stringify(body), access: 'owner', publicAudience: 'none',
+                header: { ...header, title }, body: JSON.stringify(body), access: 'owner', publicAudience: 'none',
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
         seedRow(draftId, 'Garden', projectBotTemplateArtifactHeaderV1(draft), draft);
         seedRow(pickedId, picked.name, buildRoleArtifactHeaderV1(picked), picked);

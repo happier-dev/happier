@@ -98,7 +98,7 @@ describe('whole-UI inline context provider stability pass 2 cost contracts', () 
                 <SessionContextLayersObservation params={stableParams}>
                     {(layers) => {
                         consumerRenders += 1;
-                        return React.createElement('LayersConsumer', { status: layers.status });
+                        return React.createElement('LayersConsumer', { status: layers.accountStatus });
                     }}
                 </SessionContextLayersObservation>
             );

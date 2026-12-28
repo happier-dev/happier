@@ -76,7 +76,7 @@ describe('main transcript display of origin-session Workflow tools', () => {
             await fresh.unmount();
 
             const appending = { ...params, sessionId: `${params.sessionId}-append` };
-            const appended = await renderHook(useTranscriptRootDerivedItems, {
+            const appended = await renderHook<ReturnType<typeof useTranscriptRootDerivedItems>, Parameters<typeof useTranscriptRootDerivedItems>[0]>(useTranscriptRootDerivedItems, {
                 initialProps: { ...appending, ...messageProps(personMessages), sessionTurns: sessionTurns.slice(0, 1) },
             });
             await appended.rerender(appending);
@@ -84,7 +84,7 @@ describe('main transcript display of origin-session Workflow tools', () => {
             await appended.unmount();
 
             const lateMembership = { ...params, sessionId: `${params.sessionId}-late` };
-            const late = await renderHook(useTranscriptRootDerivedItems, { initialProps: { ...lateMembership, sessionTurns: null } });
+            const late = await renderHook<ReturnType<typeof useTranscriptRootDerivedItems>, Parameters<typeof useTranscriptRootDerivedItems>[0]>(useTranscriptRootDerivedItems, { initialProps: { ...lateMembership, sessionTurns: null } });
             expect(late.getCurrent().groupedItems.map(({ id }) => id)).toEqual(['turn:ask']);
             await late.rerender(lateMembership);
             expectSeparateTools(late.getCurrent().groupedItems);

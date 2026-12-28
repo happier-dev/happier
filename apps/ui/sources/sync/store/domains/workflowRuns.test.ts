@@ -553,6 +553,7 @@ describe('workflow run body store', () => {
 
     it('retains an opened Where across control projections and clears it on an unreadable list projection', () => {
         const run = summary({ id: 'run-1', revision: 4 });
+        if (run.machineId === null) throw new Error('Workflow fixture requires a Machine');
         const where = { machineId: run.machineId, directory: '/repo', workspaceRefId: 'workspace-1' };
         const initial = mergeWorkflowRunBodies({}, [workflowRunRowFromSummary({ ...run, where })]);
         const controlled = mergeWorkflowRunBodies(initial, [workflowRunRowFromSummary({ ...run, revision: 5 })]);

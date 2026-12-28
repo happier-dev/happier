@@ -83,7 +83,7 @@ async function renderPanel(props: Partial<React.ComponentProps<typeof import('./
 describe('ProjectRightPanel', () => {
     it('opens an assigned Project panel command through column admission', async () => {
         const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
-        let command: ReturnType<typeof useKeyboardCommand>;
+        let command: ReturnType<typeof useKeyboardCommand> = () => { throw new Error('Keyboard commands were not mounted'); };
         function Commands() { command = useKeyboardCommand(); return null; }
         const screen = await renderPanel({}, () => {}, content => <KeyboardShortcutProvider handlers={{}}>
             <Commands />{content}

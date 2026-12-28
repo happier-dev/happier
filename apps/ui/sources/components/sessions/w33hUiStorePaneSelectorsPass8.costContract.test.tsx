@@ -442,7 +442,7 @@ describe('W33-H UI Pass 8 — Store & Pane Selector Locality Cost Contracts', ()
             profile: {
                 ...storage.getState().profile,
                 firstName: 'Ada',
-                linkedProviders: [{ id: 'github', login: 'ada', displayName: 'Ada', avatarUrl: null, profileUrl: null }],
+                linkedProviders: [{ id: 'github', login: 'ada', displayName: 'Ada', avatarUrl: null, profileUrl: null, showOnProfile: false }],
             },
         });
 
@@ -469,7 +469,7 @@ describe('W33-H UI Pass 8 — Store & Pane Selector Locality Cost Contracts', ()
             storage.setState({
                 profile: {
                     ...current,
-                    linkedProviders: [{ id: 'github', login: 'grace', displayName: 'Grace', avatarUrl: null, profileUrl: null }],
+                    linkedProviders: [{ id: 'github', login: 'grace', displayName: 'Grace', avatarUrl: null, profileUrl: null, showOnProfile: true }],
                 },
             });
         });

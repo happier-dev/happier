@@ -825,7 +825,7 @@ describe('useMachineTerminalSession', () => {
     it('does not restore a finished borrowed surface before its Account scope is proven', async () => {
         const terminalKey = 'borrowed-other-account';
         replaceTerminalSurfaceState(terminalKey, {
-            terminalId: 'borrowed-other-account-pty', cursor: 7, output: 'private', detectedUrl: { kind: 'generic', url: 'http://localhost:4173/private' },
+            terminalId: 'borrowed-other-account-pty', cursor: 7, output: 'private', detectedUrl: { t: 'url', kind: 'generic', url: 'http://localhost:4173/private' },
             exit: { exitCode: 17, signal: null, scope: { serverId: homeIds.primary, accountId: 'another-account' } },
             outputRetention: { mode: 'byte-offset', retainedFromCursor: 10, availableCursor: 100, truncated: true },
         });
@@ -847,7 +847,7 @@ describe('useMachineTerminalSession', () => {
     });
 
     it.each(['terminal-account', 'another-account'])('shows the address of a kept terminal only to its own Account (%s)', async accountId => {
-        const url = { kind: 'generic' as const, url: 'http://localhost:4173/kept' };
+        const url = { t: 'url' as const, kind: 'generic' as const, url: 'http://localhost:4173/kept' };
         const scope = { serverId: homeIds.primary, accountId };
         const own = accountId === 'terminal-account';
         const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
@@ -1002,7 +1002,7 @@ describe('useMachineTerminalSession', () => {
         expect(terminalOps.ensure).toHaveBeenCalledTimes(1);
         await first.unmount();
 
-        const url = { kind: 'generic' as const, url: 'http://localhost:4173/finished' };
+        const url = { t: 'url' as const, kind: 'generic' as const, url: 'http://localhost:4173/finished' };
         replaceTerminalSurfaceState(terminalKey, { ...readTerminalSurfaceState(terminalKey)!, detectedUrl: url });
         const reopened = await mount();
         await act(async () => reopened.getCurrent().onReady(80, 24));
@@ -1162,7 +1162,7 @@ describe('useMachineTerminalSession', () => {
         const machine = createMachineFixture({ id: 'machine', isShared: true, activeAt: Date.now() });
         await publishMachineInventoryForTest(scope, [machine]);
         const terminalId = 'shared-shell';
-        const url = { kind: 'generic' as const, url: 'http://localhost:4173/shared' };
+        const url = { t: 'url' as const, kind: 'generic' as const, url: 'http://localhost:4173/shared' };
         replaceTerminalSurfaceState(terminalId, { terminalId, cursor: 0, output: 'ready', detectedUrl: url, scope });
         const heldRead = createDeferred<unknown>();
         terminalOps.streamReadBytes.mockResolvedValueOnce({

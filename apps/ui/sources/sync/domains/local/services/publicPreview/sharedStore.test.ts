@@ -219,7 +219,7 @@ describe('shared local-service public-preview store', () => {
     beforeEach(() => {
         rpc.machine.mockReset();
         const observation = { status: 'ready' as const,
-            features: createRootLayoutFeaturesResponse({ features: { localServices: { publicPreview: { enabled: true }, temporaryPreview: { enabled: true } } } }),
+            features: createRootLayoutFeaturesResponse({ features: { localServices: { publicPreview: { enabled: true }, temporaryPreview: { enabled: true, quickTunnel: { enabled: false } } } } }),
         };
         primeServerFeaturesSnapshot({ snapshot: observation });
         primeServerFeaturesSnapshot({ serverId: 'server_1', snapshot: observation });

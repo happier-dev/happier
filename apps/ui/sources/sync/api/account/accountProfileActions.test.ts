@@ -9,6 +9,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createWorkflowAutomationDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -60,7 +61,7 @@ describe('self-profile UI Action admission and acknowledgements', () => {
             const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
             primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
             const automationId = 'profile-check';
-            const triggerId = 'before-name';
+            const triggerId = AutomationTriggerIdSchema.parse('before-name');
             const workflowId = '00000000-0000-4000-8000-000000000091';
             const trigger = { kind: 'action', actionIds: ['account.name.set'], phase: 'before', mode: 'notify' } as const;
             const binding = { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'action' } as const;

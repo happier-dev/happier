@@ -746,7 +746,7 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
                         kind: 'declarative',
                         document: {
                             version: 1,
-                            root: { type: 'text', value: 'Hello memo' },
+                            root: { kind: 'text', text: 'Hello memo' },
                         },
                     },
                 },
@@ -763,8 +763,10 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
                 <SessionWidgetHost
                     sessionId="session-1"
                     serverId="home-a"
-                    session={null}
-                    mountHost="board"
+                    session={undefined}
+                    host="details"
+                    density="full"
+                    canEdit={false}
                     item={declarativeItem}
                     headerAccessory={headerAccessory}
                 />

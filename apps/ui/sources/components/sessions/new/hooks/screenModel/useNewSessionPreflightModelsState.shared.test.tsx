@@ -79,7 +79,8 @@ it('uses fresh configured-default evidence for its exact folder and preserves ro
     capabilityRpc.mockResolvedValueOnce({ ok: true, result: { ...catalog,
         configuredDefaultModel: { cwd: '/repo', modelId: 'configured-model' },
     } });
-    const hook = await renderHook(({ cwd, include, enabled = true }: { cwd: string; include: boolean; enabled?: boolean }) => useNewSessionPreflightModelsState({
+    type Props = { cwd: string; include: boolean; enabled?: boolean };
+    const hook = await renderHook<ReturnType<typeof useNewSessionPreflightModelsState>, Props>(({ cwd, include, enabled = true }) => useNewSessionPreflightModelsState({
         backendTarget: { kind: 'backend', backendId: 'codex' }, selectedMachineId: 'warning-machine',
         capabilityServerId: preflight.serverId, cwd, includeConfiguredDefaultModel: include, enabled,
     }), { initialProps: { cwd: '/repo', include: true } });

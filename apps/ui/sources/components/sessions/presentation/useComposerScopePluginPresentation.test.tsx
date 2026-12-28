@@ -611,7 +611,7 @@ describe('useComposerScopePluginPresentation', () => {
         const pickerRow = { focus: vi.fn(), isConnected: true, getAttribute: (name: string) => name === 'data-testid' ? 'picker-details' : null };
         let candidates = [opener, pickerRow];
         vi.stubGlobal('document', { activeElement: pickerRow, body: {}, documentElement: {}, querySelectorAll: () => candidates });
-        onTestFinished(() => vi.unstubAllGlobals());
+        onTestFinished(() => { vi.unstubAllGlobals(); });
         let setFocused!: React.Dispatch<React.SetStateAction<boolean>>;
         const openSurface = vi.fn<PluginSurfaceOpenHandler>()
             .mockResolvedValueOnce({ ok: false, code: 'unsupported_method', reason: 'destination unavailable' })

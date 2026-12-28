@@ -167,6 +167,7 @@ describe('TeamAuthEntrySurface admission confirmation', () => {
                 invitation={{ token: TOKEN }}
                 target={{ kind: 'saved_profile', profileRef: serverId }}
                 onSelectAction={() => {}}
+                onAdmissionComplete={() => {}}
             />,
         );
         await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-offline')).not.toBeNull());
@@ -192,6 +193,7 @@ describe('TeamAuthEntrySurface admission confirmation', () => {
                 invitation={{ token: TOKEN }}
                 target={{ kind: 'saved_profile', profileRef: serverId }}
                 onSelectAction={() => {}}
+                onAdmissionComplete={() => {}}
             />,
         );
         await waitForHomeGovernance(() => expect(screen.findByTestId('team-join-preview-failed')).not.toBeNull());

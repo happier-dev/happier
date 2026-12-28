@@ -36,9 +36,10 @@ function createModel(includeApproval = true): InboxModel {
         stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
     const sessionPresentation = { sessionsNeedingAttention: [], readySessions: [], markAllReadTargets: [], pendingRequestHydrationTargets: [] };
     return {
+        confirmMachineSignIn: async () => ({ ok: false, errorCode: 'auth_request_expired', error: 'auth_request_expired' }),
         invokePluginSessionControl: async () => ({ kind: 'unavailable' }),
         source: { isDataReady: true, sessionsById: {}, sessionListRowsByServerId: {},
-            ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} },
+            ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {}, audienceScopes: new Map() },
         openApprovals,
         friendRequests: [], sessionPresentation,
         targetBySessionAddress: new Map(), actionOperationEntries: [], pendingReadKeys: new Set(),

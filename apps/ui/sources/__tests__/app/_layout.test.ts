@@ -36,7 +36,7 @@ const invokeDesktopHostSpy = vi.hoisted(() => vi.fn());
 let isAuthenticated = true;
 let segments: string[] = ['(app)'];
 let pathname = '/';
-let endpointConnectivityStatus: 'idle' | 'offline' | 'connecting' | 'online' | 'auth_failed' | 'shutting_down' = 'online';
+let endpointConnectivityStatus: import('@/sync/store/domains/realtime').EndpointConnectivityStatus = 'online';
 let syncErrorState: null | {
     message: string;
     retryable: boolean;

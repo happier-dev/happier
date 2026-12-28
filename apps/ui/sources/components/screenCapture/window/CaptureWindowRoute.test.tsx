@@ -678,9 +678,9 @@ describe('Capture permission route', () => {
     });
 
     it.each([
-        ['send', false, false, false, 'button'], ['addToDraft', false, false, false, 'button'], ['newSession', false, false, false, 'button'],
-        ['send', false, false, false, 'keyboard'], ['addToDraft', false, false, false, 'keyboard'], ['newSession', false, false, false, 'keyboard'],
-        ['send', true, false, false, 'button'], ['send', false, true, false, 'button'], ['send', false, true, true, 'button'],
+        ['send', false, false, false, 'button', undefined], ['addToDraft', false, false, false, 'button', undefined], ['newSession', false, false, false, 'button', undefined],
+        ['send', false, false, false, 'keyboard', undefined], ['addToDraft', false, false, false, 'keyboard', undefined], ['newSession', false, false, false, 'keyboard', undefined],
+        ['send', true, false, false, 'button', undefined], ['send', false, true, false, 'button', undefined], ['send', false, true, true, 'button', undefined],
         ['send', false, false, false, 'button', 'text-on'], ['send', false, false, false, 'button', 'text-off'],
         ['send', false, false, false, 'button', 'resize'], ['send', false, false, false, 'button', 'staged'],
         ['send', false, false, false, 'button', 'before-staging'],

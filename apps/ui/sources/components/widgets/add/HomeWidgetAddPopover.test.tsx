@@ -64,7 +64,7 @@ describe('Add to Home', () => {
             buildAccountWidgetAddSections({ candidates: [widget], instances: [], addInstance, scope, labels })
                 .find(section => section.id === 'plugin:happier.triage')!.entries[0]!.setup!();
         const choice = setup(grid);
-        expect(choice.resolve(choice.initial).status).toBe('ready');
+        expect(choice.resolve?.(choice.initial)?.status).toBe('ready');
         expect(choice.initial.size).toBe('medium');
         expect(choice.sizeChoices?.sizes).toEqual(['small', 'medium', 'wide', 'full', 'tall', 'large']);
         expect(addInstance).not.toHaveBeenCalled();

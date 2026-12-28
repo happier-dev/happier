@@ -84,7 +84,7 @@ async function restoreTeamModelContext(sessionUsePolicy: 'personal_allowed' | 't
         supportsFreeform: false, runtimeDescriptorV1Accepted: true, source: 'dynamic' } });
     const { serverId } = await account.restore({ accountId: 'account-b',
         machines: [createMachineFixture({ id: 'machine-a', activeAt: Date.now() })], features: createRootLayoutFeaturesResponse({ features: {
-        providers: { enabled: true, externalApi: { enabled: false } }, teams: { enabled: true, credentialResources: { enabled: true } },
+        providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } },
     } }), httpAnswers: {
         [ACP_CATALOG_ROWS_ROUTE_V1]: { body: { status: 'present', revision: 1,
             content: { t: 'plain', v: { v: 1, definitions: [] } } } },

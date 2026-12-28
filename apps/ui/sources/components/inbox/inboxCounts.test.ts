@@ -61,11 +61,13 @@ describe('Inbox counts', () => {
     it('names each kind that needs you from the same count the tab shows', () => {
         const item = (key: string, type: InboxItem['type'], kind = 'session') => ({ key, type, view: 'needs_you', producer: 'live',
             source: { kind, id: key, serverId: 'home-a' } }) as unknown as InboxItem;
-        const model = source({
+        const model = {
+            ...source({
+                openApprovals: [{}],
+                actionOperationEntries: [{ reason: 'failed' }, { reason: 'failed' }, { reason: 'review_required' }],
+            }),
             items: [item('decision', 'decision'), item('run', 'approval', 'workflow_run'), item('approval-row', 'approval', 'approval')],
-            openApprovals: [{}],
-            actionOperationEntries: [{ reason: 'failed' }, { reason: 'failed' }, { reason: 'review_required' }],
-        });
+        };
         const kinds = countInboxNeedsYouByKind(model);
         expect(kinds).toEqual({ approvals: 2, decisions: 1, blocked: 0, alerts: 0, failedActions: 2, actions: 1 });
         expect(Object.values(kinds).reduce((sum, count) => sum + count, 0)).toBe(countInboxNeedsYou(model));
@@ -81,7 +83,7 @@ describe('Inbox counts', () => {
         const item = (key: string, kind: string) => ({ key, type: 'blocked', view: 'needs_you', producer: 'live',
             source: { kind, id: key, serverId: 'home-a' } }) as unknown as InboxItem;
         // A failing service's health notice and a Machine's removal reminder ask for the person, but no session is blocked.
-        const model = source({ items: [item('stuck', 'session'), item('health', 'account_notice'), item('removal', 'managed_machine')] });
+        const model = { ...source(), items: [item('stuck', 'session'), item('health', 'account_notice'), item('removal', 'managed_machine')] };
         const kinds = countInboxNeedsYouByKind(model);
         expect(kinds).toMatchObject({ blocked: 1, alerts: 2 });
         expect(Object.values(kinds).reduce((sum, count) => sum + count, 0)).toBe(countInboxNeedsYou(model));

@@ -190,8 +190,8 @@ vi.mock('@/components/sessions/transcript/source/SessionTranscriptSourceContext'
 
 vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
     const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
-    const emptyPending = Object.freeze({ messages: Object.freeze([]), discarded: Object.freeze([]) });
-    const refTarget = Object.freeze({ deleted: false });
+    const emptyPending = Object.freeze({ messages: [], discarded: [], isLoaded: true });
+    const refTarget = Object.freeze({ deleted: false, metadata: null });
     return createStorageModuleMock({
         importOriginal,
         overrides: {
@@ -284,7 +284,7 @@ describe('Heavy transcript mount & message page pipeline cost contracts (W29-G)'
             v: 1,
             sessionId: session.id,
             messageId: 'msg-1',
-            actionId: 'acme/act',
+            observedRevision: 'revision-1',
         });
         expect(resolved).not.toBeNull();
         expect(resolved!.host.sessionId).toBe(session.id);
@@ -295,7 +295,7 @@ describe('Heavy transcript mount & message page pipeline cost contracts (W29-G)'
             v: 1,
             sessionId: session.id,
             messageId: 'msg-2',
-            actionId: 'acme/act',
+            observedRevision: 'revision-1',
         });
         expect(resolvedAgain!.pluginProjectionById).toBe(resolved!.pluginProjectionById);
         expect(spyState.buildV2ProjectionCalls).toBe(1);

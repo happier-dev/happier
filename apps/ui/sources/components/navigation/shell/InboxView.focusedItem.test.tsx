@@ -1,6 +1,6 @@
 import * as React from 'react';
 import '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { act } from 'react-test-renderer';
@@ -190,7 +190,10 @@ describe('InboxView focused item on a phone', () => {
 
   it('restores the Inbox rail width when a wide page opens an item', async () => {
     routerMock.width = 1200;
-    storage.getState().applyLocalSettings({ collectionRailWidthsV1: { inbox: 430 } });
+    const { readCollectionRailWidths, writeCollectionRailWidth } = await import('@/sync/domains/state/paneGeometryUiState');
+    const previousWidth = readCollectionRailWidths().inbox;
+    onTestFinished(() => { writeCollectionRailWidth('inbox', previousWidth ?? null); });
+    writeCollectionRailWidth('inbox', 430);
     const { InboxView } = await import('./InboxView');
     const screen = await renderScreen(<InboxView focusedItem={{ kind: 'approval', serverId: 'home-1', id: 'approval-1' }} />);
     const layout = screen.findHostByTestId('inbox.layout');

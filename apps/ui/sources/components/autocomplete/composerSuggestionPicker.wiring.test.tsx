@@ -318,12 +318,12 @@ describe('composer suggestion picker — host wiring', () => {
             bare: useSessionComposerSuggestions(common),
         }));
         try {
-            expect(await hook.getCurrent().bare['@']('@readme', signal)).toEqual([]);
+            expect(await hook.getCurrent().bare['@']('@readme', signal, () => {})).toEqual([]);
             expect(searchFilesMock.mock.calls.map(([scope]) => scope)).toEqual([null]);
 
             searchFilesMock.mockClear();
             searchFilesMock.mockResolvedValue([file('/home-b/repo/readme.md')]);
-            expect(await hook.getCurrent().addressed['@']('@readme', signal)).toHaveLength(1);
+            expect(await hook.getCurrent().addressed['@']('@readme', signal, () => {})).toHaveLength(1);
             expect(searchFilesMock.mock.calls.map(([scope]) => scope)).toEqual([
                 expect.objectContaining({ serverId, machineId: 'machine-b', rootPath: '/home-b/repo' }),
             ]);

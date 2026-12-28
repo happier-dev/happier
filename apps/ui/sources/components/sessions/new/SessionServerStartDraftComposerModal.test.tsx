@@ -912,8 +912,10 @@ describe('mounted Session server-start recipe composer', () => {
     it('retains section, configuration and tool policy through save/reopen and refuses foreign same-id substitution', async () => {
         const draft = recipe();
         const mounted = await mount(draft);
-        await waitForHomeGovernance(() => expect(mounted.screen.findAllByType(AgentInputSelectionListPopover).some(({ props }: { props: AgentInputSelectionListPopoverProps }) =>
-            props.rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake')))).toBe(true));
+        await waitForHomeGovernance(() => expect(mounted.screen.findAllByType(AgentInputSelectionListPopover).some(node => {
+            const rootStep: AgentInputSelectionListPopoverProps['rootStep'] = node.props.rootStep;
+            return rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake'));
+        })).toBe(true));
         expect(await mounted.submit()).toEqual(draft);
         await mounted.screen.unmount();
         const changed = await mount(draft);
@@ -947,8 +949,10 @@ describe('mounted Session server-start recipe composer', () => {
         });
         const otherHome = await mount(draft, { serverId: otherServerId, machineId: 'machine-1' });
         await waitForHomeGovernance(() => expect(otherHome.screen.findAllByType(SessionAuthoringControls).length).toBeGreaterThan(0));
-        await waitForHomeGovernance(() => expect(otherHome.screen.findAllByType(AgentInputSelectionListPopover).some(({ props }: { props: AgentInputSelectionListPopoverProps }) =>
-            props.rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake')))).toBe(true));
+        await waitForHomeGovernance(() => expect(otherHome.screen.findAllByType(AgentInputSelectionListPopover).some(node => {
+            const rootStep: AgentInputSelectionListPopoverProps['rootStep'] = node.props.rootStep;
+            return rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake'));
+        })).toBe(true));
         expect(otherHome.submitButton().props.disabled).toBe(true);
         await act(async () => {
             otherHome.screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.testID === 'server-start-draft-folder-options')!.props.onSelect('root');

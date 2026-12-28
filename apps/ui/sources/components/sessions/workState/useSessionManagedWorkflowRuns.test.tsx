@@ -78,6 +78,7 @@ beforeEach(async () => {
         const acceptedEnvelopesByRunId: Record<string, string> = {};
         const keyCensusByRunId: Record<string, ReturnType<typeof WorkflowRunRecipientCensusResponseV1Schema.parse>> = {};
         for (const run of page.runs) {
+            if (run.machineId === null) throw new Error('Workflow fixture requires a Machine');
             const metadata = page.metadataByRunId[run.id];
             const materialized = await materializeWorkflowAcceptedSnapshotV1({
                 definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait',
@@ -345,6 +346,7 @@ describe('useSessionManagedWorkflowRuns', () => {
         const hook = await renderHookState(() => useSessionManagedWorkflowRunFlow(run.id, serverId));
         await flushHookEffects({ cycles: 40 });
         expect(hook.getCurrent()).toBeNull();
+        if (run.machineId === null) throw new Error('Workflow fixture requires a Machine');
         const materialized = await materializeWorkflowAcceptedSnapshotV1({
             definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'fresh-wait', document: { text: 'Continue', references: [], attachments: [] } }] }),
             admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },

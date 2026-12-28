@@ -152,7 +152,7 @@ describe('Settings → Account logout redirect', () => {
         update.mockReset();
         reviewAnswers.length = 0;
         const { Modal } = await import('@/modal');
-        if (Modal.confirm !== confirm) vi.mocked(Modal.confirm).mockImplementation(confirm);
+        if (!Object.is(Modal.confirm, confirm)) vi.mocked(Modal.confirm).mockImplementation(confirm);
         if (Modal.prompt !== prompt) vi.mocked(Modal.prompt).mockImplementation(prompt);
         if (Modal.alertAsync !== alertAsync) vi.mocked(Modal.alertAsync).mockImplementation(alertAsync);
         if (Modal.show !== show) vi.mocked(Modal.show).mockImplementation(show);

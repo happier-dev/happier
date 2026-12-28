@@ -51,7 +51,7 @@ describe('managed browser human interactions', () => {
     const capture = result.contextCapture;
     const interactions = capture.interactions!;
     const open = (commandId: string) => result.adapter.dispatchCommand({
-      ...view, kind: 'openView', commandId, platform: 'web',
+      ...view, kind: 'openView', commandId, platform: 'web', focus: false,
       target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' },
     });
     let opening: ReturnType<typeof open> | undefined;

@@ -99,6 +99,8 @@ describe('AgentInput status badges', () => {
             primaryValueSemantics: 'remaining',
             valueLabel: '18%',
             ringValueLabel: '18',
+            ringValueWindowLabel: 'Weekly',
+            ringValueText: '18% left',
             badgeLabel: '18%',
             scopePrefix: 'w.',
             detailRightLabel: '18% left',

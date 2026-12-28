@@ -81,7 +81,7 @@ describe('SessionViewerScope presentable sources', () => {
         await mount('session_online');
         expect(controller!.canPresentSource('computer')).toBe(true);
         expect(controller!.canPresentSource('browser')).toBe(false);
-        await act(async () => { controller!.apply({ kind: 'viewer.open', source: 'browser' }); });
+        await act(async () => { controller!.port.apply({ kind: 'viewer.open', source: 'browser' }); });
         expect(pane!.scopeState?.right.isOpen ?? false).toBe(false);
     });
 

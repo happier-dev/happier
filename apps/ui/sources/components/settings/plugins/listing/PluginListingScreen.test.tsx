@@ -281,14 +281,14 @@ describe('PluginListingScreen', () => {
             readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'noMachine' } } });
         const screen = await renderListing();
         expect(screen.findByTestId('settings.plugins.listing.consent')).toBeTruthy();
-        expect(screen.root.findAll(node => node.type === 'MachineAdministrationTargetSelector')).toHaveLength(0);
+        expect(screen.root.findAll(({ type }: { type: unknown }) => type === 'MachineAdministrationTargetSelector')).toHaveLength(0);
     });
     it('keeps the Install on selector while a Machine can still be chosen', async () => {
         state.value = screenState({ administrationTargetLabel: null, canRunDiscoverActions: false,
             readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'choose' } } });
         const screen = await renderListing();
-        expect(screen.root.findAll(node => node.type === 'MachineAdministrationTargetSelector'
-            && node.props.testIDPrefix === 'settings.plugins.listing.installOn')).toHaveLength(1);
+        expect(screen.root.findAll(({ type, props }: { type: unknown; props: { testIDPrefix?: string } }) =>
+            type === 'MachineAdministrationTargetSelector' && props.testIDPrefix === 'settings.plugins.listing.installOn')).toHaveLength(1);
     });
     describe('with no Machine in the Home', () => {
         const noMachine = async () => {

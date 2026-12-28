@@ -69,7 +69,7 @@ describe('the mounted Project Code destination', () => {
         navigation.initialize(`/projects/${ref.id}/code?serverId=${ref.serverId}`);
         const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null,
             createId: () => `code:${++nextId}` });
-        unregisterWorkspace = registerMountedWorkspaceAction(request => execute(request.actionId, request.input));
+        unregisterWorkspace = registerMountedWorkspaceAction(async request => execute(request.actionId, request.input));
         const browserNavigation: DestinationNavigation = { push: href => {
             navigation.openHref(resolveHref(href));
         }, replace: href => {
@@ -189,7 +189,7 @@ describe('the mounted Project Code destination', () => {
         const servicesHref = `/projects/${ref.id}/services?serverId=${ref.serverId}`;
         navigation.initialize(servicesHref);
         const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null, createId: () => tabId });
-        unregisterWorkspace = registerMountedWorkspaceAction(request => execute(request.actionId, request.input));
+        unregisterWorkspace = registerMountedWorkspaceAction(async request => execute(request.actionId, request.input));
 
         const renderLocation = (href: string) => {
             const url = new URL(href, 'https://happier.test');

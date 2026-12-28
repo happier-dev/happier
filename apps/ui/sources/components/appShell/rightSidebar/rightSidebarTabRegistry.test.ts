@@ -18,7 +18,7 @@ import { createPluginProjectContextFixture } from '@/dev/testkit/fixtures/plugin
 describe('right-sidebar catalog defaults', () => {
   it('pins Resources after Terminal for a Session with a controlling Machine', () => {
     const tabs = resolveSessionRightSidebarTabs({ terminalTabAvailable: true, sessionResourcesAvailable: true });
-    const machineTabs = tabs.filter(tab => tab.railGroup === 'machine');
+    const machineTabs = tabs.filter(tab => tab.owner === 'builtin' && tab.railGroup === 'machine');
     expect(resolveNavigationPlacements(machineTabs).pinned.map(tab => tab.id)).toEqual(['terminal', 'resources']);
     expect(resolveRightSidebarTabs({ scope: 'session', terminalTabAvailable: true }).some(tab => tab.id === 'resources')).toBe(false);
     expect(resolveRightSidebarTabs({ scope: 'project', sessionResourcesAvailable: true }).some(tab => tab.id === 'resources')).toBe(false);

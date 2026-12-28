@@ -335,7 +335,7 @@ describe('useMachineDoctorSnapshotCollection', () => {
         await flushHookEffects({ cycles: 2, turns: 2 });
         const rendersBeforeBatch = renderCount;
 
-        let batchPromise: Promise<void> | undefined;
+        let batchPromise: ReturnType<ReturnType<typeof hook.getCurrent>['fetchMachineDoctorSnapshots']> | undefined;
         await act(async () => {
             batchPromise = hook.getCurrent().fetchMachineDoctorSnapshots(targets);
             await Promise.resolve();

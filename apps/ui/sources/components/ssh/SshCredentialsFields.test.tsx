@@ -130,8 +130,10 @@ describe('SshCredentialsFields', () => {
         expect(authBar.props.overflow).toBeTruthy();
         expect(screen.findAll((node) => node.props?.horizontal === true)).toHaveLength(0);
         const password = screen.findHostByTestId('ssh-fields-sshAuthMethod:password')!;
-        const surface = password.find((node) => node.type === 'View'
-            && node.props.dataSet?.surface === 'tab-bar' && node.props.dataSet?.part === 'tab');
+        const surface = password.find((node) => {
+            const type: unknown = node.type;
+            return type === 'View' && node.props.dataSet?.surface === 'tab-bar' && node.props.dataSet?.part === 'tab';
+        });
         const label = surface.findByType('Text' as never);
         const { paddingVertical = 0, borderWidth = 0, minHeight = 0 } = StyleSheet.flatten(surface.props.style);
         const { lineHeight } = StyleSheet.flatten(label.props.style);

@@ -56,7 +56,7 @@ describe('AttachmentFilePicker', () => {
                 { uri: 'file:///tmp/note.txt', name: 'note.txt', size: 12, mimeType: 'text/plain' },
             ] });
         await renderScreen(<AttachmentFilePicker ref={ref} multiple={false}
-            onAttachmentsPicked={items => draft.push(...items.map(item => item.kind === 'native' ? item.name : item.file.name))} />);
+            onAttachmentsPicked={items => draft.push(...items.map(item => item.kind === 'web' ? item.file.name : item.name))} />);
 
         ref.current!.open();
         await vi.waitFor(() => expect(native.alert).toHaveBeenCalledTimes(1));

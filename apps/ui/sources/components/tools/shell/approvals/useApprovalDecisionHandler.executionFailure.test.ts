@@ -33,7 +33,8 @@ describe('approval decision execution outcome', () => {
             says: () => `${t('ui.pluginUi.actionFailed')} ${t('errors.tryAgain')}` },
     ])('says that nothing changed and the same answer can be given again $name', async ({ code, diagnostic, says }) => {
         const { projectExternalActionHttpError, projectExternalActionHttpFailureV1 } = await import('@happier-dev/protocol/actions/externalActionHttpError');
-        const { requireActionSuccess }: typeof import('@/sync/ops/actions/actionResult') = await import('@/sync/ops/actions/actionResult');
+        const { requireActionSuccess: requireSuccess } = await import('@/sync/ops/actions/actionResult');
+        const requireActionSuccess: typeof requireSuccess = requireSuccess;
         // What the App receives from the Home for a press that never ran.
         const failure = projectExternalActionHttpFailureV1(projectExternalActionHttpError(code, 'press', undefined, undefined, undefined, diagnostic).payload);
         alert.mockClear();
