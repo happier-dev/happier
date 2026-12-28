@@ -6753,6 +6753,7 @@ const embedSettingsTranslations = { ja: translated({
                 description: "このキーがサーバーやチャットから作成するセッションは、このマシンとこのエージェントで実行され、上のフォルダとタグに入ります。",
                 allow: "このキーにセッションの作成を許可",
                 offConsequence: "このキーはセッションを作成できません。アプリは既存のチャットだけを表示できます。",
+                encryptedOwnComputer: "暗号化された埋め込みで新しいチャットを始めるには、自分のコンピューターが必要です。",
                 computer: "マシン",
                 agent: "エージェント",
                 newChat: "埋め込みで新しいチャットを開始",

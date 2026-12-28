@@ -6714,6 +6714,7 @@ const embedSettingsTranslations = { 'zh-Hant': translated({
                 description: "此金鑰從你的伺服器或對話中建立的工作階段，會在這台機器上以這個代理程式執行，並放入上方的資料夾與標籤。",
                 allow: "允許此金鑰建立工作階段",
                 offConsequence: "此金鑰無法建立工作階段。你的應用程式只能顯示既有的對話。",
+                encryptedOwnComputer: "加密嵌入中的新對話需要使用你自己的電腦。",
                 computer: "機器",
                 agent: "代理程式",
                 newChat: "在嵌入中開始新對話",

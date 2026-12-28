@@ -6807,6 +6807,7 @@ const embedSettingsTranslations = { de: translated({
                 description: "Sessions, die dieser Schlüssel von deinem Server oder im Chat erstellt, laufen auf diesem Rechner mit diesem Agenten und landen im Ordner und in den Tags oben.",
                 allow: "Diesem Schlüssel erlauben, Sessions zu erstellen",
                 offConsequence: "Dieser Schlüssel kann keine Sessions erstellen. Deine App kann nur bestehende Chats anzeigen.",
+                encryptedOwnComputer: "Neue Chats in verschlüsselten Einbettungen brauchen einen deiner eigenen Computer.",
                 computer: "Rechner",
                 agent: "Agent",
                 newChat: "Neue Chats in der Einbettung starten",

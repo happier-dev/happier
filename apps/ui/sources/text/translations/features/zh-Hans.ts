@@ -6693,6 +6693,7 @@ const embedSettingsTranslations = { 'zh-Hans': translated({
                 description: "此密钥从你的服务器或对话中创建的会话，会在这台机器上用这个智能体运行，并放入上面的文件夹和标签。",
                 allow: "允许此密钥创建会话",
                 offConsequence: "此密钥不能创建会话。你的应用只能显示已有的对话。",
+                encryptedOwnComputer: "加密嵌入中的新对话需要使用你自己的电脑。",
                 computer: "机器",
                 agent: "智能体",
                 newChat: "在嵌入中开始新对话",

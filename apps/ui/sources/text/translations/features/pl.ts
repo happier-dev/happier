@@ -6820,6 +6820,7 @@ const embedSettingsTranslations = { pl: translated({
                 description: "Sesje tworzone tym kluczem, z twojego serwera lub z czatu, działają na tej maszynie z tym agentem i trafiają do folderu i tagów powyżej.",
                 allow: "Pozwól temu kluczowi tworzyć sesje",
                 offConsequence: "Ten klucz nie może tworzyć sesji. Twoja aplikacja może pokazywać tylko istniejące czaty.",
+                encryptedOwnComputer: "Nowe czaty w szyfrowanych osadzeniach wymagają jednego z Twoich komputerów.",
                 computer: "Maszyna",
                 agent: "Agent",
                 newChat: "Rozpoczynanie nowych czatów w osadzeniu",

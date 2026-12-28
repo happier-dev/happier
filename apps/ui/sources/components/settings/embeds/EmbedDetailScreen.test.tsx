@@ -308,6 +308,31 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         expect(screen.findByTestId('settings-embed-permission-modes')).toBeTruthy();
     });
 
+    it.each(['e2ee', 'plain'] as const)('offers a shared computer for new Embed chats according to the Account mode (%s)', async (mode) => {
+        const harness = await createApiTokenSettingsControllerHarness({ mode });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const shared = createMachineFixture({ id: 'shared-computer', activeAt: Date.now(), isShared: true, accessClass: 'full',
+            access: { custodian: { accountId: 'other-account', displayName: 'Another person' }, role: 'use', resourceMode: mode, accessState: 'ready' } });
+        const own = createMachineFixture({ id: 'own-computer', activeAt: Date.now(), isShared: false });
+        const applyMachines = (machines: typeof shared[]) => storage.getState().applyMachines(machines, true, { sourceServerId: harness.scope.serverId });
+        applyMachines([shared]);
+        const screen = await renderCreate(harness);
+        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe(mode === 'e2ee' ? 'ready' : 'plain'));
+        const creationSwitch = () => screen.findByTestId('settings-embed-sessions-switch')!;
+        expect(creationSwitch().props.disabled).toBe(mode === 'e2ee');
+
+        await act(async () => { applyMachines([shared, own]); });
+        await act(async () => { creationSwitch().props.onValueChange(true); });
+        const picker = () => screen.findAllByType(DropdownMenu)
+            .find(node => node.props.itemTrigger?.itemProps?.testID === 'settings-embed-computer')!;
+        expect(picker().props.items).toContainEqual(expect.objectContaining({ id: own.id, disabled: false }));
+        expect(picker().props.items).toContainEqual(expect.objectContaining({ id: shared.id, disabled: mode === 'e2ee',
+            ...(mode === 'e2ee' ? { subtitle: expect.stringContaining('own computer') } : {}) }));
+        await act(async () => { picker().props.onSelect(shared.id); });
+        expect(picker().props.selectedId).toBe(mode === 'e2ee' ? own.id : shared.id);
+    }, 180_000);
+
     it.each([
         { given: 'an own cloud computer', offered: true },
         { given: 'an encrypted Account', mode: 'e2ee' as const, offered: true },

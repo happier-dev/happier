@@ -80,6 +80,7 @@ export const english = {
             description: "Sessions this key creates, from your server or the chat, run on this machine with this agent, and land in the folder and tags above.",
             allow: "Allow this key to create sessions",
             offConsequence: "This key can’t create sessions. Your app can only show chats that already exist.",
+            encryptedOwnComputer: "New chats in encrypted embeds need one of your own computers.",
             computer: "Machine",
             agent: "Agent",
             newChat: "Start new chats in the embed",

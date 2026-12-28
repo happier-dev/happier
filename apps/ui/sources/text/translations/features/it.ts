@@ -6804,6 +6804,7 @@ const embedSettingsTranslations = { it: translated({
                 description: "Le sessioni create da questa chiave, dal tuo server o dalla chat, girano su questa macchina con questo agente e finiscono nella cartella e nei tag sopra.",
                 allow: "Consenti a questa chiave di creare sessioni",
                 offConsequence: "Questa chiave non può creare sessioni. La tua app può mostrare solo chat esistenti.",
+                encryptedOwnComputer: "Le nuove chat nelle integrazioni cifrate richiedono uno dei tuoi computer.",
                 computer: "Macchina",
                 agent: "Agente",
                 newChat: "Avvia nuove chat nell’incorporamento",

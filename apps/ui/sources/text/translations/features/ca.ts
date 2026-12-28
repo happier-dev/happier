@@ -6796,6 +6796,7 @@ const embedSettingsTranslations = { ca: translated({
                 description: "Les sessions que crea aquesta clau, des del teu servidor o el xat, s’executen en aquesta màquina amb aquest agent i arriben a la carpeta i les etiquetes de dalt.",
                 allow: "Permet que aquesta clau creï sessions",
                 offConsequence: "Aquesta clau no pot crear sessions. La teva aplicació només pot mostrar xats existents.",
+                encryptedOwnComputer: "Els xats nous de les integracions xifrades necessiten un dels teus ordinadors.",
                 computer: "Màquina",
                 agent: "Agent",
                 newChat: "Començar xats nous a la incrustació",

@@ -17,6 +17,7 @@ import {
 } from '@/components/settings/apiTokens/apiTokenCreateResume';
 import { ApiTokenExpiryChoiceItem } from '@/components/settings/apiTokens/ApiTokenExpiryChoiceItem';
 import { resolveApiTokenListPresentation, resolveApiTokenOperationErrorMessageKey } from '@/components/settings/apiTokens/apiTokenSettingsPresentation';
+import { isEncryptedAccountAvailability } from '@/components/settings/apiTokens/apiTokenSettingsController';
 import { useApiTokenSettingsScopeController } from '@/components/settings/apiTokens/collection/ApiTokenSettingsScope';
 import { useApiTokenSettingsControllerState } from '@/components/settings/apiTokens/useApiTokenSettingsControllerState';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
@@ -68,7 +69,7 @@ import {
     useEmbedGrantPart,
 } from './sections/EmbedAccessSections';
 import { EmbedAppearanceSection } from './sections/EmbedAppearanceSection';
-import { EmbedOrganizationSection, EmbedSessionsSection } from './sections/EmbedPlacementSections';
+import { EmbedOrganizationSection, EmbedSessionsSection, useEmbedCreationMachines } from './sections/EmbedPlacementSections';
 import { EmbedSnippetsSection } from './sections/EmbedSnippetsSection';
 import { EmbedRevealEnvironmentCopy } from './EmbedRevealEnvironmentCopy';
 import { useEmbedOrganizationNames } from './useEmbedOrganizationNames';
@@ -278,17 +279,24 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
     const draftIssue = readEmbedDraftIssue(draft);
     // An embed on an encrypted account needs a usable encrypted parent; a plain account creates keyless.
     const encryptionReady = state.encryptionAvailability === 'ready' || state.encryptionAvailability === 'plain';
+    const creationMachines = useEmbedCreationMachines(
+        isEncryptedAccountAvailability(state.encryptionAvailability) || props.token?.embedSessionRecipient !== undefined,
+        draft.access.create?.machineId,
+    );
+    const creationMachineUnavailable = creationMachines.selectedReason !== undefined;
+    const saveBlocked = creationMachineUnavailable && (update?.grant !== undefined
+        || (draft.config.newChat?.enabled === true && props.token?.embedConfig?.newChat?.enabled !== true));
     const grantPart = useEmbedGrantPart({ draft, onChange: setDraft });
     const agentType = useApiTokenGrantModeAgentType(draft.access.create?.agentTargetKey ?? null);
 
     const save = React.useCallback(async () => {
-        if (!props.token || !update) return;
+        if (!props.token || !update || saveBlocked) return;
         setSaving(true);
         setSaveError(null);
         const error = await controller.updateToken(update);
         setSaving(false);
         if (error) setSaveError(t(resolveApiTokenOperationErrorMessageKey(error)));
-    }, [controller, props.token, update]);
+    }, [controller, props.token, saveBlocked, update]);
 
     const createDraft = React.useCallback((): ApiTokenSettingsState['createDraft'] => ({
         label: draft.label.trim(),
@@ -300,7 +308,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
     }), [draft, expiry, state.encryptionAvailability]);
 
     const submitCreate = React.useCallback(async () => {
-        if (!labelReady || draftIssue || !encryptionReady) return;
+        if (!labelReady || draftIssue || !encryptionReady || creationMachineUnavailable) return;
         // The token controller owns the request identity, expiry and one-time reveal.
         controller.setCreateDraft(createDraft());
         await controller.createToken();
@@ -321,7 +329,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
         // the filled create form that would invite a second create. The reveal lives in the shared
         // controller and the modal host, so it stays open across this replace.
         navigate(router, embedDetailPath(reveal.apiToken.tokenId), 'EmbedCreate.created');
-    }, [activeScope, controller, createDraft, draftIssue, encryptionReady, labelReady, router]);
+    }, [activeScope, controller, createDraft, creationMachineUnavailable, draftIssue, encryptionReady, labelReady, router]);
 
     const openCreateWithDraft = React.useCallback((buildPath: typeof buildApiTokenCreateRestorePath | typeof buildApiTokenCreateResumePath, tag: string) => {
         const serverUrl = String(getActiveServerSnapshot().serverUrl ?? '').trim();
@@ -395,7 +403,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
             primaryAction={step !== 'settings' || create ? undefined : {
                 title: t('common.save'),
                 testID: 'settings-embed-save',
-                disabled: !update || !labelReady || saving,
+                disabled: !update || !labelReady || saving || saveBlocked,
                 onPress: () => void save(),
             }}
             cancelAction={step !== 'settings' ? {
@@ -446,7 +454,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
             <EmbedModelsSection draft={draft} onChange={setDraft} onOpenModels={() => setStep('models')} />
             <EmbedOrganizationSection draft={draft} onChange={setDraft} serverId={organization.serverId} />
             <EmbedComposerSection draft={draft} onChange={setDraft} />
-            <EmbedSessionsSection draft={draft} onChange={setDraft} serverId={organization.serverId} />
+            <EmbedSessionsSection draft={draft} onChange={setDraft} serverId={organization.serverId} creationMachines={creationMachines} />
             {!wide ? (
                 <ItemGroup>
                     <Item testID="settings-embed-preview-row" title={t('settingsEmbeds.preview.title')} subtitle={t('settingsEmbeds.preview.rowDescription')} onPress={() => setStep('preview')} />
@@ -477,7 +485,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
                         size="normal"
                         testID="settings-embed-create"
                         title={t('settingsEmbeds.create')}
-                        disabled={!labelReady || draftIssue !== null || !encryptionReady || state.createPending}
+                        disabled={!labelReady || draftIssue !== null || !encryptionReady || creationMachineUnavailable || state.createPending}
                         loading={state.createPending}
                         onPress={() => void submitCreate()}
                     />

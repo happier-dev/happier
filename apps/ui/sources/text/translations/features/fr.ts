@@ -6831,6 +6831,7 @@ const embedSettingsTranslations = { fr: translated({
                 description: "Les sessions créées par cette clé, depuis ton serveur ou la discussion, s’exécutent sur cette machine avec cet agent, et arrivent dans le dossier et les étiquettes ci-dessus.",
                 allow: "Autoriser cette clé à créer des sessions",
                 offConsequence: "Cette clé ne peut pas créer de sessions. Ton app ne peut afficher que des discussions existantes.",
+                encryptedOwnComputer: "Les nouvelles discussions des intégrations chiffrées nécessitent un de tes propres ordinateurs.",
                 computer: "Machine",
                 agent: "Agent",
                 newChat: "Démarrer de nouvelles discussions dans l’intégration",

@@ -86,7 +86,8 @@ as `credential_rejected`.
 
 For a new chat, omit the Session ID when creation is granted
 and the saved new-chat choice is enabled. First Send creates on the bound computer and Agent
-in a managed directory with the chosen folder/tags. The host receives
+in a managed directory with the chosen folder/tags. On an encrypted Account, choose
+one of your own computers for new chats. The host receives
 `onSessionCreated`; that notification is a fact, not authorization. Your backend
 must associate the issued new-chat child with its signed-in user and pass
 `requireCreatedBy` when exchanging it for the Session credential. Happier verifies
