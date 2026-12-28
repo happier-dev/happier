@@ -298,6 +298,11 @@ export async function projectTeamCredentialCatalogModels(
                 continue;
             }
             resource.readiness = { kind: 'broker_unavailable', reason };
+            if (connectionNeverFits && resource.mayReceiveDirect) {
+                resource.deliveryUnavailableReason = 'provider_incompatible_with_agent';
+                resource.recoveryAction = 'choose_another_resource';
+                continue;
+            }
             resource.recoveryAction = reason === 'not_granted' || reason === 'incompatible'
                 ? 'source_owner_action' : 'retry';
         }

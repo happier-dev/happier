@@ -55,9 +55,10 @@ export async function projectDirectProviderConnectionSourceCatalog(input: Readon
       return { status: 'error', error: createProviderErrorV1('provider_authorization_changed') };
     }
     const { provider, endpoints } = material.runtimeBinding;
-    const definition = provider?.definitionRevision === 1
+    if (!provider) return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
+    const definition = provider.definitionRevision === 1
       ? getProviderContribution(input.registry, buildQualifiedPluginContributionKey(provider.identity))?.definition : undefined;
-    if (!provider || !definition) return { status: 'error', error: createProviderErrorV1('provider_contribution_unavailable') };
+    if (!definition) return { status: 'error', error: createProviderErrorV1('provider_contribution_unavailable') };
     const applications = endpoints.flatMap(({ credentialTransport, ...endpoint }) => {
       const application = projectApplicationEndpoint({ implementationIdentity: provider.identity, agentTargetKey,
         protocol: endpoint.protocol, endpointTemplates: definition.endpointTemplates, endpointTemplateId: endpoint.endpointTemplateId });

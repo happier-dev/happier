@@ -666,7 +666,11 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         }
     });
 
-    it("starts a model selected from a direct share when the source owner is offline", async () => {
+    it.each([
+        { custom: false, policy: 'team_context_required' },
+        { custom: true, policy: 'team_visibility_required' },
+        { custom: true, policy: 'personal_allowed' },
+    ] as const)("discovers a direct Provider share with its owner offline (custom: $custom, policy: $policy)", async ({ custom, policy }) => {
         const { mkdtemp, rm } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
         const { join } = await import('node:path');
@@ -686,7 +690,9 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             registerMachineProviderRpcHandlers: typeof import('../../../../../cli/src/api/machine/rpcHandlers.providers').registerMachineProviderRpcHandlers;
         }>('../../../../../cli/src/api/machine/rpcHandlers.providers');
         const { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } = await import('@happier-dev/protocol/teams/credentials/resourceV1');
-        const { ProviderContributionV1Schema } = await import('@happier-dev/protocol');
+        const { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderContributionV1Schema, ProviderSettingsV1Schema,
+            formatSharedSavedSecretRefV1, sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol');
+        const { mergeTeamCredentialCatalogResourcesV1 } = await import('@happier-dev/protocol/teams');
         const { createTeamCredentialDirectMaterialClient } = await import('@happier-dev/protocol/teams/credentials/directMaterialOpenerV1');
         const { OPENAI_PROVIDER_CONTRIBUTION } = await importTestModule<{
             OPENAI_PROVIDER_CONTRIBUTION: unknown;
@@ -697,6 +703,24 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             ...await importTestModule<{ CODEX_PROVIDER_BINDING_ADAPTER_V1: unknown }>(
                 '../../../../../../packages/plugins/codex/src/agent/providerBinding/adapter'),
         };
+        const { resolveProviderConnectionForMachine } = await importTestModule<
+            typeof import('../../../../../cli/src/providers/registry')
+        >('../../../../../cli/src/providers/registry/index');
+        const { resolveProviderConnectionDirectSourceSnapshot } = await importTestModule<
+            typeof import('../../../../../cli/src/providers/broker/providerConnectionSource')
+        >('../../../../../cli/src/providers/broker/providerConnectionSource');
+        const { createProviderConnectionTeamCredentialSourceSnapshot } = await importTestModule<
+            typeof import('../../../../../cli/src/providers/broker/teamCredentialSourceSnapshot')
+        >('../../../../../cli/src/providers/broker/teamCredentialSourceSnapshot');
+        const { createSavedSecretMaterializerFromSnapshotV1 } = await importTestModule<
+            typeof import('../../../../../cli/src/settings/secrets/savedSecretCatalog')
+        >('../../../../../cli/src/settings/secrets/savedSecretCatalog');
+        const { PLUGIN_MANIFEST: openCodeManifest } = await importTestModule<
+            typeof import('../../../../../../packages/plugins/opencode/src/manifest')
+        >('../../../../../../packages/plugins/opencode/src/manifest');
+        const { OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } = await importTestModule<
+            typeof import('../../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter')
+        >('../../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter');
         type RuntimeFactory = typeof import('../../../../../cli/src/providers/modelManagement/runtimeServices').createRuntimeProviderModelManagementServices;
         const { createRuntimeProviderModelManagementServices } = await importTestModule<{
             createRuntimeProviderModelManagementServices: RuntimeFactory;
@@ -704,9 +728,9 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const { createProviderProbeHttpClient } = await importTestModule<{
             createProviderProbeHttpClient: typeof import('../../../../../cli/src/providers/probe/client').createProviderProbeHttpClient;
         }>('../../../../../cli/src/providers/probe/client');
-        const { readSessionTeamCredentialProviderModels } = await importTestModule<{
-            readSessionTeamCredentialProviderModels: typeof import('../../../../../cli/src/session/services/sessionTeamCredentialProviderCatalog').readSessionTeamCredentialProviderModels;
-        }>('../../../../../cli/src/session/services/sessionTeamCredentialProviderCatalog');
+        const { readSessionTeamCredentialProviderModels, readSessionTeamCredentialApplications } = await importTestModule<
+            typeof import('../../../../../cli/src/session/services/sessionTeamCredentialProviderCatalog')
+        >('../../../../../cli/src/session/services/sessionTeamCredentialProviderCatalog');
         const { openSessionTeamCredentialProviderBinding } = await importTestModule<{
             openSessionTeamCredentialProviderBinding: typeof import('../../../../../cli/src/providers/broker/sessionTeamCredentialProviderBinding').openSessionTeamCredentialProviderBinding;
         }>('../../../../../cli/src/providers/broker/sessionTeamCredentialProviderBinding');
@@ -730,24 +754,73 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             endpointTemplateId: 'openai-responses', protocol: 'openai-responses' } as const;
         const allowed = 'gpt-5.1';
         const excluded = 'gpt-5.2';
-        const source = { v: 1, kind: 'provider_connection', connectionId: 'pc_direct_catalog' as ProviderConnectionId,
+        const connectionId = 'pc_direct_catalog' as ProviderConnectionId;
+        const key = 'fixture-provider-catalog-secret';
+        const providerUrl = 'http://127.0.0.1:8080/v1';
+        const ownerMachineId = 'source-machine';
+        const providersByContributionKey = new Map([[`${identity.pluginId}/${identity.localId}`,
+            { pluginId: identity.pluginId, identity, definition, provenance: 'first_party' as const, source: { kind: 'bundled' as const } }]]);
+        const customSource = () => {
+            const secretId = 'provider-key';
+            const unconfirmed = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
+                connections: [{ v: 1, id: connectionId, role: 'named', displayName: 'Custom gateway', displayNameMode: 'custom',
+                    revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template: { v: 1, name: 'Custom gateway',
+                        endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: providerUrl,
+                            capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+                        credential: { kind: 'apiKey', slotId: 'apiKey', required: true,
+                            transports: [{ id: 'bearer', protocols: ['openai-chat'], uses: ['runtime'],
+                                destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
+                        catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+                    } } }],
+                manualModelsByConnectionId: { [connectionId]: [{ id: allowed, addedAt: 1 }] },
+                secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: formatSharedSavedSecretRefV1(secretId) } } },
+            });
+            const registry = { providersByContributionKey };
+            const dnsEvidenceByEndpointUrl = new Map([[providerUrl, ['127.0.0.1']]]);
+            const facts = { connectionId, machineId: ownerMachineId, registry, dnsEvidenceByEndpointUrl };
+            const resolved = resolveProviderConnectionForMachine({ ...facts, providerSettings: unconfirmed });
+            if (resolved.status !== 'resolved') throw new Error('Expected a resolved Provider connection');
+            const { connectionSecurityFingerprint, endpointSetFingerprint } = resolved.record;
+            const source = { v: 1 as const, kind: 'provider_connection' as const, connectionId, credentialSlotId: 'apiKey', connectionSecurityFingerprint };
+            const providerSettings = ProviderSettingsV1Schema.parse({ ...unconfirmed, machineGrants: [{
+                v: 1, connectionId, machineId: ownerMachineId, connectionSecurityFingerprint, endpointSetFingerprint, confirmedAt: 1,
+            }] });
+            const accountSettings = AccountSettingsSchema.parse({});
+            const savedSecretMaterializer = createSavedSecretMaterializerFromSnapshotV1({
+                source: 'cache', scopeKey: owner!.id, settings: accountSettings, settingsVersion: 1, loadedAtMs: 1,
+                settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
+                savedSecretResources: [{ resourceId: secretId, ownerAccountId: owner!.id, displayName: 'Gateway key', kind: 'apiKey',
+                    encryptionMode: 'plain', revision: 1, materialStatus: 'ready', storedContent: sealSavedSecretResourceStoredContentV1({
+                        resourceId: secretId, mode: 'plain', content: { v: 1, name: 'Gateway key', kind: 'apiKey', value: key },
+                    }) }],
+            });
+            const admitted = resolveProviderConnectionDirectSourceSnapshot({ ...facts, source, accountSettings, providerSettings, savedSecretMaterializer });
+            if (!admitted.ok) throw new Error(admitted.error.code);
+            const published = createProviderConnectionTeamCredentialSourceSnapshot({
+                sourceAccountId: owner!.id, expected: admitted.snapshot, resolvedCredential: { kind: 'apiKey', value: key },
+                isPersistedSourceCurrent: () => true, isProviderSourceCurrent: () => true,
+            });
+            if (!published) throw new Error('Expected publishable Direct material');
+            return { source, material: published.material };
+        };
+        const published = custom ? customSource() : null;
+        const source = published?.source ?? { v: 1, kind: 'provider_connection', connectionId,
             connectionSecurityFingerprint: 'connection-security:v1:' + 'a'.repeat(43), credentialSlotId: 'apiKey' };
         const sourceMember = { kind: 'provider_credential_slot' as const, connectionId: source.connectionId, credentialSlotId: source.credentialSlotId };
         const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
         const sourceVersion = 'direct-provider-catalog-v1';
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id, custodianAccountId: owner!.id, displayName: storedPlainPrivateLabel('Shared Provider'),
-            disclosureCeiling: 'direct_allowed', sessionUsePolicy: 'team_context_required',
+            disclosureCeiling: 'direct_allowed', sessionUsePolicy: policy,
             sourceBindingJson: JSON.stringify(source),
-            requestPolicyJson: JSON.stringify({ allowedModelIds: [allowed], allowedProtocolKinds: ['openai_responses'], reasoningEffort: null }),
+            requestPolicyJson: JSON.stringify({ allowedModelIds: [allowed], allowedProtocolKinds: [custom ? 'openai_chat_completions' : 'openai_responses'], reasoningEffort: null }),
             memberGrants: { create: { teamMembershipId: member.id, deliveryMode: 'direct' } },
         } });
         const serverIdentityId = await getOrCreateServerIdentityId(process.env);
-        const key = 'fixture-provider-catalog-secret';
         const stored = createTeamCredentialDirectMaterialStoredV1({ recipientMode: 'plain', payload: {
             v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: serverIdentityId,
             teamId: team.id, resourceId: resource.id, resourceRevision: resource.revision, recipientAccountId: recipient!.id,
-            sourceMember, sourceVersion, material: { kind: 'provider_api_key', value: key, runtimeBinding: {
+            sourceMember, sourceVersion, material: published?.material ?? { kind: 'provider_api_key', value: key, runtimeBinding: {
                 provider: { identity, definitionRevision: 1 },
                 endpoints: [{ endpointTemplateId: application.endpointTemplateId, protocol: application.protocol,
                     normalizedUrl: 'http://127.0.0.1:8080/v1', publicHeaders: {}, credentialTransport: definition.credential!.transports[0]! }],
@@ -773,14 +846,15 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                     : raw.status === 'unavailable' ? { ok: false, reason: raw.reason } : { ok: false, operationError: { error: raw.error } };
             },
         });
-        const providersByContributionKey = new Map([[`${identity.pluginId}/${identity.localId}`,
-            { pluginId: identity.pluginId, identity, definition, provenance: 'first_party', source: { kind: 'bundled' } }]]);
+        const agent = custom
+            ? { id: 'opencode', manifest: openCodeManifest, adapter: OPENCODE_PROVIDER_BINDING_ADAPTER_V1 }
+            : { id: 'codex', manifest: PLUGIN_MANIFEST, adapter: CODEX_PROVIDER_BINDING_ADAPTER_V1 };
         type Lease = NonNullable<Parameters<RuntimeFactory>[0]['acquireRuntimeLease']> extends () => Promise<infer T> ? T : never;
         const lease = { source: 'active', durableRevision: 1, release: async () => {}, registry: { generation: 1,
-            contributes: { providersByContributionKey, agentDefinitionsById: new Map([['codex', {
-                definition: PLUGIN_MANIFEST.contributes.agents[0], identity: { pluginId: PLUGIN_MANIFEST.id, localId: 'codex' },
+            contributes: { providersByContributionKey, agentDefinitionsById: new Map([[agent.id, {
+                definition: agent.manifest.contributes.agents[0], identity: { pluginId: agent.manifest.id, localId: agent.id },
             }]]) }, readPluginOccurrenceId: () => 'provider-occurrence',
-            agentRuntimesByAgentId: new Map([['codex', { pluginId: PLUGIN_MANIFEST.id, providerBinding: CODEX_PROVIDER_BINDING_ADAPTER_V1,
+            agentRuntimesByAgentId: new Map([[agent.id, { pluginId: agent.manifest.id, providerBinding: agent.adapter,
                 isCurrent: () => true, retirementSignal: new AbortController().signal }]]),
         } } as unknown as Lease;
         const vendor = vi.fn(async (request: { headers: Readonly<Record<string, string>>; url: string; validatedAddresses: readonly string[] }) => {
@@ -828,16 +902,43 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         app.decorate('machineDaemonPresence', { in: () => ({ fetchSockets: async () => [] }) });
         app.decorate('forwardRpcForUser', createServerRpcForwarder({ io }));
         registerTeamCredentialResourceRoutes(app);
-        const pick = (executionMachineId?: string, primaryTeamId = team.id) => post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
-            teamIds: [team.id], resourceIds: [resource.id], application,
-            ...(executionMachineId ? { executionMachineId, plannedSession: { primaryTeamId, teamVisibilityTeamIds: [] } } : {}) });
+        const applications = custom ? readSessionTeamCredentialApplications({
+            lease, agentId: agent.id, agentTargetKey: `agent:${agent.manifest.id}/${agent.id}`,
+        }) : [];
+        if (custom) expect(applications).toContainEqual(expect.objectContaining({ protocol: 'openai-chat' }));
+        const pick = (executionMachineId?: string, primaryTeamId: string | null = team.id) => post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
+            teamIds: [team.id], resourceIds: [resource.id], ...(custom ? { applications } : { application }),
+            ...(executionMachineId ? { executionMachineId, plannedSession: {
+                primaryTeamId, teamVisibilityTeamIds: primaryTeamId === team.id ? [team.id] : [],
+            } } : {}) });
         try {
             const noMachine = await pick();
             expect(noMachine.statusCode, noMachine.body).toBe(200);
             expect(noMachine.json().resources[0]).toMatchObject({ readiness: { kind: 'available' }, providerModels: [] });
             const picker = await pick(machine.id);
             expect(picker.statusCode, picker.body).toBe(200);
-            const rows = TeamCredentialResourceDiscoveryPageV1Schema.parse(picker.json()).resources[0]?.providerModels;
+            const page = TeamCredentialResourceDiscoveryPageV1Schema.parse(picker.json());
+            if (custom) {
+                const expected = { directMaterialState: 'current', readiness: { kind: 'broker_unavailable', reason: 'incompatible' },
+                    deliveryUnavailableReason: 'provider_incompatible_with_agent', providerModels: [] };
+                const assertQualifiedOffer = (response: typeof page, offer: object) => {
+                    expect(response.applicationPages).toHaveLength(applications.length);
+                    const applicationResources = response.applicationPages!.map(page => page.resources);
+                    expect(applicationResources.map(resources => resources[0])).toEqual(applications.map(() => expect.objectContaining(offer)));
+                    const merged = mergeTeamCredentialCatalogResourcesV1([response.resources, ...applicationResources], null, { requireProviderModels: true, providerApplications: applications });
+                    expect(merged.get(`${team.id}:${resource.id}`)).toMatchObject(offer);
+                };
+                assertQualifiedOffer(page, expected);
+                const personal = await pick(machine.id, null);
+                expect(personal.statusCode, personal.body).toBe(200);
+                assertQualifiedOffer(TeamCredentialResourceDiscoveryPageV1Schema.parse(personal.json()),
+                    policy === 'team_visibility_required' ? { readiness: { kind: 'policy_denied', reason: policy }, providerModels: [] } : expected,
+                );
+                expect(picker.body).not.toContain(key);
+                expect(vendor).not.toHaveBeenCalled();
+                return;
+            }
+            const rows = page.resources[0]?.providerModels;
             expect(rows).toEqual([expect.objectContaining({ selection: expect.objectContaining({ modelId: allowed, deliveryMode: 'direct' }),
                 application, availability: 'available', direct: { sourceMemberKey, sourceVersion } })]);
             expect(picker.body).not.toContain(key);
