@@ -1,4 +1,4 @@
-// App release QA runs this file with the native SecureStore SDK installed and HAPPIER_UI_TEST_NATIVE_PLATFORM set to ios or android.
+// `test:native-platforms` runs this file with HAPPIER_UI_TEST_NATIVE_PLATFORM set to ios and to android. Only a device shows its real key storage.
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
 import type { AttachmentDraft } from './attachmentDraftModel';
