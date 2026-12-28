@@ -262,8 +262,8 @@ export function isAgentCurrentSessionPermissionActionIdV1(actionId: string): boo
 export const SESSION_STATUS_GET_ACTION_ID_V1 = 'session.status.get' as const;
 /** These Session reads return private request or conversation content. */
 export function isWorkflowSessionContentReadActionIdV1(actionId: string): boolean {
-  return actionId === SESSION_STATUS_GET_ACTION_ID_V1 || actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1
-    || actionId === SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1;
+  return actionId === SESSION_STATUS_GET_ACTION_ID_V1
+    || SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1.some(id => id === actionId);
 }
 /** These send to the notification channels in the person's Account settings. */
 export function isAccountNotificationSendActionIdV1(actionId: string): boolean {

@@ -67,6 +67,7 @@ import { AgentStateRequestStore } from './agentStateRequestStore';
 import type {
     AgentStateRequestResponseTarget,
     PermissionResponseClaim,
+    PermissionResponseClaimSettlement,
 } from './agentStateRequestStore';
 import {
     createPermissionRequestCoordinator,
@@ -225,12 +226,12 @@ const admitPermissionResponseMode: PermissionResponseModeAdmission = (mode) => {
 /**
  * Outcome of routing an inbound permission/user-action response to a pending request.
  *
- * `not_found` means the explicit request id is unknown (never seen / already gone) — the caller must
- * surface a typed failure instead of a fabricated success (gap 28/29).
+ * `not_found` covers an unknown or gone request. A conflicting response may carry the
+ * retained decision when the completed claim matches the caller and request.
  */
 export type PermissionResponseRoutingResult =
     | { status: 'resolved' }
-    | { status: 'not_found' }
+    | { status: 'not_found'; decision?: PermissionResult['decision'] }
     | { status: 'invalid'; cause?: Exclude<PendingNativeAnswerRefusalV1, 'permission_request_not_found' | 'permission_response_invalid'> };
 
 /**
@@ -249,6 +250,7 @@ export type PermissionRespondRpcResult =
             | 'permission_response_invalid'
             | 'present_user_required';
         requestId: string;
+        details?: { decision: PermissionResult['decision'] };
         errorMessage?: string;
         failureCause?: ActionFailureCauseV1;
     }>;
@@ -1981,6 +1983,10 @@ export abstract class BasePermissionHandler {
                     ok: false,
                     errorCode: 'permission_request_not_found',
                     requestId: requestIdFor(response),
+                    ...(outcome.decision ? {
+                        errorMessage: `Already answered: ${outcome.decision}`,
+                        details: { decision: outcome.decision },
+                    } : {}),
                 } as const;
             }
             if (outcome.status === 'invalid') {
@@ -3934,13 +3940,19 @@ export abstract class BasePermissionHandler {
                     scope: result.decision === 'approved_for_session' ? 'session' : 'request',
                 }
                 : null;
+            const routeSettledClaim = (settled: PermissionResponseClaimSettlement): PermissionResponseRoutingResult => {
+                if (settled.status === 'rejoined') return { status: 'resolved' };
+                if (options?.expectedRequestKind === 'permission' && settled.status === 'conflict' && settled.decision) {
+                    return { status: 'not_found', decision: settled.decision };
+                }
+                return { status: 'not_found' };
+            };
             if (!context && claim) {
                 const settled = this.requestCoordinator.readCompletedResponseClaim({
                     requestId: response.id,
                     claim,
                 });
-                if (settled.status === 'rejoined') return { status: 'resolved' };
-                if (settled.status === 'conflict') return { status: 'not_found' };
+                if (settled.status !== 'not_settled') return routeSettledClaim(settled);
             }
             const isPresentPermissionResponse = Boolean(
                 actor
@@ -3979,9 +3991,7 @@ export abstract class BasePermissionHandler {
                     requestId: response.id,
                     claim,
                 });
-                return settled.status === 'rejoined'
-                    ? { status: 'resolved' }
-                    : { status: 'not_found' };
+                return routeSettledClaim(settled);
             }
 
             let responseCompleted = false;

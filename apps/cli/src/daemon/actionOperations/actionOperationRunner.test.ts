@@ -121,6 +121,23 @@ describe('action operation canonical execution observer', () => {
       execute: async () => ({ ...failure, details: { ...details, stderr: 'private native output' } }) });
     expect(store.get(scope, 'network-failure-1')?.error).not.toHaveProperty('details');
   });
+  it('reports the profile refusal and applied Setup when reopening a Network operation', async () => {
+    const store = createActionOperationStore();
+    const spec = getActionSpec('machines.reachability.configure');
+    const runner = createActionOperationRunner({ store, generateOperationId: () => 'network-profile-refusal',
+      resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation }) });
+    // The Configure host emits this when native setup succeeds before a profile conflict.
+    const details = { setupOutcome: 'applied' } as const;
+    const failure = { ok: false as const, errorCode: 'profile_conflict', error: 'profile_conflict',
+      effectAttempted: true, details };
+    await runner.observe({ actionId: spec.id, scope, requestId: 'profile-refusal', input: {}, execute: async () => failure });
+    const retained = ActionOperationSnapshotV1Schema.parse(JSON.parse(JSON.stringify(
+      await runner.waitForTerminal(scope, 'network-profile-refusal'),
+    )));
+    expect(retained).toMatchObject({ state: 'failed',
+      error: { errorCode: failure.errorCode, effectAttempted: true, details } });
+  });
+
   it('preserves strict authored input for an existing fresh bootstrap retry policy', async () => {
     const store = createActionOperationStore();
     const spec = getActionSpec('machines.managed.bootstrap.retry');

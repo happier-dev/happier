@@ -5,7 +5,7 @@ import { ActionsSettingsV1Schema, createActionExecutor,  type ActionExecutorDeps
 import { AgentStateRequestStore, AgentStateResponseTargetDispatcher, type PermissionResponseClaim } from './agentStateRequestStore';
 import { createSessionActionConfirmationAdapter } from '@/session/actions/approvals/sessionActionConfirmation';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
-import { ServerBoundPermissionRpcHandlerManager } from './testkit/serverBoundPermissionRpcHandlerManager';
+import { ServerBoundPermissionRpcHandlerManager, serverStampedPermissionContext } from './testkit/serverBoundPermissionRpcHandlerManager';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { PermissionResult } from './BasePermissionHandler';
@@ -15,6 +15,7 @@ import { listPendingPermissionRequests, readSharedMetadataActionConfirmationStat
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import type { AgentState } from '@/api/types';
 import { createDeferred } from '@/testkit/async/deferred';
+import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { registerSessionPermissionRpcHandlers } from '@/rpc/handlers/sessionPermissions';
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { resolveNativePermissionChoice } from './nativePermissionChoice';
@@ -536,7 +537,11 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     const providerResume = provider.then(() => performance.now() - started);
     const [winner, loser] = await Promise.all([respond(first), respond(second)]);
     expect(winner).toBeUndefined();
-    expect(loser).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+    const alreadyAnswered = {
+      ok: false, errorCode: 'permission_request_not_found', errorMessage: `Already answered: ${firstDecision}`,
+      details: { decision: firstDecision },
+    };
+    expect(loser).toMatchObject(alreadyAnswered);
     await expect(provider).resolves.toMatchObject({ decision: firstDecision });
     expect(session.agentState.requests[id]).toBeUndefined();
     expect(session.agentState.completedRequests[id]).toMatchObject({ decision: firstDecision });
@@ -547,8 +552,24 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Reload]' });
     const replay = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
     await expect(replay(first)).resolves.toBeUndefined();
-    await expect(replay(second)).resolves.toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+    await expect(replay(second)).resolves.toMatchObject(alreadyAnswered);
+    const cliExecutor = createActionExecutor({
+      sessionPermissionRespond: async ({ decision, requestId }) => replay(
+        buildSessionPermissionRespondRpcParamsV1({ id: requestId ?? '', decision }),
+      ),
+    });
+    const cli = normalizeActionExecuteResult(await cliExecutor.execute('session.permission.respond', {
+      sessionId: session.sessionId, requestId: id, decision: second.decision,
+    }, { surface: 'cli', authority: 'present_user', defaultSessionId: session.sessionId }));
+    expect(cli).toMatchObject(alreadyAnswered);
+    if (!cli.ok) expect(formatCliActionFailureText(undefined, cli, { actionId: 'session.permission.respond' })).toContain(alreadyAnswered.errorMessage);
 
+    const anotherPerson = serverStampedPermissionContext(session.sessionId);
+    await expect(replay(second, { ...anotherPerson, authorization: {
+      ...anotherPerson.authorization, actor: { kind: 'accountUser', accountId: 'other-account', relationship: 'sharedApprover' },
+    } })).resolves.toEqual({ ok: false, errorCode: 'permission_request_not_found', requestId: id });
+    await expect(replay({ ...second, turnId: 'different-turn' })).resolves
+      .toEqual({ ok: false, errorCode: 'permission_request_not_found', requestId: id });
   });
 
   it('binds a provided question answer turn to the published request while preserving ordinary turnless answers', async () => {

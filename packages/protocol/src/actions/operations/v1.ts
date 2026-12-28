@@ -61,8 +61,7 @@ import { HomeAuthorityMismatchFailureDetailsV1Schema } from '../../ssh/homeAutho
 import { GuestServiceFailureFactsV1Schema, HomeEnrollmentCarrierFailureV1Schema } from '../../ssh/commandFailure.js';
 import { OpenProjectRefusalV1Schema } from '../../projects/openProjectV1.js';
 import { DeploymentDomainFailureDetailsV1Schema } from '../../deployments/deploymentDomainFailureV1.js';
-import { MachineReachabilityNativeFailureDetailsV1Schema } from '../../machines/reachability/nativeFailureV1.js';
-import { MachineReachabilityConfigureResultV1Schema } from '../../machines/reachability/actionsV1.js';
+import { MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityConfigureResultV1Schema } from '../../machines/reachability/actionsV1.js';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '../../machines/reachability/actionIdsV1.js';
 import { DeploymentDomainCaddyFailureDetailsV1Schema } from '../../deployments/deploymentDomainCaddyFailureV1.js';
 import { DeploymentFailureRecoveryV1Schema, DeploymentImageResolutionFailureV1Schema } from '../../deployments/deploymentFailureRecoveryV1.js';
@@ -328,7 +327,7 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
         typeof DeploymentDomainFailureDetailsV1Schema,
         typeof DeploymentFailureRecoveryV1Schema,
         typeof DeploymentReceiptSettlementFailureDetailsV1Schema,
-        typeof MachineReachabilityNativeFailureDetailsV1Schema,
+        typeof MachineReachabilityConfigureFailureDetailsV1Schema,
         typeof DeploymentExecutionFailureDetailsV1Schema,
         typeof DeploymentImageResolutionFailureV1Schema,
         typeof MachineAvailabilityDiagnosticV1Schema,
@@ -347,13 +346,14 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
     MachineSetupFailureDetailsV1Schema, FiniteCommandFailureDetailsV1Schema, HomeAuthorityMismatchFailureDetailsV1Schema,
     DeploymentTemplateInstantiationPartialV1Schema, OpenProjectRefusalV1Schema, DeploymentDomainFailureDetailsV1Schema, DeploymentFailureRecoveryV1Schema,
     DeploymentReceiptSettlementFailureDetailsV1Schema,
-    MachineReachabilityNativeFailureDetailsV1Schema,
+    MachineReachabilityConfigureFailureDetailsV1Schema,
     DeploymentExecutionFailureDetailsV1Schema, DeploymentImageResolutionFailureV1Schema,
     MachineAvailabilityDiagnosticV1Schema, SessionSpawnNewActionResultV1Schema])),
 }).check(z.refine(failure => !failure.details || ('type' in failure.details
   ? failure.details.type === 'error' && failure.details.code === failure.errorCode
   : !('kind' in failure.details)
-  ? 'establishmentFailure' in failure.details || 'domainId' in failure.details || ('state' in failure.details ? readDeploymentReceiptFailureCodeV1(failure.details.state) === failure.errorCode
+  ? ('setupOutcome' in failure.details && !('remedy' in failure.details) && failure.effectAttempted === true)
+    || 'establishmentFailure' in failure.details || 'domainId' in failure.details || ('state' in failure.details ? readDeploymentReceiptFailureCodeV1(failure.details.state) === failure.errorCode
     : 'failure' in failure.details ? (!!failure.details.failure && ('kind' in failure.details.failure
       ? DeploymentDomainCaddyFailureDetailsV1Schema.safeParse(failure.details).success
         ? failure.errorCode === failure.details.failure.reason

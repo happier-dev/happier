@@ -97,7 +97,7 @@ const SessionModelTransitionOwnerUnavailableV1Schema = lazyZodSchema(() => z.str
   ok: z.literal(false),
   status: z.literal('owner_unavailable'),
   activeSelection: z.nullable(ProviderBoundModelRefSchema),
-  requestedSelection: ProviderBoundModelRefSchema,
+  requestedSelection: z.nullable(ProviderBoundModelRefSchema),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
   unsavedIntent,

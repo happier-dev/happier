@@ -120,7 +120,7 @@ export type PermissionResponseClaimRejoin =
 
 export type PermissionResponseClaimSettlement =
     | Readonly<{ status: 'rejoined' }>
-    | Readonly<{ status: 'conflict' }>
+    | Readonly<{ status: 'conflict'; decision?: Extract<PermissionResponseClaim, { origin: 'presentUser' }>['decision'] }>
     | Readonly<{ status: 'not_settled' }>;
 
 export type AgentStateRequestResponseTarget = Readonly<{ kind: string } & Record<string, unknown>>;
@@ -1058,9 +1058,17 @@ export class AgentStateRequestStore {
             ? 'denied'
             : 'approved';
         if (entry.status !== expectedStatus) return { status: 'conflict' };
-        return permissionResponseClaimsEqual(completedClaim, claim)
-            ? { status: 'rejoined' }
-            : { status: 'conflict' };
+        if (permissionResponseClaimsEqual(completedClaim, claim)) return { status: 'rejoined' };
+        if (
+            completedClaim.actor.kind === 'accountUser'
+            && claim.actor.kind === 'accountUser'
+            && completedClaim.actor.accountId === claim.actor.accountId
+            && completedClaim.actor.relationship === claim.actor.relationship
+            && (entry.turnId === undefined || turnId.success)
+            && completedClaim.turnId === claim.turnId
+            && completedClaim.nativeChoice?.requirementId === claim.nativeChoice?.requirementId
+        ) return { status: 'conflict', decision: completedClaim.decision };
+        return { status: 'conflict' };
     }
 
     registerResponseTargetHandler(

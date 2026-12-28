@@ -11833,6 +11833,10 @@ describe('runHostSessionRuntime', () => {
     })).resolves.toMatchObject({
       ok: false, status: 'owner_unavailable', reason: 'session_model_transition_startup_incomplete',
     });
+    await expect(transition?.({ v: 1, unarm: true })).resolves.toMatchObject({
+      ok: false, status: 'owner_unavailable', activeSelection: null, requestedSelection: null,
+      reason: 'session_model_transition_startup_incomplete',
+    });
     expect(harness.runtime.updateSessionRuntimeConfig).not.toHaveBeenCalled();
     expect(
       harness.session.activateDurableMutationDelivery,

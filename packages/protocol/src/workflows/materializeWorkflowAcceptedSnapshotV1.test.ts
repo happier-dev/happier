@@ -142,15 +142,18 @@ it.each(Object.entries({
   });
 });
 
-it('admits content-free attention routing but refuses a Session content read without its Machine', async () => {
+it.each(['session.status.get', 'session.events.get', 'session.history.get'] as const)(
+  'names the %s step when the Workflow placement cannot read its Session', async actionId => {
   const effects = {
     resolveTargetAvailability: available,
     readActionContract: async (id: string) => freezeWorkflowActionContractV1(
       actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
   };
   const draft = { version: 1, defaults: {}, blocks: [
-    { kind: 'action', id: 'read-pending', actionId: 'session.status.get',
-      input: { sessionId: { kind: 'literal', value: 'origin' }, live: { kind: 'literal', value: true } } },
+    { kind: 'action', id: 'read-pending', actionId, input: {
+      sessionId: { kind: 'literal', value: 'origin' },
+      ...(actionId === 'session.status.get' ? { live: { kind: 'literal', value: true } } : {}),
+    } },
   ] };
   const shared = { context: { ...context, origin: { kind: 'direct' as const, originSessionId: 'origin' } },
     effects, sessionContentPlacement: 'unavailable' as const };

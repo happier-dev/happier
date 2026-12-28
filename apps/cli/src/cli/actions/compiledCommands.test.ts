@@ -410,6 +410,27 @@ describe('compileActionCliCommands', () => {
       } });
     }
   });
+  it('combines a JSON resource policy patch with target flags and refuses both patch spellings', () => {
+    const command = findCompiledActionCliCommand(['machines', 'resources', 'policy', 'set'], listCompiledActionCliCommands())!;
+    const patch = { processes: { allProcessesVisible: false } };
+    const target = ['--machine-id', 'machine-1', '--expected-revision', '7'];
+    const compose = (args: string[]) => {
+      const parsed = parseActionCliInput(command, [...target, ...args]);
+      if (!parsed.ok) throw new Error(parsed.message);
+      return composeActionCliInput({
+        parsed, canonicalSchema: command.spec.inputSchema, wholeInputSchema: command.wholeInputSchema,
+        callerSchema: command.callerSchema, bindInput: command.spec.cli?.bindInput,
+        context: { actionId: command.actionId, invocationId: 'projection-test', output: 'human' },
+      });
+    };
+    expect(compose(['--input-json', JSON.stringify({ patch })])).toMatchObject({
+      ok: true, input: { machineId: 'machine-1', expectedRevision: 7, patch },
+    });
+    expect(compose(['--patch-json', JSON.stringify(patch), '--all-processes-visible'])).toMatchObject({ ok: false });
+    expect(compose(['--input-json', JSON.stringify({ patch }), '--all-processes-visible'])).toMatchObject({ ok: false });
+    expect(compose([])).toMatchObject({ ok: false });
+  });
+
   it('projects the declared detached Machine selector through the shared help, completion and argv policy', () => {
     const commands = listCompiledActionCliCommands();
     const command = findCompiledActionCliCommand(['session', 'run', 'start'], commands)!;

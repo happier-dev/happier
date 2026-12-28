@@ -3,9 +3,8 @@ import type { MachineScheduledInputV1 } from '../../../machines/scheduled/schedu
 import { MachineRebootResultV1Schema, projectMachineRebootResultV1 } from '../../specs/machine/reboot.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { isActionFamilyId } from '../actionFamilies.js';
-import { MachineServiceLogsReadInputV1Schema, MachineServiceControlInputV1Schema, MachineServiceControlResultV1Schema, MachineServiceActionIdSchema, MACHINE_SERVICE_ACTION_INPUT_SCHEMAS, MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS } from '../../specs/machine/services.js';
+import { MachineServiceLogsReadInputV1Schema, MachineServiceControlInputV1Schema, MachineServiceActionIdSchema, MACHINE_SERVICE_ACTION_INPUT_SCHEMAS } from '../../specs/machine/services.js';
 import { MachineVitalsActionIdSchema, MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from '../../specs/machineVitals.js';
-import { ManagedServiceNativeLogResultV1Schema } from '../../../local/services/nativeLogsV1.js';
 import { MachineStorageActionIdSchema, MACHINE_STORAGE_ACTION_INPUT_SCHEMAS } from '../../specs/storage.js';
 import { MachineProcessesActionIdSchema, MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS } from '../../specs/machineProcesses.js';
 import { MachineResourcesActionIdSchema } from '../../specs/machineResources.js';
@@ -13,7 +12,7 @@ import { MachineRolesActionIdSchema, MACHINE_ROLES_ACTION_INPUT_SCHEMAS } from '
 import { MachineIsolationActionIdSchema, MACHINE_ISOLATION_ACTION_INPUT_SCHEMAS } from '../../specs/machineIsolation.js';
 import { MachineAdminAccessActionIdSchema, MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS } from '../../specs/machine/adminAccess.js';
 import { MachineReachabilityActionIdV1Schema } from '../../specs/machineReachability.js';
-import { MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1 } from '../../../machines/reachability/actionsV1.js';
+import type { MachineReachabilityActionInputV1 } from '../../../machines/reachability/actionsV1.js';
 import { MachineAgentIsolationActionIdSchema, MACHINE_AGENT_ISOLATION_ACTION_INPUT_SCHEMAS } from '../../specs/machine/agentIsolation.js';
 import { MachineGuardActionIdSchema, MACHINE_GUARD_ACTION_INPUT_SCHEMAS } from '../../specs/machineGuard.js';
 import { MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
@@ -61,7 +60,7 @@ export async function dispatchMachineControls1(inv: Pick<CoreInvocation, 'action
         if (!deps.machineServiceExec) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
         const result = await deps.machineServiceExec({ input, context: ctx,
           ...(approvalScope ? { approvalScope } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
-        return readActionFailureEnvelope(result) ?? { ok: true, result: MachineServiceExecResultV1Schema.parse(result) };
+        return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
       const scheduledId = MACHINE_SCHEDULED_ACTION_IDS.find(id => id === actionId);
       if (scheduledId) {
@@ -93,20 +92,20 @@ export async function dispatchMachineControls1(inv: Pick<CoreInvocation, 'action
         if (!deps.machineServiceAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const result = await deps.machineServiceAction({ actionId: machineServiceActionId, input, context: ctx,
           ...(ctx.signal ? { signal: ctx.signal } : {}) });
-        return readActionFailureEnvelope(result) ?? { ok: true, result: MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS[machineServiceActionId].parse(result) };
+        return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
       const machineVitalsActionId = isActionFamilyId(actionId, MachineVitalsActionIdSchema) ? actionId : null;
       if (actionId === 'machines.services.control') {
         if (!deps.machineServiceControl) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const result = await deps.machineServiceControl({ input: parsed.data as z.infer<typeof MachineServiceControlInputV1Schema>,
           context: ctx, ...(approvalScope ? { approvalScope } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
-        return readActionFailureEnvelope(result) ?? { ok: true, result: MachineServiceControlResultV1Schema.parse(result) };
+        return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
       if (actionId === 'machines.services.logs.read') {
         if (!deps.machineServiceLogsRead) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const result = await deps.machineServiceLogsRead({ input: parsed.data as z.infer<typeof MachineServiceLogsReadInputV1Schema>,
           context: ctx, ...(approvalScope ? { approvalScope } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
-        return readActionFailureEnvelope(result) ?? { ok: true, result: ManagedServiceNativeLogResultV1Schema.parse(result) };
+        return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
       const machineStorageActionId = isActionFamilyId(actionId, MachineStorageActionIdSchema) ? actionId : null;
       const machineProcessesActionId = isActionFamilyId(actionId, MachineProcessesActionIdSchema) ? actionId : null;
@@ -128,7 +127,7 @@ export async function dispatchMachineControls1(inv: Pick<CoreInvocation, 'action
       const machineResourcesActionId = isActionFamilyId(actionId, MachineResourcesActionIdSchema) ? actionId : null;
       const machineReachabilityActionId = isActionFamilyId(actionId, MachineReachabilityActionIdV1Schema) ? actionId : null;
       if (machineReachabilityActionId !== null) {
-        const input = MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1[machineReachabilityActionId].parse(parsed.data);
+        const input = parsed.data as MachineReachabilityActionInputV1;
         if (ctx.serverId && input.serverId && !isSameHome(input.serverId, ctx.serverId, ctx)) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
         if (!deps.machineReachabilityAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const result = await deps.machineReachabilityAction({ actionId: machineReachabilityActionId, input, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) });
@@ -370,4 +369,4 @@ export async function dispatchMachineControls3(inv: Pick<CoreInvocation, 'action
       }
   return null;
 }
-import { MachineServiceExecInputV1Schema, MachineServiceExecResultV1Schema } from '../../specs/machine/services.js';
+import { MachineServiceExecInputV1Schema } from '../../specs/machine/services.js';

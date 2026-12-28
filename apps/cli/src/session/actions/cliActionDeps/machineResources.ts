@@ -11,7 +11,7 @@ import { MACHINE_RESOURCES_OUTCOMES_READ_ACTION_ID_V1 } from '@happier-dev/proto
 import { MACHINE_ROLES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineRoles';
 import { MACHINE_ISOLATION_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineIsolation';
 import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
-import { MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1, MACHINE_REACHABILITY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { MACHINE_REACHABILITY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { MACHINE_AGENT_ISOLATION_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machine/agentIsolation';
 import { resolveMachineAgentIsolationOperationTimeoutMs } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_STORAGE_ACTION_INPUT_SCHEMAS, MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/storage';
@@ -485,15 +485,13 @@ export function createCliMachineResourceActionDeps(
       });
     },
     machineReachabilityAction: async ({ actionId, input, context, signal }) => {
-      const parsed = MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(input);
-      if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-      const serverId = parsed.data.serverId ?? context.serverId ?? projectHomeId;
+      const serverId = input.serverId ?? context.serverId ?? projectHomeId;
       const admission = await admitCapturedMachineAccount(serverId, context, signal);
       if (!admission.ok) return admission;
       return withProjectHome(async () => {
         const raw = await executeCapturedMachineAction({ actionId, ...admission.checks,
-          invoke: options => callMachineAction({ machineId: parsed.data.machineId, serverId,
-            method: getActionSpec(actionId).bindings!.rpcMethod!, request: { ...parsed.data, serverId },
+          invoke: options => callMachineAction({ machineId: input.machineId, serverId,
+            method: getActionSpec(actionId).bindings!.rpcMethod!, request: { ...input, serverId },
             authority: context.authority, context, effectActionId: actionId, exactMachine: true,
             ...(signal ? { signal } : {}), ...options }) });
         const failure = ActionExecuteFailureSchema.safeParse(raw);

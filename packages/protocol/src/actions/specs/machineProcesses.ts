@@ -42,11 +42,7 @@ const cleanUpNarrowing: ApprovalNarrowing = {
     const source = MachineProcessesCleanUpInputV1Schema.safeParse(original);
     const selection = MachineProcessesCleanUpInputV1Schema.safeParse(chosen);
     if (!source.success || !selection.success) return null;
-    // Adapt the protocol's primitive refs to the landed set-narrowing owner.
-    return refsNarrowing.narrow(
-      { ...source.data, refs: source.data.refs.map(ref => ({ ref })) },
-      { ...selection.data, refs: selection.data.refs.map(ref => ({ ref })) },
-    ) === null ? null : selection.data;
+    return refsNarrowing.narrow(source.data, selection.data);
   },
 };
 type MachineProcessesActionSpec<Id extends MachineProcessesActionId> =
