@@ -42,7 +42,7 @@ export const SettingsView = React.memo(function SettingsView() {
     const devModeEnabled = useLocalSetting('devModeEnabled');
     const writeSetting = useSettingActionWriter();
     const showChangelog = getFeatureBuildPolicyDecision('app.ui.changelog' as const satisfies FeatureId) !== 'deny';
-    const automationsSupport = useAutomationsSupport();
+    const automationsSupport = useAutomationsSupport({ scopeKind: 'runtime' });
     const showAutomations = automationsSupport?.discoverable !== false;
     const automationsNeedLocalEnablement = automationsSupport?.blockedBy === 'local_policy';
     const pushRoute = React.useCallback((route: Parameters<typeof router.push>[0]) => {

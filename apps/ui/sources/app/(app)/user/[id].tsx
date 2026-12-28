@@ -52,7 +52,7 @@ export default function UserProfileScreen() {
     const isSessionVisible = useSessionRecordingVisibility();
     // This route is explicitly an active-Home social surface, so the runtime-
     // scoped decision is the exact one; a Session-qualified target is not known here.
-    const sharingSupported = useFeatureEnabled('sharing.session');
+    const sharingSupported = useFeatureEnabled('sharing.session', { scopeKind: 'runtime' });
     const [userProfile, setUserProfile] = useState<Omit<UserProfile, 'status'> | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const currentProfile = useRef<(() => boolean) | null>(null);

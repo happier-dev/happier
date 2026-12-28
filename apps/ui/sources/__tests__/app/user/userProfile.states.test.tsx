@@ -66,7 +66,11 @@ afterEach(async () => {
 describe('UserProfileScreen states', () => {
     it('removes private shared Sessions from the friend list and restores them when sharing ends', async () => {
         const serverId = await homes.addHome({ name: 'Friends', serverUrl: 'https://friend-privacy.test', accountId: 'viewer' });
-        await homes.selectHomes([serverId]);
+        const other = await homes.addHome({ name: 'Other Home', serverUrl: 'https://friend-no-sharing.test',
+            accountId: 'other-viewer', active: false });
+        const { selectAllHomes } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+        const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        await selectAllHomes({ scope: 'device' });
         const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
         const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
         const features = createRootLayoutFeaturesResponse();
@@ -75,6 +79,11 @@ describe('UserProfileScreen states', () => {
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const disabled = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(disabled, 'sharing.session', false)).toBe(true);
+        homes.answer(other, '/v1/features', { body: disabled });
+        homes.answer(other, '/v1/features/authenticated', { body: disabled });
+        primeServerFeaturesSnapshot({ serverId: other, snapshot: { status: 'ready', features: disabled } });
         storage.getState().applyFriends([{ id: 'user-1', name: 'Ada', firstName: 'Ada', lastName: null, username: 'ada',
             bio: null, avatar: null, badges: [], status: 'friend', publicKey: null }]);
         storage.setState({ isDataReady: true, sessions: {
@@ -102,6 +111,8 @@ describe('UserProfileScreen states', () => {
         expect(screen.getTextContent()).toContain('Public plan');
         await act(async () => setScreenSharingPrivacyActive(false));
         expect(screen.getTextContent()).toContain('Secret launch');
+        await act(async () => { await setActiveServerId(other, { scope: 'device' }); });
+        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Public plan'));
     });
 
     it('renders an unnamed Account without an empty username line', async () => {

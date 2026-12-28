@@ -73,6 +73,22 @@ function TextStub(props: { children: string }) {
 }
 
 describe('AutomationsGate', () => {
+    it('follows the active Home’s capabilities in All Homes', async () => {
+        const { selectAllHomes } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+        const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        const other = await home.addHome({ name: 'Other Home', serverUrl: 'https://other-automations-gate.test',
+            accountId: 'other-account', active: false });
+        const disabled = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: false } } });
+        home.answer(other, '/v1/features', { body: disabled });
+        home.answer(other, '/v1/features/authenticated', { body: disabled });
+        primeServerFeaturesSnapshot({ serverId: other, snapshot: { status: 'ready', features: disabled } });
+        await selectAllHomes({ scope: 'device' });
+        const screen = await renderScreen(allowed());
+        await vi.waitFor(() => expect(screen.findByTestId('automations-allowed-child')).not.toBeNull());
+        await React.act(async () => { await setActiveServerId(other, { scope: 'device' }); });
+        await vi.waitFor(() => expect(screen.findByTestId('automations-gate-disabled')).not.toBeNull());
+    });
+
     it('renders a loading state while automations support is unresolved', async () => {
         pendingFeatures = createDeferred<Response>();
         resetServerFeaturesClientForTests();
