@@ -12,7 +12,7 @@ import {
     collectDesignFrameAssetIds, computeRepoFrameRevision, createDesignRepoFrameEntries, decodeDesignRepoFrame, decodeDesignRepoManifest, decodeDesignRepoWork,
     encodeDesignRepoFrame, encodeDesignRepoManifest, type DesignRepoManifest,
 } from '../artifacts/designRepoFormat.js';
-import { collectDesignSceneAssetIds, designLayerEditUsesMode, DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { collectDesignSceneAssetIds, designLayerEditUsesMode, DesignWorkV1Schema, setDesignWorkPages, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { editDesignWithLinkedTokens } from '../render/resolveDesignRenderScene.js';
 import { readDeclaredDesignTokens } from '../sources/extractDesignEvidence.js';
 import { applyDesignFrameOperations, checksAfterEdit } from './designFrameEditing.js';
@@ -20,7 +20,7 @@ import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js'
 import {
     DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoRefSchema,
     type DesignRepoAssetChunkRequest, type DesignRepoAssetChunkResult, type DesignRepoAssetDemand,
-    type DesignRepoFrameEditInputSchema, type DesignRepoListResult, type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis, type DesignRepoSaveResult,
+    type DesignRepoFrameEditInputSchema, type DesignRepoListResult, type DesignRepoMarkupConfirmation, type DesignRepoPagesInputSchema, type DesignRepoRef, type DesignRepoSaveBasis, type DesignRepoSaveResult,
 } from './designRepoContracts.js';
 
 type AdmitCheckout = NonNullable<NonNullable<PluginInvocationContext['services']['worktreeEnvironment']>['admitCheckout']>;
@@ -490,6 +490,26 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
         () => readBreakpoints(updated.data), opened.repoTokenModes);
     return { ...saved, frameRevision, result: { inverse: next.inverse },
         ...(designCheck ? { designCheck } : {}) };
+}
+
+export async function updateDesignRepoPages(checkout: DesignRepoCheckout, input: z.output<typeof DesignRepoPagesInputSchema>) {
+    const { ref, repoSaveBasis, confirmUnsupportedMarkup, pages } = input;
+    const manifest = await readManifest(checkout, ref, repoSaveBasis.manifestHash);
+    const { opened, operands } = await openDesignRepoManifest(checkout, ref, manifest, {
+        includeAssets: false, repoSaveBasis, verifyAllObserved: false,
+    });
+    const before = opened.work;
+    const updated = DesignWorkV1Schema.safeParse(setDesignWorkPages(before, pages));
+    if (!updated.success) fail('design_invalid_edit', 'The updated work has invalid scene references.');
+    const work = updated.data;
+    const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work, confirmUnsupportedMarkup }, manifest, operands);
+    // This receipt includes the full Work, so it can also acknowledge the retained frames it read.
+    const files = { ...saved.repoSaveBasis.files };
+    for (const id of Object.keys(work.frames)) {
+        const entry = manifest.value.frames[id]!;
+        for (const file of frameFiles(entry)) files[file] = operands.hashes.get(file)!;
+    }
+    return { ...saved, repoSaveBasis: { ...saved.repoSaveBasis, files }, work };
 }
 
 export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput): Promise<DesignRepoSaveResult> {

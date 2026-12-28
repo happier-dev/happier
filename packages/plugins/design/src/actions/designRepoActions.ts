@@ -13,13 +13,13 @@ import {
     decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAddImageInputSchema, DesignRepoAddImageResultSchema,
     DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema, DesignRepoMarkupConfirmationSchema,
-    DesignRepoFrameEditInputSchema, DesignRepoFrameEditResultSchema,
+    DesignRepoFrameEditInputSchema, DesignRepoFrameEditResultSchema, DesignRepoPagesInputSchema, DesignRepoPagesResultSchema,
     DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
     DesignRepoWorkReadResultSchema, encodeDesignRepoActionMediaForEnvelope, fitDesignRepoActionMediaForEnvelope,
 } from './designRepoContracts.js';
 import { DesignPreferencesSchema } from './designWorkBreakpoints.js';
 import {
-    addDesignRepoMedia, admitDesignRepoCheckout, copyDesignWorkToRepo, editDesignRepoFrame, listDesignRepoWorks, openDesignRepoWork, readDesignRepoAssetChunk, saveDesignRepoWork,
+    addDesignRepoMedia, admitDesignRepoCheckout, copyDesignWorkToRepo, editDesignRepoFrame, listDesignRepoWorks, openDesignRepoWork, readDesignRepoAssetChunk, saveDesignRepoWork, updateDesignRepoPages,
 } from './designRepoWork.js';
 import { designCheckoutAccess } from './designSourceActions.js';
 
@@ -54,6 +54,7 @@ const repoSaveFields = { ...repoWorkInput, before: DesignWorkV1Schema, title: z.
     confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional() };
 const saveInput = z.union([
     z.strictObject(repoSaveFields),
+    DesignRepoPagesInputSchema,
     DesignRepoAddImageInputSchema,
     DesignRepoFrameEditInputSchema.extend({ image: DesignUploadedImageV1Schema.optional() }),
     DesignRepoFrameEditInputSchema.extend({ source: DesignPickedFileSourceV1Schema, pickedImage: DesignPickedImageV1Schema }),
@@ -103,9 +104,10 @@ export const designRepoActions = {
             return { ...base, media: fitDesignRepoActionMediaForEnvelope(base, { ...encoded, transfer }) };
         }), returnsContent: 'files' },
     [DESIGN_ACTION_IDS.repoSave]: { ...daemonAction('Save Design to checkout', 'write', saveInput,
-        z.union([DesignRepoSaveResultSchema, DesignRepoAddImageResultSchema, DesignRepoFrameEditResultSchema]),
+        z.union([DesignRepoSaveResultSchema, DesignRepoAddImageResultSchema, DesignRepoFrameEditResultSchema, DesignRepoPagesResultSchema]),
         async (value, context) => {
             const checkout = await admitDesignRepoCheckout(context, value.ref, 'write');
+            if ('pages' in value) return updateDesignRepoPages(checkout, value);
             if ('edit' in value) {
                 const readBreakpoints = (work: DesignWorkV1) => readWorkBreakpoints(context, '', { artifact: { header: {} }, work });
                 if ('source' in value) {

@@ -17,7 +17,7 @@ import {
     decodeDesignRepoActionMedia, encodeDesignRepoActionMedia, resolveDesignRepoActionMedia,
     DesignRepoActionMediaSchema, DesignRepoAddImageResultSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
-    DesignRepoFrameEditResultSchema,
+    DesignRepoFrameEditResultSchema, DesignRepoPagesResultSchema, designWorkPages,
     DesignRepoMarkupConfirmationSchema, DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
     DesignRepoWorkReadResultSchema,
     type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis,
@@ -35,9 +35,9 @@ import { exportDesignCode, type DesignCodeExportFormat } from '../artifacts/desi
 import { prepareDesignFrameCopy } from '../artifacts/designFrameCopy.js';
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import { deepestIssue,
-    DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignPageNodeV1Schema, DesignViewportV1Schema,
+    DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignViewportV1Schema,
     DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, assertDesignFrameReplacementPreservesLocks, designLayerEditUsesMode, editDesignWorkLayers, readDesignFrame, restoreDesignWork,
-    setDesignWorkModeTokens, setDesignWorkViewports, type DesignLayerEditV1, type DesignWorkV1,
+    setDesignWorkModeTokens, setDesignWorkPages, setDesignWorkViewports, type DesignLayerEditV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import {
     DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema,
@@ -338,6 +338,11 @@ export function saveDesignSnapshotContent(context: PluginAccountActionContext, a
 type WorkMutation = z.infer<z.ZodObject<typeof mutation>>;
 type ArtifactMutation = z.infer<z.ZodObject<typeof artifactMutation>>;
 type RepoMutation = Omit<WorkMutation, 'ref'> & { ref: DesignRepoRef };
+function requireRepoMutationBasis(input: WorkMutation) {
+    if (!input.repoSaveBasis || input.expectedRevision) fail('design_invalid_edit', 'Read the repository Work to get its save basis.');
+    return input.repoSaveBasis;
+}
+
 function requireArtifactMutationRevision(input: WorkMutation) {
     if (!input.expectedRevision || input.repoSaveBasis || input.confirmUnsupportedMarkup) {
         fail('design_invalid_edit', 'Read the Artifact Work to get its revision.');
@@ -361,8 +366,7 @@ export function readMutation(context: PluginAccountActionContext, input: RepoMut
 export function readMutation(context: PluginAccountActionContext, input: WorkMutation, options?: WorkReadOptions): Promise<WorkMutationBasis>;
 export async function readMutation(context: PluginAccountActionContext, input: WorkMutation, options?: WorkReadOptions): Promise<WorkMutationBasis> {
     if (input.ref.kind === 'repo') {
-        const expected = input.repoSaveBasis;
-        if (!expected || input.expectedRevision) fail('design_invalid_edit', 'Read the repository Work to get its save basis.');
+        const expected = requireRepoMutationBasis(input);
         const basis = await openWork(context, input.ref, { includeAssets: false, ...options,
             repoSaveBasis: expected, verifyAllObserved: options?.verifyAllObserved === true });
         return { ...basis, expectedRepoSaveBasis: expected, confirmUnsupportedMarkup: input.confirmUnsupportedMarkup };
@@ -379,8 +383,8 @@ async function mutateFrame(context: PluginAccountActionContext, input: z.infer<z
     const target = input.ref;
     const expected = input.expectedRevision;
     if (target.kind === 'repo') {
-        if (!input.repoSaveBasis || expected) fail('design_invalid_edit', 'Read the repository Work to get its save basis.');
-        const { frameId, expectedFrameRevision, repoSaveBasis, confirmUnsupportedMarkup } = input;
+        const repoSaveBasis = requireRepoMutationBasis(input);
+        const { frameId, expectedFrameRevision, confirmUnsupportedMarkup } = input;
         const saved = DesignRepoFrameEditResultSchema.parse(await executeRepoAction(context, ids.repoSave, target.machineId, {
             ref: target, repoSaveBasis, edit: { frameId, expectedFrameRevision, operations: [...operations],
                 ...(allowLocked === undefined ? {} : { allowLocked }) },
@@ -853,11 +857,18 @@ export const designActions = {
             ...(typeof projectSourceId === 'string' ? { projectSourceId } : {}) });
     }, { invokingUi: true }),
     [ids.pages]: action(ids.pages, { key: 'plugins.design.actions.pages.update', fallback: 'Update Design pages' }, z.strictObject({
-        ...mutation, roots: z.array(designId), nodes: z.record(designId, DesignPageNodeV1Schema),
-    }), true, async (input, context) => {
+        ...mutation, ...designWorkPages,
+    }), true, async ({ roots, nodes, ...input }, context) => {
+        const pages = { roots, nodes };
+        if (input.ref.kind === 'repo') {
+            const repoSaveBasis = requireRepoMutationBasis(input);
+            return DesignRepoPagesResultSchema.parse(await executeRepoAction(context, ids.repoSave, input.ref.machineId, {
+                ref: input.ref, repoSaveBasis, pages,
+                ...(input.confirmUnsupportedMarkup ? { confirmUnsupportedMarkup: input.confirmUnsupportedMarkup } : {}),
+            }));
+        }
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
-        const frames = Object.fromEntries(Object.entries(basis.work.frames).filter(([id]) => input.nodes[id]?.kind === 'frame'));
-        return save(context, basis, { ...basis.work, roots: input.roots, nodes: input.nodes, frames });
+        return save(context, basis, setDesignWorkPages(basis.work, pages));
     }, { invokingUi: true, editsRefArtifact: true, checkoutDestination: 'ref' }),
     [ids.frame]: action(ids.frame, { key: 'plugins.design.actions.frame.put', fallback: 'Put Design frame' }, z.union([
         putDesignFrameInput,

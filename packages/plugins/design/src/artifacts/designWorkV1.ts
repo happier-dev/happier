@@ -105,6 +105,11 @@ export function advanceDesignFrameRevisions(work: DesignWorkV1, bodyVersion: num
         [id, affected(frame) ? { ...frame, frameRevision: Math.max(frame.frameRevision, bodyVersion) } : frame])) };
 }
 
+export function setDesignWorkPages(work: DesignWorkV1, { roots, nodes }: Pick<DesignWorkV1, 'roots' | 'nodes'>): DesignWorkV1 {
+    const frames = Object.fromEntries(Object.entries(work.frames).filter(([id]) => nodes[id]?.kind === 'frame'));
+    return { ...work, roots, nodes, frames };
+}
+
 export function setDesignWorkViewports(work: DesignWorkV1, viewports: DesignWorkV1['viewports'], bodyVersion: number): DesignWorkV1 {
     const previous = new Map(work.viewports.map(viewport => [viewport.id, viewport]));
     const changed = new Set(viewports.filter(viewport => !pluginJsonValuesEqual(viewport, previous.get(viewport.id)))

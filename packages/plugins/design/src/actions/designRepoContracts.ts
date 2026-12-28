@@ -255,6 +255,13 @@ export const DesignRepoSaveResultSchema = z.strictObject({
 });
 export type DesignRepoSaveResult = z.output<typeof DesignRepoSaveResultSchema>;
 
+export const designWorkPages = { roots: DesignWorkV1Schema.shape.roots, nodes: DesignWorkV1Schema.shape.nodes };
+export const DesignRepoPagesInputSchema = z.strictObject({
+    ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema,
+    confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(), pages: z.strictObject(designWorkPages),
+});
+export const DesignRepoPagesResultSchema = DesignRepoSaveResultSchema.extend({ work: DesignWorkV1Schema });
+
 export const DesignRepoAddImageInputSchema = z.strictObject({
     ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, image: DesignRepoActionMediaSchema,
 });

@@ -205,6 +205,99 @@ it.each([false, true])('admits one checkout to save a UI frame edit and preserve
     }
 });
 
+it.each(['html', 'css'] as const)('returns a current checkout basis after adding a page beside an external %s edit', async member => {
+    const io = await checkout();
+    const manifest = await seed(io.port);
+    const opened = await openDesignRepoWork(io.port, ref, { includeAssets: false });
+    const file = member === 'html' ? manifest.frames.Frame!.file : manifest.frames.Frame!.stylesheetFile!;
+    const path = join(root, folder, file);
+    await writeFile(path, (await readFile(path, 'utf8')).replace(
+        member === 'html' ? 'Launch' : '48px', member === 'html' ? 'External' : '72px'));
+    const external = await readFile(path);
+
+    const admissions = vi.fn(async (_input: { access: 'read' | 'write' }) => io.admit());
+    const storage = { account: { kv: { async get() { return null; } } } } as unknown as StorageService;
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { storage, worktreeEnvironment: { ...io.transfers, admitCheckout: admissions,
+            readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const actions: ActionsService = {
+        async execute(id, input, options) {
+            if (typeof id !== 'object') throw new Error(`Unexpected action ${id}`);
+            expect(options?.machineId).toBe(ref.machineId);
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+        },
+    };
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+    onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+    const invoke = (id: typeof DESIGN_ACTION_IDS.pages | typeof DESIGN_ACTION_IDS.edit, input: JsonValue) =>
+        account.invokeAction(id, input, { surface: 'ui', accountScope });
+
+    const { Frame: _removed, ...remainingNodes } = opened.work.nodes;
+    await expect(invoke(DESIGN_ACTION_IDS.pages, { ref, repoSaveBasis: opened.repoSaveBasis,
+        roots: opened.work.roots.filter(id => id !== 'Frame'), nodes: remainingNodes }))
+        .rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(await readFile(path)).toEqual(external);
+    const refusedAdmissions = admissions.mock.calls.map(([input]) => input.access);
+    admissions.mockClear();
+
+    const added = await invoke(DESIGN_ACTION_IDS.pages, { ref, repoSaveBasis: opened.repoSaveBasis,
+        roots: [...opened.work.roots, 'new-page'],
+        nodes: { ...opened.work.nodes, 'new-page': { kind: 'screen', title: 'New Page', children: [] } } });
+    expect(added).toMatchObject({ work: { roots: [...opened.work.roots, 'new-page'] },
+        repoSaveBasis: { files: { [file]: computeSha256HexDigest(external) } } });
+    const receipt = added as { work: DesignWorkV1; repoSaveBasis: typeof opened.repoSaveBasis };
+    expect(admissions.mock.calls.map(([input]) => input.access)).toEqual(['write']);
+    expect(refusedAdmissions).toEqual(['write']);
+    await expect(invoke(DESIGN_ACTION_IDS.edit, { ref, repoSaveBasis: receipt.repoSaveBasis, frameId: 'Frame',
+        expectedFrameRevision: receipt.work.frames.Frame!.frameRevision, mutationId: 'edit-after-page',
+        operations: [{ op: 'set_text', nodeId: 'title', text: 'Ready to publish' }] }))
+        .resolves.toMatchObject({ verdict: 'committed' });
+    const saved = await openDesignRepoWork(io.port, ref);
+    expect(saved.work.frames.Frame?.layerTree.nodes.title).toEqual({ kind: 'text', text: 'Ready to publish' });
+    if (member === 'css') expect(await readFile(path)).toEqual(external);
+    const removed = await invoke(DESIGN_ACTION_IDS.pages, { ref, repoSaveBasis: saved.repoSaveBasis,
+        roots: saved.work.roots.filter(id => id !== 'Frame'), nodes: { ...remainingNodes, 'new-page': saved.work.nodes['new-page']! } }) as typeof receipt;
+    expect(removed.work.frames).not.toHaveProperty('Frame');
+    expect(removed.repoSaveBasis.files).not.toHaveProperty([manifest.frames.Frame!.file]);
+    expect(removed.repoSaveBasis.files).not.toHaveProperty([manifest.frames.Frame!.stylesheetFile!]);
+    await expect(openDesignRepoWork(io.port, ref, { repoSaveBasis: removed.repoSaveBasis })).resolves.toMatchObject({ work: removed.work });
+});
+
+it('preserves the sibling checkout hash after a frame edit and refuses a stale draft restore', async () => {
+    const io = await checkout();
+    const manifest = await seed(io.port);
+    const opened = await openDesignRepoWork(io.port, ref, { includeAssets: false });
+    const siblingFile = manifest.frames.CON!.file;
+    const sibling = join(root, folder, siblingFile);
+    await writeFile(sibling, (await readFile(sibling, 'utf8')).replace('Launch', 'External edit'));
+    const external = await readFile(sibling);
+
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: io.admit,
+            readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const actions: ActionsService = {
+        async execute(id, input) {
+            if (typeof id !== 'object') throw new Error(`Unexpected action ${id}`);
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+        },
+    };
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+    onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+    const context = { surface: 'ui', accountScope } as const;
+
+    const receipt = await account.invokeAction(DESIGN_ACTION_IDS.edit, { ref, repoSaveBasis: opened.repoSaveBasis,
+        frameId: 'Frame', expectedFrameRevision: opened.work.frames.Frame!.frameRevision, mutationId: 'edit-beside-peer',
+        operations: [{ op: 'set_text', nodeId: 'title', text: 'Ready to publish' }] }, context);
+    expect(receipt).toMatchObject({ verdict: 'committed' });
+    const { repoSaveBasis } = receipt as { repoSaveBasis: typeof opened.repoSaveBasis };
+    expect.soft(repoSaveBasis.files[siblingFile]).toBe(opened.repoSaveBasis.files[siblingFile]);
+    await expect(account.invokeAction(DESIGN_ACTION_IDS.restore, { ref, repoSaveBasis, draft: opened.work }, context))
+        .rejects.toMatchObject({ code: 'version_mismatch' });
+    expect(await readFile(sibling)).toEqual(external);
+});
+
 it('reopens text moved into a container and refuses a move inside a repository picture', async () => {
     const io = await checkout();
     const frame = work.frames.Frame!;
