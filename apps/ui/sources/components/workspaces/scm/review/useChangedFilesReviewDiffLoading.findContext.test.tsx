@@ -184,6 +184,36 @@ describe('review Find context loading', () => {
             .toMatchObject({ status: 'loaded', diff }));
     });
 
+    it('keeps a refreshed patch when Find closes during its revision read', async () => {
+        const bytes = Buffer.from(baseText);
+        scm.diff.mockResolvedValue({ success: true, diff });
+        scm.read.mockResolvedValue({ success: true, contentBase64: bytes.toString('base64'), sizeBytes: bytes.length,
+            sha256: createHash('sha256').update(bytes).digest('hex') });
+        let open = true;
+        let signature = 'initial';
+        const hook = await renderHook(() => useChangedFilesReviewDiffLoading({ sessionId: '', isRepo: true, reviewFiles: files,
+            diffArea: 'pending', selectedPath: 'coast.ts', tooLarge: false, normalizeError: String, fallbackError: 'unavailable',
+            fetchUnifiedDiffForPath: fetchDiff, workspaceScope, findContext: open, snapshotSignature: signature }));
+        const getDiff = () => hook.getCurrent().diffStateSource.getDiffState('coast.ts');
+        await vi.waitFor(() => expect(getDiff().context?.status).toBe('loaded'));
+
+        const replacement = diff.replace('+changed 2', '+updated 2');
+        const reading = createDeferred<unknown>();
+        scm.diff.mockResolvedValue({ success: true, diff: replacement });
+        scm.read.mockReturnValue(reading.promise);
+        signature = 'updated';
+        await hook.rerender();
+        await vi.waitFor(() => expect(scm.read).toHaveBeenCalledTimes(2));
+        expect(getDiff().diff).toBe(diff);
+
+        open = false;
+        await hook.rerender();
+        await act(async () => reading.resolve({ success: false, errorCode: 'blob_unavailable' }));
+        expect(getDiff()).toMatchObject({ status: 'loaded', diff: replacement });
+        expect(getDiff()).not.toHaveProperty('context');
+        expect(scm.diff).toHaveBeenCalledTimes(2);
+    });
+
     it('retires an unfinished revision read when Find closes', async () => {
         scm.diff.mockResolvedValue({ success: true, diff });
         const reading = createDeferred<unknown>();

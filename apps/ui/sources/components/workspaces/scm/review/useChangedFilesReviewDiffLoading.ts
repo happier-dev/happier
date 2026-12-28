@@ -236,7 +236,11 @@ export function useChangedFilesReviewDiffLoading(input: {
                 }
             } catch { /* The patch remains searchable; unreadable context is partial coverage. */ }
             finally { readCancellation.dispose(); }
-            if (cancelled || readCancellation.signal.aborted || latestRef.current.input.findContext !== true) return;
+            if (cancelled) return;
+            if (readCancellation.signal.aborted || latestRef.current.input.findContext !== true) {
+                if (next) setLoadedDiff(path, next.diff, next.emptyFile);
+                return;
+            }
             diffStateSource.updateDiffState(path, current => current.diff !== (retainCorpus ? previous.diff : state.diff) ? current : { ...state,
                 context: baseText === null ? { status: 'unavailable' } : { status: 'loaded', baseText } });
         };
