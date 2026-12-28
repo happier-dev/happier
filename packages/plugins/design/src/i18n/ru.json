@@ -1540,6 +1540,7 @@
   "plugins.design.ui.couldNotOpenThisCheckout": "Не удалось открыть этот файл рабочей копии.",
   "plugins.design.ui.couldNotOpenSourceControl": "Не удалось открыть систему контроля версий для этой рабочей копии.",
   "plugins.design.ui.theEditWasNotSaved": "Правка не сохранена.",
+  "plugins.design.ui.keepOpenUntilEditsSave": "Не закрывайте эту страницу, пока изменения не будут сохранены.",
   "plugins.design.ui.retryReplacesTheOtherVersion": "Если повторить попытку, другая версия будет заменена, но останется доступной в истории.",
   "plugins.design.ui.loadedTheLatestFromThe": "Загружена последняя версия из рабочей копии. «Отменить» вернёт Ваш черновик.",
   "plugins.design.ui.couldNotRefreshTheCheckout": "Не удалось обновить рабочую копию.",

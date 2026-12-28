@@ -1540,6 +1540,7 @@
   "plugins.design.ui.couldNotOpenThisCheckout": "Impossible d’ouvrir ce fichier de la copie locale.",
   "plugins.design.ui.couldNotOpenSourceControl": "Impossible d’ouvrir le contrôle de source pour cette copie locale.",
   "plugins.design.ui.theEditWasNotSaved": "La modification n’a pas été enregistrée.",
+  "plugins.design.ui.keepOpenUntilEditsSave": "Garde cette page ouverte jusqu'à l'enregistrement de tes modifications.",
   "plugins.design.ui.retryReplacesTheOtherVersion": "Si tu réessaies, tu remplaceras l’autre version, qui restera accessible dans l’historique.",
   "plugins.design.ui.loadedTheLatestFromThe": "La dernière version de la copie locale est chargée. « Annuler » peut restaurer ton brouillon.",
   "plugins.design.ui.couldNotRefreshTheCheckout": "Impossible d’actualiser la copie locale.",

@@ -413,8 +413,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   type SaveWrite = ((snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) => Promise<void>) & {
     restoreDraft?: () => void;
     keepDraftHistory?: () => void;
+    deviceSaved?: Promise<boolean>;
   };
-  type SaveRetry = { offline: boolean; writes: { write: SaveWrite; savesRestoredDraft: boolean }[] };
+  type SaveRetry = { offline: boolean; message: string; writes: { write: SaveWrite; savesRestoredDraft: boolean }[] };
   type SaveRefusal = Readonly<{ cause: unknown; retry?: SaveRetry }>;
   let offlineRetry: SaveRetry | undefined;
   type RefuseSave = (cause: unknown) => void;
@@ -3391,7 +3392,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       if (retrying && patch.projectKey !== undefined && projectKey === projectBeforeWrite) projectKey = nextProjectKey;
     };
-    const write: SaveWrite = kept ? (...args) => kept(() => send(...args), stopped) : send;
+    const write = keepWaitingSave(send, kept);
     write.restoreDraft = () => {
       if (artifact) draftTitle = undefined;
       else if (patch.title !== undefined && title === patch.title) title = previousTitle;
@@ -3437,6 +3438,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return true;
   }
 
+  function keepWaitingSave(send: SaveWrite, kept: ReturnType<typeof waitingEdits.keep>): SaveWrite {
+    if (!kept) return send;
+    const write: SaveWrite = (...args) => kept.send(() => send(...args), stopped);
+    write.deviceSaved = kept.deviceSaved;
+    return write;
+  }
+
+  function showSaveRetry(retry: SaveRetry, deviceRefused = false) {
+    if (stopped()) return;
+    const message = deviceRefused
+      ? `${retry.message} ${say('plugins.design.ui.keepOpenUntilEditsSave', 'Keep this page open until your edits are saved.')}`
+      : retry.message;
+    input.onStatus(message, { label: say('plugins.design.ui.retry', 'Retry'), run: () => retrySave(retry) });
+  }
+
   async function retrySave(retry: SaveRetry): Promise<void> {
     const current = pending;
     const failure = await current;
@@ -3478,8 +3494,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         // The waiting edit was made against the optimistic scene. Its frame number
         // can match the reopened scene even though the layers came from another writer.
         prior.retry.writes.push({ write, savesRestoredDraft });
-        if (prior.retry.offline) write.keepDraftHistory?.();
-        else write.restoreDraft?.();
+        if (prior.retry.offline) {
+          write.keepDraftHistory?.();
+          if (await write.deviceSaved === false) showSaveRetry(prior.retry, true);
+        } else write.restoreDraft?.();
         failure = prior;
         return;
       }
@@ -3517,10 +3535,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
         if (!root || input.signal.aborted) return;
         if (write && (offline || isPluginError(error) || !committed)) {
-          const retry: SaveRetry = { offline, writes: [{ write, savesRestoredDraft }] };
+          const retry: SaveRetry = { offline, message, writes: [{ write, savesRestoredDraft }] };
           if (offline) offlineRetry = retry;
           failure = { cause: error, retry };
-          input.onStatus(message, { label: say('plugins.design.ui.retry', 'Retry'), run: () => retrySave(retry) });
+          showSaveRetry(retry, offline && await write.deviceSaved === false);
         } else input.onStatus(message);
         return;
       }
@@ -3785,7 +3803,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (saved) advanceWaitingFrame(frameId, local?.work.frames[frameId]);
         if (entry) repo?.pendingEdits.delete(entry);
       };
-      const write: SaveWrite = kept ? (...args) => kept(() => send(...args), stopped) : send;
+      const write = keepWaitingSave(send, kept);
       if (entry && artifact) {
         write.keepDraftHistory = () => {
           if (recordedDraftHistory) return;

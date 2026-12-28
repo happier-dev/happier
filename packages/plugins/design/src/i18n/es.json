@@ -1540,6 +1540,7 @@
   "plugins.design.ui.couldNotOpenThisCheckout": "No se pudo abrir este archivo de la copia local.",
   "plugins.design.ui.couldNotOpenSourceControl": "No se pudo abrir el control de código de esta copia local.",
   "plugins.design.ui.theEditWasNotSaved": "No se guardó la edición.",
+  "plugins.design.ui.keepOpenUntilEditsSave": "Mantén esta página abierta hasta que se guarden tus cambios.",
   "plugins.design.ui.retryReplacesTheOtherVersion": "Si lo intentas de nuevo, reemplazarás la otra versión, que seguirá disponible en el historial.",
   "plugins.design.ui.loadedTheLatestFromThe": "Se cargó lo último de la copia local. «Deshacer» puede recuperar tu borrador.",
   "plugins.design.ui.couldNotRefreshTheCheckout": "No se pudo actualizar la copia local.",

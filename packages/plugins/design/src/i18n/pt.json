@@ -1540,6 +1540,7 @@
   "plugins.design.ui.couldNotOpenThisCheckout": "Não foi possível abrir este arquivo do checkout.",
   "plugins.design.ui.couldNotOpenSourceControl": "Não foi possível abrir o controle de código-fonte deste checkout.",
   "plugins.design.ui.theEditWasNotSaved": "A edição não foi salva.",
+  "plugins.design.ui.keepOpenUntilEditsSave": "Mantenha esta página aberta até que suas alterações sejam salvas.",
   "plugins.design.ui.retryReplacesTheOtherVersion": "Se você tentar novamente, substituirá a outra versão, que continuará disponível no histórico.",
   "plugins.design.ui.loadedTheLatestFromThe": "A versão mais recente do checkout foi carregada. “Desfazer” pode restaurar seu rascunho.",
   "plugins.design.ui.couldNotRefreshTheCheckout": "Não foi possível atualizar o checkout.",

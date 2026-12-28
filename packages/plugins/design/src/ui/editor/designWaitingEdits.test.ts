@@ -29,8 +29,8 @@ describe('waiting Design edits', () => {
       operations: [{ op: 'set_attributes', nodeId: 'other-layer', attributes: { 'data-design-lock': 'full' } }] });
     initialRead.resolve();
     expect(await restoring).toEqual([a, b]);
-    await lock(async () => {}, () => false);
-    await expect(current.keep(a, a.id)(async () => { throw new PluginError({ code: 'network_error' }); }, () => false))
+    await lock!.send(async () => {}, () => false);
+    await expect(current.keep(a, a.id)!.send(async () => { throw new PluginError({ code: 'network_error' }); }, () => false))
       .rejects.toMatchObject({ code: 'network_error' });
     expect(await current.restore()).toEqual([]);
     expect(await createDesignWaitingEdits(device).restore()).toEqual([a, b]);
@@ -57,10 +57,10 @@ describe('waiting Design edits', () => {
       return { status: 'ready', value: null };
     } };
     const [first, second] = [createDesignWaitingEdits(device), createDesignWaitingEdits(device)];
-    await first.keep({ title: 'A' })(async () => {}, () => false);
+    await first.keep({ title: 'A' })!.send(async () => {}, () => false);
     const restoring = first.restore();
     await reading.promise;
-    await expect(second.keep({ title: 'B' })(async () => { throw new PluginError({ code: 'network_error' }); }, () => false)).rejects.toThrow();
+    await expect(second.keep({ title: 'B' })!.send(async () => { throw new PluginError({ code: 'network_error' }); }, () => false)).rejects.toThrow();
     hold = false;
     held.resolve();
     await restoring;

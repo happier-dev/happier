@@ -56,12 +56,13 @@ export function createDesignWaitingEdits(device: DesignDraftDevice | undefined) 
     /** Keep one change while `send` is out. A restored one passes its `id` and is already kept. */
     keep(edit: NewWaitingEdit, id?: string) {
       const kept = id ?? globalThis.crypto.randomUUID();
-      if (id === undefined) {
-        own.add(kept);
-        void next(at => at.request({ operation: 'update', scope: 'plugin', key: at.key, initial: {},
-          set: { [kept]: projectNativeJsonValueForTransport({ id: kept, ...edit }) as JsonValue } }));
-      }
-      return async (send: () => Promise<void>, stopped: () => boolean) => {
+      if (!device) return;
+      if (id === undefined) own.add(kept);
+      const deviceSaved = id !== undefined ? Promise.resolve(true) : next(at => at.request({
+        operation: 'update', scope: 'plugin', key: at.key, initial: {},
+        set: { [kept]: projectNativeJsonValueForTransport({ id: kept, ...edit }) as JsonValue },
+      })).then(result => result?.status === 'ready');
+      const sendKept = async (send: () => Promise<void>, stopped: () => boolean) => {
         try {
           await send();
         } catch (error) {
@@ -70,6 +71,7 @@ export function createDesignWaitingEdits(device: DesignDraftDevice | undefined) 
         }
         if (!stopped()) answered(kept);
       };
+      return { send: sendKept, deviceSaved };
     },
     /** A restored change whose effect is already saved. */
     drop: answered,

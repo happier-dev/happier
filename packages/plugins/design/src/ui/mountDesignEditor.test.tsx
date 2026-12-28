@@ -4273,9 +4273,9 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, onImplement, handoffs, observeSaves, sameLayersInCheckout, background }: { sameLayersInCheckout?: boolean; background?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, refuseWaitingEdit, onImplement, handoffs, observeSaves, sameLayersInCheckout, background }: { sameLayersInCheckout?: boolean; background?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>;
-        onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
+        onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -4414,6 +4414,9 @@ describe('Studio editing commands', () => {
             if (request.operation === 'remove') stored.delete(request.key);
             if (request.operation === 'write') stored.set(request.key, structuredClone(request.value));
             if (request.operation === 'update') {
+                if (request.key.startsWith('designWaitingEdits:') && request.set && refuseWaitingEdit?.()) {
+                    return { status: 'unavailable' as const, reason: 'storage_unavailable' as const };
+                }
                 const next: Record<string, JsonValue> = { ...(value ?? request.initial) as Record<string, JsonValue>, ...request.set };
                 for (const field of request.unset ?? []) delete next[field];
                 if (request.append) next[request.append.field] = [...(next[request.append.field] ?? []) as JsonValue[], ...request.append.items];
@@ -4865,6 +4868,33 @@ describe('Studio editing commands', () => {
 
     /** What the host answers without sending anything once the browser itself says that it is offline. */
     const browserOffline = () => new PluginError({ code: 'action_failed', message: 'server_unreachable' });
+
+    it.each([1, 2])('warns when this device cannot keep waiting edit %i and saves it on reconnect', async rejected => {
+        let backups = 0;
+        const f = await studio({ device: true, refuseWaitingEdit: () => ++backups === rejected });
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const original = layer().style.translate;
+        const drag = () => {
+            const node = layer();
+            for (const [type, x, y] of [['pointerdown', 20, 20], ['pointermove', 30, 25], ['pointerup', 30, 25]] as const) {
+                node.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, clientX: x, clientY: y, altKey: true }));
+            }
+        };
+        f.conflict(browserOffline());
+        await act(async () => drag());
+        await act(async () => drag());
+        const draft = layer().style.translate;
+        expect(draft).not.toBe(original);
+        expect(f.persist).not.toHaveBeenCalled();
+        expect(f.status).toHaveBeenLastCalledWith(expect.stringMatching(/keep.*open/i), { label: 'Retry', run: expect.any(Function) });
+        f.recover();
+        await act(async () => window.dispatchEvent(new Event('online')));
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(f.status).toHaveBeenLastCalledWith('');
+        await f.reload();
+        expect(layer().style.translate).toBe(draft);
+    });
 
     it.each([['Retry', offline], ['online', offline], ['reopen', offline], ['Retry', browserOffline], ['online', browserOffline]] as const)(
         'keeps two moves and a rename waiting for %s (%o)', async (recovery, offline) => {
