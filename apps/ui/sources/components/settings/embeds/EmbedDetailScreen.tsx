@@ -53,6 +53,7 @@ import {
     readEmbedDraftIssue,
     listEmbedSummaryParts,
     readEmbedDraft,
+    rebaseEmbedDraft,
     type EmbedDraft,
 } from './embedDraft';
 import { formatEmbedSummary } from './embedPresentation';
@@ -250,7 +251,17 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
     const organization = useEmbedOrganizationNames();
     const summaryNames = useEmbedSummaryNames();
     const create = props.token === null;
-    const [draft, setDraft] = React.useState<EmbedDraft>(() => (props.token ? readEmbedDraft(props.token) : (props.start ?? DEFAULT_EMBED_CREATE_START).draft));
+    const [edit, setEdit] = React.useState(() => ({
+        token: props.token,
+        draft: props.token ? readEmbedDraft(props.token) : (props.start ?? DEFAULT_EMBED_CREATE_START).draft,
+    }));
+    const draft = props.token && edit.token && props.token !== edit.token
+        ? rebaseEmbedDraft(readEmbedDraft(edit.token), edit.draft, readEmbedDraft(props.token))
+        : edit.draft;
+    if (props.token !== edit.token) setEdit({ token: props.token, draft });
+    const setDraft = React.useCallback((next: React.SetStateAction<EmbedDraft>) => {
+        setEdit(current => ({ ...current, draft: typeof next === 'function' ? next(current.draft) : next }));
+    }, []);
     const [expiry, setExpiry] = React.useState<ApiTokenExpiryPreset>(() => (props.start ?? DEFAULT_EMBED_CREATE_START).expiry);
     const [step, setStepState] = React.useState<Step>('settings');
     // A pushed picker replaces the settings in place; Done returns focus to the row that opened it.

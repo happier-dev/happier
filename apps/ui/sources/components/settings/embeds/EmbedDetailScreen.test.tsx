@@ -240,6 +240,54 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         expect(screen.findByTestId('settings-embed-detail-missing')).toBeTruthy();
     }, 180_000);
 
+    it.each([false, true])('keeps fresh Embed access while renaming (local approval edit=%s)', async (editApproval) => {
+        const tokenId = '11111111-1111-4111-8111-111111111111';
+        const row = await embedRow(tokenId, 'Leads dashboard');
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [row] });
+        const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+        const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+        const { buildEmbedGrant, DEFAULT_EMBED_DRAFT } = await import('./embedDraft');
+        const renderEdit = () => renderScreen(
+            <ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen /></ApiTokenSettingsScope>,
+        );
+        runtime.routeParams = { tokenId };
+        const screen = await renderEdit();
+        const name = () => screen.findByProps({ accessibilityLabel: t('settingsEmbeds.name') });
+        const send = () => screen.findByTestId('settings-embed-send-switch');
+        const approve = () => screen.findByTestId('api-token-grant-approve-switch');
+        const attachments = () => screen.findByTestId('settings-embed-attachments-switch');
+        await until(() => expect(send()?.props.value).toBe(true));
+        await act(async () => { name().props.onChangeText('Customer dashboard'); });
+        if (editApproval) {
+            await act(async () => { approve()!.props.onValueChange(true); });
+        }
+
+        const config = { ...DEFAULT_EMBED_DRAFT.config, ui: { attachments: false } };
+        const access = { ...DEFAULT_EMBED_DRAFT.access, send: false };
+        harness.putRow({ ...row, grant: buildEmbedGrant({ ...DEFAULT_EMBED_DRAFT, access, config }), embedConfig: config });
+        await act(async () => { await harness.controller.refresh(); });
+        expect(name().props.value).toBe('Customer dashboard');
+        expect(send()?.props.value).toBe(false);
+        expect(attachments()?.props.value).toBe(false);
+        expect(approve()?.props.value).toBe(editApproval);
+
+        await screen.pressByTestIdAsync('settings-embed-save');
+        const updates = harness.requests.filter(request => request.path === '/v1/auth/api-tokens/update');
+        expect(updates).toHaveLength(1);
+        expect(updates[0]?.body).toEqual({
+            tokenId,
+            label: expect.anything(),
+            ...(editApproval ? { grant: buildEmbedGrant({ ...DEFAULT_EMBED_DRAFT, access: { ...access, approve: true }, config }) } : {}),
+        });
+        expect(harness.controller.getState().tokens[0]?.label).toBe('Customer dashboard');
+        await screen.unmount();
+        const reopened = await renderEdit();
+        expect(reopened.findByProps({ accessibilityLabel: t('settingsEmbeds.name') }).props.value).toBe('Customer dashboard');
+        expect(reopened.findByTestId('settings-embed-send-switch')?.props.value).toBe(false);
+        expect(reopened.findByTestId('settings-embed-attachments-switch')?.props.value).toBe(false);
+        expect(reopened.findByTestId('api-token-grant-approve-switch')?.props.value).toBe(editApproval);
+    }, 180_000);
+
     it('reports a refused deletion on the addressed Embed and lets the person retry', async () => {
         const target = '11111111-1111-4111-8111-111111111111';
         const other = '22222222-2222-4222-8222-222222222222';

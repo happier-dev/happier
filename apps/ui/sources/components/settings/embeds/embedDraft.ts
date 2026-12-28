@@ -135,9 +135,43 @@ function sameJson(left: unknown, right: unknown): boolean {
     return left === right || sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 }
 
+function isDraftRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function keepDraftChanges(previous: unknown, draft: unknown, fresh: unknown): unknown {
+    if (sameJson(previous, draft)) return fresh;
+    if (!isDraftRecord(previous) || !isDraftRecord(draft) || !isDraftRecord(fresh)) return draft;
+
+    const fields = new Set([...Object.keys(previous), ...Object.keys(draft), ...Object.keys(fresh)]);
+    const read = (record: Record<string, unknown>, key: string) => Object.hasOwn(record, key) ? record[key] : undefined;
+    return Object.fromEntries([...fields].flatMap(key => {
+        const value = keepDraftChanges(read(previous, key), read(draft, key), read(fresh, key));
+        return value === undefined ? [] : [[key, value]];
+    }));
+}
+
+/** Reapply edits to individual settings; arrays are a single choice in their picker. */
+export function rebaseEmbedDraft(previous: EmbedDraft, draft: EmbedDraft, fresh: EmbedDraft): EmbedDraft {
+    // All three inputs use the same schema; the merge selects corresponding fields from them.
+    const rebased = keepDraftChanges(previous, draft, fresh) as EmbedDraft;
+    // Edits inside an existing creation grant cannot re-enable creation after it was turned off.
+    if (previous.access.create && fresh.access.create === null) {
+        return {
+            ...rebased,
+            access: { ...rebased.access, create: null },
+            config: { ...rebased.config, newChat: fresh.config.newChat },
+        };
+    }
+    return rebased;
+}
+
 /** Whether saving the draft rebuilds the grant, which signs out open chats (they reconnect). */
 export function isEmbedEnforcedEdit(original: ApiTokenSettingsToken, draft: EmbedDraft): boolean {
     if (readEmbedDraftIssue(draft)) return false;
+    const baseline = readEmbedDraft(original);
+    if (sameJson(baseline.access, draft.access)
+        && (draft.access.create === null || sameJson(baseline.config.organization, draft.config.organization))) return false;
     return !areApiTokenGrantsEqual(original.grant, buildEmbedGrant(draft));
 }
 
@@ -160,7 +194,7 @@ export function buildEmbedUpdateInput(
     } = { tokenId: original.tokenId };
     if (label !== original.label) update.label = label;
     if (isEmbedEnforcedEdit(original, draft)) update.grant = buildEmbedGrant(draft);
-    if (!sameJson(original.embedConfig, draft.config)) update.embedConfig = draft.config;
+    if (!sameJson(readEmbedDraft(original).config, draft.config)) update.embedConfig = draft.config;
     return Object.keys(update).length > 1 ? update : null;
 }
 
