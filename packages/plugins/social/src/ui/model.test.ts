@@ -17,6 +17,7 @@ import {
   projectSocialPublished,
   projectSocialQueue,
   shiftSocialCalendarAnchor,
+  socialCalendarDate,
   socialCalendarRange,
   socialConditionRowId,
   socialDraftTargets,
@@ -174,26 +175,26 @@ describe('the Social queue', () => {
 });
 
 describe('the one filter pattern', () => {
-  const unanswered: SocialCondition = {
-    fieldId: 'replies',
+  const account: SocialCondition = {
+    fieldId: 'account',
     operator: 'is',
-    values: ['unanswered'],
+    values: [PUBLISHED[0]!.account.id],
   };
 
   it('adds, changes and removes conditions by their field and operator', () => {
     const added = applySocialConditionEdit([], {
       type: 'add',
-      condition: unanswered,
+      condition: account,
     });
-    expect(added).toEqual([unanswered]);
-    const rowId = socialConditionRowId(unanswered);
+    expect(added).toEqual([account]);
+    const rowId = socialConditionRowId(account);
     expect(
       applySocialConditionEdit(added, {
         type: 'change',
         rowId,
-        condition: { ...unanswered, values: ['answered'] },
+        condition: { ...account, values: [PUBLISHED[1]!.account.id] },
       }),
-    ).toEqual([{ ...unanswered, values: ['answered'] }]);
+    ).toEqual([{ ...account, values: [PUBLISHED[1]!.account.id] }]);
     expect(applySocialConditionEdit(added, { type: 'remove', rowId })).toEqual(
       [],
     );
@@ -202,15 +203,15 @@ describe('the one filter pattern', () => {
   it('narrows posts and replies by what the person filtered and searched', () => {
     expect(
       PUBLISHED.filter((post) =>
-        socialPublishedMatches(post, '', [unanswered]),
+        socialPublishedMatches(post, '', [account]),
       ).map((post) => post.id),
     ).toEqual(['pricing-thread']);
     const thread = PUBLISHED[0]!;
     expect(
       thread.replies
-        .filter((reply) => socialReplyMatches(reply, thread, '', [unanswered]))
+        .filter((reply) => socialReplyMatches(reply, thread, thread.replies[0]!.author.handle, [account]))
         .map((reply) => reply.id),
-    ).toEqual(['r1', 'r2']);
+    ).toEqual(['r1']);
     expect(
       queue
         .filter((post) => socialQueueMatches(post, '40,000', []))
@@ -272,6 +273,16 @@ describe('the Social calendar', () => {
     const range = socialCalendarRange('week', NOW, ZONE);
     const days = projectSocialCalendar({ queue: [post], published: [published], range, networks: null, timeZone: ZONE });
     expect([...days.values()].flat().map(({ postId, kind }) => [postId, kind])).toEqual([[post.id, 'published']]);
+  });
+
+  it.each([
+    ['week', '2026-10-18T22:30:00Z', '2026-10-26', 'Europe/Amsterdam'],
+    ['month', '2026-10-19T22:30:00Z', '2026-11-01', 'Europe/Amsterdam'],
+    ['week', '2026-10-18T10:30:00Z', '2026-10-26', 'Pacific/Kiritimati'],
+  ] as const)('advances the %s from %s in the selected zone', (view, from, date, timeZone) => {
+    const next = shiftSocialCalendarAnchor(view, Date.parse(from), 1, timeZone);
+    expect(socialCalendarDate(next, timeZone)).toBe(date);
+    expect(socialCalendarRange(view, next, timeZone).days.find(day => day.inPeriod)?.date).toBe(date);
   });
 
   it('steps a month or a week from the anchor and keeps today reachable', () => {

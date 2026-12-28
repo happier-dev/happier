@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Button, LocalDateTimeField, Stack, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { resolveHappierFutureLocalDateTime, toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/components';
+import { formatHappierLocalTimeInput, parseHappierLocalDateTime, resolveHappierFutureLocalDateTime, toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/components';
 
 export function useSocialScheduleTime(initialInstant: number, proposedLocalDay?: string) {
   type Draft = { fields: ReturnType<typeof toHappierLocalDateTimeDraft>; suggestedInstant?: number };
@@ -20,7 +20,9 @@ export function useSocialScheduleTime(initialInstant: number, proposedLocalDay?:
     async suggest(read: (localTime: string) => Promise<number | null>) {
       setFinding(true);
       try {
-        const suggestedInstant = await read(draft.fields.time);
+        const parsed = parseHappierLocalDateTime(draft.fields);
+        const localTime = parsed === null ? draft.fields.time : formatHappierLocalTimeInput(new Date(parsed));
+        const suggestedInstant = await read(localTime);
         if (suggestedInstant !== null) {
           setDraft(current => current === draft
             ? { fields: toHappierLocalDateTimeDraft(new Date(suggestedInstant)), suggestedInstant }

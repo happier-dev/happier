@@ -129,6 +129,7 @@ async function mount(
   platform: 'web' | 'ios' = 'web',
   translations?: Readonly<Record<string, string>>,
   detailsPane = false,
+  overlays = false,
 ) {
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -141,7 +142,7 @@ async function mount(
         platform,
         ...(translations === undefined ? {} : { translations }),
       }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(detailsPane ? { detailsPane: { available: true } } : {}),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays, ...(detailsPane ? { detailsPane: { available: true } } : {}) }),
     });
   });
   mounted.push(fixture);
@@ -1264,6 +1265,28 @@ describe('Social native surfaces', () => {
     );
   });
 
+  it('returns to Queue after cancelling the open post on a phone', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const scheduledAt = Date.now() + 86_400_000;
+    const row = { id: 'cancel-me', account: nativeAccount, scheduledAt, parts: [{ text: 'Cancel this publication' }],
+      automation: { automationId: 'schedule', enabled: true, missedSchedules: [] }, outcome: null };
+    const next = { ...row, id: 'keep-me', parts: [{ text: 'Keep this publication' }] };
+    let cancelled = false;
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: cancelled ? [next] : [row, next], nextCursor: null };
+        if (id === SOCIAL_ACTIONS.scheduledCancel) { cancelled = true; return { cancelled: true }; }
+        return null;
+      },
+    }, undefined, undefined, createSurfaceContextFixture({ locale: 'en-US', platform: 'ios' }));
+    await page.press(await buttonNamed(page, 'Cancel this publication'));
+    await page.press(await page.getByRole('button', { name: 'Cancel post' }));
+    await page.press(await buttonNamed(page, 'Keep this publication'));
+    expect(byTestId('social.post.detail.keep-me')).not.toBeNull();
+  });
+
   it.each(['denied', 'scheduled_post_active'] as const)('shows a %s cancellation refusal and retains the queued post', async (code) => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const scheduledAt = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
@@ -1287,7 +1310,7 @@ describe('Social native surfaces', () => {
         return null;
       },
       ...(code === 'denied' ? { presentActionFailure } : {}),
-    });
+    }, undefined, undefined, createSurfaceContextFixture({ locale: 'en-US', platform: 'ios' }));
     await page.press(await buttonNamed(page, 'Release cancellation'));
     await page.press(await page.getByRole('button', { name: 'Cancel post' }));
     expect(cancel).toHaveBeenCalledWith({ scheduledPostId: row.id });
@@ -1322,7 +1345,7 @@ describe('Social native surfaces', () => {
         }
         return { items: [sent ? { ...saved, outcome } : saved], nextCursor: null };
       },
-    });
+    }, undefined, undefined, createSurfaceContextFixture({ locale: 'en-US', platform: 'ios' }));
     const partial = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Original opening'));
     if (!partial) throw new Error('Partial thread is missing');
     await page.press(partial);
@@ -1330,6 +1353,7 @@ describe('Social native surfaces', () => {
     const [postTheRest] = await page.getAllByRole('button', { name: 'Post the rest' });
     await page.press(postTheRest!);
     expect(await page.queryByRole('button', { name: 'Post the rest' })).toBeUndefined();
+    expect(byTestId('social.post.detail.partial')?.textContent).toContain('Remaining post');
     await page.press(await page.getByRole('tab', { name: 'Published' }));
     expect(document.body.textContent).toContain('Original opening');
   });
@@ -1354,6 +1378,7 @@ async function postsPage(
     extraIntents?: Partial<SocialPostIntents>;
     /** The App shows an opened post in its pane beside the page, so the next post opens from the same list. */
     detailsPane?: boolean;
+    overlays?: boolean;
   }> = {},
 ) {
   const calls: Called = [];
@@ -1393,6 +1418,7 @@ async function postsPage(
     options.platform,
     undefined,
     options.detailsPane,
+    options.overlays,
   );
   return { page, calls };
 }
@@ -1611,18 +1637,25 @@ describe('Growth → Social → Posts', () => {
     expect((calls[0]?.[1] as { id: string }).id).toBe('r1');
   });
 
-  it('says an applied filter once, as a token, and narrows the list to it', async () => {
+  it('narrows published posts by account', async () => {
     await postsPage({
       tab: 'published',
-      conditions: [
-        { fieldId: 'replies', operator: 'is', values: ['unanswered'] },
-      ],
+      conditions: [{ fieldId: 'account', operator: 'is', values: [PUBLISHED[0]!.account.id] }],
     });
-    const tokens = byTestId('social.filter') ?? document.body;
-    expect(tokens.textContent).toContain('Replies');
-    expect(tokens.textContent).toContain('Unanswered');
     expect(byTestId('social.published.pricing-thread')).not.toBeNull();
     expect(byTestId('social.published.pricing-linkedin')).toBeNull();
+  });
+
+  it.each(['published', 'replies'] as const)('offers account filters in %s without a reply status option', async tab => {
+    const { page } = await postsPage({
+      tab,
+      overlays: true,
+      conditions: [{ fieldId: 'account', operator: 'is', values: [ACCOUNTS[0]!.id] }],
+    });
+    await act(async () => page.press(await page.getByRole('button', { name: 'Add filter…' })));
+    const menu = document.querySelector('[role="menu"]');
+    expect(menu?.textContent).toContain('Account');
+    expect(menu?.textContent).not.toContain('Replies');
   });
 });
 
@@ -1802,16 +1835,17 @@ async function buttonNamed(page: PluginUiTestkit, part: string) {
 }
 
 describe('Growth → Social → Calendar', () => {
-  it('previews one slot for the selected post and saves only on confirmation', async () => {
+  it.each(['9:30', '09:30'])('previews a slot at %s and saves only on confirmation', async time => {
     const suggested = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
     const nextSlot = vi.fn<NonNullable<SocialPostIntents['nextSlot']>>(async () => suggested);
     const saveScheduled = vi.fn(async () => true);
     const { page } = await postsPage({ tab: 'calendar', extraIntents: { nextSlot, saveScheduled } });
     await page.press(await buttonNamed(page, 'Lumen 1.42 is out'));
     await page.press(await page.getByRole('button', { name: 'Reschedule…' }));
+    await enterText('Time', time);
     await page.press(await page.getByRole('button', { name: 'Next available slot' }));
     expect(nextSlot).toHaveBeenCalledOnce();
-    expect(nextSlot.mock.calls[0]?.[0]).toMatchObject({ id: 'launch-thread' });
+    expect(nextSlot).toHaveBeenCalledWith(expect.objectContaining({ id: 'launch-thread' }), '09:30');
     expect(saveScheduled).not.toHaveBeenCalled();
     await page.press(await page.getByRole('button', { name: 'Save changes' }));
     expect(saveScheduled).toHaveBeenCalledWith(expect.objectContaining({ id: 'launch-thread' }), { scheduledAt: suggested });
@@ -1979,7 +2013,7 @@ describe('Growth → Social → New post', () => {
     expect(calls.filter(([kind]) => kind === 'submit')).toHaveLength(1);
   });
 
-  it('asks the registered slot read once and leaves the post unscheduled until confirmation', async () => {
+  it.each(['9:30', '09:30'])('requests a slot at %s and leaves the post unscheduled until confirmation', async time => {
     const scheduledAt = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
     const slot = vi.fn(() => ({ scheduledAt }));
     const schedule = vi.fn();
@@ -1988,10 +2022,11 @@ describe('Growth → Social → New post', () => {
       [SOCIAL_ACTIONS.schedule]: schedule,
     });
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await enterText('Time', time);
     await page.press(await page.getByRole('button', { name: 'Next available slot' }));
     expect(slot).toHaveBeenCalledOnce();
     expect(slot).toHaveBeenCalledWith({ targets: [{ account: accountFor('x') }],
-      timeZone: expect.any(String), preferredTimes: [expect.stringMatching(/^\d{2}:\d{2}$/)] });
+      timeZone: expect.any(String), preferredTimes: ['09:30'] });
     expect(schedule).not.toHaveBeenCalled();
   });
 

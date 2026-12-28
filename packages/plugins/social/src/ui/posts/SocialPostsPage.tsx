@@ -226,26 +226,6 @@ function accountField(
   };
 }
 
-function repliesField(t: SocialTranslate): FilterField {
-  return {
-    id: 'replies',
-    label: t('plugins.social.filter.replies', 'Replies'),
-    icon: 'conversations',
-    kind: 'domain',
-    operators: ['is', 'is_not'],
-    valueOptions: [
-      {
-        value: 'unanswered',
-        label: t('plugins.social.filter.replies.unanswered', 'Unanswered'),
-      },
-      {
-        value: 'answered',
-        label: t('plugins.social.filter.replies.answered', 'Answered'),
-      },
-    ],
-  };
-}
-
 function mediaLine(parts: readonly SocialPartFacts[]): string | null {
   const names = parts
     .flatMap((part) => part.media ?? [])
@@ -381,7 +361,7 @@ function QueueTab(props: TabProps): ReactElement {
     groups,
     filter: matches,
     selection: 'single',
-    openKey: selected?.id ?? null,
+    openKey: detailPost?.id ?? null,
     onOpenChange: key => setSelected(key === null ? null : byKey.get(String(key)) ?? null),
   });
   const anatomy = useMemo<CollectionAnatomy<SocialQueuedPost>>(
@@ -635,7 +615,7 @@ function PublishedTab(props: TabProps): ReactElement {
   const initialPost = props.initialPublicationKey === undefined ? undefined
     : props.published.find(post => post.publicToken === props.initialPublicationKey);
   const fields = useMemo(
-    () => [accountField(t, props.accounts), repliesField(t)],
+    () => [accountField(t, props.accounts)],
     [props.accounts, t],
   );
   const filter = useSocialFilter(
@@ -864,7 +844,7 @@ function RepliesTab(props: TabProps): ReactElement {
   const { clock, intents, networkMark } = props;
   const [openKey, setOpenKey] = useState<string | null>(null);
   const fields = useMemo(
-    () => [accountField(t, props.accounts), repliesField(t)],
+    () => [accountField(t, props.accounts)],
     [props.accounts, t],
   );
   const filter = useSocialFilter(

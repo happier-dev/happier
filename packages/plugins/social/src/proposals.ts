@@ -70,12 +70,12 @@ async function readSavedTakeaways(context: PluginInvocationContext) {
 /** What next week's posts can build on: how recent posts did, their words, campaigns and phrasing. Saves nothing. */
 export async function readProposalContext(request: ReturnType<typeof learningInput.parse>, context: PluginInvocationContext) {
     const campaigns = new Map<string, { accounts: Map<string, QualifiedConnectedAccountRef>; lists: Set<string>; posts: Set<string> }>();
-    const report = await readAccountLearning(request, context, ({ account, campaign = '', keywordListIds, parts }) => {
+    const report = await readAccountLearning(request, context, ({ account, campaign = '', keywordListIds, parts }, recordedPartCount) => {
         const known = campaigns.get(campaign) ?? { accounts: new Map(), lists: new Set(), posts: new Set() };
         campaigns.set(campaign, known);
         known.accounts.set(JSON.stringify([account.service.pluginId, account.service.localId, account.accountId]), account);
         keywordListIds?.forEach(id => known.lists.add(id));
-        known.posts.add(parts.map(part => part.text).join('\n\n'));
+        known.posts.add(parts.slice(0, recordedPartCount).map(part => part.text).join('\n\n'));
     });
     if (isPluginActionApprovalRequestCreated(report)) return report;
     const saved = report.posts > 0 ? await readSavedTakeaways(context) : undefined;
