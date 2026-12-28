@@ -9396,7 +9396,7 @@ describe('Project Local Services control composition', () => {
             expect(await call(request.params)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
         } finally { await owner.dispose(); }
     });
-    it.each(['clear', 'forget', 'retired-stop'] as const)('hides through %s without stopping, then stops only the source-qualified occurrence', async hide => {
+    it.each(['clear', 'forget', 'retired-stop'] as const)('applies %s without stopping, then stops only the source-qualified occurrence', async hide => {
         const { owner } = createLifecycleHarness([], 'daemon');
         const workspace = { id: 'control-workspace', serverId: 'home-a', machineId: 'machine-a',
             rootPath: process.cwd(), createdAtMs: 1 };
@@ -9436,10 +9436,15 @@ describe('Project Local Services control composition', () => {
             history.record(feedTarget!.id);
             const leaves = createLocalServiceLauncherLeafRoutes({ machineId: workspace.machineId, feed,
                 history, previewRoutes: createLocalServicePreviewRoutes({ machineId: workspace.machineId, registry: previewRegistry }) });
-            if (hide === 'clear') expect(await leaves.clearHistory({ machineId: workspace.machineId })).toMatchObject({ cleared: 1 });
-            else expect(await routes.execute({ requestId: 'control-hide', target, action: 'forget', force: false }))
+            if (hide === 'clear') {
+                expect(await leaves.clearHistory({ machineId: workspace.machineId })).toMatchObject({
+                    cleared: 1, snapshot: { targets: [{ id: feedTarget!.id, serviceState: 'running' }] },
+                });
+            } else {
+                expect(await routes.execute({ requestId: 'control-hide', target, action: 'forget', force: false }))
                     .toMatchObject({ status: 'succeeded' });
-            expect((await feed.getSnapshot()).targets).toEqual([]);
+                expect((await feed.getSnapshot()).targets).toEqual([]);
+            }
             expect(handle.snapshot().state).toBe('running');
             if (hide === 'retired-stop') {
                 // Serving authority may retire while the exact OS occurrence still needs cleanup.

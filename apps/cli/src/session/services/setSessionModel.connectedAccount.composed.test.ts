@@ -593,7 +593,7 @@ it.each([
         await expect(setSessionModel({ credentials: { token: 'fixture', encryption: null }, idOrPrefix: rawSession.id,
           modelId: 'default', providerConnectionId: null,
           applyTiming: 'next_prompt',
-        })).resolves.toMatchObject({ status: 'restart_required' });
+        })).resolves.toMatchObject({ ok: true, status: 'armed' });
         await expect(prompt('native', 'native message')).resolves.toMatchObject({ ok: true, activeSelection: { modelId: 'default' } });
         await expect(setSessionModel({ credentials: { token: 'fixture', encryption: null }, idOrPrefix: rawSession.id,
           modelSelection: initialHandoff.selection, connectedAccountBinding, applyTiming: 'next_prompt',
@@ -602,7 +602,7 @@ it.each([
         expect(returned, JSON.stringify(returned)).toMatchObject({ ok: true, activeSelection: { modelId: 'shared' } });
         await expect(setSessionModel({ credentials: { token: 'fixture', encryption: null }, idOrPrefix: rawSession.id,
           modelId: 'example', providerConnectionId: namedConnectionId, applyTiming: 'next_prompt',
-        })).resolves.toMatchObject({ status: 'restart_required' });
+        })).resolves.toMatchObject({ ok: true, status: 'armed' });
         const named = await prompt('named', 'send to named Provider');
         expect(named, JSON.stringify(named)).toMatchObject({ ok: true, activeSelection: { modelId: 'example' } });
         await expect(setSessionModel({ credentials: { token: 'fixture', encryption: null }, idOrPrefix: rawSession.id,
@@ -614,7 +614,7 @@ it.each([
         await expect(setSessionModel({ credentials: { token: 'fixture', encryption: null }, idOrPrefix: rawSession.id,
           modelId: 'unavailable-on-provider', providerConnectionId: namedConnectionId,
           applyTiming: 'next_prompt',
-        })).resolves.toMatchObject({ status: 'restart_required' });
+        })).resolves.toMatchObject({ ok: true, status: 'armed' });
         const refused = await prompt('refused', 'retry this message');
         expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, promptInputRejectedBeforeDispatch: true });
         await expect(setSessionModel({ credentials: { token: 'fixture', encryption: null }, idOrPrefix: rawSession.id,

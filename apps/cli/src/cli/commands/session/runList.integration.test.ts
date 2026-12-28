@@ -46,8 +46,8 @@ describe('happier session run list (integration)', () => {
   });
 
   it('forwards backend, status, and limit filters from the direct cli wrapper', async () => {
-    await writeMarker('run_filter_match', {});
-    await writeMarker('run_filter_later_match', { pid: 126, startedAtMs: 12, updatedAtMs: 13 });
+    await writeMarker('run_filter_older_match', {});
+    await writeMarker('run_filter_newer_match', { pid: 126, startedAtMs: 12, updatedAtMs: 13 });
     await writeMarker('run_filter_status_hidden', { pid: 124, status: 'succeeded', startedAtMs: 20, finishedAtMs: 21, updatedAtMs: 21 });
     await writeMarker('run_filter_backend_hidden', { pid: 125, backendTarget: { kind: 'backend', backendId: 'opencode' },
       startedAtMs: 30, updatedAtMs: 31 });
@@ -56,7 +56,7 @@ describe('happier session run list (integration)', () => {
 
     expect(parsed.error ?? null).toBeNull();
     expect(parsed).toMatchObject({ ok: true, kind: 'session_run_list' });
-    expect(parsed.data?.runs?.map((run: { runId?: string }) => run.runId)).toEqual(['run_filter_match']);
+    expect(parsed.data?.runs?.map((run: { runId?: string }) => run.runId)).toEqual(['run_filter_newer_match']);
   });
 
   it('rejects multi-backend csv input for the single-target run list filter', async () => {
