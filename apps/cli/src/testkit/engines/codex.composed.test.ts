@@ -302,6 +302,22 @@ it.each([
   } finally { await conversation.dispose(); }
 }));
 
+it('shows the native Codex configuration warning once in the Session', () => withCodexEngine(async engine => {
+  const session = await openSession(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const summary = "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.";
+    const warning = { method: 'configWarning', params: { summary, details: null } };
+    await engine.vendor.replay!([warning, warning]);
+    await engine.vendor.say('Ready.');
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    const notices = session.readAppTranscriptSources().rows.flatMap(row =>
+      row.role === 'event' && row.content.type === 'message' ? [row.content.message] : []);
+    expect(notices.filter(message => message === summary)).toHaveLength(1);
+  } finally { await session.dispose(); }
+}));
+
 it.each([['Session', openSession], ['background Run', startRun]] as const)('shows a Codex guardian warning once in a %s', (_surface, start) => withCodexEngine(async engine => {
   const conversation = await start(engine, 'First message');
   try {

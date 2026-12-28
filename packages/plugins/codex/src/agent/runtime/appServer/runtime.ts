@@ -2695,10 +2695,11 @@ export function createCodexAppServerRuntime(
         publishCurrentModel(trimStringValue(readRecord(notificationParams)?.toModel));
       }
     });
-    for (const method of ['warning', 'guardianWarning'] as const) {
+    for (const method of ['warning', 'guardianWarning', 'configWarning'] as const) {
       nextClient.registerNotificationHandler(method, (notificationParams) => {
-        const message = trimStringValue(readRecord(notificationParams)?.message);
-        if (message) publishNotice(notificationParams, { type: 'message', message: redactBugReportSensitiveText(message) }, method === 'guardianWarning');
+        const notice = readRecord(notificationParams);
+        const message = trimStringValue(method === 'configWarning' ? notice?.summary : notice?.message);
+        if (message) publishNotice(notificationParams, { type: 'message', message: redactBugReportSensitiveText(message) }, method !== 'warning');
       });
     }
     nextClient.registerNotificationHandler('hook/completed', (notificationParams) => {
