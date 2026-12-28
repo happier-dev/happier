@@ -33,7 +33,9 @@ export function ManagedStartFromSection(props: Readonly<{
         return <Item key={id} testID={`${props.testID}:${id}`} title={rowTitle} subtitle={subtitle} subtitleLines={0} selected={selected}
             accessibilityRole="radio" webRole="radio" accessibilityChecked={selected} disabled={props.disabled} showChevron={false}
             icon={<HappierRadioMark selected={selected} disabled={props.disabled} theme={markTheme} />}
-            onPress={selected ? undefined : () => props.onChange(presetId)} />;
+            onPress={() => {
+                if (!selected) props.onChange(presetId);
+            }} />;
     };
     return <ItemGroup testID={props.testID} title={title} description={t('managedMachines.config.startFromDescription')}
         accessibilityRole="radiogroup" accessibilityLabel={title}>

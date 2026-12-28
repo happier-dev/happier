@@ -72,6 +72,35 @@ function keyEvent(key: string) {
 }
 
 describe('ItemGroup radio selection', () => {
+    it('tabs into Choose by hand when checked and selects a preset once with an arrow', async () => {
+        const { ManagedStartFromSection } = await import('@/components/settings/machines/managed/ManagedStartFromSection');
+        const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const { opened } = createPlainManagedMachinePresetFixture({
+            id: 'saved', homeId: 'home', revision: 1, name: 'Saved preset',
+            owner: { kind: 'account', accountId: 'owner' },
+            launch: { provider: { pluginId: 'fixture.compute', localId: 'server' }, schemaVersion: 1, name: 'Saved preset', choices: {} },
+        });
+        const onChange = vi.fn();
+        const focusPreset = vi.fn();
+        function Harness() {
+            const [selectedId, setSelectedId] = React.useState<string | null>(null);
+            return <ManagedStartFromSection presets={[opened]} selectedId={selectedId} disabled={false}
+                onChange={id => { onChange(id); setSelectedId(id); }} testID="start-from" />;
+        }
+        const screen = await renderScreen(<Harness />, {
+            createNodeMock: (element) => element.props.testID === 'start-from:saved' ? { focus: focusPreset } : {},
+        });
+        const hand = screen.findByTestId('start-from:hand')!;
+        expect(hand.props['aria-checked']).toBe(true);
+        expect(hand.props.tabIndex).toBe(0);
+        await screen.pressByTestIdAsync('start-from:hand');
+        expect(onChange).not.toHaveBeenCalled();
+        await act(async () => hand.props.onKeyDown(keyEvent('ArrowDown')));
+        expect(onChange.mock.calls).toEqual([['saved']]);
+        expect(focusPreset).toHaveBeenCalledOnce();
+        expect(screen.findByTestId('start-from:saved')!.props['aria-checked']).toBe(true);
+        expect(screen.findByTestId('start-from:saved')!.props.tabIndex).toBe(0);
+    });
     it.each([undefined, 'Explicit name'])('names a titled radio group with its title unless explicitly labeled (%s)', async (accessibilityLabel) => {
         const screen = await renderScreen(
             <ItemGroupComponent title="Use" accessibilityRole="radiogroup" accessibilityLabel={accessibilityLabel}>
