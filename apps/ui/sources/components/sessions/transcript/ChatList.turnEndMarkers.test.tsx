@@ -34,6 +34,13 @@ import { installTranscriptCommonModuleMocks } from './transcriptTestHelpers';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
 installTranscriptCommonModuleMocks({
+  text: async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const { en } = await import('@/text/translations/en');
+    return createTextModuleMock({ translate: (key, params) => key === 'session.transcriptTurnEnd.cloudDisconnected'
+      ? en.session.transcriptTurnEnd.cloudDisconnected({ agent: typeof params?.agent === 'string' ? params.agent : undefined })
+      : key });
+  },
   reactNative: async () =>
     (
       await import('@/dev/testkit/harness/chatListHarness')
@@ -68,7 +75,8 @@ const { AppSessionTranscriptSourceProvider } =
   await import('./source/appSessionTranscriptSource');
 
 const sessionId = 'turn-end-session';
-const { SESSION_HOST_LOST_TURN_ISSUE_CODE } = await import('@happier-dev/protocol/sessions/turns/sessionTurnMutationV1');
+const { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE } =
+  await import('@happier-dev/protocol/sessions/turns/sessionTurnMutationV1');
 const T0 = 1_760_000_000_000;
 // Two settled turns: the first finished after 1m 12s, the second was stopped after 40s. The person had read up
 // to the first reply (seq 2) when they opened the Session.
@@ -105,13 +113,14 @@ const projection = SessionTurnsProjectionV1Schema.parse(
 );
 
 // The second turn's host died mid-answer: its Machine reported the end, and Home knows only the prompt it answered.
-const cutOffProjection = SessionTurnsProjectionV1Schema.parse({
+const withInterruptedTurn = (code: typeof SESSION_HOST_LOST_TURN_ISSUE_CODE | typeof SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE) =>
+  SessionTurnsProjectionV1Schema.parse({
   ...projection,
   turns: projection.turns.map((turn) => turn.turnId === 'turn-b' ? {
     ...turn,
-    status: 'failed',
+    status: code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? 'failed' : 'cancelled',
     lastRuntimeIssue: {
-      v: 1, scope: 'primary_session', status: 'failed', code: SESSION_HOST_LOST_TURN_ISSUE_CODE,
+      v: 1, scope: 'primary_session', status: 'failed', code,
       source: 'stream_error', occurredAt: T0 + 140_000,
     },
     transcriptAnchors: { startUserMessageSeq: 3, userMessageSeqs: [3] },
@@ -223,10 +232,12 @@ describe('Session open → settled turns and read cursor → transcript markers'
     { showTurnDuration: true, turnsAtOpen: true, cutOff: true },
     { showTurnDuration: false, turnsAtOpen: true, cutOff: true },
     { showTurnDuration: true, turnsAtOpen: false, cutOff: true },
+    { showTurnDuration: false, turnsAtOpen: true, cutOff: true, disconnected: true },
   ])(
-    'places New at the opened read cursor and each settled turn line (show duration: $showTurnDuration, turns at open: $turnsAtOpen, answer cut off: $cutOff)',
-    async ({ showTurnDuration, turnsAtOpen, cutOff }) => {
-      const turns = cutOff ? cutOffProjection : projection;
+    'places New at the opened read cursor and each settled turn line (show duration: $showTurnDuration, turns at open: $turnsAtOpen, answer cut off: $cutOff, cloud disconnected: $disconnected)',
+    async ({ showTurnDuration, turnsAtOpen, cutOff, disconnected }) => {
+      const turns = cutOff ? withInterruptedTurn(disconnected
+        ? SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE : SESSION_HOST_LOST_TURN_ISSUE_CODE) : projection;
       resetChatListHarness({ platformOs: 'web' });
       const locks = installWebLockManagerMock();
       let connection:
@@ -355,6 +366,11 @@ describe('Session open → settled turns and read cursor → transcript markers'
         expect(turnB).toBeGreaterThan(at(4));
         expect(turnA > -1).toBe(showTurnDuration && turnsAtOpen);
         expect(screen.findAllHostsByTestId('transcript-turn-duration')).toHaveLength(showTurnDuration && turnsAtOpen ? 1 : 0);
+        if (disconnected) {
+          expect(screen.getTextContent()).toContain('may still be working');
+          expect(screen.findAllHostsByTestId('transcript-turn-failure-retry')).toHaveLength(0);
+          return;
+        }
         expect(screen.getTextContent()).toContain('session.transcriptTurnEnd.cutOff');
         await screen.pressByTestIdAsync('transcript-turn-failure-retry');
         expect(submitted).toEqual(['Also keep image attachments in the draft.']);

@@ -10435,7 +10435,7 @@ const enSession = {
     workedFor: ({ duration }: { duration: string }) => `Worked for ${duration}`,
     stoppedAfter: ({ duration }: { duration: string }) => `Stopped after ${duration}`,
     cutOff: "This answer was cut off because the session stopped unexpectedly.",
-    cloudDisconnected: ({ agent }: { agent?: string }) => `Happier only disconnected. This turn goes on at ${agent ?? "the cloud vendor"}. Open this Session again to see the answer when it’s available.`,
+    cloudDisconnected: ({ agent }: { agent?: string }) => `Happier disconnected, but ${agent ?? "the cloud vendor"} may still be working on this turn. Open this Session again to see the answer when it’s available.`,
   },
   transcriptLines: {
     screenChanged: "Screen changed",

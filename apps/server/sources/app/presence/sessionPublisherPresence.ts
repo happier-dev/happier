@@ -1301,8 +1301,10 @@ export function createSessionPublisherPresence(options: Readonly<{
         });
     };
 
-    /** Retire the exact admitted Home generation. The vendor owns cancellation. */
-    const closeHomePublisher = async (publisher: HomeSessionPublisherAuthority, mutationId: string): Promise<CloseSessionPublisherResult> => {
+    /** Retire the exact admitted Home generation, settling its Turn if cancellation could not be confirmed. */
+    const closeHomePublisher = async (
+        publisher: HomeSessionPublisherAuthority, mutationId: string, publisherDisconnected?: true,
+    ): Promise<CloseSessionPublisherResult> => {
         const { sessionId, accountId: publisherAccountId, publisherGeneration } = publisher;
         const retire = async () => {
             const result = await closeBinding({
@@ -1310,7 +1312,8 @@ export function createSessionPublisherPresence(options: Readonly<{
                 binding: publisher,
                 authority: { kind: 'generation', publisherGeneration },
                 mutationId,
-                settleLatestTurn: false,
+                settleLatestTurn: publisherDisconnected === true,
+                publisherDisconnected,
             });
             if (homePublisherLifetimes.get(sessionId) === publisherGeneration) {
                 homePublisherLifetimes.delete(sessionId);

@@ -10396,7 +10396,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       workedFor: ({ duration }: { duration: string }) => `Работал ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Остановлено через ${duration}`,
       cutOff: "Этот ответ оборвался, потому что сессия неожиданно остановилась.",
-      cloudDisconnected: ({ agent }: { agent?: string }) => `Happier лишь отключился. Этот запрос по-прежнему выполняется в ${agent ?? "облачном сервисе"}. Откройте сеанс снова, чтобы увидеть ответ, когда он будет готов.`,
+      cloudDisconnected: ({ agent }: { agent?: string }) => `Happier отключился, но ${agent ?? "облачный сервис"}, возможно, ещё работает над этим запросом. Откройте сеанс снова, чтобы увидеть ответ, когда он будет готов.`,
     },
     transcriptLines: {
       screenChanged: "Экран сменился",

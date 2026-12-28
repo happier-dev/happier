@@ -36,9 +36,9 @@ export function createHomeCloudPublisherHost(
     });
 
     async function release(publisher: Publisher, mutationId: string,
-        reason: Parameters<Publisher['close']>[0] = 'runtime_recovery') {
+        reason: Parameters<Publisher['close']>[0] = 'runtime_recovery', publisherDisconnected?: true) {
         try {
-            return await publisher.close(reason, mutationId);
+            return await publisher.close(reason, mutationId, publisherDisconnected);
         } finally {
             const { sessionId } = publisher.authority;
             if (active.get(sessionId) === publisher) active.delete(sessionId);
@@ -111,14 +111,21 @@ export function createHomeCloudPublisherHost(
                 if (metadata.active) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
                 return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
             }
-            // Stop's accepted requester owns the effect. A cancellation request does
-            // not settle the Turn. Only the vendor event can publish that terminal state.
             if (stop) await publisher.opened.recordStopHold(stop);
-            await publisher.opened.runAdmittedEffect(requester, signal, () => publisher.opened.runtime.cancelTurn('user'));
+            let publisherDisconnected: true | undefined;
+            try {
+                await publisher.opened.runAdmittedEffect(requester, signal, () => publisher.opened.runtime.cancelTurn('user'));
+            } catch (error) {
+                // Requester admission has already succeeded. Losing the publisher fence still bars the close.
+                if (signal.aborted || publisher.signal.aborted || !isPluginError(error)
+                    || error.code === 'session_publisher_authority_lost') throw error;
+                publisherDisconnected = true;
+                params.reportCleanupFailure(error);
+            }
             // The vendor's end no longer comes here, so nothing else would take back "Can't reach".
             await publisher.opened.publishTurnProgress(null);
             await publisher.opened.publication.drain().catch(params.reportCleanupFailure);
-            const closed = await release(publisher, requester.requestId, 'session_closed');
+            const closed = await release(publisher, requester.requestId, 'session_closed', publisherDisconnected);
             if (closed.status === 'closed' || closed.status === 'closed_replay') return { sessionId, stopped: true };
             if (closed.status === 'already_inactive') {
                 return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };

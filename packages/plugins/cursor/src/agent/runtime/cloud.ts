@@ -121,7 +121,6 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   const namedAccount = request.connectedAccounts?.some(selection => selection.purpose === purpose);
   const { inputFiles, modes } = context.session.services;
   const cloudHttp = createCursorCloudHttp(http);
-  const { request: requestJson, readJson } = cloudHttp;
   const turn = createCloudTurnRuntime(request, context.signal, 'supported', { inputFiles });
   const { emit, stamp } = turn;
   const { explicitTurnCancellationSupported: _, ...runtime } = turn.runtime;
@@ -295,17 +294,23 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       if (run.ended) return { status: 'notRunning' };
       const unconfirmed = problem('cursor_cloud_cancel_unconfirmed', 'Cursor Cloud did not confirm the Stop request. Check the run in Cursor.');
       try {
-        const response = await requestJson('POST', run.path + '/cancel', signal);
+        const credential = await acquirePoolCredential(signal);
+        const client = credential?.client ?? cloudHttp;
+        const response = await client.request('POST', run.path + '/cancel', signal);
         if (response.status === 409) {
           // A conflict alone cannot end the local turn or stop its reader.
-          const end = run.ended ? null : await readRunEnd(run, signal);
-          if (end) await finishRun(run, end);
-          if (!run.ended) return { status: 'unavailable', diagnostic: unconfirmed };
-        } else {
-          const receipt = readJson(response, 'POST');
-          if (!isRecord(receipt) || receipt.id !== run.id) return { status: 'unavailable', diagnostic: unconfirmed };
+          const end = run.ended ? null : await readRunEnd(run, signal, credential);
+          if (end) await finishRun(run, end, credential);
+          return run.ended ? { status: 'requested', turnId } : { status: 'unavailable', diagnostic: unconfirmed };
         }
-        return { status: 'requested', turnId };
+        try {
+          const receipt = client.readJson(response, 'POST');
+          if (!isRecord(receipt) || receipt.id !== run.id) return { status: 'unavailable', diagnostic: unconfirmed };
+          return { status: 'requested', turnId, providerStopAccepted: true };
+        } catch (error) {
+          if (isPluginError(error)) await leaveRefusedKey(credential, error.details, signal);
+          throw error;
+        }
       } catch (error) {
         if (run.ended) return { status: 'requested', turnId };
         return { status: 'unavailable', diagnostic: diagnostic(error, unconfirmed) };

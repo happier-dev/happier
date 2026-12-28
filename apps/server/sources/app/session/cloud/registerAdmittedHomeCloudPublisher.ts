@@ -59,11 +59,13 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
         const opened = await openAdmittedHomeCloudPublisher({ ...open, authority, signal });
         const publisher = authority;
         let closing: Promise<Awaited<ReturnType<Presence['closeHomePublisher']>>> | undefined;
-        function close(reason: Parameters<typeof opened.runtime.resetOrDisposeRuntime>[0], mutationId: string) {
+        function close(
+            reason: Parameters<typeof opened.runtime.resetOrDisposeRuntime>[0], mutationId: string, publisherDisconnected?: true,
+        ) {
             closing ??= Promise.resolve().then(async () => {
                 lifetime.abort();
                 try {
-                    return await presence.closeHomePublisher(publisher, mutationId);
+                    return await presence.closeHomePublisher(publisher, mutationId, publisherDisconnected);
                 } finally {
                     await Promise.resolve().then(() => opened.publication.dispose()).catch(reportCleanupFailure);
                     await Promise.resolve().then(() => opened.publications.dispose()).catch(reportCleanupFailure);

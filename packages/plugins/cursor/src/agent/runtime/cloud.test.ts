@@ -87,6 +87,10 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
             }, { id: 'another-hosted-model', displayName: 'Another hosted model' }] }) };
         }
         if (request.method === 'POST' && path === cancelPath) {
+          if (pool && vendorRun.refusal && (request.headers?.authorization ?? currentAccount.accountId) === 'first') {
+            return { ...vendorRun.refusal, finalUrl: request.url,
+              body: json({ error: { code: vendorRun.refusal.code, message: 'Invalid API key provided.' } }) };
+          }
           if (outcome === 'cancel-uncertain') throw new Error('Cancel acknowledgement was lost');
           const refused = outcome === 'cancel-raced' || vendorRun.cancelConflict;
           return { status: refused ? 409 : 200, finalUrl: request.url, headers: {},
@@ -659,11 +663,35 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     }
   });
 
+  it('uses the next pool account on the next Stop after Cursor refuses the key', async () => {
+    const { session, send, vendorRun, refusedAccounts, calls, requestKeys, cancelPath } =
+      await openFixture('unfinished', { pool: true });
+    const cancelKeys = () => calls.flatMap(([method, path], index) =>
+      method === 'POST' && path === cancelPath ? [requestKeys[index]] : []);
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      vendorRun.refusal = { status: 401, code: 'invalid_api_key', headers: {} };
+
+      await expect(session.cancel!({ turnId: 'first', reason: 'user' })).resolves.toMatchObject({
+        status: 'unavailable', diagnostic: { code: 'provider_endpoint_auth_required' },
+      });
+      expect(cancelKeys()).toHaveLength(1);
+      expect(refusedAccounts).toEqual(['first']);
+
+      await expect(session.cancel!({ turnId: 'first', reason: 'user' })).resolves.toMatchObject({
+        status: 'requested', providerStopAccepted: true,
+      });
+      expect(cancelKeys()).toEqual(['first', 'second']);
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it('still stops a run after its stream went quiet', async () => {
     const { session, events, send, signal, vendorRun, calls, cancelPath } = await openFixture('unfinished');
     try {
       await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
-      await expect(session.cancel!({ turnId: 'first', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'first' });
+      await expect(session.cancel!({ turnId: 'first', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'first', providerStopAccepted: true });
       expect(calls.filter(([method, path]) => method === 'POST' && path === cancelPath)).toHaveLength(1);
       vendorRun.status = 'CANCELLED';
       await session.readCloudTranscript!({ after: null, signal });
@@ -909,7 +937,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
   });
 
   it.each([
-    ['cancel', { status: 'requested', turnId: 'first' }, 'turn-cancelled'],
+    ['cancel', { status: 'requested', turnId: 'first', providerStopAccepted: true }, 'turn-cancelled'],
     ['cancel-raced', { status: 'requested', turnId: 'first' }, 'turn-complete'],
     ['cancel-uncertain', { status: 'unavailable', diagnostic: { code: 'cursor_cloud_cancel_unconfirmed' } }, 'turn-complete'],
   ] as const)('uses only the admitted run for explicit Stop (%s)', async (outcome, result, terminal) => {

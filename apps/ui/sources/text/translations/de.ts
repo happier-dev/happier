@@ -9891,7 +9891,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           workedFor: ({ duration }: { duration: string }) => `Gearbeitet: ${duration}`,
           stoppedAfter: ({ duration }: { duration: string }) => `Gestoppt nach ${duration}`,
           cutOff: "Diese Antwort wurde abgeschnitten, weil die Session unerwartet beendet wurde.",
-          cloudDisconnected: ({ agent }: { agent?: string }) => `Happier hat nur die Verbindung getrennt. Dieser Durchlauf läuft bei ${agent ?? "dem Cloud-Anbieter"} weiter. Öffne diese Session erneut, um die Antwort zu sehen, sobald sie verfügbar ist.`,
+          cloudDisconnected: ({ agent }: { agent?: string }) => `Happier hat die Verbindung getrennt, aber ${agent ?? "der Cloud-Anbieter"} arbeitet möglicherweise noch an diesem Durchlauf. Öffne diese Session erneut, um die Antwort zu sehen, sobald sie verfügbar ist.`,
         },
         transcriptLines: {
           screenChanged: "Bildschirm gewechselt",

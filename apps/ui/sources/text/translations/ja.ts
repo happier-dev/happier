@@ -10159,7 +10159,7 @@ localTailscale: {
       workedFor: ({ duration }: { duration: string }) => `作業時間 ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `停止までの時間 ${duration}`,
       cutOff: "セッションが予期せず停止したため、この回答は途中で切れました。",
-      cloudDisconnected: ({ agent }: { agent?: string }) => `Happier の接続が切れただけです。このターンは ${agent ?? "クラウドサービス"} で続いています。回答が用意できたら、このセッションを開き直すと確認できます。`,
+      cloudDisconnected: ({ agent }: { agent?: string }) => `Happier の接続は切れましたが、${agent ?? "クラウドサービス"} ではこのターンの処理が続いている可能性があります。回答が用意できたら、このセッションを開き直すと確認できます。`,
     },
     transcriptLines: {
       screenChanged: "画面が変わりました",

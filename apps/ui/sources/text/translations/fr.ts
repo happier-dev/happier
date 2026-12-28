@@ -9692,7 +9692,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       workedFor: ({ duration }: { duration: string }) => `A travaillé ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Arrêté après ${duration}`,
       cutOff: "Cette réponse a été coupée, car la session s’est arrêtée de façon inattendue.",
-      cloudDisconnected: ({ agent }: { agent?: string }) => `Happier s’est seulement déconnecté. Ce tour continue chez ${agent ?? "le fournisseur cloud"}. Rouvrez cette session pour voir la réponse dès qu’elle est disponible.`,
+      cloudDisconnected: ({ agent }: { agent?: string }) => `Happier s’est déconnecté, mais ${agent ?? "le fournisseur cloud"} travaille peut-être encore sur ce tour. Rouvrez cette session pour voir la réponse dès qu’elle est disponible.`,
     },
     transcriptLines: {
       screenChanged: "Changement d’écran",

@@ -9253,7 +9253,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           workedFor: ({ duration }: { duration: string }) => `Ha treballat ${duration}`,
           stoppedAfter: ({ duration }: { duration: string }) => `Aturat després de ${duration}`,
           cutOff: "Aquesta resposta s’ha tallat perquè la sessió s’ha aturat inesperadament.",
-          cloudDisconnected: ({ agent }: { agent?: string }) => `Happier només s’ha desconnectat. Aquest torn continua a ${agent ?? "la plataforma al núvol"}. Torna a obrir aquesta sessió per veure la resposta quan estigui disponible.`,
+          cloudDisconnected: ({ agent }: { agent?: string }) => `Happier s’ha desconnectat, però ${agent ?? "la plataforma al núvol"} pot continuar treballant en aquest torn. Torna a obrir aquesta sessió per veure la resposta quan estigui disponible.`,
         },
         transcriptLines: {
           screenChanged: "Pantalla canviada",

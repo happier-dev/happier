@@ -9947,7 +9947,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       workedFor: ({ duration }: { duration: string }) => `Trabalhou por ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Parou após ${duration}`,
       cutOff: "Esta resposta foi cortada porque a sessão parou inesperadamente.",
-      cloudDisconnected: ({ agent }: { agent?: string }) => `O Happier apenas se desligou. Este turno continua ${agent ? `em ${agent}` : "no serviço de nuvem"}. Volta a abrir esta sessão para ver a resposta quando estiver disponível.`,
+      cloudDisconnected: ({ agent }: { agent?: string }) => `O Happier desligou-se, mas ${agent ?? "o serviço de nuvem"} pode continuar a trabalhar neste turno. Volta a abrir esta sessão para ver a resposta quando estiver disponível.`,
     },
     transcriptLines: {
       screenChanged: "Ecrã alterado",

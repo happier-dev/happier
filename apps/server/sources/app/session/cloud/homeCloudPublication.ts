@@ -77,6 +77,7 @@ export function createHomeCloudPublication(params: Readonly<{
                     },
                 },
                 agentId,
+                cloudTranscript: true,
                 classifyTurnFailure: params.classifyTurnFailure,
                 readStartingInput(turnId) {
                     const inputId = runtime.readTurnStartingInputId?.(turnId);

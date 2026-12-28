@@ -9686,7 +9686,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       workedFor: ({ duration }: { duration: string }) => `Praca: ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Zatrzymano po ${duration}`,
       cutOff: "Ta odpowiedź została ucięta, ponieważ sesja niespodziewanie się zatrzymała.",
-      cloudDisconnected: ({ agent }: { agent?: string }) => `Happier tylko się rozłączył. Ta tura trwa nadal u dostawcy ${agent ?? "usługi chmurowej"}. Otwórz ponownie tę sesję, aby zobaczyć odpowiedź, gdy będzie dostępna.`,
+      cloudDisconnected: ({ agent }: { agent?: string }) => `Happier się rozłączył, ale ${agent ?? "usługa chmurowa"} może nadal pracować nad tą turą. Otwórz ponownie tę sesję, aby zobaczyć odpowiedź, gdy będzie dostępna.`,
     },
     transcriptLines: {
       screenChanged: "Zmieniono ekran",
