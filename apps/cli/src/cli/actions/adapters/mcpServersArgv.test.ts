@@ -315,6 +315,7 @@ describe('MCP compiled CLI Test', () => {
   const wholeInput = JSON.stringify({ t: 'byId', serverId: 'server-id', machineId: 'machine', directory: '/repo' });
 
   it.each([
+    { argv: ['mcp', 'servers', 'test', 'fixture', '--directory=/repo', '--machine-id=machine'], switchedHome: false, offline: false },
     { argv: ['mcp', 'servers', 'test', '--input-json', wholeInput, '--json'], switchedHome: false, offline: false },
     { argv: ['mcp', 'servers', 'test', `--input-json=${wholeInput}`, '--json'], switchedHome: false, offline: false },
     { argv: ['mcp', 'servers', 'test', 'fixture', '--directory=/repo', '--machine-id=machine', '--json'], switchedHome: false, offline: false },
@@ -337,12 +338,13 @@ describe('MCP compiled CLI Test', () => {
         content: { t: 'plain', v: { v: 1, bindings: [], servers: [{ id: 'server-id', name: 'fixture', transport: 'stdio',
           stdio: { command: 'fixture', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }] } } }; } }),
       async mutate() { throw new Error('Unexpected catalog write'); },
-      async machine(request) { requests.push(request); return { ok: true, toolCount: 1, toolNamesSample: ['echo'], durationMs: 1 }; },
+      async machine(request) { requests.push(request); return { ok: true, toolCount: 1, toolNamesSample: ['echo'], durationMs: 1, eventListFailure: 'wrong_answer' }; },
     });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), mcpServerAction,
       readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
         approvalWaivedSurfaces: { 'mcp.servers.test': ['cli'] } }) });
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const output = captureConsoleJsonOutput();
+    const warning = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(await tryHandleMcpServerCliCommand({ argv, actionExecutionDeps: {
       readCredentialsFn: async () => ({ token: 'test-token', encryption: null }),
       createExecutorFn: async () => ({ ...executor, async resolveSessionTarget() { throw new Error('Unexpected session'); } }),
@@ -356,6 +358,12 @@ describe('MCP compiled CLI Test', () => {
     expect(terminal.inventory).not.toHaveBeenCalled();
     expect(requests).toEqual([expect.objectContaining({ actionId: 'mcp.servers.test', machineId: 'machine',
       input: { t: 'byId', machineId: 'machine', directory: '/repo', serverId: 'server-id' } })]);
+    if (argv.includes('--json')) {
+      expect(output.json()).toMatchObject({ ok: true, data: { toolCount: 1, eventListFailure: 'wrong_answer' } });
+      expect(warning).not.toHaveBeenCalled();
+    } else {
+      expect(warning.mock.calls).toEqual([[expect.stringContaining('Couldn’t read events.')]]);
+    }
   });
 });
 

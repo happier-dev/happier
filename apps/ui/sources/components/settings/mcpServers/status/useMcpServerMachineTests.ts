@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
+import type { McpEventListFailure } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -9,7 +10,9 @@ import { getMcpServerCatalogSnapshot, subscribeMcpServerCatalogSnapshots } from 
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { McpServerTestFact } from './mcpServerStatus';
 
-export type McpServerMachineTest = McpServerTestFact & Readonly<{ stderrTail?: string; durationMs?: number; message?: string }>;
+export type McpServerMachineTest = McpServerTestFact & Readonly<{
+    stderrTail?: string; durationMs?: number; message?: string; eventListFailure?: McpEventListFailure;
+}>;
 type Results = Readonly<Record<string, McpServerMachineTest | undefined>>;
 type Snapshot = Readonly<{ results: Results; running: ReadonlySet<string> }>;
 type Entry = { configuration: string; pluginDefinition?: McpServerCatalogEntryV1; snapshot: Snapshot };
@@ -115,7 +118,9 @@ export function useMcpServerMachineTests(serverId: string, pluginDefinition?: Mc
             const checkedAt = Date.now();
             const response = parsed?.success ? parsed.data : null;
             const result: McpServerMachineTest = response ? response.ok
-                ? { ok: true, toolCount: response.toolCount, checkedAt, durationMs: response.durationMs, ...(response.stderrTail ? { stderrTail: response.stderrTail } : {}) }
+                ? { ok: true, toolCount: response.toolCount, checkedAt, durationMs: response.durationMs,
+                    ...(response.stderrTail ? { stderrTail: response.stderrTail } : {}),
+                    ...(response.eventListFailure ? { eventListFailure: response.eventListFailure } : {}) }
                 : { ok: false, errorCode: response.errorCode, message: response.error, checkedAt, durationMs: response.durationMs,
                     ...(response.remoteFailure ? { remoteFailure: response.remoteFailure } : {}),
                     ...(response.runtimeMissing ? { runtimeMissing: response.runtimeMissing } : {}), ...(response.stderrTail ? { stderrTail: response.stderrTail } : {}) }

@@ -2580,6 +2580,12 @@ const pl: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'Happier łączy się z każdej maszyny, więc każda jest sprawdzana.',
     test: 'Testuj',
     onNowhere: 'Nie jest jeszcze włączony na żadnej maszynie.',
+    eventsUnavailable: "Zdarzenia niedostępne",
+    eventListFailure: {
+      wrong_answer: "Nie udało się odczytać zdarzeń. Serwer zwrócił nieprawidłową listę.",
+      refused: "Nie udało się odczytać zdarzeń. Serwer odrzucił żądanie.",
+      no_answer: "Nie udało się odczytać zdarzeń. Serwer nie odpowiedział.",
+    },
     remoteTest: {
       not_found: "Nie znaleziono adresu serwera (HTTP 404).",
       connection_refused: "Serwer odrzucił połączenie.",

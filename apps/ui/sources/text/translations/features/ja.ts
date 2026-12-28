@@ -2562,6 +2562,12 @@ const ja: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'Happier は各マシンから接続するため、それぞれを確認します。',
     test: 'テスト',
     onNowhere: 'まだどのマシンでもオンになっていません。',
+    eventsUnavailable: "イベントを利用できません",
+    eventListFailure: {
+      wrong_answer: "イベントを読み取れませんでした。サーバーから無効な一覧が返されました。",
+      refused: "イベントを読み取れませんでした。サーバーがリクエストを拒否しました。",
+      no_answer: "イベントを読み取れませんでした。サーバーが応答しませんでした。",
+    },
     remoteTest: {
       not_found: "サーバーのアドレスが見つかりませんでした（HTTP 404）。",
       connection_refused: "サーバーが接続を拒否しました。",

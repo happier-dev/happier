@@ -2590,6 +2590,12 @@ const it: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'Happier si connette da ogni macchina, quindi ognuna viene controllata.',
     test: 'Prova',
     onNowhere: 'Non è ancora attivo su nessuna macchina.',
+    eventsUnavailable: "Eventi non disponibili",
+    eventListFailure: {
+      wrong_answer: "Impossibile leggere gli eventi. Il server ha restituito un elenco non valido.",
+      refused: "Impossibile leggere gli eventi. Il server ha rifiutato la richiesta.",
+      no_answer: "Impossibile leggere gli eventi. Il server non ha risposto.",
+    },
     remoteTest: {
       not_found: "L’indirizzo del server non è stato trovato (HTTP 404).",
       connection_refused: "Il server ha rifiutato la connessione.",

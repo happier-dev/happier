@@ -1,6 +1,6 @@
 // MCP servers page family copy (P7 U7.8): the rail, the server detail and its sections. Mounted under `capabilities.mcp`.
 
-import type { McpRemoteTestFailure } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
+import type { McpEventListFailure, McpRemoteTestFailure } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
 
 type Count = Readonly<{ count: number }>;
 
@@ -68,6 +68,8 @@ export type McpPageTranslation = Readonly<{
     test: string;
     onNowhere: string;
     toolsOn: (params: Count) => string;
+    eventsUnavailable: string;
+    eventListFailure: Readonly<Record<McpEventListFailure, string>>;
     remoteTest: Readonly<Record<McpRemoteTestFailure, string> & {
       lastSuccessful: (params: Readonly<{ tools: string }>) => string;
     }>;
@@ -285,6 +287,12 @@ const en: McpPageBase = {
     machinesDescription: 'Happier connects from each machine, so each one is checked.',
     test: 'Test',
     onNowhere: 'It isn’t on for any machine yet.',
+    eventsUnavailable: "Events unavailable",
+    eventListFailure: {
+      wrong_answer: "Couldn’t read events. The server returned an invalid list.",
+      refused: "Couldn’t read events. The server refused the request.",
+      no_answer: "Couldn’t read events. The server didn’t answer.",
+    },
     remoteTest: {
       not_found: "The server address wasn’t found (HTTP 404).",
       connection_refused: "The server refused the connection.",

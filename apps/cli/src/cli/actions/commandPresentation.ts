@@ -6,6 +6,8 @@ import type { CliActionFailure } from '@/cli/commands/session/shared/normalizeAc
 import type { WorkflowAuthoringActionId } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 
+import { MCP_SERVER_TEST_ACTION_ID_V1 } from '@happier-dev/protocol/mcp/servers/serverActionIdsV1';
+
 import type { CompiledActionCliCommand } from './compileSingleCommand';
 
 export { actionCliEnvelopeKind } from './commandPresentationMetadata';
@@ -152,6 +154,24 @@ function loadMachineReachabilityPresentation(actionId: ActionId): () => Promise<
 }
 
 const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPresentation>>> = {
+  [MCP_SERVER_TEST_ACTION_ID_V1]: async () => {
+    const { McpEventListFailureSchema } = await import('@happier-dev/protocol/mcp/servers/daemonRpcV1');
+    return {
+      describeSuccessWarning(payload) {
+        const warning = McpEventListFailureSchema.safeParse(readRecord(payload).eventListFailure);
+        if (!warning.success) return null;
+        switch (warning.data) {
+          case 'wrong_answer': return 'Couldn’t read events. The server returned an invalid list.';
+          case 'refused': return 'Couldn’t read events. The server refused the request.';
+          case 'no_answer': return 'Couldn’t read events. The server didn’t answer.';
+        }
+      },
+      async presentSuccess(payload, { json }) {
+        if (!json) await printActionCliSuccessWarning(MCP_SERVER_TEST_ACTION_ID_V1, payload);
+        return false;
+      },
+    };
+  },
   [MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1]: loadMachineReachabilityPresentation(MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1),
   [APPROVAL_REQUEST_GET_ACTION_ID_V1]: loadMachineReachabilityPresentation(APPROVAL_REQUEST_GET_ACTION_ID_V1),
   ...{

@@ -428,6 +428,8 @@ export function McpServerMachinesAndDetails(
       status: machine.online === false ? null : rowStatus(detail.machineStatuses.get(machine.machineId)),
       ...(machine.online === null ? { note: t('common.unknown') } : {}),
       ...(machine.online && earlierTools !== null ? { note: earlierTools } : {}),
+      ...(machine.online && test?.ok && test.eventListFailure
+        ? { note: t(`capabilities.mcp.detail.eventListFailure.${test.eventListFailure}`) } : {}),
       ...(machine.online === false && machine.lastSeenAt
         ? {
             note: t('capabilities.mcp.detail.lastKnown', {
@@ -438,12 +440,16 @@ export function McpServerMachinesAndDetails(
     };
   });
   const counts = { ready: 0, problems: 0, offline: 0, unchecked: 0 };
+  let eventListWarning = false;
   for (const machine of detail.onMachines) {
     const test = detail.tests.results[machine.machineId];
     if (machine.online === null) continue;
     if (machine.online === false) counts.offline += 1;
     else if (!test) counts.unchecked += 1;
-    else if (test.ok) counts.ready += 1;
+    else if (test.ok) {
+      counts.ready += 1;
+      eventListWarning ||= test.eventListFailure !== undefined;
+    }
     else counts.problems += 1;
   }
   const lastOutput = Object.values(detail.tests.results)
@@ -460,7 +466,8 @@ export function McpServerMachinesAndDetails(
         description={t('capabilities.mcp.detail.machinesDescription')}
         rows={rows}
         summary={t('capabilities.mcp.detail.summary', counts)}
-        summaryNote={detail.onMachines.some(machine => machine.online === null) ? t('common.unknown') : undefined}
+        summaryNote={eventListWarning ? t('capabilities.mcp.detail.eventsUnavailable')
+          : detail.onMachines.some(machine => machine.online === null) ? t('common.unknown') : undefined}
         emptyLabel={detail.folderScopeLabel ?? t('capabilities.mcp.detail.onNowhere')}
         defaultExpanded={rows.length > 0 && rows.length <= 6}
         sectionAction={{

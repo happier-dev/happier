@@ -2597,6 +2597,12 @@ const ca: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'Happier es connecta des de cada màquina, així que cadascuna es comprova.',
     test: 'Prova',
     onNowhere: 'Encara no està activat en cap màquina.',
+    eventsUnavailable: "Esdeveniments no disponibles",
+    eventListFailure: {
+      wrong_answer: "No s’han pogut llegir els esdeveniments. El servidor ha retornat una llista no vàlida.",
+      refused: "No s’han pogut llegir els esdeveniments. El servidor ha rebutjat la sol·licitud.",
+      no_answer: "No s’han pogut llegir els esdeveniments. El servidor no ha respost.",
+    },
     remoteTest: {
       not_found: "No s’ha trobat l’adreça del servidor (HTTP 404).",
       connection_refused: "El servidor ha rebutjat la connexió.",

@@ -19,6 +19,7 @@ import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 import { openRealCodexMcpSession } from '../../../../../packages/plugins/codex/src/agent/mcpToolPolicy.realVendor.test-support';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { projectMcpEventsToAutomationCatalog } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import * as executableBoundary from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
 import type { IssueMcpTestRequestAuth } from '@/daemon/connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
@@ -197,6 +198,13 @@ describe('Machine MCP Test pipeline', () => {
 
   it.each([false, true])('discovers and withdraws saved server events with a private CA: %s', async privateCa => {
     let offersEvents = true;
+    const schema = { type: 'object', properties: { order: { type: 'object', properties: {
+      text: { type: 'string' }, choice: { type: 'string', enum: ['alpha', 'bravo'] },
+    } } } };
+    const descriptor = { name: 'orders.created', delivery: ['webhook', 'poll'], inputSchema: schema, payloadSchema: schema };
+    let eventAnswer: unknown = { events: [descriptor] };
+    let listCalls = 0;
+    let eventFailure: 'refused' | 'no_answer' | undefined;
     const tls = privateCa ? await createEphemeralTlsServerFixture() : undefined;
     const remote = tls
       ? createTlsServer({ key: await readFile(tls.privateKeyPath), cert: await readFile(tls.leafCertificatePath) })
@@ -211,10 +219,20 @@ describe('Machine MCP Test pipeline', () => {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(chunk as Buffer);
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { id?: unknown; method?: string };
+        if (body.method === 'events/list') {
+          listCalls++;
+          if (eventFailure === 'no_answer') { response.destroy(); return; }
+          if (eventFailure === 'refused') {
+            response.writeHead(200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id,
+              error: { code: -32601, message: 'Fixture-only peer diagnostic' } }));
+            return;
+          }
+        }
         const result = body.method === 'server/discover' ? { supportedVersions: ['2026-07-28'],
           capabilities: { tools: {}, ...(offersEvents ? { extensions: { [MCP_EVENTS_EXTENSION_ID]: {} } } : {}) },
           _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'shop', version: '1' } } }
-          : body.method === 'events/list' ? { events: [{ name: 'orders.created', delivery: ['poll'] }] }
+          : body.method === 'events/list' ? eventAnswer as object
             : { tools: [{ name: 'read_orders', inputSchema: { type: 'object' } }] };
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', ...result } }));
@@ -224,19 +242,57 @@ describe('Machine MCP Test pipeline', () => {
     const address = remote.address();
     if (!address || typeof address === 'string') throw new Error('fixture address unavailable');
     try {
-      const owner = register(false, process.env, { ...catalog, servers: [{ id: 'server', name: 'fixture',
-        transport: 'http', remote: { url: `${tls ? 'https' : 'http'}://127.0.0.1:${address.port}/mcp`, headers: {} },
-        env: tls ? { NODE_EXTRA_CA_CERTS: { t: 'literal', v: tls.caCertificatePath } } : {}, createdAt: 1, updatedAt: 1 }] });
-      const everywhere = { id: 'everywhere', serverId: 'server', target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1 };
+      const connection = { id: 'server', name: 'fixture', transport: 'http',
+        remote: { url: `${tls ? 'https' : 'http'}://127.0.0.1:${address.port}/mcp`, headers: {} },
+        env: tls ? { NODE_EXTRA_CA_CERTS: { t: 'literal', v: tls.caCertificatePath } } : {}, createdAt: 1, updatedAt: 1 } satisfies McpServerCatalogEntryV1;
+      const onlyHere = { id: 'here', serverId: 'server', target: { t: 'machine' as const, machineId: 'm1' },
+        enabled: true, createdAt: 1, updatedAt: 1 };
+      const unsaved = register(false, process.env, { ...catalog, servers: [], bindings: [] });
+      expect(await unsaved.test({ t: 'draft', machineId: 'm1', directory: tmpdir(), server: connection, binding: onlyHere }))
+        .toMatchObject({ ok: true, tools: [{ name: 'read_orders' }] });
+      expect(unsaved.writes).toEqual([]);
+      expect(unsaved.readStoredCatalog().servers).toEqual([]);
+      expect(listCalls).toBe(0);
+      resetInMemoryAccountSettingsContextForTests();
+      const owner = register(false, process.env, { ...catalog, servers: [connection], bindings: [onlyHere] });
       const request = { t: 'byId', machineId: 'm1', directory: tmpdir(), serverId: 'server' };
-      const events = () => readMachineMcpServerEventsObservationV1(owner.readStoredCatalog().servers[0]!, [everywhere], 'm1')?.descriptors;
+      const events = (machineId = 'm1') => {
+        const saved = owner.readStoredCatalog();
+        return readMachineMcpServerEventsObservationV1(saved.servers[0]!, saved.bindings, machineId)?.descriptors;
+      };
       expect(await owner.test(request)).toMatchObject({ ok: true, tools: [{ name: 'read_orders' }] });
-      expect(events()).toMatchObject([{ name: 'orders.created' }]);
+      expect(events()).toEqual([descriptor]);
+      expect(events('m2')).toBeUndefined();
+      const [entry] = projectMcpEventsToAutomationCatalog({ serverId: 'server', events: events()!, webhookContributionLocalId: 'ingress' });
+      expect(entry?.event).toMatchObject({
+        automation: { source: { supportedObservationTransports: ['durablePush', 'checkpointedPull'],
+          sourceConfigSchema: { properties: { input: schema } } } },
+        payloadSchema: { properties: { data: schema } },
+      });
+      const malformedReceipts = [];
+      for (const eventsList of [{ events: [{ ...descriptor, delivery: ['unknown'] }] }, {}]) {
+        eventAnswer = eventsList;
+        resetInMemoryAccountSettingsContextForTests();
+        malformedReceipts.push(await owner.test(request));
+        expect(events()).toEqual([descriptor]);
+      }
+      if (!tls) {
+        for (const reason of ['refused', 'no_answer'] as const) {
+          eventFailure = reason;
+          resetInMemoryAccountSettingsContextForTests();
+          const receipt = await owner.test(request);
+          expect(receipt).toMatchObject({ ok: true, toolCount: 1, eventListFailure: reason });
+          expect(JSON.stringify(receipt)).not.toContain('Fixture-only peer diagnostic');
+          expect(events()).toEqual([descriptor]);
+        }
+      }
       offersEvents = false;
       resetInMemoryAccountSettingsContextForTests();
       expect(await owner.test(request)).toMatchObject({ ok: true });
       expect(events()).toEqual([]);
       if (!tls) expect(resolveExecutable).not.toHaveBeenCalled();
+      expect(malformedReceipts).toEqual([expect.objectContaining({ ok: true, eventListFailure: 'wrong_answer' }),
+        expect.objectContaining({ ok: true, eventListFailure: 'wrong_answer' })]);
     } finally {
       resolveExecutable.mockRestore();
       await new Promise<void>((resolve, reject) => { remote.close(error => error ? reject(error) : resolve()); remote.closeAllConnections(); });

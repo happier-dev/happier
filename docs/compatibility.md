@@ -8446,6 +8446,11 @@ artifact provenance remain separate from this development-source contract.
 
 ## MCP Test ingress (0.3 development)
 
+A successful Test can include an optional `eventListFailure` when an advertised
+list could not be read. The loose V1 Test receipt lets older readers ignore it.
+The strict saved tools snapshot keeps its existing shape and any earlier event
+list when discovery fails.
+
 Current MCP Test Actions and UI requests address a saved server with `t: 'byId'`.
 The daemon's V1 RPC reader separately retains `t: 'draft'` for the released
 `ui-web-v0.2.17-preview.19` client at

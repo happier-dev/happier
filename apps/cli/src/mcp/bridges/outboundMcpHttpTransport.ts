@@ -203,7 +203,7 @@ function createModernHttpTransport(url: URL, options: HttpOptions) {
 
 const SESSION_RENEWAL_ID = 'happier:session/renew';
 /** The error code MCP SDKs use for a closed connection. */
-const CONNECTION_CLOSED = -32000;
+export const MCP_HTTP_STREAM_CLOSED_CODE = -32000;
 
 /** Fills two gaps of the SDK's older-protocol transport: a reply stream that ends unanswered, and a session the server forgot. */
 function createLegacyHttpTransport(url: URL, options: HttpOptions): Transport {
@@ -229,7 +229,7 @@ function createLegacyHttpTransport(url: URL, options: HttpOptions): Transport {
     onRequestStreamEnd: () => {
       sendOptions?.onRequestStreamEnd?.();
       if (!unanswered.has(message.id) && message.id !== SESSION_RENEWAL_ID) return;
-      receive({ jsonrpc: '2.0', id: message.id, error: { code: CONNECTION_CLOSED, message: 'MCP response stream closed' } });
+      receive({ jsonrpc: '2.0', id: message.id, error: { code: MCP_HTTP_STREAM_CLOSED_CODE, message: 'MCP response stream closed' } });
     },
   } : sendOptions);
   /** The MCP specification has a client answer 404 for its session with a new handshake. */
@@ -280,7 +280,7 @@ function createLegacyHttpTransport(url: URL, options: HttpOptions): Transport {
     },
     async close() {
       unanswered.clear();
-      renewal?.receive({ jsonrpc: '2.0', id: SESSION_RENEWAL_ID, error: { code: CONNECTION_CLOSED, message: 'MCP connection closed' } });
+      renewal?.receive({ jsonrpc: '2.0', id: SESSION_RENEWAL_ID, error: { code: MCP_HTTP_STREAM_CLOSED_CODE, message: 'MCP connection closed' } });
       await http.close();
     },
   };

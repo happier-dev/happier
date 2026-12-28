@@ -2547,6 +2547,12 @@ const zhHant: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'Happier 會從每台機器進行連線，因此會逐台檢查。',
     test: '測試',
     onNowhere: '尚未在任何機器上啟用。',
+    eventsUnavailable: "事件無法使用",
+    eventListFailure: {
+      wrong_answer: "無法讀取事件。伺服器傳回了無效的清單。",
+      refused: "無法讀取事件。伺服器拒絕了請求。",
+      no_answer: "無法讀取事件。伺服器未回應。",
+    },
     remoteTest: {
       not_found: "找不到伺服器位址（HTTP 404）。",
       connection_refused: "伺服器拒絕了連線。",

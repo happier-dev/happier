@@ -273,6 +273,38 @@ describe('saved MCP detail recovery wiring', () => {
       .toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
   });
 
+  it('shows a warning beside successful tools when the event list cannot be read', async () => {
+    const applied = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const previous = applied.getAppliedActiveServerSnapshot();
+    const available = applied.isAppliedActiveServerRuntimeAvailable();
+    restoreAppliedRuntime = () => applied.publishAppliedActiveServerSnapshot(previous, available);
+    applied.publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const scope = getStorage().getState().settingsScope!;
+    const machine = createHydratedPlainMachineFixture({ id: 'mcp-machine', accountId: scope.accountId, machine: {
+      active: true, activeAt: Date.now(),
+      metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } },
+    } });
+    getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    catalogBindings = [{ id: 'everywhere', serverId: base.id, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }];
+    boundary.rpc.mockResolvedValue({ ok: true, toolCount: 1, durationMs: 1, eventListFailure: 'wrong_answer' });
+    const { tree } = await page();
+    await waitForHomeGovernance(() => {
+      const detail = tree.findByType(McpServerWhereAndTools).props.detail;
+      expect(detail.execution.ready).toBe(true);
+      expect(detail.reach.status).toBe('ready');
+    });
+    await tree.pressByTestIdAsync('mcp.server.machines:action');
+    await waitForHomeGovernance(() => {
+      expect(tree.findByType(McpServerWhereAndTools).props.detail.tests.results[machine.id])
+        .toMatchObject({ ok: true, toolCount: 1 });
+    });
+    const rowId = `mcp.server.machines:machine:${machine.id}`;
+    if (!tree.findByTestId(rowId)) await tree.pressByTestIdAsync('mcp.server.machines:summary');
+    expect(tree.findByTestId(`${rowId}:note`)?.props.children.props.children)
+      .toBe(t('capabilities.mcp.detail.eventListFailure.wrong_answer'));
+  });
+
   it('shows what a failing remote server answered under Details', async () => {
     const applied = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');

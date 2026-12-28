@@ -150,6 +150,9 @@ export const DaemonMcpServersTestRequestSchema = lazyZodSchema(() => (<I extends
 }), z.discriminatedUnion('t', [normalizedDraftTestRequest, z.looseObject(DaemonMcpServersTestAuthoringRequestSchema.shape)])));
 export type DaemonMcpServersTestRequest = z.infer<typeof DaemonMcpServersTestRequestSchema>;
 
+export const McpEventListFailureSchema = lazyZodSchema(() => z.enum(['wrong_answer', 'refused', 'no_answer']));
+export type McpEventListFailure = z.infer<typeof McpEventListFailureSchema>;
+
 export const DaemonMcpServersTestResponseSchema = lazyZodSchema(() => z.union([
   z.looseObject({
     ok: z.literal(true),
@@ -160,6 +163,7 @@ export const DaemonMcpServersTestResponseSchema = lazyZodSchema(() => z.union([
     protocolVersion: McpServerToolsSnapshotV1Schema.shape.protocolVersion,
     serverInfo: McpServerToolsSnapshotV1Schema.shape.serverInfo,
     instructions: McpServerToolsSnapshotV1Schema.shape.instructions,
+    eventListFailure: z.optional(McpEventListFailureSchema),
     stderrTail: z.optional(z.string()),
   }),
   z.looseObject({

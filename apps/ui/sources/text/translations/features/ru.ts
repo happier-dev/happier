@@ -2583,6 +2583,12 @@ const ru: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'Happier подключается с каждой машины, поэтому проверяется каждая.',
     test: 'Проверить',
     onNowhere: 'Пока не включён ни на одной машине.',
+    eventsUnavailable: "События недоступны",
+    eventListFailure: {
+      wrong_answer: "Не удалось прочитать события. Сервер вернул недопустимый список.",
+      refused: "Не удалось прочитать события. Сервер отклонил запрос.",
+      no_answer: "Не удалось прочитать события. Сервер не ответил.",
+    },
     remoteTest: {
       not_found: "Адрес сервера не найден (HTTP 404).",
       connection_refused: "Сервер отклонил подключение.",

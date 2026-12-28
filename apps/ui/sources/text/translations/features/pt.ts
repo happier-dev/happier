@@ -2595,6 +2595,12 @@ const pt: Shared_mcpPageTranslations.McpPageBase = {
     machinesDescription: 'O Happier se conecta a partir de cada máquina, então cada uma é verificada.',
     test: 'Testar',
     onNowhere: 'Ainda não está ativado em nenhuma máquina.',
+    eventsUnavailable: "Eventos indisponíveis",
+    eventListFailure: {
+      wrong_answer: "Não foi possível ler os eventos. O servidor retornou uma lista inválida.",
+      refused: "Não foi possível ler os eventos. O servidor recusou a solicitação.",
+      no_answer: "Não foi possível ler os eventos. O servidor não respondeu.",
+    },
     remoteTest: {
       not_found: "O endereço do servidor não foi encontrado (HTTP 404).",
       connection_refused: "O servidor recusou a ligação.",

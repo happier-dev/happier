@@ -59,7 +59,8 @@ import { assertMcpStdioExecutionSupported, refuseMcpExecutionSource } from '@/mc
 import { applyAttachedPluginMcpTransport } from '@/mcp/runtime/applyAttachedPluginMcpTransport';
 import { prepareRequesterMcpTestOperation, type RequesterMcpTestOperation } from '@/mcp/servers/prepareRequesterMcpTestOperation';
 import type { MachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEventServer';
-import { discoverMcpEventDefinitions } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
+import { discoverMcpEventsForTest } from '@/mcp/events/mcpTestEventDiscovery';
+import { logger } from '@/ui/logger';
 import { createMcpClientSep3415Transport, mcpServerAdvertisesEventsExtension } from '@/mcp/events/sep3415EventObserver';
 import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
@@ -122,15 +123,16 @@ async function probeMcpRemoteServerTools(params: Readonly<{
     const server = client.getServerVersion();
     const instructions = client.getInstructions();
     const transportProtocolVersion = (client.transport as { protocolVersion?: string } | undefined)?.protocolVersion;
-    const events = !params.discoverEvents ? undefined : !mcpServerAdvertisesEventsExtension(client) ? []
-      : await discoverMcpEventDefinitions({ transport: createMcpClientSep3415Transport(client, outputRedaction), signal: params.signal }).catch(() => undefined);
+    const eventDiscovery = !params.discoverEvents ? undefined : !mcpServerAdvertisesEventsExtension(client)
+      ? { events: { v: 1 as const, configUpdatedAt: 0, descriptors: [] } }
+      : await discoverMcpEventsForTest({ transport: createMcpClientSep3415Transport(client, outputRedaction), signal: params.signal });
     await client.close().catch(() => undefined);
     client = undefined;
     params.signal?.throwIfAborted();
     await params.assertCurrent?.();
     return {
       tools,
-      ...(events ? { events: { v: 1, configUpdatedAt: 0, descriptors: events } } : {}),
+      ...eventDiscovery,
       ...(typeof transportProtocolVersion === 'string' && transportProtocolVersion.length > 0
         ? { protocolVersion: transportProtocolVersion }
         : {}),
@@ -561,7 +563,8 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           probeCompleted = true;
           if (operationContext && !await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
           await assertCurrent();
-          const { stderrTail, tools: definitions, events, ...metadata } = probe;
+          const { stderrTail, tools: definitions, events, eventListFailure, ...metadata } = probe;
+          if (eventListFailure) logger.warnLocalFile('[MCP Test] Could not read the event list', { eventListFailure });
           const tools = definitions.map(({ inputSchema, visibility, ...tool }) => ({ ...tool,
             ...(visibility === undefined ? {} : { visibility: [...visibility] }),
             tokens: estimateTokensV1(tool.name + (tool.description ?? '') + JSON.stringify(inputSchema)) }));
@@ -592,6 +595,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             toolCount: toolNames.length,
             toolNamesSample: toolNames.slice(0, 20),
             tools, ...metadata, ...(stderrTail ? { stderrTail } : {}),
+            ...(eventListFailure ? { eventListFailure } : {}),
             durationMs,
           };
         } catch (error) {
