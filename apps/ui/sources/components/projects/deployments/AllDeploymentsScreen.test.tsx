@@ -851,6 +851,47 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
     controller.retire();
   });
 
+  it.each(['by type', 'Databases tab'] as const)('opens a declared database without measurements in %s', async (surface) => {
+    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { ServicesColumnTypeSections } = await import('./ServicesColumnTypeSections');
+    const { buildDeploymentEnvironmentHref, deploymentEnvironmentRoute } = await import('./deploymentNavigation');
+    const shop = createDeploymentEnvironmentHeaderV1({ id: 'env-shop', projectSourceId: 'source-shop' });
+    const base = createDeploymentEnvironmentDetailV1().content;
+    const content = { ...base, template: { ...base.template!, data: [{ service: 'shop-db', engine: 'postgres' as const }] } };
+    const navigate = vi.fn();
+    let measured = false;
+    const { controller } = controllerFor(() => page([]), {
+      listDataServicePage: async (_scope, query) => ({ ok: true, value: { nextCursor: null, items: [{
+        environment: shop, title: 'Production', content,
+        ...(measured && query.operationalFacts !== false ? { databaseSizes: [{
+          service: 'shop-db', size: { status: 'available', bytes: 1288490188, measurement: 'database_bytes', observedAtMs: 1 },
+          growth: { status: 'unavailable', reason: 'no_previous_measurement' },
+        }] } : {}),
+      }] } }),
+    });
+    const byType = surface === 'by type';
+    const row = byType ? 'services-column:database:env-shop/shop-db' : 'services.databases.row.env-shop.shop-db';
+    const screen = await renderScreen(byType
+      ? <ServicesColumnTypeSections controller={controller} demand={shown} scope={null} serverId="home" needle="" onNavigate={navigate} />
+      : <Page controller={controller} view="databases" />);
+    const target = { serverId: 'home', projectSourceId: 'source-shop', environmentId: 'env-shop', database: 'shop-db' };
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId(row)).not.toBeNull());
+      await screen.pressByTestIdAsync(row);
+      if (byType) {
+        expect(navigate).toHaveBeenCalledWith(buildDeploymentEnvironmentHref(target));
+      } else {
+        expect(routerMock.spies.push).toHaveBeenCalledWith(deploymentEnvironmentRoute(target));
+        routerMock.spies.push.mockClear();
+        measured = true;
+        await act(async () => { await controller.refreshDemanded(); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toMatch(/1\.\d+ GB/));
+        await screen.pressByTestIdAsync(row);
+        expect(routerMock.spies.push).toHaveBeenCalledWith(deploymentEnvironmentRoute(target));
+      }
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('names the page Services and, in its Databases view, lists each environment\'s databases with their measured size', async () => {
     const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
     const shop = createDeploymentEnvironmentHeaderV1({ id: 'env-shop', projectSourceId: 'source-shop' });

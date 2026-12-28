@@ -161,10 +161,11 @@ export function ServicesDatabasesView(
     return environment ? serviceBackupCoverage(environment, row.service)
       : { status: row.outsideBackup ? 'uncovered' as const : undefined, lastBackupAt: null };
   }, [coverage]);
-  const rows = React.useMemo<readonly DatabaseRow[]>(() => items.length === 0 ? NO_DATABASES : items.flatMap((item) =>
-    (item.databaseSizes ?? []).map((database) => {
-      const declared = item.content?.template?.data?.find((data) => data.service === database.service);
-      const backup = item.content?.backup;
+  const rows = React.useMemo<readonly DatabaseRow[]>(() => items.length === 0 ? NO_DATABASES : items.flatMap((item) => {
+    const sizes = new Map(item.databaseSizes?.map((measurement) => [measurement.service, measurement]));
+    const backup = item.content?.backup;
+    return (item.content?.template?.data ?? []).map((database) => {
+      const measurement = sizes.get(database.service);
       return {
         key: `${item.environment.id}:${database.service}`,
         environmentId: item.environment.id,
@@ -172,14 +173,15 @@ export function ServicesDatabasesView(
         projectName: item.projectSourceName ?? null,
         environmentTitle: item.title,
         service: database.service,
-        engine: declared ? databaseEngineTitle(declared) : null,
-        growth: describeDatabaseGrowth(database.growth),
-        size: describeDatabaseSize(database.size, 'labelled'),
-        sizeInline: describeDatabaseSize(database.size, 'inline'),
+        engine: databaseEngineTitle(database),
+        growth: measurement ? describeDatabaseGrowth(measurement.growth) : null,
+        size: describeDatabaseSize(measurement?.size ?? null, 'labelled'),
+        sizeInline: describeDatabaseSize(measurement?.size ?? null, 'inline'),
         outsideBackup: backup !== undefined && !('notNeeded' in backup)
           && !backup.sources.some((source) => source.service === database.service),
       };
-    })), [items]);
+    });
+  }), [items]);
   const groups = React.useMemo(() => {
     const bands = deploymentProjectBands(rows, t('projects.deployments.allOtherProject'));
     return { axis: bands.groups.map((group) => ({ key: group.key, title: group.title, section: SERVICES_ONE_SHEET })),
