@@ -987,6 +987,7 @@ export interface AgentSessionRuntime extends Disposable {
   }>): Promise<
     | Readonly<{
         status: 'replay';
+        /** Set an assistant message's turnId only when vendor evidence ties that reply to the exact accepted host Turn. */
         events: readonly Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' | 'tool-call' | 'tool-result' }>[];
         nextCursor: string | null;
         /** Exact active Host Turn outcome, published by the host after durable transcript replay. */

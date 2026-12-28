@@ -58,6 +58,8 @@ export function createCloudTranscriptObservation(input: Readonly<{
     /** The vendor account this Session reads with. */
     accountKey?: string;
     lifetime: AbortSignal;
+    keepActiveReplyScope?: true;
+    readActiveTurnId?: () => string | null;
     observeTerminalTurn: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled' }>) => void;
 }>) {
     const lock = new AsyncLock();
@@ -103,9 +105,10 @@ export function createCloudTranscriptObservation(input: Readonly<{
                 hasBaseline = true;
             }
             for (const event of result.events) {
-                // Replay may use stable native IDs, but it never stamps a host Turn.
-                const { turnId: _turnId, ...historical } = event;
-                if (!await input.projectReplayEvent(historical, signal)) return unavailable;
+                const { turnId, ...historical } = event;
+                const exactReply = input.keepActiveReplyScope && turnId !== undefined && turnId === input.readActiveTurnId?.()
+                    && event.kind === 'transcript-message-committed' && event.role === 'assistant';
+                if (!await input.projectReplayEvent(exactReply ? event : historical, signal)) return unavailable;
             }
             if (signal.aborted) return unavailable;
             if (result.terminalTurn) input.observeTerminalTurn(result.terminalTurn);
@@ -159,6 +162,7 @@ export function createCloudTranscriptObservation(input: Readonly<{
 export type CloudTranscriptProjection = Readonly<{
     session: RuntimeTranscriptProjectionSession;
     provider: string;
+    onReplyCommitted?: (turnId: string, sequence: number) => void;
     readTurns?: (signal: AbortSignal) => Promise<CloudRecoveryTurnProjection | null>;
     loadCommittedLocalIds?: (options: Readonly<{ signal: AbortSignal }>) => Promise<CommittedTranscriptLocalIdBaseline>;
 }>;
@@ -167,12 +171,17 @@ export function prepareCloudTranscriptProjection(input: CloudTranscriptProjectio
     Omit<Parameters<typeof createCloudTranscriptObservation>[0], 'lifetime' | 'readCloudTranscript' | 'observeTerminalTurn'> {
     useSessionScopedRuntimeToolIds(input.session);
     return {
+        ...(input.onReplyCommitted ? { keepActiveReplyScope: true as const } : {}),
         committedLocalIds: getSessionCommittedTranscriptLocalIds(input.session),
         projectReplayEvent: async (event, signal) => {
             const projection = await projectRuntimeTranscriptEvent({
                 session: input.session, provider: input.provider, event,
                 replayCloudTranscript: true, admission: { signal, requireDelivery: true },
             });
+            if (event.kind === 'transcript-message-committed' && event.turnId
+                && projection.projected && projection.finalAssistantMessageSeq !== undefined) {
+                input.onReplyCommitted?.(event.turnId, projection.finalAssistantMessageSeq);
+            }
             return projection.projected;
         },
         readTurns: input.readTurns,

@@ -132,6 +132,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
   let computerId: string | null = null;
   let active: {
     turnId: string; messageId: string; promptTime: number | null; replyTime: number | null; terminalTurn?: TerminalTurn;
+    /** Earliest later user message seen while paging through this turn. */
+    nextPromptTime?: number;
     /** Factory was seen working on this turn. Until then an idle status may still be from before it. */
     ran?: boolean;
     stopAccepted?: boolean;
@@ -259,7 +261,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       } catch {
         // Factory offers this Stop only to some organizations. Closing the Session here must still work.
         emit({ kind: 'transcript-message-committed', messageId: `factory-stop:${turn.messageId}`, role: 'assistant',
-          text: 'Factory did not confirm the Stop. Open Factory to check this turn.', turnId });
+          text: 'Factory did not confirm the Stop. Open Factory to check this turn.' });
       }
       return { status: 'requested', turnId };
     },
@@ -303,11 +305,32 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         cloudTurn.readingAnswered();
         mayStillAppear = false;
         const events: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' }>[] = [];
-        const append = (messageId: string, text: string) => {
-          events.push(stamp({ kind: 'transcript-message-committed', messageId, role: 'assistant', text } as const));
+        const append = (messageId: string, text: string, turnId?: string) => {
+          events.push(stamp({ kind: 'transcript-message-committed', messageId, role: 'assistant', text,
+            ...(turnId ? { turnId } : {}) } as const));
         };
-        // Happier already records admitted input. The vendor user row is used to correlate the reply.
-        for (const { id, role, text } of messages) if (role === 'assistant' && text) append(id, text);
+        // Factory names the accepted prompt in its receipt. A later vendor input closes its reply window.
+        const observedTurn = turn === active ? turn : null;
+        const promptTime = observedTurn ? messages.find(message => message.role === 'user' && message.id === observedTurn.messageId)?.createdAt
+          ?? (after !== null ? observedTurn.promptTime : null) : null;
+        let nextPromptTime = after === null ? undefined : observedTurn?.nextPromptTime;
+        if (observedTurn && promptTime !== null) {
+          for (const message of messages) {
+            if (message.role === 'user' && message.id !== observedTurn.messageId && message.createdAt >= promptTime) {
+              nextPromptTime = Math.min(nextPromptTime ?? message.createdAt, message.createdAt);
+            }
+          }
+        }
+        for (const { id, role, text, createdAt } of messages) {
+          if (role !== 'assistant' || !text) continue;
+          const ownsReply = promptTime !== null && createdAt > promptTime
+            && (nextPromptTime === undefined || createdAt < nextPromptTime);
+          append(id, text, ownsReply ? observedTurn?.turnId : undefined);
+        }
+        if (observedTurn) {
+          observedTurn.promptTime = promptTime;
+          observedTurn.nextPromptTime = nextPromptTime;
+        }
         for (const result of readFactoryResults(status, sessionId)) append(result.id, result.text);
         const unfinishedTurn = turn && !turn.terminalTurn ? turn : null;
         let held = false;
@@ -328,13 +351,10 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         }
         if (unfinishedTurn && active === unfinishedTurn) {
           // Message history is paged. Use the vendor's creation timestamps to prove order across pages.
-          let promptTime = after === null ? null : unfinishedTurn.promptTime;
           let replyTime = after === null ? null : unfinishedTurn.replyTime;
           for (const message of messages) {
-            if (message.role === 'user' && message.id === unfinishedTurn.messageId) promptTime = message.createdAt;
             if (message.role === 'assistant' && (replyTime === null || message.createdAt > replyTime)) replyTime = message.createdAt;
           }
-          unfinishedTurn.promptTime = promptTime;
           unfinishedTurn.replyTime = replyTime;
           // After an answer given in Factory, its idle status can again be an old one.
           if (held) unfinishedTurn.ran = false;

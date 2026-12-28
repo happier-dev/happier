@@ -3144,6 +3144,9 @@ export async function settlePendingInputAdmission(params: Readonly<{
             );
             if (!publisher) return { ok: false, error: "forbidden" } as const;
 
+            const assertedReply = params.decision.validation?.reply;
+            // The Home publisher settles the retained reply intent directly.
+            const usesRetainedHomeReply = 'kind' in params.publisherAuthority && assertedReply === undefined;
             const existing = await tx.sessionPendingMessage.findUnique({
                 where: { AND: ordinaryPendingMessageWhere(), sessionId_localId: { sessionId, localId } },
                 select: {
@@ -3174,8 +3177,8 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 if (!committed) return { ok: false, error: "not-found" } as const;
                 const receipt = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(committed.inputAdmissionReceipt);
                 const progress = committed.replyProgress == null ? null : SessionMessageReplyProgressV1Schema.safeParse(committed.replyProgress);
-                if (progress && (!progress.success || !matchesOriginalReplyAdmission(progress.data, params.decision.validation?.reply, committed.content))
-                    || !progress && params.decision.validation?.reply !== undefined) return { ok: false, error: 'conflict' } as const;
+                if (progress && (!progress.success || !usesRetainedHomeReply && !matchesOriginalReplyAdmission(progress.data, assertedReply, committed.content))
+                    || !progress && assertedReply !== undefined) return { ok: false, error: 'conflict' } as const;
                 // Materialization is custody, not permission for a later provider
                 // effect. Reuse the original destination admission decision here.
                 const unstartedRunWake = receipt.success && receipt.data.followDeliveryV1?.delivery === 'wake'
@@ -3341,15 +3344,14 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 return { ok: false, error: "conflict" } as const;
             }
             // A current publisher's refusal of the exact claim does not change its original reply intent.
-            if (progress && (!progress.success || (!preDispatchRefusal || params.decision.validation?.reply !== undefined)
-                && !matchesOriginalReplyAdmission(progress.data, params.decision.validation?.reply, existing.content))) {
+            if (progress && (!progress.success || !usesRetainedHomeReply && (!preDispatchRefusal || assertedReply !== undefined)
+                && !matchesOriginalReplyAdmission(progress.data, assertedReply, existing.content))) {
                 return { ok: false, error: 'conflict' } as const;
             }
             const predecessorLocalId = existing.predecessorLocalId !== null
                 && derivePendingSendAsNewLocalId(sessionId, existing.predecessorLocalId) === localId
                 ? existing.predecessorLocalId
                 : null;
-            const assertedReply = params.decision.validation?.reply;
             if (!progress && assertedReply !== undefined) {
                 // The copied envelope can still describe the original wait.
                 // Validate that assertion against its archived owner without

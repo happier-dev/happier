@@ -43,12 +43,14 @@ export function createHomeCloudPublication(params: Readonly<{
         }),
     });
     const project = createRuntimeTranscriptProjector();
+    let committedReply: Readonly<{ turnId: string; sequence: number }> | undefined;
+    const recordReply = (turnId: string, sequence: number) => { committedReply = { turnId, sequence }; };
     const publishSessionEvent: AgentSessionHostServices['transcripts']['publishSessionEvent'] = event =>
         publishRuntimeSessionEvent({ session, agentId, event });
     return {
         publishSessionEvent,
         createCloudTranscriptProjection: () => prepareCloudTranscriptProjection({
-            session, provider,
+            session, provider, onReplyCommitted: recordReply,
             ...(params.reopensRetainedSession ? { readTurns: (signal: AbortSignal) => readHomeCloudRecoveryTurn(publisher, signal) } : {}),
             loadCommittedLocalIds: options => readHomeCloudCommittedTranscriptLocalIds(publisher, options),
         }),
@@ -67,6 +69,18 @@ export function createHomeCloudPublication(params: Readonly<{
                     ...turnPort,
                     async enqueueSessionTurnMutation(mutation) {
                         try {
+                            if (mutation.action === 'complete') {
+                                await transcriptTail;
+                                if (committedReply?.turnId === mutation.turnId) {
+                                    const sequence = committedReply.sequence;
+                                    mutation = { ...mutation, transcriptAnchors: {
+                                        ...mutation.transcriptAnchors,
+                                        // Only the exact answer row has a witnessed sequence on this stream.
+                                        startSeqInclusive: sequence, endSeqInclusive: sequence, finalAssistantMessageSeq: sequence,
+                                    } };
+                                    committedReply = undefined;
+                                }
+                            }
                             const publication = turnPort.enqueueSessionTurnMutation(mutation);
                             if (mutation.action === 'begin') turnBegins.record(mutation.turnId, publication);
                             return await publication;
@@ -91,7 +105,12 @@ export function createHomeCloudPublication(params: Readonly<{
                 const write = event.kind === 'provider-session-id'
                     ? transcriptTail.then(() => params.publishProviderSessionId(event.providerSessionId))
                     : project({ session, provider, event, priorProjection: transcriptTail,
-                        admission: { signal, requireDelivery: true } }).then(() => undefined);
+                        admission: { signal, requireDelivery: true } }).then(result => {
+                            if (event.kind === 'transcript-message-committed' && event.turnId
+                                && result.projected && result.finalAssistantMessageSeq !== undefined) {
+                                recordReply(event.turnId, result.finalAssistantMessageSeq);
+                            }
+                        });
                 // Keep later writes ordered while the enclosing effect owns reporting this failure.
                 transcriptTail = write.catch(recordPublicationFailure);
                 lifecycle.observeRuntimeEvent(event);

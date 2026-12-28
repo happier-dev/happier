@@ -61,6 +61,7 @@ import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/host
 import { registerHomeBillingRoutes } from '@/app/api/routes/home/homeBillingRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { startSocket } from '@/app/api/socket';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
@@ -295,6 +296,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         registerSessionMessageRoutes(app);
         registerSessionArchiveRoutes(app);
         registerSessionTurnMutationRoute(app);
+        sessionPendingRoutes(app);
         await app.ready();
     }, 480_000);
 
@@ -353,6 +355,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
     });
 
     const homeCloudRuntimeCases = [
+        ...(['same read', 'earlier read', 'last answer', 'after restart', 'no answer', 'external exchange'] as const).map(replyCase => ({
+            name: `returns the exact Home Cloud reply (${replyCase})`, replyCase, refusal: undefined,
+            agent: 'devin', service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai',
+        } as const)),
         ...(['start', 'send'] as const).map(modelGrant => ({
             name: `checks the cloud model grant for ${modelGrant}`, modelGrant, refusal: undefined,
             agent: 'devin', service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai',
@@ -433,20 +439,33 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const devinCompletedBeforeTakeUp = homeRestart === 'devin_completed';
         const restartingDroid = homeRestart === 'droid_completed' || homeRestart === 'droid_without_answer' || homeRestart === 'droid_stop';
         const stopReopen = 'stopReopen' in delivery ? delivery.stopReopen : undefined;
-        const readsDevinTurn = restartingDevin || (stopReopen !== undefined && agent === 'devin');
+        const replyCase = 'replyCase' in delivery ? delivery.replyCase : undefined;
+        const readsDevinTurn = replyCase || restartingDevin || (stopReopen !== undefined && agent === 'devin');
         const readsDroidTurn = restartingDroid || (stopReopen !== undefined && agent === 'droid');
         let beforeObservation: ((vendorPath: string) => Promise<void>) | undefined;
         // Devin's own state of its Session. Its answer to a message still carries the state from before that message.
         let devinState: Readonly<Record<string, string>> = startAnswer?.answer ?? { status: 'running' };
         let devinPostState: Readonly<Record<string, string>> | undefined;
         const devinPrompts: { message: string; createdAt: number }[] = [];
-        const devinReplies = new Map<number, { message: string; createdAt: number }>();
-        const devinSays = (message: string) => devinReplies.set(devinPrompts.length - 1, { message, createdAt: Math.floor(Date.now() / 1000) });
+        const devinReplies = new Map<number, { message: string; createdAt: number }[]>();
+        let vendorExchangeAfter: number | undefined;
+        const devinSays = (message: string) => {
+            const index = devinPrompts.length - 1;
+            const replies = devinReplies.get(index) ?? [];
+            replies.push({ message, createdAt: Math.floor(Date.now() / 1000) });
+            devinReplies.set(index, replies);
+        };
         const devinTranscript = () => devinPrompts.flatMap(({ message, createdAt }, index) => {
-            const reply = devinReplies.get(index);
             return [
                 { event_id: `prompt-${index}`, source: 'user', origin: 'api', message, created_at: createdAt },
-                ...(reply ? [{ event_id: `reply-${index}`, source: 'devin', message: reply.message, created_at: reply.createdAt }] : []),
+                ...(devinReplies.get(index) ?? []).map((reply, position) => ({
+                    event_id: position === 0 ? `reply-${index}` : `reply-${index}-${position}`,
+                    source: 'devin', message: reply.message, created_at: reply.createdAt,
+                })),
+                ...(vendorExchangeAfter === index ? [
+                    { event_id: 'external-prompt', source: 'user', message: 'A new question on the vendor page', created_at: createdAt },
+                    { event_id: 'external-answer', source: 'devin', message: 'Vendor page answer', created_at: createdAt },
+                ] : []),
             ];
         });
         let droidStatus: 'idle' | 'running' = readsDroidTurn ? 'running' : 'idle';
@@ -822,6 +841,69 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 }, result);
                 expect(result).toHaveBeenCalledExactlyOnceWith({ ok: true, result: observed });
             };
+            if (replyCase) {
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                devinSays('Answer to the first prompt');
+                devinState = { status: 'running', status_detail: 'finished' };
+                await refresh();
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed']), { timeout: 30_000 });
+                devinPostState = { status: 'running', status_detail: 'working' };
+                const localId = randomUUID();
+                const reply = { mode: 'wait' } as const;
+                const admission = buildTrustedHostSessionInputAdmissionV1('cli');
+                const sent = await app.inject({
+                    method: 'POST', url: `/v2/sessions/${sessionId}/pending`,
+                    headers: { ...headers, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { localId, messageRole: 'user', reply,
+                        content: { t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+                            text: 'Wait for this reply',
+                            admission: { ...admission, request: { ...admission.request, replyIntent: reply } },
+                        }) } },
+                });
+                expect(sent.json(), sent.body).toMatchObject({ didWrite: true, pending: { localId } });
+                await vi.waitFor(async () => {
+                    const queued = await db.sessionPendingMessage.findUnique({
+                        where: { sessionId_localId: { sessionId, localId } },
+                        select: { status: true, deliveryState: true, discardedReason: true, deliveryBlockedReason: true },
+                    });
+                    expect(await readTurns(), JSON.stringify({ queued, hostFailures, requests })).toEqual(['completed', 'in_progress']);
+                }, { timeout: 5_000 });
+
+                if (replyCase === 'last answer') devinSays('An initial answer');
+                if (replyCase !== 'no answer') devinSays('The final answer to the waited input');
+                const answerLocalId = replyCase === 'last answer' ? 'reply-1-1' : 'reply-1';
+                const readAnswer = () => db.sessionMessage.findUnique({
+                    where: { sessionId_localId: { sessionId, localId: answerLocalId } },
+                    select: { id: true, content: true },
+                });
+                if (replyCase === 'earlier read' || replyCase === 'after restart') {
+                    await refresh();
+                    expect(await readAnswer()).not.toBeNull();
+                    expect(await readTurns()).toEqual(['completed', 'in_progress']);
+                }
+                if (replyCase === 'after restart') {
+                    await restartHomeCloud();
+                    socket = createObservationSocket();
+                    await homeCloud.takeUpRunningTurns([sessionId]);
+                }
+                if (replyCase === 'external exchange') vendorExchangeAfter = 1;
+                devinState = { status: 'running', status_detail: 'finished' };
+                await refresh();
+                const settled = await app.inject({
+                    method: 'GET', url: `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(localId)}/reply?wait=settled`, headers,
+                });
+                if (replyCase === 'no answer') {
+                    expect(settled.json(), settled.body).toMatchObject({ reply: { status: 'available', progress: { outcome: { kind: 'terminal_no_result' } } } });
+                } else {
+                    const answer = await readAnswer();
+                    expect(JSON.stringify(answer?.content)).toContain('The final answer to the waited input');
+                    expect(settled.json(), settled.body).toMatchObject({
+                        reply: { status: 'available', progress: { outcome: { kind: 'answer', result: { sessionId, messageId: answer?.id } } } },
+                    });
+                }
+                expect(submissions).toHaveLength(2);
+                return;
+            }
             const texts = () => submissions.map(body => Object.values(body as Record<string, unknown>)[0]);
             const droidPrompts = () => submissions.map(body => (body as { prompt?: unknown }).prompt);
             if ('concurrentRename' in delivery) {

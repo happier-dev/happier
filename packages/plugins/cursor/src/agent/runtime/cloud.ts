@@ -220,7 +220,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     if (result) emit({ kind: 'transcript-message-committed', role: 'assistant', text: result, messageId: run.id, turnId });
     const pullRequests = readPullRequests(end.git);
     if (pullRequests.length) emit({ kind: 'transcript-message-committed', role: 'assistant',
-      messageId: run.id + ':pull-requests', text: ['Agent pull requests', ...pullRequests].join('\n'), turnId });
+      messageId: run.id + ':pull-requests', text: ['Agent pull requests', ...pullRequests].join('\n') });
     if (end.status === 'FINISHED') emit({ kind: 'turn-complete', ...scope });
     else if (end.status === 'CANCELLED') emit({ kind: 'turn-cancelled', cause: 'providerCancelled', ...scope });
     else {
@@ -449,7 +449,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         emit({ kind: 'turn-start', startedBy: 'host', ...scope });
         const vendorLink = readVendorLink(createdAgent?.url);
         if (vendorLink) emit({ kind: 'transcript-message-committed', role: 'assistant',
-          messageId: run.id + ':agent-link', text: vendorLink, turnId });
+          messageId: run.id + ':agent-link', text: vendorLink });
 
         let cursor: string | undefined;
         let end: TerminalRun | null = null;

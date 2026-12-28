@@ -28,8 +28,8 @@ type TurnPrompt = {
     /** The last event before the POST and Devin's cursor directly after it, when supplied. */
     afterEventId: string | null;
     afterCursor: string | null;
-    /** A later cursor and whether the last prompt at that point belonged to us. */
-    scanned?: { cursor: string; sawPrompt: boolean };
+    /** The input boundary at the cursor already scanned. */
+    scanned?: { cursor: string; phase: 'before' | 'ours' | 'after' };
 };
 
 type ActiveTurn = {
@@ -80,25 +80,33 @@ function parseAgentTurnId(agentTurnId: string): Omit<ActiveTurn, 'id' | 'replied
     return { ...state, sentBy: null, staleKeyLimit: false };
 }
 
-function readTurnReply(active: ActiveTurn, history: MessageHistory, after: string | null) {
-    if (active.replied) return true;
+function readTurnReplies(active: ActiveTurn, history: MessageHistory, after: string | null): Set<string> {
+    const replies = new Set<string>();
     const { prompt } = active;
-    if (!prompt) return history.messages.some(message => message.source === 'devin' && message.createdAt >= active.submittedAt);
+    if (!prompt) {
+        active.replied ||= history.messages.some(message => message.source === 'devin' && message.createdAt >= active.submittedAt);
+        return replies;
+    }
 
     const scanned = after !== null && after === prompt.scanned?.cursor ? prompt.scanned : undefined;
-    let sawPrompt = scanned?.sawPrompt ?? false;
+    let phase = scanned?.phase ?? 'before';
     const afterBoundary = scanned || (after !== null && after === prompt.afterCursor) || prompt.afterEventId === null;
     const start = afterBoundary ? 0 : history.messages.findIndex(message => message.eventId === prompt.afterEventId) + 1;
-    if (!afterBoundary && start === 0) return false;
+    if (!afterBoundary && start === 0) return replies;
     for (let index = start; index < history.messages.length; index += 1) {
         const message = history.messages[index]!;
-        if (message.source === 'user') sawPrompt ||= message.throughApi;
-        else if (sawPrompt) return true;
+        if (message.source === 'user') {
+            if (phase === 'ours') phase = 'after';
+            else if (phase === 'before' && message.throughApi) phase = 'ours';
+        } else if (phase !== 'before') {
+            active.replied = true;
+            if (phase === 'ours') replies.add(message.eventId);
+        }
         // Devin lists a message only after it has woken for it (seen 2026-12-26), so a limit it shows now isn't the old key's.
-        if (sawPrompt) active.staleKeyLimit = false;
+        if (phase !== 'before') active.staleKeyLimit = false;
     }
-    if (history.tailCursor) prompt.scanned = { cursor: history.tailCursor, sawPrompt };
-    return false;
+    if (history.tailCursor) prompt.scanned = { cursor: history.tailCursor, phase };
+    return replies;
 }
 
 const issue = (code: string, message: string): PluginDiagnosticData => ({ code, message, severity: 'error' });
@@ -323,7 +331,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     } catch {
                         // Closing the Session here must still work.
                         emit({ kind: 'transcript-message-committed', messageId: `devin-stop:${turnId}`, role: 'assistant',
-                            text: 'Devin did not confirm the Stop. Open Devin to check this turn.', turnId });
+                            text: 'Devin did not confirm the Stop. Open Devin to check this turn.' });
                     }
                     return { status: 'requested', turnId };
                 },
@@ -348,7 +356,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         ]);
                         turn.readingAnswered();
                         rememberTranscriptTail(after, history);
-                        if (observedTurn && !observedTurn.end) observedTurn.replied = readTurnReply(observedTurn, history, after);
+                        const replyIds = observedTurn && observedTurn === activeTurn ? readTurnReplies(observedTurn, history, after) : null;
                         // Devin waits for the person after every reply. The next message goes to the same Session, so
                         // the turn is over; an approval is given only in Devin.
                         const observed = readSessionState(session);
@@ -379,6 +387,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                                 kind: 'transcript-message-committed',
                                 messageId: message.eventId, text: message.text,
                                 role: message.source === 'devin' ? 'assistant' : 'user',
+                                ...(observedTurn && replyIds?.has(message.eventId) ? { turnId: observedTurn.id } : {}),
                             }),
                             emittedAtMs: Math.trunc(message.createdAt * 1000),
                         })),

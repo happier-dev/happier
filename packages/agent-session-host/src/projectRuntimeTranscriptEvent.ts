@@ -1274,7 +1274,18 @@ async function projectRuntimeTranscriptEventContent(
     }
     return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result, onTurnRowCommitted) };
   }
-  if (committedLocalIds.has(event.messageId)) return { projected: true, kind: event.kind };
+  if (committedLocalIds.has(event.messageId)) {
+    const readSequence = params.replayCloudTranscript && params.session.readCommittedCloudReplySequence;
+    if (readSequence && event.role === 'assistant' && event.phase !== 'commentary' && !event.peer
+      && isForegroundTurnRuntimeTranscriptEvent(event) && event.text.trim()) {
+      const committedSequence = await readSequence(event.messageId);
+      assertRequiredTranscriptAdmission(params.admission, event.kind);
+      return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(
+        event, { persisted: true, delivered: true, committedSequence }, onTurnRowCommitted,
+      ) };
+    }
+    return { projected: true, kind: event.kind };
+  }
   if (projection.hostWritesAnswer && event.role === 'assistant' && event.phase !== 'commentary' && !event.sidechainId && !event.peer) {
     return { projected: true, kind: event.kind };
   }

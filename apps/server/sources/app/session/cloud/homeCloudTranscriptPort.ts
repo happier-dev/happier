@@ -23,6 +23,7 @@ import {
 } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
 import { publishSessionReadyProjectionUpdate } from '@/app/session/ready/publishSessionReadyProjectionUpdate';
+import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
 import { decodeSessionMessageContentFromStorage } from '@/storage/sessionMessageContent';
 import type { CreateSessionMessageResult } from '@/app/session/sessionWriteService';
@@ -64,6 +65,13 @@ export function createHomeCloudTranscriptPort(params: Readonly<{
         });
     return {
         sessionId,
+        async readCommittedCloudReplySequence(localId) {
+            const row = await db.sessionMessage.findUnique({
+                where: { sessionId_localId: { sessionId, localId } },
+                select: { seq: true, messageRole: true, sidechainId: true },
+            });
+            return row?.messageRole === 'agent' && row.sidechainId === null ? row.seq : undefined;
+        },
         /** No computer sends this Session's notices, so the committed event leaves them to Home. It holds nothing from the vendor. */
         async commitReady(completedTurnId) {
             const now = Date.now();

@@ -1385,6 +1385,12 @@ resumes. If saving fails, Home logs the error and continues retiring the
 publisher. When the vendor accepts the Stop, its final state still determines
 the Turn's terminal outcome.
 
+When Home observes the end of an accepted native turn, it settles a waiting
+input using the last committed root assistant answer attributed to that turn.
+A replay can recover the same answer by its vendor message ID after a publisher
+restart. An input without an attributed answer settles without a reply result.
+The CLI, Session-to-Session requests, and Workflow steps share that outcome.
+
 For plaintext Accounts, Home can materialize the Session owner's saved vendor
 credential when its use grant permits this Cloud Session. Actual execution
 uses the admitted requester context, including a signed agent Session

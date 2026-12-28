@@ -1890,6 +1890,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             accountKey: JSON.stringify([directFacets.context.agent.id, directFacets.connectedAccounts.map(selection => selection.account)]),
             lifetime: controls.signal,
             readCloudTranscript: session.readCloudTranscript.bind(session),
+            readActiveTurnId: () => invariant.read().activeTurnId,
             observeTerminalTurn: (event) => {
                 if (!activeControlUnavailable() && invariant.read().activeTurnId === event.turnId) {
                     observeNativeEvent(event);

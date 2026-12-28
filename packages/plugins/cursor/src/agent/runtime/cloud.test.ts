@@ -591,10 +591,12 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     cloudProviderConformance.admittedPrompt(events, submissions, 'second', 'Continue here');
     cloudProviderConformance.noPromptEcho(events, 'Start here');
     expect(events.filter(event => event.kind === 'message-delta')).toMatchObject([{ text: 'Hello 🌍' }, { text: ' again' }]);
-    expect(events.filter(event => event.kind === 'transcript-message-committed')).toMatchObject([
-      { turnId: 'first', text: 'https://cursor.com/agents/fixture' },
+    const messages = events.filter(event => event.kind === 'transcript-message-committed');
+    expect(messages).toMatchObject([
+      { text: 'https://cursor.com/agents/fixture' },
       { turnId: 'first', text: 'Hello 🌍 again' }, { turnId: 'second', text: 'Recovered final reply' },
     ]);
+    expect(messages[0]).not.toHaveProperty('turnId');
     cloudProviderConformance.terminal(events, 'first', 'turn-complete');
     cloudProviderConformance.terminal(events, 'second', 'turn-complete');
     expect(events.filter(event => event.kind === 'usage-observed')).toMatchObject([{ turnId: 'first' }]);
