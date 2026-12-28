@@ -254,10 +254,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     target,
                     scopeGuard: capturedRequest,
                 });
-            if (replayed) {
-                requireCurrentScope();
-                return replayed;
-            }
+            // Saving the first key retires the captured sign-in. Its receipt still belongs to this Home.
+            if (replayed) return replayed;
         }
         const currentness =
             await fetchAccountEncryptionCurrentness(
@@ -990,7 +988,6 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                             target,
                             scopeGuard: capturedRequest,
                         });
-                    requireCurrentScope();
                     return resumed.migration;
                 })()
                 : await runAccountEncryptionModeMigration({

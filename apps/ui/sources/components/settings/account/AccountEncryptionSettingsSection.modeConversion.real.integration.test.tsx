@@ -2887,6 +2887,115 @@ it('names the pet and linked Doc, even with saved plugin data, before requesting
     } finally { prompt.mockRestore(); }
 });
 
+it.each(['acknowledged', 'lost reply', 'pending storage failure'] as const)(
+    'finishes a password-authorized first key (%s)', async settlement => {
+        browser.activate();
+        setRuntimeFetch(homeFetch);
+        migrations.length = 0;
+        homeRequests.length = 0;
+        refusedPath = undefined;
+        installPasswordKdfWorkerBoundary();
+        const { id: accountId } = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const email = normalizeVerifiedEmail(`${accountId}@example.test`);
+        if (!email) throw new Error('Expected the fixture email');
+        const enrollmentToken = await serverAuth.createToken(accountId, undefined, {
+            kind: 'account', authority: 'present_user', signIn: 'new',
+        });
+        const request = createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, credentials: { token: enrollmentToken } });
+        await inTx(tx => upsertVerifiedMailboxEvidenceInTx(tx, { accountId, email }));
+        await db.accountIdentity.create({ data: { accountId, provider: 'email', providerUserId: email.normalizedEmail } });
+        await db.accountPasswordCredential.create({ data: { accountId, credential: await preparePlainAccountPasswordEnroll(request, {
+            normalizedNativeEmail: email.normalizedEmail, newPassword: accountPassword,
+        }) } });
+        const credentials = await loginEmailPassword({ email: email.normalizedEmail, password: accountPassword,
+            target: { endpointUrl: homeUrl, canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: homeId, serverIdentityId: homeId } });
+        expect(isLegacyAuthCredentials(credentials)).toBe(false);
+
+        let loseReply = settlement === 'lost reply';
+        const account = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId, accountId,
+            credentials, configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
+            request: async (input, init) => {
+                const response = await homeFetch(input, init);
+                if (loseReply && response.ok && init?.method === 'POST' && new URL(String(input)).pathname === '/v1/account/encryption/migrate') {
+                    loseReply = false;
+                    throw new TypeError('Connection lost after the Home committed');
+                }
+                return response;
+            },
+        });
+        const scope = { serverId: account.serverId, accountId };
+        const target = { serverUrl: homeUrl, serverId: scope.serverId };
+        const readPending = async () => (await TokenStorage.readPendingExternalAuthStateForServerUrl(homeUrl, target)).value;
+        const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+        const storagePrototype: Storage = Object.getPrototypeOf(browser.storage);
+        const removeItem = storagePrototype.removeItem;
+        let failRemoval = settlement === 'pending storage failure';
+        const remove = vi.spyOn(storagePrototype, 'removeItem').mockImplementation(function (this: Storage, key) {
+            if (failRemoval && key.includes('pending_external_auth')) throw new Error('Device storage could not remove the pending record');
+            removeItem.call(this, key);
+        });
+        try {
+            storage.setState({ isDataReady: true });
+            await withEncryptionSettings({ scope, credentials, request }, async (toggle, alert, screen) => {
+                const convertWithMountedSignIn = async () => {
+                    const auth = getCurrentAuth();
+                    if (!auth) throw new Error('Expected the mounted sign-in');
+                    await act(async () => {
+                        await expect(convertAccountEncryptionMode({ credentials, profile: storage.getState().profile,
+                            settingsScope: scope, accountEncryptionMode: 'plain', toMode: 'e2ee', admitSettings: async () => {},
+                            persistCredentials: auth.loginWithCredentials })).resolves.toMatchObject({ mode: 'e2ee' });
+                    });
+                };
+                if (settlement === 'acknowledged') await convertWithMountedSignIn();
+                else await toggle(true);
+                expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-25) })).toContain(200);
+                const committed = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true, publicKey: true } });
+                expect(committed).toEqual({ encryptionMode: 'e2ee', publicKey: expect.any(String) });
+                if (settlement === 'lost reply') {
+                    expect((await readPending())?.accountEncryptionFirstKey?.migrationSubmissionAttempted).toBe(true);
+                    const beforeReplay = await TokenStorage.getCredentialsForServerUrl(homeUrl, target);
+                    expect(Boolean(beforeReplay && isLegacyAuthCredentials(beforeReplay))).toBe(false);
+                    await convertWithMountedSignIn();
+                    expect(prompt).toHaveBeenCalledTimes(1);
+                } else if (settlement === 'pending storage failure') {
+                    expect(alert).not.toHaveBeenCalled();
+                    const control = screen.findAllByTestId('settings-account-encryption-mode-switch')
+                        .find(node => typeof node.props.onValueChange === 'function');
+                    expect(control?.props.value).toBe(true);
+                }
+                const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, target);
+                expect(Boolean(stored && isLegacyAuthCredentials(stored))).toBe(true);
+                if (settlement === 'pending storage failure') {
+                    expect((await readPending())?.accountEncryptionFirstKey?.migrationSubmissionAttempted).toBe(true);
+                    const auth = getCurrentAuth();
+                    if (!stored || !auth) throw new Error('Expected the committed device credential');
+                    const { retryPendingAccountEncryptionFirstKeyExternalAuth } = await import('@/sync/ops/account/accountEncryptionFirstKeyExternalAuth');
+                    const retry = () => retryPendingAccountEncryptionFirstKeyExternalAuth({
+                        currentCredentials: stored, target, persistCredentials: auth.loginWithCredentials,
+                    });
+                    const requestsBeforeRetry = migrations.length;
+                    await expect(retry()).resolves.toMatchObject({ mode: 'e2ee' });
+                    expect((await readPending())?.accountEncryptionFirstKey?.migrationSubmissionAttempted).toBe(true);
+                    failRemoval = false;
+                    await expect(retry()).resolves.toMatchObject({ mode: 'e2ee' });
+                    expect(migrations).toHaveLength(requestsBeforeRetry);
+                }
+                expect(await readPending()).toBeNull();
+                expect(await db.account.findUniqueOrThrow({ where: { id: accountId },
+                    select: { encryptionMode: true, publicKey: true } })).toEqual(committed);
+            });
+        } finally {
+            remove.mockRestore();
+            prompt.mockRestore();
+            await account.dispose();
+            const saved = await TokenStorage.getCredentialsForServerUrl(homeUrl, target);
+            if (saved?.token === credentials.token) {
+                await TokenStorage.removeCredentialsForServerUrl(homeUrl, { ...target, expectedCredentials: saved });
+            }
+        }
+    },
+);
+
 // 0.2 created such Accounts until February 2026: the Home knows the signing key, and no content key was ever stored.
 it.each([false, true])('turns encryption on for a Plain Account whose content key was never stored, password %s', async password => {
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);

@@ -583,18 +583,6 @@ function unavailableExternalAuth(): never {
     );
 }
 
-function pendingCleanupFailed(): never {
-    throw new HappyError(
-        'first-key-pending-cleanup-failed',
-        false,
-        {
-            status: 500,
-            kind: 'unknown',
-            code: 'first-key-pending-cleanup-failed',
-        },
-    );
-}
-
 function pendingCustodyFailed(): never {
     throw new HappyError(
         'first-key-pending-custody-failed',
@@ -644,16 +632,18 @@ export async function shouldRetainAccountEncryptionMigrationArtifactUploads(para
     return params.migrationIssued && !isDefinitivePreCommitMigrationFailure(params.error);
 }
 
-async function clearPendingExternalAuthRequired(
+async function clearPendingFirstKeyExternalAuth(
     removeFirstKeyMigrationAttempted?: PendingExternalAuth,
 ): Promise<void> {
-    if (!await TokenStorage.clearPendingExternalAuth(
-        removeFirstKeyMigrationAttempted
-            ? { removeFirstKeyMigrationAttempted }
-            : undefined,
-    )) {
-        return pendingCleanupFailed();
+    try {
+        const cleared = await TokenStorage.clearPendingExternalAuth(
+            removeFirstKeyMigrationAttempted ? { removeFirstKeyMigrationAttempted } : undefined,
+        );
+        if (cleared) return;
+    } catch {
+        // Keep the result of the operation when device storage is unavailable.
     }
+    console.warn('[accountEncryption] Could not clear pending first-key setup');
 }
 
 function normalizeProviderId(value: unknown): string {
@@ -1986,7 +1976,7 @@ export async function resumeAccountEncryptionFirstKeyExternalAuth(
     } finally {
         try {
             if (shouldClearPending) {
-                await clearPendingExternalAuthRequired(removeFirstKeyMigrationAttempted);
+                await clearPendingFirstKeyExternalAuth(removeFirstKeyMigrationAttempted);
             }
         } finally {
             await closeTransport();
@@ -2050,7 +2040,7 @@ export async function retryPendingAccountEncryptionFirstKeyExternalAuth(
         } finally {
             await closeTransport();
         }
-        await clearPendingExternalAuthRequired(state);
+        await clearPendingFirstKeyExternalAuth(state);
         return {
             returnTo:
                 resolveFirstKeyReturnTo(state),

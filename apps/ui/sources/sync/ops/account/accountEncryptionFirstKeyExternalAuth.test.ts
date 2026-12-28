@@ -1163,8 +1163,8 @@ describe('first Account key external auth', () => {
                 currentCredentials,
                 persistCredentials,
             }),
-        ).rejects.toMatchObject({
-            code: 'first-key-pending-cleanup-failed',
+        ).resolves.toMatchObject({
+            mode: 'e2ee',
         });
         expect(mocks.migrate).not.toHaveBeenCalled();
         expect(persistCredentials).not.toHaveBeenCalled();
@@ -2410,7 +2410,7 @@ describe('first Account key external auth', () => {
         },
     );
 
-    it('surfaces cleanup failure only after credentials have been persisted', async () => {
+    it.each(['a completed migration', 'a typed migration refusal'])('preserves %s when pending storage throws', async outcome => {
         const fixture = await createFixture();
         const now = Date.now();
         mocks.readPending.mockResolvedValue({
@@ -2434,24 +2434,30 @@ describe('first Account key external auth', () => {
                 },
             },
         });
-        mocks.clearPending.mockResolvedValue(false);
+        mocks.clearPending.mockRejectedValue(new Error('Device storage unavailable'));
+        const refusal = new HappyError('Migration refused', false, { kind: 'auth', status: 403, code: 'migration_refused' });
+        if (outcome === 'a typed migration refusal') mocks.migrate.mockRejectedValueOnce(refusal);
         const persistCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
-
-        await expect(
-            resumeAccountEncryptionFirstKeyExternalAuth({
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const result = resumeAccountEncryptionFirstKeyExternalAuth({
                 provider: 'github',
                 pending: 'oauth-pending',
                 currentCredentials: fixture.currentCredentials,
                 persistCredentials,
-            }),
-        ).rejects.toMatchObject({
-            code: 'first-key-pending-cleanup-failed',
-        });
+            });
+            if (outcome === 'a typed migration refusal') {
+                await expect(result).rejects.toBe(refusal);
+                expect(persistCredentials).not.toHaveBeenCalled();
+            } else {
+                await expect(result).resolves.toMatchObject({ migration: { mode: 'e2ee' } });
+                expect(persistCredentials).toHaveBeenCalledWith(fixture.proposedCredentials, expect.anything());
+            }
+            expect(warning).toHaveBeenCalledWith('[accountEncryption] Could not clear pending first-key setup');
+        } finally {
+            warning.mockRestore();
+        }
         expect(mocks.migrate).toHaveBeenCalledTimes(1);
-        expect(persistCredentials).toHaveBeenCalledWith(
-            fixture.proposedCredentials,
-            expect.anything(),
-        );
         expect(mocks.clearPending).toHaveBeenCalledTimes(1);
     });
 });
