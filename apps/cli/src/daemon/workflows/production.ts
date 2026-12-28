@@ -663,13 +663,17 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return resolved;
   };
 
-  listCurrentMembers = (parentKey: string): Promise<readonly WorkflowRunInvocationIndexV1[]> => this.readCurrentMembers(parentKey);
+  listCurrentMembers = (parentKey: string, openContent = false): Promise<readonly WorkflowRunInvocationIndexV1[]> => this.readCurrentMembers(parentKey, openContent);
 
   private async readCurrentMembers(parentKey: string, openProgress = false): Promise<readonly WorkflowRunInvocationIndexV1[]> {
     // Loop progress already owns these admitted indices for this claimed
     // store. remember() updates their slots on every local frame mutation;
     // a fresh claim constructs a new store and acquires its own projection.
     const projection = this.progressMembers.get(parentKey);
+    if (projection && openProgress) {
+      const unopened = [...projection.members.values()].filter(index => !this.recordsById.has(index.id)).map(index => index.id);
+      if (unopened.length > 0) await this.loadInvocationsBatch(unopened);
+    }
     if (projection) return [...projection.members.values()].sort((left, right) => BigInt(left.memberOrdinal) < BigInt(right.memberOrdinal) ? -1
       : BigInt(left.memberOrdinal) > BigInt(right.memberOrdinal) ? 1 : 0);
     const owner = this.records.get(parentKey);

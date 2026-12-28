@@ -186,8 +186,8 @@ export type WorkflowCoordinatorStore = Readonly<{
   }>) => WorkflowCoordinatorInvocation | undefined | Promise<WorkflowCoordinatorInvocation | undefined>;
   readByLogicalInvocation: (logicalInvocationRecordId: string) => WorkflowCoordinatorInvocation | undefined | Promise<WorkflowCoordinatorInvocation | undefined>;
   readInvocationBindingRow: (recordId: string) => Promise<WorkflowInvocationBindingRow | undefined>;
-  /** Opaque current member indices, ordered by structural ordinal; no result content is opened. */
-  listCurrentMembers: (parentKey: string) => Promise<readonly WorkflowRunInvocationIndexV1[]>;
+  /** Opaque current member indices, ordered by structural ordinal. `openContent` also loads their rows, for reads that follow. */
+  listCurrentMembers: (parentKey: string, openContent?: boolean) => Promise<readonly WorkflowRunInvocationIndexV1[]>;
   listByLifecycle: (params: Readonly<{
     runId: string;
     lifecycles: readonly WorkflowInvocationLifecycleV1[];
@@ -1079,6 +1079,15 @@ function requireHoldAnswer(row: WorkflowCoordinatorInvocation): void {
   }
 }
 
+const FALSE_CONDITION_SKIP_REASONS = ['condition_false', 'run_when_false'] as const;
+
+/** A step that reads skipped is passed over only with the reason this Run kept for it. */
+function requireSkipReason(row: WorkflowCoordinatorInvocation): void {
+  if (!FALSE_CONDITION_SKIP_REASONS.some(reason => reason === row.reason)) {
+    throw new WorkflowLeafFailure('failed', 'content_unavailable');
+  }
+}
+
 /** Dependency calls and exact held-row reads share this run-local quiescence owner. */
 class WorkflowReviewHolds {
   readonly controller = new AbortController();
@@ -1562,8 +1571,14 @@ async function orderPipelinesForRecovery<T extends Readonly<{ memberOrdinal: str
   frame: Frame,
   collectFailures: boolean,
 ): Promise<readonly T[]> {
-  const members = await context.deps.store.listCurrentMembers(parentKey);
+  const members = await context.deps.store.listCurrentMembers(parentKey, true);
   const current = new Map(members.map((member) => [member.memberOrdinal, member]));
+  // A body is left out only with its kept result; any other one goes through its own steps again.
+  const finished = new Set<string>();
+  for (const member of members) {
+    if (member.lifecycle === 'completed'
+      && (await context.deps.store.readByLogicalInvocation(member.id))?.containerResult !== undefined) finished.add(member.memberOrdinal);
+  }
   if (collectFailures && members.some((member) => member.lifecycle === 'failed')) frame.collectedFailures = true;
   return pipelines
     .map((pipeline, sourceIndex) => ({
@@ -1571,7 +1586,7 @@ async function orderPipelinesForRecovery<T extends Readonly<{ memberOrdinal: str
       sourceIndex,
       lifecycle: current.get(pipeline.memberOrdinal)?.lifecycle,
     }))
-    .filter(({ lifecycle }) => lifecycle !== 'completed' && lifecycle !== 'skipped' && !(collectFailures && lifecycle === 'failed'))
+    .filter(({ pipeline, lifecycle }) => !finished.has(pipeline.memberOrdinal) && !(collectFailures && lifecycle === 'failed'))
     .sort((left, right) => {
       const occupied = (lifecycle: WorkflowInvocationLifecycleV1 | undefined) => lifecycle !== undefined
         && (CAPACITY_OCCUPYING_LIFECYCLES.some((candidate) => candidate === lifecycle) || lifecycle === 'failed');
@@ -1907,7 +1922,7 @@ async function skipWorkflowBlock(
   context: ExecutionContext,
   parentKey: string | undefined,
   memberOrdinal: string,
-  reason: string,
+  reason: typeof FALSE_CONDITION_SKIP_REASONS[number],
 ): Promise<void> {
   assertWorkflowAbortSignal(context);
   const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
@@ -2335,6 +2350,7 @@ async function executeBlock(
         : undefined;
       throw new WorkflowFinishNoWorkTermination(skippedReason.data, persistedSummary);
     }
+    requireSkipReason(current);
     return;
   }
   if (current?.lifecycle === 'completed' && current.containerResult) return;

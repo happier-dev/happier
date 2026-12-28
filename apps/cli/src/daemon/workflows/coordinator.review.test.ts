@@ -401,6 +401,28 @@ describe('workflow review pipeline', () => {
     expect([...store.records.values()].find((row) => row.blockId === 'held')).toMatchObject({ lifecycle: 'waiting_for_review', result: 'draft' });
   });
 
+  it.each([
+    ['wait', 'skipped'], ['branch', 'completed'], ['branch', 'skipped'],
+  ] as const)('starts no later step when an unanswered wait is read back as finished (%s reads %s)', async (changed, lifecycle) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const started: string[] = [];
+    const authored = definition([{ kind: 'parallel', id: 'p', maxConcurrent: 1, failurePolicy: 'fail_stop', branches: [{ id: 'a',
+      blocks: [{ kind: 'wait', id: 'human', document: { text: 'May I deploy?', references: [], attachments: [] } }] }] }, leaf('later')]);
+    // A new coordinator each time, as after a daemon restart.
+    const run = () => createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async (params) => {
+      started.push(params.step.id);
+      await params.beforeInputAdmission();
+      await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: params.step.id });
+      return { kind: 'completed', result: 'done' };
+    } }).run({ runId: 'unanswered', definition: authored, inputs: {}, executionTarget, authorization });
+    expect(await run()).toMatchObject({ state: 'waiting_for_review' });
+    const row = store.list().find(({ blockId, container }) => changed === 'wait' ? blockId === 'human' : container?.kind === 'body')!;
+    store.records.set(row.key, { ...row, lifecycle });
+    expect(await run()).toMatchObject(changed === 'wait'
+      ? { state: 'failed', reason: 'content_unavailable' } : { state: 'waiting_for_review' });
+    expect(started).toEqual([]);
+  });
+
   it('keeps a held slot occupied and never activates the capped sibling during park unwind', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const started: string[] = [];
