@@ -117,6 +117,8 @@ describe('app transcript source', () => {
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
         });
         const parentPrompt = prompt('inherited-prompt', 'Inherited prompt', 1);
+        const parentCutoff = 7;
+        const parentAfterFork = prompt('parent-after-fork', 'Parent continued', parentCutoff + 1);
         const childPrompt = prompt('fork-prompt', 'Fork first prompt', 1);
         const latestPrompt = prompt('latest-prompt', 'Fork latest prompt', SESSION_MESSAGES_PAGE_SIZE + 1);
         const latestPage = [latestPrompt, ...Array.from({ length: SESSION_MESSAGES_PAGE_SIZE - 1 }, (_, index): SessionMessageV1 => ({
@@ -126,12 +128,15 @@ describe('app transcript source', () => {
                 message: { role: 'assistant', content: [{ type: 'text', text: 'Reply' }] },
             } } } },
         }))];
-        const parent = createSessionFixture({ id: parentId, serverId: home.serverId, encryptionMode: 'plain', seq: 1 });
+        const parent = createSessionFixture({ id: parentId, serverId: home.serverId, encryptionMode: 'plain', seq: parentAfterFork.seq });
         const child = createSessionFixture({
             id: childId, serverId: home.serverId, encryptionMode: 'plain', seq: latestPrompt.seq,
-            metadata: {
+            metadataLayoutVersion: 1,
+            metadata: { path: '/repo', host: 'test', forkVisualsV1: { v: 1, copies: [] } },
+            ownerMetadataView: {
                 path: '/repo', host: 'test',
-                forkV1: { v: 1, parentSessionId: parentId, parentCutoffSeqInclusive: 1, createdAtMs: 1, strategy: 'replay' },
+                forkV1: { v: 1, parentSessionId: parentId, parentCutoffSeqInclusive: parentCutoff,
+                    createdAtMs: 1, strategy: 'replay', visualCopies: [] },
             },
         });
         publishHomeSession(child);
@@ -141,7 +146,10 @@ describe('app transcript source', () => {
             if (url.searchParams.get('beforeSeq') === '2') return Response.json({ messages: [childPrompt], hasMore: false });
             return Response.json({ messages: latestPage, hasMore: true, nextBeforeSeq: 2 });
         });
-        homeTranscriptRoutes.set(parentPath, () => Response.json({ messages: [parentPrompt], hasMore: false }));
+        homeTranscriptRoutes.set(parentPath, url => Response.json({
+            messages: [parentAfterFork, parentPrompt].filter(message => message.seq < Number(url.searchParams.get('beforeSeq') ?? Infinity)),
+            hasMore: false,
+        }));
 
         try {
             await expect(sync.ensureSessionVisibleForMessageRoute(childId, {
@@ -173,6 +181,7 @@ describe('app transcript source', () => {
                 await screen.pressByTestIdAsync('fork-outline-load-earlier-action');
                 await vi.waitFor(() => expect(matchPrompt('Inherited prompt')).toHaveLength(1));
                 expect(matchPrompt('Inherited prompt')[0]).toMatchObject({ seq: 1, contextSegment: { originSessionId: parentId } });
+                expect(matchPrompt('Parent continued')).toHaveLength(0);
                 expect(matchPrompt('Fork first prompt')).toEqual([expect.objectContaining({ sessionId: childId, seq: 1 })]);
                 const combined = snapshot();
                 const firstPrompts = combined?.combinedMessageIdsOldestFirst.flatMap(id => {
@@ -189,7 +198,7 @@ describe('app transcript source', () => {
                 const olderReads = home.httpRequests.filter(({ path, url }) =>
                     (path === childPath || path === parentPath) && url.searchParams.has('beforeSeq') && !url.searchParams.has('role'));
                 expect(olderReads.map(({ path, url }) => [path, url.searchParams.get('beforeSeq')]))
-                    .toEqual([[childPath, '2'], [parentPath, '2']]);
+                    .toEqual([[childPath, '2'], [parentPath, String(parentCutoff + 1)]]);
                 expect(home.httpRequests.filter(({ path, url }) =>
                     (path === childPath || path === parentPath) && url.searchParams.has('role'))
                     .map(({ path }) => path)).toEqual([childPath]);
