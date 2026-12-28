@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import {
-  openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext,
+  openAccountScopedBlobCiphertext, sealAccountEncryptionOffBlobCiphertext, sealAccountScopedBlobCiphertext,
   type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 
@@ -15,23 +15,23 @@ const AccountEncryptionOffStatementV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type AccountEncryptionOffStatementV1 = z.infer<typeof AccountEncryptionOffStatementV1Schema>;
 
-/** The person turned encryption off on this device. Only a holder of the Account's keys can write it. */
+/** The person's decision to use this Account without encryption, sealed with the Account's keys. */
 export function sealAccountEncryptionOffStatementV1(params: Readonly<{
   accountId: string;
   homeId: string;
   offAtMs: number;
   material: AccountScopedContentCryptoMaterial;
-  writePolicy: AdmittedAccountWritePolicy;
+  /** The source policy when turning encryption off; omitted when confirming an already Plain Account. */
+  writePolicy?: AdmittedAccountWritePolicy;
   randomBytes: (length: number) => Uint8Array;
 }>): string {
   const { accountId, homeId, offAtMs, material, writePolicy, randomBytes } = params;
-  return sealAccountScopedBlobCiphertext({
-    kind: KIND, material, writePolicy, randomBytes,
-    payload: AccountEncryptionOffStatementV1Schema.parse({ v: 1, accountId, homeId, offAtMs }),
-  });
+  const payload = AccountEncryptionOffStatementV1Schema.parse({ v: 1, accountId, homeId, offAtMs });
+  const input = { material, randomBytes, payload };
+  return writePolicy ? sealAccountScopedBlobCiphertext({ ...input, kind: KIND, writePolicy }) : sealAccountEncryptionOffBlobCiphertext(input);
 }
 
-/** When the person turned encryption off, or null unless these keys sealed it for exactly this Account and Home. */
+/** When the person accepted using this Account without encryption, if these keys sealed it for this Account and Home. */
 export function readAccountEncryptionOffAtMsV1(params: Readonly<{
   ciphertext: string;
   accountId: string;

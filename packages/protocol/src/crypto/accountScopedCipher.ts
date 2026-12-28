@@ -553,6 +553,11 @@ export function sealAccountScopedBlobCiphertext(
   return sealAccountScopedBlobFrame(params, params.writePolicy.writeRule);
 }
 
+/** A person's statement about their Plain Account uses the keys this sign-in holds. */
+export function sealAccountEncryptionOffBlobCiphertext(params: Omit<AccountScopedBlobSealInput, 'kind'>): string {
+  return sealAccountScopedBlobFrame({ ...params, kind: 'account_encryption_off' }, params.material.contentRoot ? 'current' : 'predecessor');
+}
+
 /** The invocation key has its own frame. A response uses the frame of the authenticated request. */
 export function sealExternalActionTransportCiphertext(
   params: Omit<AccountScopedBlobSealInput, 'kind'> & Readonly<{

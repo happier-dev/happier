@@ -1,6 +1,7 @@
 import {
     ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
     ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1,
+    AccountEncryptionOffCiphertextSchema,
     AccountRecipientKeyUnavailableResponseSchema,
     AccountScopedResealCompletionRequestSchema,
     AccountScopedResealCompletionResponseSchema,
@@ -163,6 +164,33 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 if (error instanceof InactiveAccountError || readDatabaseErrorCode(error)) throw error;
                 return reply.code(500).send({ error: "internal" });
             }
+        },
+    );
+
+    app.put(
+        ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+        {
+            preHandler: [app.authenticate, requireOwnSignIn],
+            schema: {
+                body: z.strictObject({ encryptionOffStatement: AccountEncryptionOffCiphertextSchema }),
+                response: {
+                    204: z.undefined(),
+                    403: PresentUserRequiredResponseSchema,
+                    409: z.strictObject({ error: z.literal('account_not_plain') }),
+                },
+            },
+        },
+        async (request, reply) => {
+            const kept = await inTx(async tx => {
+                const where = { id: request.userId, status: 'active', encryptionMode: 'plain' } as const;
+                const saved = await tx.account.updateMany({
+                    where: { ...where, encryptionOffStatement: null },
+                    data: { encryptionOffStatement: request.body.encryptionOffStatement },
+                });
+                if (saved.count === 1) return true;
+                return (await tx.account.findFirst({ where, select: { id: true } })) !== null;
+            });
+            return kept ? reply.code(204).send() : reply.code(409).send({ error: 'account_not_plain' });
         },
     );
 

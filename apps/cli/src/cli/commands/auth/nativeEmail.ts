@@ -11,9 +11,10 @@ import { createNativeEmailProvisionContinuationV1, NATIVE_AUTH_EMAIL_PRELOGIN_PA
 import { NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, PlainPasswordResetSubmitResponseV1Schema, PlainPasswordResetSubmitRequestV1Schema, ACCOUNT_EMAIL_CHANGE_PATH_V1, AccountSecurityRouteErrorV1Schema, AccountPasswordMutationResponseV1Schema, AccountEmailChangeCompleteRequestV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
+import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueResponseSchema, createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
-import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountMachineKeyFromRecoverySecret, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -53,7 +54,7 @@ import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { formatDifferentHomeRefusal, getServerProfile, ServerProfileIdentityMismatchError } from '@/server/serverProfiles';
 import { isInteractiveTerminal, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { confirmSignInRemoval } from './confirmSignInRemoval';
-import { confirmKeepEncryptionKeys } from './keepEncryptionKeys';
+import { confirmKeepEncryptionKeys, saveCliPlainAccountAcceptance } from './keepEncryptionKeys';
 import { logger } from '@/ui/logger';
 import { isMachineLimitReachedError, isMachineSignInRefusedError } from '@/api/machine/machineRegistrationErrors';
 import { projectSafeAuthError } from './errorDiagnostic';
@@ -825,17 +826,24 @@ async function admitPlainPasswordSignIn(serverId: string): Promise<void> {
   }
 }
 
-/**
- * The Home says the Account of a typed recovery key isn't encrypted. Its word alone never counts: the person said so on
- * this computer before, or says so now, by the flag or by the question.
- */
+/** An existing answer follows the Account to another computer holding the same recovery key. */
 async function admitPlainRecoveryKeySignIn(input: Readonly<{
-  serverId: string; accountId: string; keepEncryptionKeys: boolean; canAsk: boolean; signal?: AbortSignal;
+  serverId: string; accountId: string; homeId: string; token: string; serverBaseUrl: string;
+  material: AccountScopedContentCryptoMaterial; encryptionOffStatement?: string;
+  keepEncryptionKeys: boolean; canAsk: boolean; signal?: AbortSignal;
 }>): Promise<void> {
   const saved = await readStoredCredentialCustodyForServerId(input.serverId);
-  const custody = saved && readAccountIdFromToken(saved.token) === input.accountId ? readAccountE2eeCustody(saved) : 'absent';
-  if (input.keepEncryptionKeys || custody === 'historical') return;
-  if (input.canAsk && await confirmKeepEncryptionKeys(input.signal)) return;
+  const sameAccount = saved && readAccountIdFromToken(saved.token) === input.accountId ? saved : null;
+  const custody = sameAccount ? readAccountE2eeCustody(sameAccount) : 'absent';
+  if (custody === 'historical') return;
+  if (input.encryptionOffStatement) {
+    const acceptedAt = readAccountEncryptionOffAtMsV1({ ...input, ciphertext: input.encryptionOffStatement });
+    if (acceptedAt !== null && acceptedAt > (sameAccount?.encryptionOffAtMs ?? -1)) return;
+  }
+  if (input.keepEncryptionKeys || (input.canAsk && await confirmKeepEncryptionKeys(input.signal))) {
+    await saveCliPlainAccountAcceptance(input);
+    return;
+  }
   throw new NativeEmailCommandError(ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, `The Home says this Account isn't encrypted${
     custody === 'active' ? ', but this computer still holds its active encryption keys' : ''
   }. If that is right, run this command again with --keep-encryption-keys.`);
@@ -1362,8 +1370,10 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           });
           if (currentness?.mode === 'plain') {
             await admitPlainRecoveryKeySignIn({
-              serverId, accountId, keepEncryptionKeys: rest.includes('--keep-encryption-keys'),
-              canAsk: !jsonRequested && isInteractiveTerminal(), signal,
+              serverId, accountId, homeId: serverIdentityId, token, serverBaseUrl: serverApiUrl,
+              material: parsed.locator ? { type: 'contentRoot', contentRoot } : { type: 'legacy', secret: parsed.bytes, contentRoot },
+              encryptionOffStatement: currentness.encryptionOffStatement,
+              keepEncryptionKeys: rest.includes('--keep-encryption-keys'), canAsk: !jsonRequested && isInteractiveTerminal(), signal,
             });
             plain = true;
           }

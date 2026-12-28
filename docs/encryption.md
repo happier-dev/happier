@@ -1342,14 +1342,17 @@ Custody becomes historical only through this device or the person's own sealed s
 - without such a statement another app device shows **Switched to unencrypted on another device** in
   Account encryption settings with one action, **Keep keys and continue**. If the
   app can't open the Home for this reason, it shows **This account isn’t encrypted on
-  this Home** with the same action. It asks once per device. This includes an Account
-  that never had encryption in 0.2, because 0.2 kept a key in the app for it. It is a
-  local human decision, deliberately not an Agent-invocable Action;
-- a sign-in in the app that names its method (password, recovery key, provider) while the
-  Home reports plain asks the same question with the same words
-  (`confirmUnencryptedAccountSignIn`), if this device holds the Account's active keys or
-  the person just typed the recovery key. Declining leaves the saved sign-in and its keys
-  as they were. Creating an Account on a Home that starts Accounts plain doesn't ask;
+  this Home** with the same action. The same question appears at an explicit
+  app sign-in (password, recovery key, provider) when this device holds the Account's
+  active keys or the person just typed a recovery key and it cannot open an existing
+  answer. This includes 0.2 Accounts whose apps held keys before encryption was enabled.
+  Signing in without key material needs no answer;
+- **Keep keys and continue** on the app or terminal also saves a statement for this
+  Account and Home using the existing Account key and ciphertext format. The Home
+  accepts the first statement while the Account is Plain, from the person's own sign-in.
+  Other devices with the same key can open it. Declining leaves the statement and local
+  custody as they were. If saving fails, the local choice still applies and the next
+  device may ask. Turning encryption back on clears the statement;
 - a computer that comes from 0.2 decides it when it reads its key file. If the file
   states no custody and 0.2's own settings cache for the same Account and Home was
   plain, the key becomes historical (`readReleasedPlainAccountSettings`). The next
@@ -1373,7 +1376,8 @@ Custody becomes historical only through this device or the person's own sealed s
   sent while the selected Home's stored credential pins active keys (the typed
   password never leaves the computer);
 - a CLI recovery-key sign-in on a Home that reports Plain goes on without a question if
-  this computer already keeps the Account's keys as historical. Otherwise it asks **Keep
+  this computer already keeps the Account's keys as historical or the recovery key
+  opens the Account's statement on this Home. Otherwise it asks **Keep
   keys and continue?**; `--keep-encryption-keys` gives the same yes in the command, also
   through `hstack stack auth <name> login --recovery-key-stdin`. A yes saves the supplied key
   material for older encrypted history and registers an unencrypted Machine. Without a

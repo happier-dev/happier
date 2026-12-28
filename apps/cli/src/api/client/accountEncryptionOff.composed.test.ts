@@ -321,6 +321,40 @@ describe('turning encryption off reaches the person\'s own computers', () => {
     });
   });
 
+  it('keeps the first statement confirmed by an own sign-in while the Account is Plain', async () => {
+    await withComputer(async computer => {
+      const first = computer.statement(1_000);
+      const second = computer.statement(2_000);
+      const byHeader = createAuthenticatedTestApp();
+      registerAccountEncryptionRoutes(byHeader);
+      await byHeader.ready();
+      const write = (kind: string, encryptionOffStatement: string) => byHeader.inject({
+        method: 'PUT', url: '/v1/account/encryption/currentness',
+        headers: { 'x-test-user-id': computer.accountId, 'x-test-auth-token-kind': kind },
+        payload: { encryptionOffStatement },
+      });
+      try {
+        expect((await write('account', first)).statusCode).toBe(409);
+        await computer.turnOff();
+        expect((await write('api_token', first)).statusCode).toBe(403);
+        await expect(computer.readHome()).rejects.toMatchObject(REFUSED);
+        const writes = await Promise.all([write('account', first), write('terminal', second)]);
+        expect(writes.map(result => result.statusCode)).toEqual([204, 204]);
+        await expect(computer.readHome()).resolves.toBe('plain');
+        const read = async () => (await byHeader.inject({
+          method: 'GET', url: '/v1/account/encryption/currentness',
+          headers: { 'x-test-user-id': computer.accountId, 'x-test-auth-token-kind': 'terminal' },
+        })).json().encryptionOffStatement;
+        const accepted = await read();
+        expect([first, second]).toContain(accepted);
+        expect((await write('account', accepted === first ? second : first)).statusCode).toBe(204);
+        expect(await read()).toBe(accepted);
+        await computer.turnOn();
+        expect(await read()).toBeUndefined();
+      } finally { await byHeader.close(); }
+    });
+  });
+
   it('still refuses a Plain report without the person\'s statement', async () => {
     await withComputer(async computer => {
       await computer.turnOff();

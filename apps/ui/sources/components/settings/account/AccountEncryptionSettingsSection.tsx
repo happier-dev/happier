@@ -42,7 +42,7 @@ import { StatusDot } from '@/components/ui/status/StatusDot';
 import { captureAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
 import { isInterruptedFirstKeySetupInProgress } from '@/sync/runtime/orchestration/connectionManager';
 import { cloudComputersBeforeEncryptionRows, useCloudComputersBeforeEncryption } from './useCloudComputersBeforeEncryption';
-import { persistAccountE2eeMaterialCustody } from '@/sync/ops/account/accountE2eeMaterialCustody';
+import { keepAccountE2eeMaterial } from '@/sync/ops/account/accountE2eeMaterialCustody';
 
 type AccountEncryptionModePresentation = Readonly<{
     scope: string | null;
@@ -302,8 +302,8 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
         const captured = await captureAccountSettingsRequest({ credentials, settingsScope }).catch(() => null);
         try {
             if (!captured) return;
-            const kept = await persistAccountE2eeMaterialCustody({
-                credentials, custody: 'historical', captured, persistCredentials: auth.loginWithCredentials,
+            const kept = await keepAccountE2eeMaterial({
+                credentials, captured, persistCredentials: auth.loginWithCredentials,
             });
             if (!kept) throw new Error('Account encryption key custody was not saved');
         } catch {
@@ -318,7 +318,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
         <Item
             testID="settings-account-encryption-downgrade"
             title={t('settingsAccount.keepEncryptionKeyTitle')}
-            subtitle={t('settingsAccount.keepEncryptionKeyDescription')}
+            subtitle={t('server.homes.accountModeDowngradeUnverifiedDescription')}
             subtitleLeading={<StatusDot size={6} color={theme.colors.state.warning.foreground} />}
             showChevron={false}
             accessoryLayout="stacked"

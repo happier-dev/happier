@@ -245,14 +245,11 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         }
         // Only an explicit sign-in (it names its method) can lead to the question whether the Home's Plain mode
         // is expected for keys this device holds as active; background refreshes never reach this read.
-        const verifiedPlainAccount = options?.signInMethodId && !options.expectedCredentials
+        const plainAccountAcceptance = options?.signInMethodId && !options.expectedCredentials
             ? await (await import('@/sync/ops/account/accountE2eeMaterialCustody')).verifyPlainAccountForExplicitSignIn({
                 previous: previousCredentials, credentials: newCredentials, target,
-            }) : false;
-        if (verifiedPlainAccount) {
-            const { confirmUnencryptedAccountSignIn } = await import('@/components/account/confirmAccountKeyDiscard');
-            if (!await confirmUnencryptedAccountSignIn({ deviceHoldsKeys: true })) return { kind: 'kept' };
-        }
+            }) : undefined;
+        if (plainAccountAcceptance === 'declined') return { kind: 'kept' };
         // Bind persistence to the initiating Home before any guard/storage await.
         // The scoped setter fails closed if its identity no longer owns this URL.
         const success = await TokenStorage.setCredentialsForServerUrl(
@@ -260,7 +257,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             {
                 ...(target.serverId ? { serverId: target.serverId } : {}),
                 ...(options?.expectedCredentials ? { expectedCredentials: options.expectedCredentials } : {}),
-                ...(verifiedPlainAccount ? { verifiedPlainAccount: true } : {}),
+                ...(plainAccountAcceptance === 'accepted' ? { verifiedPlainAccount: true } : {}),
                 preserveHistoricalEncryption: options?.discardHistoricalEncryption !== true,
             },
             newCredentials,

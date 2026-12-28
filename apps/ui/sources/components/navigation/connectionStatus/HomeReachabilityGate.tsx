@@ -7,7 +7,7 @@ import { resolveHref } from 'expo-router/build/link/href';
 import { useAuth } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { Modal } from '@/modal';
-import { persistAccountE2eeMaterialCustody } from '@/sync/ops/account/accountE2eeMaterialCustody';
+import { keepAccountE2eeMaterial } from '@/sync/ops/account/accountE2eeMaterialCustody';
 import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { useAppUpdateStatus } from '@/updates/useAppUpdateStatus';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -457,8 +457,8 @@ function HomeAccountNotEncryptedCard({ target, copy, secondaryAction }: Readonly
         try {
             const credentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
             // Saving the credential reconnects its Home.
-            const kept = credentials !== null && await persistAccountE2eeMaterialCustody({
-                credentials, custody: 'historical', captured: { target }, persistCredentials: auth.loginWithCredentials,
+            const kept = credentials !== null && await keepAccountE2eeMaterial({
+                credentials, captured: { target }, persistCredentials: auth.loginWithCredentials,
             });
             if (!kept) throw new Error('Account encryption key custody was not saved');
         } catch {
