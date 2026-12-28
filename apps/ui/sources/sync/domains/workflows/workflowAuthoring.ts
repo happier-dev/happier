@@ -30,7 +30,7 @@ import { findWorkflowStepRefusingSessionV1 } from '@happier-dev/protocol/workflo
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { validateInputFieldSchema } from '@happier-dev/protocol/inputs/runtime';
 import { selectWorkflowLexicalScope, type WorkflowLexicalScope, type WorkflowReferenceScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { workflowBlockReferenceLabel } from './workflowBlockLabel';
+import { workflowBlockReferenceLabel, workflowParallelBranchLabel } from './workflowBlockLabel';
 export { bindWorkflowSessionConversation, resolveWorkflowSessionBinding } from './workflowAuthoringSessionBinding';
 import { parseWorkflowInputTextDraft } from './workflowInputText';
 
@@ -422,9 +422,9 @@ export function listWorkflowProducerOptions(
         ? { mayNotHaveRun: true } as const : {};
       options.push({ blockId: block.id, label: workflowBlockReferenceLabel(block), scope, isBranch: false, ...availability });
       if (block.kind === 'parallel' && typeof consumerBlockId === 'string') {
-        for (const branch of block.branches) {
-          options.push({ blockId: branch.id, label: branch.id, scope, isBranch: true, ...availability });
-        }
+        block.branches.forEach((branch, index) => {
+          options.push({ blockId: branch.id, label: workflowParallelBranchLabel(branch.name, index + 1), scope, isBranch: true, ...availability });
+        });
       }
     }
   };
@@ -505,9 +505,10 @@ export function listWorkflowFinalOutputOptions(
   for (const block of draft.blocks) {
     options.push({ blockId: block.id, label: workflowBlockReferenceLabel(block), scope: { kind: 'current' }, isBranch: false });
     if (block.kind === 'parallel') {
-      for (const branch of block.branches) {
-        options.push({ blockId: branch.id, label: branch.id, scope: { kind: 'current' }, isBranch: true });
-      }
+      block.branches.forEach((branch, index) => {
+        options.push({ blockId: branch.id, label: workflowParallelBranchLabel(branch.name, index + 1),
+          scope: { kind: 'current' }, isBranch: true });
+      });
     }
   }
   return options;

@@ -7,7 +7,9 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { setWorkflowFinalOutput } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { t } from '@/text';
 import { WorkflowFinalOutputEditor } from './WorkflowFinalOutputEditor';
+import { WorkflowValuePicker } from './WorkflowValuePicker';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -102,6 +104,50 @@ describe('workflow final output accessibility', () => {
         await screen.update(<WorkflowFinalOutputEditor draft={draft} onChange={vi.fn()} testIDPrefix="output" />);
         expect(screen.findByTestId('output-final-output-trigger')!.findAllByType(WorkflowValueReferenceToken)).toHaveLength(0);
         expect(screen.getTextContent()).toContain('workflows.finalOutput.none');
+    });
+
+    it.each([
+        { branchId: 'internal-qa', label: 'QA_checks' },
+        { branchId: 'internal-second', label: t('workflows.page.inspector.lane', { position: 2 }) },
+    ])('names $branchId in both pickers and retains its label when reopened', async ({ branchId, label }) => {
+        const document = { text: 'Run checks', references: [], attachments: [] };
+        const step = (id: string) => ({ kind: 'step' as const, id, document });
+        const draft = createWorkflowEditorDraft({ draftId: 'parallel-output', blocks: [
+            { kind: 'parallel', id: 'checks', failurePolicy: 'fail_stop', branches: [
+                { id: 'internal-qa', name: 'QA_checks', blocks: [step('qa-check')] },
+                { id: 'internal-second', blocks: [step('second-check')] },
+            ] },
+            step('use-checks'),
+        ] });
+        const reference = { kind: 'result' as const, producer: { blockId: branchId, scope: { kind: 'current' as const } }, path: [] };
+        const reportChanged = vi.fn();
+        const inputChanged = vi.fn();
+        const reportId = `result:${branchId}`;
+        const inputId = JSON.stringify(reference);
+        const renderPickers = (report: WorkflowEditorDraft, binding: typeof reference | null) => <>
+            <WorkflowFinalOutputEditor draft={report} onChange={reportChanged} presentation="chip" testIDPrefix="output" />
+            <WorkflowValuePicker draft={report} consumerBlockId="use-checks" reference={binding}
+                onChange={inputChanged} label="Earlier result" testID="later" />
+        </>;
+        const screen = await renderScreen(renderPickers(draft, null));
+        const [report, input] = screen.root.findAllByType(DropdownMenu);
+        await act(async () => report!.props.onSelect(reportId));
+        await act(async () => input!.props.onSelect(inputId));
+        expect(reportChanged.mock.lastCall?.[0]).toEqual(reference);
+        expect(inputChanged.mock.lastCall?.[0]).toEqual(reference);
+        await screen.unmount();
+
+        const reopened = await renderScreen(renderPickers(
+            setWorkflowFinalOutput(draft, reportChanged.mock.lastCall?.[0]), inputChanged.mock.lastCall?.[0],
+        ));
+        expect(reopened.findByTestId('output-final-output-trigger')?.props.accessibilityLabel).toContain(label);
+        expect(reopened.findByTestId('later-trigger')?.props.accessibilityLabel).toContain(label);
+        expect(reopened.getTextContent()).not.toContain('workflows.contentUnavailable');
+        const [reopenedReport, reopenedInput] = reopened.root.findAllByType(DropdownMenu);
+        expect(reopenedReport!.props.selectedId).toBe(reportId);
+        expect(reopenedInput!.props.selectedId).toBe(inputId);
+        expect(reopenedReport!.props.items).toContainEqual(expect.objectContaining({ id: reportId, title: label }));
+        expect(reopenedInput!.props.items).toContainEqual(expect.objectContaining({ id: inputId, title: label }));
     });
 
     it('keeps an unavailable authored producer visible without rewriting it', async () => {

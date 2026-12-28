@@ -3,12 +3,11 @@ import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/proto
 import type { WorkflowActionValueReferenceV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowReferenceScope, WorkflowStepFailureReferenceV1, WorkflowTriggerEventIdentityV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import type { WorkflowResultField, WorkflowResultFieldType, WorkflowResultListItemType } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { WorkflowLoopOutcomeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { humanizeIdentifier } from '@/components/settings/home/governance/homeFeatureLabels';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowProducerReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 import { en } from '@/text/translations/en';
 import { readOfflineTriggerEventName } from '@/components/workflows/triggers/readOfflineTriggerEventName';
@@ -62,10 +61,7 @@ export function formatWorkflowWorkspaceFieldLabel(field: 'directory' | 'checkout
  * ways.
  */
 export function formatWorkflowValueReference(draft: WorkflowValuePresentationContext, reference: WorkflowActionValueReferenceV1, fieldName?: string): string {
-    const blockLabel = (blockId: string) => {
-        const block = findWorkflowBlock(draft, blockId);
-        return block === null ? t('workflows.contentUnavailable') : workflowBlockReferenceLabel(block);
-    };
+    const blockLabel = (blockId: string) => workflowProducerReferenceLabel(draft, blockId) ?? t('workflows.contentUnavailable');
     const withPath = (label: string, path: readonly (string | number)[] | undefined) => (
         path === undefined || path.length === 0 ? label : `${label} · ${path.map(part => typeof part === 'number' ? String(part) : formatWorkflowFieldLabel(part)).join(' · ')}`
     );

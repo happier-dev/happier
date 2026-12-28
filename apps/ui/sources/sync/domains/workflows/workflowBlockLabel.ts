@@ -1,4 +1,4 @@
-import { workflowGroupInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ArmedWorkflowFailingStepV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
@@ -32,6 +32,22 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
     case 'loop': return block.repetition.kind === 'items' ? t('workflows.loop.modeItems')
       : block.repetition.kind === 'until' ? t('workflows.loop.modeUntil') : t('workflows.editor.addLoop');
   }
+}
+
+export function workflowParallelBranchLabel(name: string | undefined, position: number): string {
+  return name?.trim() || t('workflows.page.inspector.lane', { position });
+}
+
+export function workflowProducerReferenceLabel(
+  draft: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0], blockId: string,
+): string | null {
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft))) {
+    if (block.id === blockId) return workflowBlockReferenceLabel(block);
+    if (block.kind !== 'parallel') continue;
+    const index = block.branches.findIndex(branch => branch.id === blockId);
+    if (index !== -1) return workflowParallelBranchLabel(block.branches[index]!.name, index + 1);
+  }
+  return null;
 }
 
 /** What names a block on its card, in the List and on the Canvas: an unnamed step is told apart by what it asks for. */

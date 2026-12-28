@@ -341,9 +341,7 @@ export function listWorkflowConditionValueOptions(
       ? `${ordinal} · ${producer.label}` : producer.label;
   };
   for (const producer of producers) {
-    const label = producer.isBranch
-      ? formatWorkflowFieldLabel(producer.label)
-      : distinctLabel(producer);
+    const label = distinctLabel(producer);
     const category =
       producer.scope.kind === 'previous_iteration'
         ? `${label} · ${formatWorkflowReferenceScopeLabel(producer.scope)}`
