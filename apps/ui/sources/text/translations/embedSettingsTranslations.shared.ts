@@ -49,7 +49,7 @@ export const english = {
             anyModeDescription: "People can change how much the agent does without asking, including never asking.",
             modeOnly: ({ name }: { name: string }) => `${name} only`,
             modes: ({ count }: { count: number }) => `${count} modes`,
-            approveOn: "People on these sites can approve tool use and requests in these chats.",
+            approveOn: "Every visitor to these pages can allow commands on your computer in these chats.",
         },
         models: {
             title: "Models",

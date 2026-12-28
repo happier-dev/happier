@@ -6683,7 +6683,7 @@ const embedSettingsTranslations = { 'zh-Hant': translated({
                 anyModeDescription: "使用者可以變更代理無須詢問即可執行的範圍，包括從不詢問。",
                 modeOnly: ({ name }: { name: string }) => `僅 ${name}`,
                 modes: ({ count }: { count: number }) => `${count} 種模式`,
-                approveOn: "這些網站上的使用者可以核准這些對話中的工具使用與請求。",
+                approveOn: "這些頁面的每位訪客都可以在這些對話中允許在你的電腦上執行指令。",
             },
             models: {
                 title: "模型",

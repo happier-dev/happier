@@ -465,6 +465,26 @@ describe('ActionExecutor API token grant admission', () => {
       decision, mode: 'plan', reason: 'human choice' }]);
   });
 
+  it('gives a key’s Allow only in the Sessions it names, and only with Approve', async () => {
+    const answered: string[] = [];
+    const sessionPermissionRespond: NonNullable<ActionExecutorDeps['sessionPermissionRespond']> = async args => {
+      answered.push(args.sessionId);
+      return { ok: true };
+    };
+    const executor = createActionExecutor({ sessionPermissionRespond } as unknown as ActionExecutorDeps);
+    const answer = (sessionId: string, approve: boolean) => {
+      const ctx = context(['session.message.send']);
+      if (!ctx.externalActionCredential?.grant) throw new Error('Expected grant');
+      ctx.externalActionCredential.grant.approve = approve;
+      return executor.execute('session.permission.respond', { sessionId, requestId: 'permission-one', decision: 'approved' },
+        { ...ctx, actionsSettings: normalizeActionsSettingsV1({ v: 1 }) });
+    };
+    expect(await answer('s1', true)).toMatchObject({ ok: true });
+    expect(await answer('s2', true)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(await answer('s1', false)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(answered).toEqual(['s1']);
+  });
+
   it('checks the parsed spawn binding before dispatch and carries verified launch authorization', async () => {
     const sessionSpawnNew = vi.fn(async () => ({ type: 'success' as const, disposition: 'created' as const,
       sessionId: 'new-session', executionTarget: { serverId: 'home', machineId: 'm1' },

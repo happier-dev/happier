@@ -6662,7 +6662,7 @@ const embedSettingsTranslations = { 'zh-Hans': translated({
                 anyModeDescription: "用户可以更改代理无需询问即可执行的范围，包括从不询问。",
                 modeOnly: ({ name }: { name: string }) => `仅 ${name}`,
                 modes: ({ count }: { count: number }) => `${count} 种模式`,
-                approveOn: "这些网站上的用户可以批准这些对话中的工具使用和请求。",
+                approveOn: "这些页面的每位访客都可以在这些对话中允许在你的电脑上运行命令。",
             },
             models: {
                 title: "模型",

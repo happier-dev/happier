@@ -5,6 +5,8 @@ import { ActionsSettingsV1Schema, createActionExecutor,  type ActionExecutorDeps
 import { AgentStateRequestStore, AgentStateResponseTargetDispatcher, type PermissionResponseClaim } from './agentStateRequestStore';
 import { createSessionActionConfirmationAdapter } from '@/session/actions/approvals/sessionActionConfirmation';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import { ServerBoundPermissionRpcHandlerManager, serverStampedPermissionContext } from './testkit/serverBoundPermissionRpcHandlerManager';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -818,6 +820,24 @@ class NativeChoicesHandler extends ProviderEnforcedPermissionHandler {
   }
 }
 
+/** Home stamps a key's call with its owner's Account and the authority of automation. */
+function keyContext(sessionId: string) {
+  return { ...serverStampedPermissionContext(sessionId), callerAuthority: 'account_automation' as const,
+    callerInputAuthorization: { v: 1 as const, token: 'verified-bound-token', binding: {
+      accountId: 'account-owner', principalId: 'principal', credentialId: 'credential',
+      grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true, targets: { sessions: [sessionId], machines: [] } },
+      serverIdentityId: 'home', machineId: 'machine', custodianAccountId: 'account-owner', installationId: 'installation',
+      actionId: 'session.permission.respond', requestId: 'answer-request', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'session' as const, sessionId },
+    } } } satisfies RpcHandlerContext;
+}
+
+function workflowContext(sessionId: string) {
+  return { ...serverStampedPermissionContext(sessionId), localActionContext: { surface: 'workflow' as const,
+    authority: 'account_automation' as const, actionCaller: { kind: 'workflowRun' as const, runId: 'run-one', workflowId: 'answer-worker',
+      authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } } } } } satisfies RpcHandlerContext;
+}
+
 function sharedApproverContext(sessionId: string) {
   return { signal: new AbortController().signal, authorization: {
     kind: 'session.permission.respond', sessionId,
@@ -1139,6 +1159,77 @@ describe('native offered permission ingress', () => {
     await expect(ownerSession.rpcHandlerManager.handlers.get('session.permission.respond')!({ id: 'pending',
       nativeChoice: { requirementId: 'native-requirement', choiceId: 'durable' } })).resolves.toBeUndefined();
     expect(ownerSession.agentState.completedRequests.pending).toMatchObject({ decision: 'approved' });
+  });
+
+  it.each([
+    { nativeChoice: { requirementId: 'native-requirement', choiceId: 'opaque-save' } },
+    { approved: true, decision: 'approved', mode: 'acceptEdits' },
+    { approved: true, decision: 'approved', allowedTools: ['Write'] },
+    { approved: true, decision: 'approved', updatedPermissions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Write' }] }] },
+  ] as const)('refuses from the owner’s own key an answer that lasts: %j', async answer => {
+    const native = 'nativeChoice' in answer;
+    const open = () => {
+      const session = new FakeSession();
+      session.agentState.requests.pending = { tool: native ? 'NativeTool' : 'Write', arguments: {}, createdAt: 1,
+        ...(native ? { nativeChoices: nativeChoicesFixture } : {}) };
+      new NativeChoicesHandler(session as never, { logPrefix: '[Key]' });
+      return { session, rpc: session.rpcHandlerManager.handlers.get('session.permission.respond')! };
+    };
+    const { session, rpc } = open();
+    const key = keyContext(session.sessionId);
+    await expect(rpc({ id: 'pending', ...answer }, key)).resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid' });
+    expect(session.agentState.requests.pending).toBeDefined();
+    expect(session.agentState.completedRequests.pending).toBeUndefined();
+    // The same key may allow this once, and the person may give the lasting answer.
+    await expect(rpc({ id: 'pending', ...(native ? { nativeChoice: { requirementId: 'native-requirement', choiceId: 'opaque-once' } }
+      : { approved: true, decision: 'approved' }) }, key)).resolves.toBeUndefined();
+    await expect(open().rpc({ id: 'pending', ...answer })).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['key', keyContext('session-test')],
+    ['Workflow', workflowContext('session-test')],
+    ['Agent', { ...serverStampedPermissionContext('session-test'), callerAuthority: 'account_automation' as const,
+      sessionActionOrigin: { v: 1 as const, caller: { kind: 'session' as const, sessionId: 'manager', starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'manager-turn', callerPermissionMode: 'default' as const, requestId: 'manager-action' } }],
+  ])('leaves the question of a Happier Action to the person when a %s answers it', async (_caller, context) => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Key]' });
+    const store = session.getAgentStateRequestStore()!;
+    const adapter = createSessionActionConfirmationAdapter({ sessionId: session.sessionId, store,
+      sessionSignal: new AbortController().signal, getAuthenticatedAccountId: async () => 'account-owner' });
+    const pending = adapter.confirm({
+      actionId: 'session.activity.get', input: { sessionId: session.sessionId },
+      preview: { sessionId: session.sessionId }, sessionId: session.sessionId,
+      context: { surface: 'agent', authority: 'account_automation', defaultSessionId: session.sessionId,
+        sessionInputSource: { sourceSessionId: session.sessionId, sourceTurnId: 'turn-action', via: 'action' } },
+    }, { turnId: 'turn-action', lifetimeSignal: new AbortController().signal, isCurrent: () => true });
+    try {
+      await vi.waitFor(() => expect(store.listOutstandingRequests()).toHaveLength(1));
+      const id = store.listOutstandingRequests()[0]!.requestId;
+      const rpc = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+      const answer = { id, turnId: 'turn-action', approved: true, decision: 'approved' };
+      for (const given of [answer, { ...answer, approved: false, decision: 'denied' }]) {
+        await expect(rpc(given, context)).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      }
+      expect(session.agentState.requests[id]).toBeDefined();
+      expect(session.agentState.completedRequests[id]).toBeUndefined();
+      await expect(rpc(answer)).resolves.toBeUndefined();
+      await expect(pending).resolves.toMatchObject({ decision: 'approve' });
+    } finally {
+      await adapter.dispose();
+      await handler.reset();
+    }
+  });
+
+  it('still takes a Workflow’s answer to an ordinary tool question', async () => {
+    const session = new FakeSession();
+    session.agentState.requests.pending = { tool: 'Write', arguments: {}, createdAt: 1 };
+    new NativeChoicesHandler(session as never, { logPrefix: '[Workflow]' });
+    const rpc = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+    await expect(rpc({ id: 'pending', approved: true, decision: 'approved' }, workflowContext(session.sessionId))).resolves.toBeUndefined();
+    expect(session.agentState.completedRequests.pending).toMatchObject({ status: 'approved',
+      permissionDecisionActorV1: { kind: 'automation', workflowRunId: 'run-one' } });
   });
 
   it('publishes a replacement native offer on the existing pending request', async () => {

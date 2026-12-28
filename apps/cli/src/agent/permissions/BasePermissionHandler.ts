@@ -1954,6 +1954,10 @@ export abstract class BasePermissionHandler {
                     requestId: requestIdFor(response),
                 } as const;
             }
+            // Only a person answers what a Happier Action asks the person.
+            if (isNonPerson && this.requestCoordinator.getResponseContext(response.id)?.source === HAPPIER_ACTION_REQUEST_SOURCE) {
+                return questionAnswerRefusal(response.id, rpcContext, 'happier_action');
+            }
             if (expectedRequestKind === 'permission' && !isNonPerson) {
                 const actionOutcome = await (this.session as AgentStateRequestStoreBindableSession)
                     .respondToSessionActionConfirmation?.(response, permissionDecisionActorV1);

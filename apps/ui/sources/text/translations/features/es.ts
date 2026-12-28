@@ -6660,7 +6660,7 @@ const embedSettingsTranslations = { es: translated({
                 anyModeDescription: "Las personas pueden cambiar cuánto hace el agente sin preguntar, incluso que no pregunte nunca.",
                 modeOnly: ({ name }: { name: string }) => `solo ${name}`,
                 modes: ({ count }: { count: number }) => `${count} modos`,
-                approveOn: "Las personas de estos sitios pueden aprobar el uso de herramientas y las solicitudes en estos chats.",
+                approveOn: "Todos los visitantes de estas páginas pueden permitir comandos en tu ordenador en estos chats.",
             },
             models: {
                 title: "Modelos",

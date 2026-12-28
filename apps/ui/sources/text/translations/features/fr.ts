@@ -6800,7 +6800,7 @@ const embedSettingsTranslations = { fr: translated({
                 anyModeDescription: "Les personnes peuvent changer ce que l’agent fait sans demander, jusqu’à ne jamais demander.",
                 modeOnly: ({ name }: { name: string }) => `${name} uniquement`,
                 modes: ({ count }: { count: number }) => `${count} modes`,
-                approveOn: "Les personnes sur ces sites peuvent approuver l’usage des outils et les demandes dans ces discussions.",
+                approveOn: "Tous les visiteurs de ces pages peuvent autoriser des commandes sur ton ordinateur dans ces discussions.",
             },
             models: {
                 title: "Modèles",

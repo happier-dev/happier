@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { isActionAllowedByProfileDefaultV1 } from './actionReadOnlyProfile.js';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
-import { ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1 } from './actionIds.js';
 import type { ActionId } from './actionIds.js';
-import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
+import { buildEmbedParentGrantV1 } from '../embed/index.js';
 import type { AutomationDefinitionDetail } from '../automations/automationApiV3.js';
 import { createActionExecutor, type ActionExecutorContext } from './actionExecutor.js';
 import {
@@ -6179,6 +6180,34 @@ describe('a connected assistant, which the person connected themselves', () => {
     expect(route(assistant)).toBe(false);
     expect(route(assistant, ask)).toBe(true);
     expect(route(context)).toBe(true);
+  });
+
+  it('uses a key’s Approve choice for its permission answers unless the person saved Ask', () => {
+    const actionId = SESSION_PERMISSION_RESPOND_ACTION_ID_V1;
+    const embed = { ...buildEmbedParentGrantV1({ send: true, approve: true, changeModel: false, models: null, permissionModes: null,
+      sites: [], create: null }, { v: 1, ui: { attachments: false }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null }),
+      followsApprovalSettings: true as const };
+    const route = (grant: ApiTokenGrantV1 | null, surface: 'api' | 'mcp' | 'agent' = 'api', settings = EMPTY_SETTINGS,
+      profile: Pick<ActionExecutorContext, 'approvalProfileId' | 'approvalProfile' | 'approvalProfileTeamOrGroupDerived'> = {}) =>
+      resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings,
+        input: { sessionId: 's1', requestId: 'r1', decision: 'allow' }, context: { surface, authority: 'account_automation', ...profile,
+        ...(grant ? { externalActionCredential: { accountId: 'owner', principalId: 'key', credentialId: 'credential', grant } } : {}) } }).required;
+    const ask = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['api'] } } });
+
+    expect(route(embed)).toBe(false);
+    expect(route({ ...API_TOKEN_FULL_GRANT_V1, approve: true })).toBe(false);
+    expect(route(embed, 'api', ask)).toBe(true);
+    expect(route({ ...embed, approve: false })).toBe(true);
+    // A stricter approval profile keeps its Ask, picked for the key or set by a Team.
+    const profileAsk = { approvalProfileId: 'careful', approvalProfile: { profile: { id: 'careful', name: 'Careful',
+      actions: { [actionId]: { approvalRequiredSurfaces: ['api' as const] } } }, resolution: { status: 'available' as const, requestedId: 'careful' } } };
+    expect(route(embed, 'api', EMPTY_SETTINGS, profileAsk)).toBe(true);
+    expect(route(embed, 'api', EMPTY_SETTINGS, { ...profileAsk, approvalProfileTeamOrGroupDerived: true })).toBe(true);
+    // Agents and MCP keep their question, with or without such a key.
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(route(null, surface)).toBe(true);
+      expect(route(embed, surface)).toBe(true);
+    }
   });
 
   it('does not run a change where the saved choices can’t be read, and leaves it to the computer that can', () => {

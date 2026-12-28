@@ -397,6 +397,8 @@ function summarizeNames(names: readonly string[]): string {
 export const ApiTokenGrantApproveRow = React.memo(function ApiTokenGrantApproveRow(props: GrantPartProps & Readonly<{
     /** The consequence while approving is on, in the words of the surface that owns the token (an embed). */
     onDescription?: string;
+    /** What the row says while approving is off, when that surface states the consequence beforehand. */
+    offDescription?: string;
     /** `false` when the host restates the choice in its own announced line (the consent sheet's summary). */
     announceChange?: boolean;
 }>) {
@@ -408,7 +410,7 @@ export const ApiTokenGrantApproveRow = React.memo(function ApiTokenGrantApproveR
         <Item
             testID="api-token-grant-approve"
             title={t('settingsApiTokens.grant.approve.title')}
-            subtitle={props.value.approve ? onDescription : t('settingsApiTokens.grant.approve.off')}
+            subtitle={props.value.approve ? onDescription : props.offDescription ?? t('settingsApiTokens.grant.approve.off')}
             subtitleLines={0}
             // The consequence changes with the switch; a screen reader hears it once, here or in the host's own line.
             accessibilityLiveRegion={props.announceChange === false ? undefined : 'polite'}

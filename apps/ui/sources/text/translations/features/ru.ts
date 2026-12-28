@@ -6797,7 +6797,7 @@ const embedSettingsTranslations = { ru: translated({
                 anyModeDescription: "Люди могут менять, что агент делает без запроса, вплоть до работы совсем без запросов.",
                 modeOnly: ({ name }: { name: string }) => `только ${name}`,
                 modes: ({ count }: { count: number }) => `Режимов: ${count}`,
-                approveOn: "Люди на этих сайтах могут одобрять использование инструментов и запросы в этих чатах.",
+                approveOn: "Любой посетитель этих страниц может разрешать команды на вашем компьютере в этих чатах.",
             },
             models: {
                 title: "Модели",

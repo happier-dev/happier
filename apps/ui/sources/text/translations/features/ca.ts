@@ -6765,7 +6765,7 @@ const embedSettingsTranslations = { ca: translated({
                 anyModeDescription: "La gent pot canviar quant fa l’agent sense demanar permís, fins i tot que no en demani mai.",
                 modeOnly: ({ name }: { name: string }) => `només ${name}`,
                 modes: ({ count }: { count: number }) => `${count} modes`,
-                approveOn: "La gent d’aquests llocs pot aprovar l’ús d’eines i les sol·licituds en aquests xats.",
+                approveOn: "Tots els visitants d’aquestes pàgines poden permetre ordres al teu ordinador en aquests xats.",
             },
             models: {
                 title: "Models",

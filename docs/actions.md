@@ -10880,7 +10880,10 @@ invocation uses the changed preference.
 `grant.approve`. In 0.3 development, host Agent/MCP callers may also invoke
 `session.permission.respond`: the shared Action approval policy requires approval
 by default on both surfaces, and the user may explicitly waive it per Action
-and surface. Host Agent/MCP callers may decide ordinary approval requests only
+and surface. For a key's own call on `api` (an API token, or an Embed's visitor) `grant.approve`
+answers that default; a saved Ask first still asks. A Happier Action's own question in the Session
+is only for a person: from a key, Workflow, automation or Agent the answer is refused with
+`present_user_required` and the question stays open. Host Agent/MCP callers may decide ordinary approval requests only
 when the user explicitly waives `approval.request.decide` on that surface in
 Account settings or an explicitly selected Approval Profile. Inherited Team or
 Group profiles can only tighten policy, and Session consent rows cannot delegate

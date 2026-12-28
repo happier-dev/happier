@@ -150,7 +150,11 @@ export const EmbedCapabilitiesSection = React.memo(function EmbedCapabilitiesSec
                 />
             ) : null}
             <SettingAnchor setting={EMBED_SETTINGS.settings.approve}>
-                <ApiTokenGrantApproveRow {...part} onDescription={t('settingsEmbeds.capabilities.approveOn')} />
+                <ApiTokenGrantApproveRow
+                    {...part}
+                    onDescription={t('settingsEmbeds.capabilities.approveOn')}
+                    offDescription={t('settingsEmbeds.capabilities.approveOn')}
+                />
             </SettingAnchor>
             {props.showChangeModel ? (
                 <SettingRow

@@ -430,7 +430,10 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         await act(async () => { screen.findByTestId('settings-embed-change-model-switch')!.props.onValueChange(true); });
         expect(runtime.previewProps.at(-1)?.ui).toMatchObject({ modelPicker: true });
 
-        // Approving is described for people on the embed's sites, and the key's reach is stated.
+        // What Approve lets visitors do is readable before somebody switches it on, and stays there.
+        expect(screen.findByTestId('api-token-grant-approve-switch')?.props.value).toBe(false);
+        expect(screen.getTextContent()).toContain(t('settingsEmbeds.capabilities.approveOn'));
+        expect(screen.getTextContent()).not.toContain(t('settingsApiTokens.grant.approve.off'));
         await act(async () => { screen.findByTestId('api-token-grant-approve-switch')!.props.onValueChange(true); });
         const text = screen.getTextContent();
         expect(text).toContain(t('settingsEmbeds.capabilities.approveOn'));

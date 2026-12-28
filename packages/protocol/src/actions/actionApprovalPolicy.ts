@@ -1,5 +1,5 @@
 import { startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 import { isRefusedForAnotherPersonV1 } from './executor/accountChangeRefusal.js';
@@ -382,6 +382,9 @@ function requiresDefaultApprovalFloor(
   const initiating = readInitiatingActionCallerV1(ctx?.actionCaller);
   if (isOwnWorkflowStepV1(initiating) && (actionId !== 'deployments.deploy'
     || initiating?.kind === 'workflowRun' && isOwnWorkflowStartV1(initiating))) return false;
+  // A key's own Approve choice is the person's yes to the permission answers it gives. A saved Ask still applies.
+  if (actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1 && ctx?.surface === 'api'
+    && ctx.externalActionCredential?.grant?.approve === true) return false;
   if (safety === 'danger') {
     if (surface.kind === 'ambiguous') return true;
     if (policy?.directSurfaces?.includes(surface.surface)) return false;

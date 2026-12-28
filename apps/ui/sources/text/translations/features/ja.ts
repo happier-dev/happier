@@ -6722,7 +6722,7 @@ const embedSettingsTranslations = { ja: translated({
                 anyModeDescription: "エージェントが確認なしで行える範囲を利用者が変更できます。まったく確認しないモードも選べます。",
                 modeOnly: ({ name }: { name: string }) => `${name} のみ`,
                 modes: ({ count }: { count: number }) => `${count} モード`,
-                approveOn: "これらのサイトの利用者は、このチャットでのツールの使用とリクエストを承認できます。",
+                approveOn: "これらのページを訪れた人は誰でも、このチャットであなたのコンピューターでのコマンドの実行を許可できます。",
             },
             models: {
                 title: "モデル",
