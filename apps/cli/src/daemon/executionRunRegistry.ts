@@ -685,7 +685,7 @@ type RetainedExecutionRunReconciliation = Readonly<{
   scope?: Readonly<{ sessionId: string; requesterAccountId: string }>;
   isPidAlive?: (pid: number) => boolean | Promise<boolean>;
   isPidSafeHappyProcess?: (pid: number) => boolean | Promise<boolean>;
-  onReconciled?: (record: RetainedExecutionRunRecord) => void;
+  onReconciled?: (record: RetainedExecutionRunRecord, restingWithoutHost?: true) => void;
 }>;
 
 function retainedRecordMatchesScope(record: RetainedExecutionRunRecord, scope: RetainedExecutionRunReconciliation['scope']): boolean {
@@ -705,6 +705,7 @@ async function reconcileRetainedExecutionRunRecordsInternal(
     dirStat?: BigIntStats | null;
     getStorage?: () => Promise<DeviceLocalSecretStorage>;
     onDirectoryMutated?: () => void;
+    onRestingWithoutHost?: (record: RetainedExecutionRunRecord) => void;
   }>,
 ): Promise<readonly RetainedExecutionRunRecord[]> {
   let storagePromise: Promise<DeviceLocalSecretStorage> | undefined;
@@ -731,6 +732,7 @@ async function reconcileRetainedExecutionRunRecordsInternal(
       onUnavailable,
       getStorage,
       options?.onDirectoryMutated,
+      options?.onRestingWithoutHost,
     );
     if (record && record !== 'unavailable') reconciled.push(record);
   }
@@ -753,6 +755,7 @@ async function reconcileRetainedExecutionRunRecordInternal(
     path: configuration.deviceLocalSecretKeyFile,
   }),
   onDirectoryMutated?: () => void,
+  onRestingWithoutHost?: (record: RetainedExecutionRunRecord) => void,
 ): Promise<RetainedExecutionRunRecord | null | 'unavailable'> {
   return await serializeRetainedStateWrite(runId, async () => {
     // A checkpoint or acceptance ACK may have advanced the last observed state.
@@ -778,6 +781,11 @@ async function reconcileRetainedExecutionRunRecordInternal(
       const reused = processGenerationProvesReuse(record.ownerProcessStartTimeMs, identity?.processStartTimeMs);
       if (!alive || reused) {
         const lost = projectExecutionRunHostLoss(record, params.nowMs);
+        if (lost === record) {
+          params.onReconciled?.(record, true);
+          onRestingWithoutHost?.(record);
+          return record;
+        }
         const { terminalEventId, ...settled } = lost;
         const update = terminalEventId ? composeExecutionRunWorkerUpdate(lost.state, terminalEventId) : null;
         next = update ? lost : settled;
@@ -1532,6 +1540,7 @@ export async function gcExecutionRunMarkers(params: Readonly<{
   let retainedStateUnavailable = false;
   const markStateUnavailable = () => { retainedStateUnavailable = true; };
   let directoryMutated = false;
+  const restingOwners = new Map<string, number>();
   const retainedRecords = params.expiredEphemeralRunsOnly
     ? await readRetainedExecutionRunProjections({
       onUnavailable: markStateUnavailable,
@@ -1545,6 +1554,7 @@ export async function gcExecutionRunMarkers(params: Readonly<{
       dirStat,
       getStorage,
       onDirectoryMutated: () => { directoryMutated = true; },
+      onRestingWithoutHost: record => { restingOwners.set(record.state.runId, record.ownerPid); },
     });
   // A skipped record is not evidence that its Run/home custody can be collected.
   if (retainedStateUnavailable) return { removedRunIds: [] };
@@ -1645,6 +1655,7 @@ export async function gcExecutionRunMarkers(params: Readonly<{
       continue;
     }
 
+    if (!isTerminal && restingOwners.get(marker.runId) === marker.pid) continue;
     const alive = await params.isPidAlive(marker.pid);
     if (!alive) {
       await removeMarker(marker.runId);

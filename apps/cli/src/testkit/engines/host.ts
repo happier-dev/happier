@@ -860,6 +860,15 @@ export async function startRun(
     releaseCompletedWorkflowRuns: (workflowRunId: string, ownerAccountId: string) =>
       host.releaseCompletedWorkflowRuns(workflowRunId, ownerAccountId),
     waitForRunTerminal: () => host.waitForTerminal(runId),
+    recoverAfterHostLoss: async () => {
+      const rows: unknown[] = [];
+      const next = openHost(rows);
+      await next.recoverRetainedRuns();
+      return Object.assign(converse(next, rows), {
+        readRun: () => next.getPublic(runId),
+        sendOrdinaryInput: async (message: string) => next.send(runId, { message, localInputId: nextInput() }),
+      });
+    },
     reopenAfterHostExit: async (message: string) => {
       await host.dispose();
       const rows: unknown[] = [];

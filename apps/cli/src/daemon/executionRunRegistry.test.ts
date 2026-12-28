@@ -549,6 +549,54 @@ describe('executionRunRegistry', () => {
       .toEqual({ ...state, connectedServicesDefaultWarning: warning });
   });
 
+  it.each([
+    { kind: 'resting kept', runClass: 'long_lived', working: false, expected: 'running' },
+    { kind: 'working kept', runClass: 'long_lived', working: true, expected: 'failed' },
+    { kind: 'working finite', runClass: 'bounded', working: true, expected: 'failed' },
+    { kind: 'answered finite', runClass: 'bounded', working: false, expected: 'succeeded' },
+  ] as const)('reconciles an absent host for a $kind Run', async ({ runClass, working, expected }) => {
+    const registry = executionRunRegistry;
+    const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
+    const last = { turnId: 'answered', inputIds: ['first-input'], state: 'completed',
+      result: { kind: 'text', value: 'Previous reply' } } as const;
+    const state = {
+      runId: 'host-loss', callId: 'call', sidechainId: 'side', sessionId: 'parent-session', depth: 1,
+      intent: 'agent', backendId: 'codex', backendTarget, instructions: 'Reply',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass, ioMode: 'streaming',
+      status: 'running', startedAtMs: 1, turnInFlight: working, notifyParentOnCompletion: true,
+      latestToolResult: last.result.value,
+      requesterWorkAttributionV1: { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'install' },
+      resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget), providerSessionId: 'conversation' },
+      inputTurns: { occurrenceId: 'occurrence', last: { ...last, inputIds: [...last.inputIds] },
+        ...(working ? { current: { turnId: 'working', inputIds: ['second-input'], state: 'active' } } : {}) },
+      publishedTurn: { turnId: last.turnId, occurrenceId: 'occurrence', status: 'succeeded' },
+    } as const;
+    await registry.retainExecutionRunState(state);
+    await registry.writeExecutionRunMarker({
+      pid: process.pid, runId: state.runId, happySessionId: state.sessionId, callId: state.callId,
+      sidechainId: state.sidechainId, intent: state.intent, backendTarget: state.resumeHandle.backendTarget,
+      retentionPolicy: state.retentionPolicy, runClass, ioMode: state.ioMode, status: state.status,
+      startedAtMs: state.startedAtMs, updatedAtMs: 2, requesterWorkAttributionV1: state.requesterWorkAttributionV1,
+    });
+    const before = await registry.readRetainedExecutionRunRecord(state.runId);
+    await registry.gcExecutionRunMarkers({ nowMs: 3, terminalTtlMs: 1_000,
+      isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    const recovered = await registry.readRetainedExecutionRunRecord(state.runId);
+    expect(recovered?.state.status).toBe(expected);
+    if (expected === 'running') {
+      expect(recovered).toEqual(before);
+      const rows = await registry.listExecutionRunEntries({ requesterAccountId: 'guest' });
+      expect(rows).toEqual([expect.objectContaining({ runId: state.runId, status: 'running', turnInFlight: false })]);
+      expect(await registry.listExecutionRunEntries({ requesterAccountId: 'other' })).toEqual([]);
+    } else if (expected === 'failed') {
+      expect(recovered?.state).toMatchObject({
+        error: { code: 'execution_run_host_lost' }, inputTurns: { current: { state: 'failed' } },
+      });
+    } else {
+      expect(recovered?.state.latestToolResult).toBe(last.result.value);
+    }
+  });
+
   it('notifies Follow from the retained terminal original and from recovered host loss', async () => {
     const registry = executionRunRegistry;
     const { SessionFollowOccurrenceNotificationSchema } = await import('./sessions/sessionActivityChangedContract');

@@ -63,6 +63,53 @@ it('projects an exited kept Pi Run as idle in both Run state and the computer li
   });
 }, 40_000);
 
+it('continues a resting Pi conversation after its Run host disappears', async () => {
+  await withPiEngine(async engine => {
+    const run = await startRun(engine, 'First message');
+    let replacement: Awaited<ReturnType<typeof run.recoverAfterHostLoss>> | undefined;
+    const signalProcess = process.kill.bind(process);
+    try {
+      await prompt(engine.vendor, 1);
+      await reply(engine.vendor, 'First answer.');
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      const { runId } = run.readRun()!;
+      await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
+        status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed' } },
+        resumeHandle: { providerSessionId: engine.vendor.prompts[0]?.conversation },
+      }));
+      engine.vendor.exitStdout();
+      await vi.waitFor(() => expect(run.readRun()?.lifecycle?.state).toBe('recoverable'));
+
+      // Two real host instances share the checkpoint. Only the OS process observation is substituted.
+      const probe = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (pid === process.pid && signal === 0) throw Object.assign(new Error('Process no longer exists'), { code: 'ESRCH' });
+        return signalProcess(pid, signal);
+      });
+      try {
+        const observingHost = await run.recoverAfterHostLoss();
+        try {
+          expect(observingHost.readRun()).toMatchObject({ status: 'running', turnInFlight: false,
+            lifecycle: { state: 'recoverable' }, inputTurns: { last: { result: { value: 'First answer.' } } } });
+        } finally { await observingHost.dispose(); }
+        expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ status: 'running', turnInFlight: false });
+        replacement = await run.recoverAfterHostLoss();
+        expect(await replacement.sendOrdinaryInput('Next message')).toMatchObject({ ok: true });
+      } finally { probe.mockRestore(); }
+
+      await prompt(engine.vendor, 2);
+      expect(engine.vendor.prompts[1]).toMatchObject({ text: expect.stringContaining('Next message'),
+        conversation: engine.vendor.prompts[0]?.conversation });
+      await reply(engine.vendor, 'Next answer.');
+      expect(await replacement.outcome()).toMatchObject({ status: 'completed' });
+      expect(replacement.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: 'Next answer.' });
+      expect(engine.vendor.prompts).toHaveLength(2);
+    } finally {
+      await replacement?.dispose();
+      await run.dispose();
+    }
+  });
+}, 40_000);
+
 it('keeps an idle Claude Run with a live program open', async () => {
   await withClaudeEngine(async engine => {
     const run = await startRun(engine, 'First message');

@@ -14,6 +14,8 @@ import { RunSecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profile
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { ExecutionRunState } from './executionRunTypes';
+import { hasRestingExecutionRunInputTurn } from './publicState';
+import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { RequesterWorkAttributionV1Schema } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { AgentSessionToolPolicyShapeV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -170,6 +172,12 @@ export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, 
       ...(run.inputTurns && current?.state === 'active'
         ? { inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: { ...current, state: 'completed' } } } : {}),
     } };
+  }
+  if (run.runClass === 'long_lived' && run.turnInFlight === false && !run.attention
+    && hasRestingExecutionRunInputTurn(run.inputTurns)
+    && resolveExecutionRunLifecycle(run, null, 'input').projection.state === 'recoverable') {
+    // The existing checkpoint already describes an idle conversation.
+    return record;
   }
   if (isExecutionRunResultSettled(run)) {
     return { ...record, terminalEventId: terminalOccurrenceId,

@@ -2942,7 +2942,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!this.retainedRunRecovery) {
       this.retainedRunRecovery = (async () => {
         const records = await reconcileRetainedExecutionRunRecords({
-          nowMs: this.getNowMs(), onReconciled: record => this.mergeRetainedRun(record),
+          nowMs: this.getNowMs(), onReconciled: (record, restingWithoutHost) => this.mergeRetainedRun(record, restingWithoutHost),
         });
         if (!this.sessionInteractionHost) return;
         const affected = new Set<string>();
@@ -2957,16 +2957,21 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     await this.retainedRunRecovery;
   }
 
-  private async recoverRetainedRun(runId: string): Promise<void> {
-    if (this.controllers.has(runId)) return;
+  private async recoverRetainedRun(runId: string): Promise<boolean> {
+    if (this.controllers.has(runId)) return false;
+    let restingWithoutHost = false;
     const record = await reconcileRetainedExecutionRunRecord(runId, {
-      nowMs: this.getNowMs(), onReconciled: record => this.mergeRetainedRun(record),
+      nowMs: this.getNowMs(), onReconciled: (record, recoveredRestingRun) => {
+        restingWithoutHost = recoveredRestingRun === true;
+        this.mergeRetainedRun(record, recoveredRestingRun);
+      },
     });
     if (record === 'unavailable') {
       if (!this.controllers.has(runId)) this.runs.delete(runId);
     } else if (record) {
       await this.settleRecoveredRunRequests(record.state);
     }
+    return restingWithoutHost && !this.controllers.has(runId);
   }
 
   private async settleRecoveredRunRequests(run: ExecutionRunState): Promise<void> {
@@ -2975,11 +2980,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     await this.settleRunRequests(run, undefined);
   }
 
-  private mergeRetainedRun(record: RetainedExecutionRunRecord): void {
+  private mergeRetainedRun(record: RetainedExecutionRunRecord, restingWithoutHost?: true): void {
     const runId = record.state.runId;
     if (this.controllers.has(runId)) return;
     // A live foreign owner may have resumed a previously recovered terminal Run.
-    if (record.state.status === 'running') {
+    if (record.state.status === 'running' && !restingWithoutHost) {
       if (record.ownerPid !== process.pid) this.runs.delete(runId);
       return;
     }
@@ -5351,6 +5356,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         .map((run) => run.runId);
 
       await Promise.allSettled(runningRunIds.map(async (runId) => {
+        // Merely reading a retained Run does not take custody of it.
+        if (reason === 'host_shutdown' && await this.recoverRetainedRun(runId)) return;
         if (!await this.finishIdleResumableRun(runId)) {
           await this.stopWithIntent(runId, reason === 'session_closed' ? 'explicit_stop' : 'dispose');
         }
