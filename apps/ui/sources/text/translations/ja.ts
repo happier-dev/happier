@@ -9236,6 +9236,8 @@ localTailscale: {
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} にこの復元キーを使うアカウントはありません。キーと、正しい Home かどうかを確認してください。`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} は、ここに保存されている Home とは別の Home として応答しました。サインインは行われていません。アドレスを確認するか、その Home を新しく追加してください。`,
+      privateHomeHttpNotice: "このアドレスは暗号化されていません。このネットワーク上の他の人が、サインイン情報を含む通信を読み取れる可能性があります。",
+      homeUseSavedHttpsAddress: ({ address }: { address: string }) => `この Home に保存されている HTTPS アドレス ${address} を使用してください。`,
       homeAddressMismatchTitle: 'これは正しい Home ですか？',
       homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
         `この Home は ${saved} として保存されていました。${reached} で接続しましたが、Home は現在のメインアドレスを ${claimed} だと伝えています。これらのアドレスが同じ Home だと分かる場合のみ続行してください。`,

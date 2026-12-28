@@ -16,7 +16,7 @@ const descriptor = {
   canonicalServerUrl: 'http://localhost:3010',
   revision: 7,
   endpoints: [
-    { kind: 'https' as const, url: 'https://ingress.example.test/path/?ignored=yes#fragment' },
+    { kind: 'https' as const, url: 'https://ingress.example.test/path/' },
     { kind: 'iroh' as const, endpointId, relayUrls: ['https://relay.example.test/'] },
   ],
 };
@@ -120,14 +120,15 @@ describe('acquireHomeCarrierByPolicy', () => {
     })).resolves.toEqual({ kind: 'https', runtimeOrigin: 'https://home-b.example.test' });
   });
 
-  it('still refuses a non-loopback plaintext application endpoint', async () => {
+  it.each(['http://home.example.test', 'http://10.12.34.56:3005', 'https://home.example.test/?token=unexpected'])(
+    'refuses a public HTTP, downgraded HTTP, or credential-bearing route: %s', async (url) => {
     await expect(acquireHomeCarrierByPolicy({
       descriptor: {
         v: 1 as const,
         homeServerIdentityId: 'srv_home_remote',
         canonicalServerUrl: 'https://home.example.test',
         revision: 1,
-        endpoints: [{ kind: 'https' as const, url: 'http://home.example.test' }],
+        endpoints: [{ kind: 'https' as const, url }],
       },
       preferredTransport: 'https',
       acquireIroh: vi.fn(),

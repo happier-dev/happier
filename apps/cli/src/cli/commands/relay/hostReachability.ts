@@ -7,7 +7,7 @@
  * written and `happier auth login` binds an account to it.
  *
  * Only an address sign-in accepts is offered or saved: HTTPS, or HTTP on this
- * computer itself. A plain LAN or Tailscale IP address is neither.
+ * computer itself or on a private network.
  *
  * Decision only: printing and profile writes stay with the command.
  */
@@ -55,7 +55,8 @@ export async function resolveRelayHostReachableServerUrl(
     localServerUrl: params.relayUrl,
   }).catch((): readonly CurrentMachineReachableServerUrlCandidate[] => []))
     .filter((candidate) => isEligibleHomeUrl(candidate.url));
-  const defaultUrl = candidates[0]?.url;
+  const https = candidates.find(({ url }) => new URL(url).protocol === 'https:');
+  const defaultUrl = https?.url ?? (isEligibleHomeUrl(params.relayUrl) ? undefined : candidates[0]?.url);
   const fallback: RelayHostReachableServerUrlOutcome = defaultUrl
     ? { kind: 'selected', url: defaultUrl, chosenBy: 'default', candidates }
     : { kind: 'localOnly' };
@@ -64,7 +65,7 @@ export async function resolveRelayHostReachableServerUrl(
   const answer = await promptForCurrentMachineReachableServerUrl({
     localServerUrl: params.relayUrl,
     remoteDescription: RELAY_REMOTE_DESCRIPTION,
-    localServerUrlIntro: 'Other devices need an HTTPS address, for example from Tailscale Serve or a reverse proxy.\nThe Home on this computer is installed at:',
+    localServerUrlIntro: 'Other devices can use a private network address or HTTPS, for example from Tailscale Serve or a reverse proxy.\nThe Home on this computer is installed at:',
     candidates,
   });
 

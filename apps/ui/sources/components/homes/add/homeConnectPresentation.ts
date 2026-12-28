@@ -1,5 +1,6 @@
 import type { ClassifiedPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { buildExpiredHomeQrRestoreRoutePath, buildHomeQrInviteRestoreRoutePath } from '@/auth/pairing/pairingUrl';
+import { confirmLinkedHomeHttpAddress } from '@/auth/flows/homeAddressTrust';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import type { ConnectHomeAtAddressResult, HomeAddressChangeConfirmation, HomeAddressQuestions } from '@/sync/ops/home/connectHomeAtAddress';
@@ -24,13 +25,6 @@ export function resolveHomeConnectLink(link: ClassifiedPairingLink): string | nu
     }
 }
 
-export async function confirmInsecureHomeHttp(signal?: AbortSignal): Promise<boolean> {
-    return Boolean(await Modal.confirm(
-        t('server.insecureHttpUrlTitle'),
-        t('server.insecureHttpUrlBody'),
-        { confirmText: t('common.ok'), cancelText: t('common.cancel'), signal },
-    ));
-}
 
 export async function confirmCanonicalHomeUrl(
     addressChange: HomeAddressChangeConfirmation,
@@ -50,7 +44,7 @@ export async function confirmCanonicalHomeUrl(
 /** Everything connecting to a Home can ask the person in front of it. */
 export function homeAddressQuestions(signal?: AbortSignal): HomeAddressQuestions {
     return {
-        confirmInsecureHttp: () => confirmInsecureHomeHttp(signal),
+        confirmInsecureHttp: address => confirmLinkedHomeHttpAddress(address, signal),
         confirmCanonicalUrl: change => confirmCanonicalHomeUrl(change, signal),
     };
 }
@@ -65,7 +59,9 @@ export function homeConnectFailureMessage(result: ConnectHomeAtAddressResult): s
         case 'declined':
             return null;
         case 'invalid_address':
-            return t('errors.invalidFormat');
+            return result.secureAddress
+                ? t('errors.homeUseSavedHttpsAddress', { address: result.secureAddress })
+                : t('errors.invalidFormat');
         case 'mixed_content':
             return t('homeAdd.mixedContent');
         case 'identity_mismatch':

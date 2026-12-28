@@ -12,7 +12,7 @@ export async function resolveTerminalAuthHomeTarget(): Promise<ResolvedHomeTarge
     } catch (error) {
         console.log(error instanceof HomeTargetResolutionError
             ? `${error.code}: ${error.message}`
-            : 'The selected Home address is not eligible for terminal authentication. Use HTTPS or loopback HTTP.');
+            : 'The selected Home address is invalid. Use HTTPS or HTTP on this computer or a private network.');
         return null;
     }
 }

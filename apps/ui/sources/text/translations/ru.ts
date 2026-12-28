@@ -8666,6 +8666,8 @@ export const ru: TranslationStructure = {
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `В ${home} нет аккаунта с этим ключом восстановления. Проверьте ключ или что это нужный Home.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} ответил как другой Home, а не тот, что сохранён здесь. Вход не выполнен. Проверьте адрес или добавьте этот Home как новый.`,
+      privateHomeHttpNotice: "Этот адрес не зашифрован. Другие пользователи этой сети могут прочитать передаваемые данные, включая данные для входа.",
+      homeUseSavedHttpsAddress: ({ address }: { address: string }) => `Используйте сохранённый HTTPS-адрес этого Home: ${address}.`,
       homeAddressMismatchTitle: 'Это нужный Home?',
       homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
         `Этот Home был сохранён с адресом ${saved}. Вы подключились к нему по адресу ${reached}, а теперь он сообщает, что его основной адрес — ${claimed}. Продолжайте только если узнаёте эти адреса как один и тот же Home.`,

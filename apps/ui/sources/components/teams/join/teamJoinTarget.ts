@@ -1,9 +1,12 @@
 import * as React from 'react';
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { parseHomeTargetInput, type HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { verifyTeamInvitationTargetBindingV1 } from '@happier-dev/protocol/teams';
 
 import { log } from '@/log';
+import { confirmLinkedHomeHttpAddress } from '@/auth/flows/homeAddressTrust';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -136,7 +139,8 @@ export function resolvePortableHomeLinkTarget(
             portableTarget.descriptor.homeServerIdentityId,
         );
         if (resolution.kind === 'ambiguous') return AMBIGUOUS;
-        if (resolution.kind === 'resolved' && !saysOtherwise(resolution.profile, portableTarget.descriptor)) {
+        if (resolution.kind === 'resolved' && !saysOtherwise(resolution.profile, portableTarget.descriptor)
+            && !readUnconfirmedPrivateHttpDescriptor(resolution.profile)) {
             return {
                 kind: 'resolved',
                 serverId: resolution.profile.id,
@@ -169,6 +173,10 @@ export function resolvePortableHomeLinkTarget(
             ? UNRESOLVED
             : { kind: 'unknown_home', homeServerIdentityId: resolution.serverIdentityId };
     }
+    const privateLink = readUnconfirmedPrivateHttpDescriptor(resolution.profile);
+    if (privateLink) {
+        return { kind: 'acquisition_required', homeServerIdentityId: resolution.serverIdentityId, descriptor: privateLink };
+    }
     return {
         kind: 'resolved',
         serverId: resolution.profile.id,
@@ -176,6 +184,12 @@ export function resolvePortableHomeLinkTarget(
         ...(resolution.profile.source !== 'account-directory' && resolveLinkOnlyHomeDescriptor(resolution.profile)
             ? { addressFromEarlierLink: true as const } : {}),
     };
+}
+
+function readUnconfirmedPrivateHttpDescriptor(profile: ServerProfile): HomeConnectionDescriptorV1 | null {
+    const link = profile.source === 'account-directory' ? null : resolveLinkOnlyHomeDescriptor(profile);
+    const route = link && resolveDescriptorApplicationOrigin(link);
+    return route && isPrivateHttpHomeApplicationUrl(route) ? link : null;
 }
 
 /** Whether this Home is known only from an earlier link that leads elsewhere than this one. */
@@ -277,7 +291,7 @@ export async function acquirePortableHomeLinkTarget(
                 advisoryDescriptor: request.descriptor,
                 signal: options?.signal,
                 certificateAttempt: options?.certificateAttempt,
-                confirmInsecureHttp: async () => false,
+                confirmInsecureHttp: address => confirmLinkedHomeHttpAddress(address, options?.signal),
                 confirmCanonicalUrl: async () => false,
             });
             if (result.kind !== 'connected') {

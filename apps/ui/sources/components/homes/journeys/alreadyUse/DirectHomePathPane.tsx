@@ -1,3 +1,4 @@
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import * as React from 'react';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { Platform, View } from 'react-native';
@@ -239,6 +240,8 @@ export function DirectHomePathPane(props: Readonly<{
     });
 
     const hasLink = link.trim().length > 0;
+    const transportNotice = isPrivateHttpHomeApplicationUrl(address)
+        ? <StepFieldHelp>{t('errors.privateHomeHttpNotice')}</StepFieldHelp> : null;
     const failure = addressState.kind === 'failed' ? addressState.message : undefined;
     // A certificate problem says its cause and its fix; the address stays editable above its one button.
     const failureDetail = certificateProblem?.body;
@@ -276,6 +279,7 @@ export function DirectHomePathPane(props: Readonly<{
                             onPress={() => leaveFor(ADD_HOME_RESTORE_PATH, 'AlreadyUseHappier.camera')} />}
                     />
                 </HappierField>
+                {transportNotice}
                 {failureDetail ? <StepFieldHelp>{failureDetail}</StepFieldHelp> : null}
                 {certificateLink}
                 {certificatePanel}
@@ -361,6 +365,7 @@ export function DirectHomePathPane(props: Readonly<{
                                 placeholderIsValue
                                 textAlign="center"
                             />
+                            {transportNotice}
                             <View style={styles.centredLine}>
                                 {certificateProblem ? null : addressState.kind === 'failed' ? (
                                     <StepFieldHelp tone="error" testID="already-use-happier.home-address-error">{addressState.message}</StepFieldHelp>
@@ -424,6 +429,7 @@ export function DirectHomePathPane(props: Readonly<{
                         onPress={onPrimary}
                     />
                 </View>
+                {transportNotice}
                 {addressState.kind === 'failed' ? (
                     <StepFieldHelp tone="error" testID="already-use-happier.home-address-error">{addressState.message}</StepFieldHelp>
                 ) : (

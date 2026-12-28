@@ -102,10 +102,10 @@ describe('Home target input and resolution', () => {
     })).toThrow(HomeTargetResolutionError);
   });
 
-  it('reads an old saved profile without inventing an observed identity', async () => {
+  it.each(['https://old.example.test', 'http://10.200.94.10:3005'])('reads an old saved profile at %s without inventing an observed identity', async (serverUrl) => {
     const oldProfile: SavedHomeTargetProfile = {
       id: 'old-home',
-      serverUrl: 'https://old.example.test',
+      serverUrl,
       webappUrl: 'https://app.old.example.test',
     };
     const result = await resolveHomeTarget({
@@ -117,7 +117,7 @@ describe('Home target input and resolution', () => {
       profileId: 'old-home',
       homeServerIdentityId: null,
       descriptor: null,
-      canonicalAuthUrl: 'https://old.example.test',
+      canonicalAuthUrl: serverUrl,
       preferredTransport: 'https',
       authority: 'saved_profile',
       credentialDestination: null,

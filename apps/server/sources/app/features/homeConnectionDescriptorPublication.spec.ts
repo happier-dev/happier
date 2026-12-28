@@ -149,14 +149,14 @@ describe("home connection descriptor publication owner", () => {
         "http://127.0.0.1:3005",
         "http://127.0.0.2:3005",
         "http://[::1]:3005",
-    ])("publishes explicit loopback HTTP ingress %s", (publicServerUrl) => {
+        "http://192.168.1.10:3005",
+    ])("publishes explicit private or loopback HTTP ingress %s", (publicServerUrl) => {
         const descriptor = composeHomeConnectionDescriptor(facts({ publicServerUrl }));
         expect(descriptor?.endpoints).toEqual([{ kind: "https", url: publicServerUrl }]);
         expect(resolvePublishedHomeConnectionDescriptor(facts({ publicServerUrl }))).toEqual(descriptor);
     });
 
     it.each([
-        "http://192.168.1.10:3005",
         "http://home.example.test",
         "http://0.0.0.0:3005",
         "http://localhost.example.test:3005",

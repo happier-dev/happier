@@ -25,6 +25,19 @@ describe('credential redirect policy through real HTTP', () => {
       .rejects.toMatchObject({ code: 'credential_request_redirect_refused', retryable: false, status: 0 });
   });
 
+  it('refuses to contact a private HTTP address redirected to by an HTTPS Home', async () => {
+    const source = 'https://home.test/start';
+    const requests: string[] = [];
+    await expect(fetchWithCredentialRedirectRefusal(source, { headers: { Authorization: 'Bearer fixture' } },
+      async (input) => {
+        requests.push(String(input));
+        return String(input) === source
+          ? new Response(null, { status: 302, headers: { location: 'http://10.23.1.5/next' } })
+          : new Response('unexpected');
+      })).rejects.toMatchObject({ code: 'credential_request_redirect_refused' });
+    expect(requests).toEqual([source]);
+  });
+
   it('keeps same-origin credentials and replayable bodies, strips them cross-origin, and preserves public redirects', async () => {
     const received: { authorization?: string; body: string }[] = [];
     let privateHeaderInitiallyPresent = false;

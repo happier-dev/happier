@@ -9286,6 +9286,8 @@ const enErrors = {
   recoveryKeyAccountNotFound: ({ home }: { home: string }) => `No Account on ${home} uses this recovery key. Check the key, or that this is the right Home.`,
   homeIdentityMismatch: ({ home }: { home: string }) =>
     `${home} answered as a different Home than the one saved here. Nothing was signed in. Check the address, or add that Home as a new one.`,
+  privateHomeHttpNotice: "This address isn't encrypted. Others in this network could read along, including your sign-in.",
+  homeUseSavedHttpsAddress: ({ address }: { address: string }) => `Use this Home’s saved HTTPS address, ${address}.`,
   homeAddressMismatchTitle: 'Is this the right Home?',
   homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
     `This Home was saved at ${saved}. You reached it at ${reached}, and it now says its main address is ${claimed}. Continue only if you recognize these addresses as the same Home.`,

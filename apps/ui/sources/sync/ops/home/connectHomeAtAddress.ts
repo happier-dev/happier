@@ -1,3 +1,4 @@
+import { HomeApplicationOriginV1Schema, isHomeApplicationTransportDowngrade, isHttpHomeApplicationUrl, isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 
@@ -7,7 +8,7 @@ import {
 } from '@/components/serverReachability/remediation';
 import { observeAuthenticatedServerFeaturesFresh, primeServerFeaturesSnapshot, probeServerFeaturesAtUrl, readServerFeaturesCertificateFailure } from '@/sync/api/capabilities/serverFeaturesClient';
 import { adoptHomeProfileWithCredentials, type AdoptHomeProfileWithCredentialsInput } from '@/sync/domains/server/adoptHomeProfile';
-import { readHomeAddressSelection, resolveHomeConnectionAddress, type HomeAddressSelection } from '@/sync/domains/server/homeAddressSelection';
+import { readHomeAddressSelection, resolveHomeConnectionAddress, resolveHttpsHomeAddressForUnselectedHttp, type HomeAddressSelection } from '@/sync/domains/server/homeAddressSelection';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import {
     adoptHomeProfile,
@@ -17,11 +18,12 @@ import {
     isActiveServerSelectionExplicit,
     resolveLinkOnlyHomeDescriptor,
     resolveServerProfileForPortableIdentity,
+    resolveUniqueServerProfileByUrl,
     setServerProfileIdentityForUrl,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl, createServerUrlComparableKey, resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
-import { isInsecureRemoteHttpServerUrl, isLoopbackServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
+import { isLoopbackServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
 import { createEndpointReadinessProbe, isWebMixedContentBlocked, type EndpointReadinessProbeResult } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
 import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -46,7 +48,7 @@ export type ConnectHomeAtAddressInput = Readonly<{
     advisoryDescriptor?: HomeConnectionDescriptorV1;
     signal?: AbortSignal;
     certificateAttempt?: HomeCertificateAttempt | null;
-    confirmInsecureHttp: () => Promise<boolean>;
+    confirmInsecureHttp: (address: string) => Promise<boolean>;
     /** Before a saved Home, and the sign-in kept for it, moves to an address this device hasn't used for it. */
     confirmCanonicalUrl: (addressChange: HomeAddressChangeConfirmation) => Promise<boolean>;
     /** An Action can ask for the Home's main address. A person's device keeps the address that just answered. */
@@ -59,7 +61,8 @@ export type HomeAddressQuestions = Readonly<{
 }>;
 
 export type ConnectHomeAtAddressResult =
-    | Readonly<{ kind: 'invalid_address' | 'declined' | 'mixed_content' }>
+    | Readonly<{ kind: 'invalid_address'; secureAddress?: string }>
+    | Readonly<{ kind: 'declined' | 'mixed_content' }>
     | Readonly<{ kind: 'identity_mismatch'; home: string }>
     | Readonly<{
         kind: 'unreachable';
@@ -103,10 +106,12 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
 export async function prepareHomeAtAddress(input: ConnectHomeAtAddressInput): Promise<PreparedHomeConnection> {
     throwIfAborted(input.signal);
     const enteredUrl = canonicalizeServerUrl(input.serverUrl);
-    if (!enteredUrl) return { kind: 'invalid_address' };
+    if (!enteredUrl || !HomeApplicationOriginV1Schema.safeParse(input.serverUrl).success) return { kind: 'invalid_address' };
 
-    if (isInsecureRemoteHttpServerUrl(enteredUrl)) {
-        const accepted = await input.confirmInsecureHttp();
+    if ((input.source === 'url' || input.source === 'notification') && isPrivateHttpHomeApplicationUrl(enteredUrl)) {
+        const saved = resolveUniqueServerProfileByUrl(enteredUrl);
+        const accepted = (saved && !resolveLinkOnlyHomeDescriptor(saved))
+            || await input.confirmInsecureHttp(enteredUrl);
         throwIfAborted(input.signal);
         if (!accepted) return { kind: 'declined' };
     }
@@ -201,7 +206,9 @@ async function connectAtPreparedAddress(
     const observedCanonicalUrl = canonicalizeServerUrl(observedCanonicalAddress);
     const advisoryDescriptor = input.advisoryDescriptor;
     const descriptorCanonicalUrl = advisoryDescriptor ? canonicalizeServerUrl(advisoryDescriptor.canonicalServerUrl) : '';
-    const advertisedUrl = descriptorCanonicalUrl || observedCanonicalUrl;
+    const offeredUrl = descriptorCanonicalUrl || observedCanonicalUrl;
+    const validOfferedUrl = HomeApplicationOriginV1Schema.safeParse(advisoryDescriptor?.canonicalServerUrl ?? observedCanonicalAddress).success
+        ? offeredUrl : '';
     const learnedIdentity = snapshot.serverIdentityId
         ?? snapshot.features.capabilities.serverIdentity?.serverIdentityId
         ?? undefined;
@@ -209,10 +216,23 @@ async function connectAtPreparedAddress(
     const resolution = learnedIdentity ? resolveServerProfileForPortableIdentity(learnedIdentity) : null;
     // A saved Home may not know its identity yet. Another address must not become its identity without a question.
     // The entry of the address that just answered is that Home, whatever main address the Home names.
-    const answeredEntry = resolution?.kind === 'missing' && advertisedUrl !== enteredUrl
+    const answeredEntry = resolution?.kind === 'missing' && validOfferedUrl !== enteredUrl
         ? findServerProfileAwaitingIdentity(enteredUrl) : null;
     const existing = resolution?.kind === 'resolved' ? resolution.profile : answeredEntry ? answeredEntry
-        : resolution?.kind === 'missing' && advertisedUrl !== enteredUrl ? findServerProfileAwaitingIdentity(advertisedUrl) : null;
+        : resolution?.kind === 'missing' && validOfferedUrl !== enteredUrl ? findServerProfileAwaitingIdentity(validOfferedUrl) : null;
+    if (existing && (input.source === 'url' || input.source === 'notification')) {
+        const secureAddress = resolveHttpsHomeAddressForUnselectedHttp(existing, enteredUrl);
+        if (secureAddress) return { kind: 'invalid_address', secureAddress };
+    }
+    const existingMainAddress = existing?.canonicalServerUrl ?? existing?.serverUrl;
+    const retainsHttpsMain = existingMainAddress !== undefined
+        && isHomeApplicationTransportDowngrade(existingMainAddress, enteredUrl);
+    // A fresh Home can use loopback as its signing audience while the App keeps
+    // the HTTPS address it reached. An existing HTTPS Home keeps its address.
+    const rejectsOfferedUrl = existing
+        ? isHomeApplicationTransportDowngrade(resolveHomeConnectionAddress(existing), validOfferedUrl, existing.canonicalServerUrl)
+        : !isLoopbackServerUrl(validOfferedUrl) && isHomeApplicationTransportDowngrade(enteredUrl, validOfferedUrl);
+    const advertisedUrl = retainsHttpsMain ? existingMainAddress : rejectsOfferedUrl ? '' : validOfferedUrl;
     const expectedIdentity = input.expectedServerIdentityId?.trim();
     if ((expectedIdentity && learnedIdentity?.trim() !== expectedIdentity)
         || (advisoryDescriptor && (learnedIdentity !== advisoryDescriptor.homeServerIdentityId
@@ -223,7 +243,8 @@ async function connectAtPreparedAddress(
     const keptUrl = previousSelection && !previousSelection.useCanonical ? previousSelection.enteredUrl : undefined;
     let useCanonical = true;
     if (advertisedUrl && advertisedUrl !== enteredUrl) {
-        if (isLoopbackServerUrl(advertisedUrl) && !isLoopbackServerUrl(enteredUrl)) {
+        if (retainsHttpsMain || (isLoopbackServerUrl(advertisedUrl) && !isLoopbackServerUrl(enteredUrl))
+            || (advisoryDescriptor && isHttpHomeApplicationUrl(advertisedUrl))) {
             // A Home reached at another address cannot be reached at a loopback address,
             // which names the device itself rather than the Home.
             useCanonical = false;
@@ -238,13 +259,6 @@ async function connectAtPreparedAddress(
             useCanonical = input.useMainAddress === true;
         }
         throwIfAborted(input.signal);
-    }
-
-    if (useCanonical && advertisedUrl && advertisedUrl !== enteredUrl && isInsecureRemoteHttpServerUrl(advertisedUrl)) {
-        const accepted = await input.confirmInsecureHttp();
-        throwIfAborted(input.signal);
-        if (!accepted && (advisoryDescriptor || !learnedIdentity)) return { kind: 'declined' };
-        if (!accepted) useCanonical = false;
     }
 
     if (useCanonical && certificateEndpoint && advertisedUrl && new URL(advertisedUrl).origin !== certificateEndpoint.origin) {
@@ -319,8 +333,9 @@ async function connectAtPreparedAddress(
                     return { kind: 'identity_mismatch', home: existing.name };
                 }
                 if ((existing.homeConnectionDescriptor && !descriptor)
-                    || (descriptor && createServerUrlComparableKey(descriptor.canonicalServerUrl)
-                        !== createServerUrlComparableKey(canonicalServerUrl))) {
+                    || (descriptor
+                        && createServerUrlComparableKey(descriptor.canonicalServerUrl) !== createServerUrlComparableKey(canonicalServerUrl)
+                        && !(retainsHttpsMain && isHomeApplicationTransportDowngrade(canonicalServerUrl, descriptor.canonicalServerUrl)))) {
                     return { kind: 'unreachable', remediation: null };
                 }
                 if (canonicalChanged) {
@@ -341,16 +356,16 @@ async function connectAtPreparedAddress(
             throw new HomeClientCertificateTransportError(failure.code);
         }
     }
-    // A linked Home can establish its exact HTTPS address without establishing
-    // the link's descriptor. Retain the verified address as the device's choice.
-    const exactLinkedHttpsAddress = (advisoryDescriptor || existing?.descriptorProvenance === 'advisory-only') && advertisedUrl === enteredUrl
-        && resolveHomeClientCertificateOrigin(enteredUrl);
+    // Retain the exact address that answered without establishing the link's descriptor.
+    // For private HTTP the person has also chosen or confirmed this address.
+    const exactLinkedAddress = (advisoryDescriptor || existing?.descriptorProvenance === 'advisory-only') && advertisedUrl === enteredUrl
+        && (resolveHomeClientCertificateOrigin(enteredUrl) || isHttpHomeApplicationUrl(enteredUrl));
     const differsFromMain = advertisedUrl !== enteredUrl && (!advisoryDescriptor || !useCanonical);
     // Typing the main address ends the use of another one kept before.
     const returnsToMain = advertisedUrl === enteredUrl && keptUrl !== undefined;
     // The address in use persists only as a selection against the Home's portable identity.
     const addressSelection: HomeAddressSelection | undefined = learnedIdentity && advertisedUrl
-        && (exactLinkedHttpsAddress || differsFromMain || returnsToMain)
+        && (exactLinkedAddress || differsFromMain || returnsToMain)
         ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
         : undefined;
     const save = async (signal?: AbortSignal): Promise<ServerProfile> => {

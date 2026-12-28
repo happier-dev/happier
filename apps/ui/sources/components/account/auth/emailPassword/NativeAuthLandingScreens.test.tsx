@@ -564,7 +564,7 @@ it('says a mail link that arrived cut off no longer works, not that the Home is 
 });
 it.each(['the Home', 'another machine'])('asks who answers before a reset sends the new password and its code (%s answers)', async (answers) => {
     const identity = 'srv_plain_http_home';
-    const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.0.2.10:3005', serverIdentityId: identity, accountId: null, active: false });
+    const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.168.10.20:3005', serverIdentityId: identity, accountId: null, active: false });
     homes.answer(home, RESET_PREVIEW, { body: NativePasswordResetPreviewResponseV1Schema.parse({ v: 1, valid: true }) });
     homes.answer(home, RESET_SUBMIT, { body: PlainPasswordResetSubmitResponseV1Schema.parse({ v: 1, status: 'password_reset' }) });
     homes.answer(home, ENTRY, { status: 503, body: { error: 'unavailable' } });
@@ -590,7 +590,7 @@ it.each([
         retry: 'native-auth-verify-retry', ready: 'native-auth-verify-create-account' },
 ])('keeps the code of $link from another machine when the page opens, and uses it after Retry', async ({ open, preview: path, code, body, retry, ready }) => {
     const identity = 'srv_plain_http_home';
-    const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.0.2.10:3005', serverIdentityId: identity, accountId: null, active: false });
+    const home = await homes.addHome({ name: 'Plain Home', serverUrl: 'http://192.168.10.20:3005', serverIdentityId: identity, accountId: null, active: false });
     const answerAs = (serverIdentityId: string) => homes.answer(home, '/v1/features', { body: createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }) });
     homes.answer(home, path, { body });
     homes.answer(home, ENTRY, { body: AuthEntryProjectionV1Schema.parse({ v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: null, actions: [

@@ -42,6 +42,9 @@ import {
 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import type { HomeQrEnrollmentTarget, QRAuthKeyPair } from '@/auth/flows/qrStart';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { Modal } from '@/modal';
+import { confirmLinkedHomeHttpAddress } from '@/auth/flows/homeAddressTrust';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { Text } from '@/components/ui/text/Text';
@@ -62,7 +65,7 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { trackAccountRestored, trackAuthEnrollmentTransientRetry } from '@/track';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { promptAccountConnectApprovalRequired } from './accountConnectApprovalGuidance';
-import { admitDirectHomeQrV2, PresentUserApprovalRequiredError, runDirectHomeQrCompletion } from '@happier-dev/cli-common/homeEnrollment';
+import { admitDirectHomeQrV2, PresentUserApprovalRequiredError, resolveDescriptorApplicationOrigin, runDirectHomeQrCompletion } from '@happier-dev/cli-common/homeEnrollment';
 import {
     formatEnrollmentExpiry,
     formatEnrollmentExpiryTime,
@@ -88,9 +91,11 @@ import { enrollmentPollingBackoffMs } from '@/auth/enrollment/enrollmentPollingB
 import { createTrustedHomeQrCompletionAdapters } from '@/auth/pairing/trustedHomeQrCompletionAdapters';
 import {
     buildHomeConnectionDescriptorForProfile,
+    resolveLinkOnlyHomeDescriptor,
     resolveServerProfileForPortableIdentity,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
+import { isSelectedHomeConnectionAddress, resolveHttpsHomeAddressForUnselectedHttp } from '@/sync/domains/server/homeAddressSelection';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
 import { openEnrolledHomeOrReturnToShell, type OpenEnrolledHomeResult } from '@/auth/pairing/openEnrolledHome';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -924,6 +929,21 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     return;
                 }
 
+                const offered = link.invite.home;
+                const route = resolveDescriptorApplicationOrigin(offered);
+                const saved = resolveServerProfileForPortableIdentity(offered.homeServerIdentityId);
+                const profile = saved.kind === 'resolved' ? saved.profile : null;
+                const secureAddress = profile && route ? resolveHttpsHomeAddressForUnselectedHttp(profile, route) : null;
+                if (secureAddress) {
+                    Modal.alert(t('common.error'), t('errors.homeUseSavedHttpsAddress', { address: secureAddress }));
+                    return;
+                }
+                if (route && isPrivateHttpHomeApplicationUrl(route)
+                    && (!profile || resolveLinkOnlyHomeDescriptor(profile) || !isSelectedHomeConnectionAddress(profile, route))
+                    && !await confirmLinkedHomeHttpAddress(route, attempt.controller.signal)) {
+                    publishTerminalResult('rejected');
+                    return;
+                }
                 let transportFailureCount = 0;
                 while (!target) {
                     const transportResolution = await resolveHomeEnrollmentTransport(link.invite.home, { certificate });
@@ -1319,7 +1339,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 const profile = resolution.kind === 'resolved' ? resolution.profile : null;
                 const descriptor = profile ? buildHomeConnectionDescriptorForProfile(profile) : null;
                 setActiveInvite(invite);
-                if (!profile || !descriptor || profile.serverIdentityId !== invite.home.homeServerIdentityId
+                if (!profile || !descriptor || resolveLinkOnlyHomeDescriptor(profile) || profile.serverIdentityId !== invite.home.homeServerIdentityId
                     || descriptor.homeServerIdentityId !== invite.home.homeServerIdentityId) {
                     setEnrollmentResult('wrong_target');
                     return;

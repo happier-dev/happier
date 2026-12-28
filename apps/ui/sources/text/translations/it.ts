@@ -9152,6 +9152,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Nessun account su ${home} usa questa chiave di recupero. Controlla la chiave, o che questo sia l’Home giusto.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} ha risposto come un Home diverso da quello salvato qui. Nessun accesso è stato effettuato. Controlla l’indirizzo o aggiungi quel Home come nuovo.`,
+      privateHomeHttpNotice: "Questo indirizzo non è cifrato. Altre persone su questa rete potrebbero leggere i tuoi scambi, compresi i dati di accesso.",
+      homeUseSavedHttpsAddress: ({ address }: { address: string }) => `Usa l’indirizzo HTTPS salvato di questo Home: ${address}.`,
       homeAddressMismatchTitle: 'È questo il Home giusto?',
       homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
         `Questo Home era salvato su ${saved}. L’hai raggiunto su ${reached} e ora dichiara ${claimed} come indirizzo principale. Continua solo se riconosci questi indirizzi come lo stesso Home.`,

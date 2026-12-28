@@ -9,7 +9,7 @@ import {
   type ManagedMachineActionIdV1,
 } from '../../machines/managed/actionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { HomeApplicationOriginV1Schema } from '../../auth/accountDirectory.js';
+import { HttpsOrLoopbackApplicationOriginV1Schema } from '../../auth/homeApplicationOriginV1.js';
 import { isNormalizedPluginJsonSchema, isRecursivelyClosedPluginJsonSchemaV2 as isClosedSchema } from './jsonSchema.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { jsonSchemaContainsReference, zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
@@ -1098,7 +1098,7 @@ export type MachineProvisionerProcessConfigV1 = Readonly<{
 }>;
 /** Controller-resolved application carrier, transient input to local realization. */
 export const MachineProvisionerGuestHomeV1Schema = lazyZodSchema(() => z.strictObject({
-  origin: HomeApplicationOriginV1Schema,
+  origin: HttpsOrLoopbackApplicationOriginV1Schema,
   addresses: z.array(z.union([z.ipv4(), z.ipv6()])),
   hostIdentity: z.optional(z.strictObject({ homeMachineHost: z.string().check(z.minLength(1)), controllerMachineHost: z.string().check(z.minLength(1)) })),
 }));

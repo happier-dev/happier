@@ -32,6 +32,8 @@ import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SESSION_CONTENT_ROOT_UPGRADE_COMMAND, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { configuration } from '@/configuration';
+import { parseApplicationUrl } from '@happier-dev/cli-common/homeTarget';
+import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE, OLDER_HOME_MESSAGE, readMissingHomeIdentityCause } from '@/features/serverFeaturesClient';
@@ -235,6 +237,7 @@ async function captureNativeAttempt(args: readonly string[], email: string): Pro
     snapshot.status === 'ready' ? snapshot.features.capabilities.serverIdentity.serverIdentityId?.trim() ?? '' : '';
   if (!serverIdentityId) throw new NativeEmailCommandError(readMissingHomeIdentityCause(serverUrl, snapshot));
   if (isOlderHome(snapshot)) throw new NativeEmailCommandError(OLDER_HOME_CODE);
+  parseApplicationUrl(serverApiUrl);
   acceptSignInHome(serverApiUrl);
   const invitationToken = readFlagValue(args, '--invitation-token');
   return {
@@ -660,6 +663,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
     const emailFlag = readFlagValue(args, '--email');
     if (!emailFlag) throw new NativeEmailCommandError('invalid_arguments', NATIVE_EMAIL_USAGE);
     const captured = await captureNativeAttempt(args, emailFlag);
+    warnAboutPrivateHomeHttp(captured.serverApiUrl);
     const password = await readSecretFlagOrPrompt(args, '--password', 'Password: ', wantsJson(args));
     const preloginBody = NativeEmailPasswordPreloginRequestV1Schema.parse({ v: 1, email: emailFlag });
     const prelogin = await postNative({ path: NATIVE_AUTH_EMAIL_PRELOGIN_PATH_V1, body: preloginBody, serverApiUrl: captured.serverApiUrl, ...(signal ? { signal } : {}) });
@@ -871,6 +875,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     if (mode !== 'plain' && mode !== 'e2ee') throw new NativeEmailCommandError('invalid_arguments', NATIVE_EMAIL_USAGE);
     const verificationToken = readFlagValue(args, '--verification-token');
     const captured = await captureNativeAttempt(args, emailFlag);
+    warnAboutPrivateHomeHttp(captured.serverApiUrl);
     const cloudTermsAcceptance = isHappierCloudServerUrl(captured.serverUrl) && args.includes('--accept-terms')
       ? { version: HAPPIER_CLOUD_TERMS_VERSION } : undefined;
     const suppliedPassword = readRawFlagValue(args, '--password');
@@ -1295,6 +1300,8 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
             ? formatDifferentHomeRefusal(await getServerProfile(serverId)) : undefined);
         }
         const { serverUrl, apiServerUrl: serverApiUrl, serverIdentityId, addressChanged } = selected;
+        parseApplicationUrl(serverApiUrl);
+        warnAboutPrivateHomeHttp(serverApiUrl);
         const captured: CapturedNativeAttempt = {
           serverId,
           serverUrl,

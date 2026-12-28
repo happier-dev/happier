@@ -1,6 +1,6 @@
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { LocalServiceStartFailureDetailsV1Schema } from '../../local/services/launcher/v1.js';
-import { HomeApplicationOriginV1Schema } from '../../auth/homeApplicationOriginV1.js';
+import { HttpsOrLoopbackApplicationOriginV1Schema } from '../../auth/homeApplicationOriginV1.js';
 import { DeploymentReceiptSettlementFailureDetailsV1Schema, readDeploymentReceiptFailureCodeV1 } from '../../deployments/deploymentReceiptResultV1.js';
 import { DeploymentExecutionFailureDetailsV1Schema } from '../../deployments/deploymentReceiptEventsV1.js';
 import { ActionActorV1Schema } from '../actionRequestAttributionV1.js';
@@ -273,7 +273,7 @@ export const ManagedAgentStartFailureDetailsV1Schema: z.ZodMiniObject<{
 }));
 /** Selected, credential-free application carrier for guest reachability failures. */
 export const ManagedGuestHomeFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('managedGuestHome'), homeOrigin: HomeApplicationOriginV1Schema,
+  kind: z.literal('managedGuestHome'), homeOrigin: HttpsOrLoopbackApplicationOriginV1Schema,
   reason: z.optional(ManagedGuestHomeNetworkHintV1Schema),
   carrierFailure: z.optional(HomeEnrollmentCarrierFailureV1Schema),
 }));

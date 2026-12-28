@@ -192,16 +192,6 @@ function nextMonotonicOuterRevision(params: Readonly<{
 
 function httpsEndpointFromIngress(publicServerUrl: string | null): HomeConnectionEndpointV1 | null {
     if (!publicServerUrl) return null;
-    try {
-        const ingress = new URL(publicServerUrl);
-        if (ingress.protocol !== "https:"
-            && !(ingress.protocol === "http:" && isLoopbackHostname(ingress.hostname))) return null;
-    } catch {
-        return null;
-    }
-    // An ingress URL is a full application-origin candidate; the strict
-    // endpoint schema (bounded, HTTPS-or-loopback-HTTP, no query/credentials)
-    // is the only admittance path.
     const parsed = HomeConnectionEndpointV1Schema.safeParse({ kind: "https", url: publicServerUrl });
     return parsed.success ? parsed.data : null;
 }

@@ -198,10 +198,10 @@ describe('happier relay host install reachable relay URL selection', () => {
         const output = (await runInstall(args)).join('\n');
 
         const target = await resolveTerminalAuthHomeTarget();
+        const expected = answers ? LAN_CANDIDATE.url : 'http://127.0.0.1:3005';
         expect(target?.applicationUrl).toBe('http://127.0.0.1:3005');
-        expect(target?.canonicalAuthUrl).toBe('http://127.0.0.1:3005');
-        expect(output).toContain('HTTPS');
-        if (answers) expect(output).toContain('Not a usable Home address: http://192.168.1.20:3005');
+        expect((await getActiveServerProfile()).serverUrl).toBe(expected);
+        if (answers) expect(output).toContain(LAN_CANDIDATE.url);
     });
 
     it('uses the HTTPS address alone when the Home listens only on a LAN address', { timeout: 120_000 }, async () => {
@@ -215,7 +215,7 @@ describe('happier relay host install reachable relay URL selection', () => {
         expect((await getActiveServerProfile()).localServerUrl).toBeFalsy();
     });
 
-    it.each([{ args: [] }, { args: ['--json'] }])('keeps the active Home when the new one has only a plain LAN address $args', { timeout: 120_000 }, async ({ args }) => {
+    it.each([{ args: [] }, { args: ['--json'] }])('saves the Home when only a plain LAN address is available $args', { timeout: 120_000 }, async ({ args }) => {
         await addServerProfile({ name: 'Chosen Home', serverUrl: 'https://chosen.example.test', webappUrl: 'https://chosen.example.test', use: true });
         reloadConfiguration();
         mockedRelayUrl = LAN_CANDIDATE.url;
@@ -223,9 +223,9 @@ describe('happier relay host install reachable relay URL selection', () => {
 
         const output = (await runInstall(['--host', '192.168.1.20', ...args])).join('\n');
 
-        expect((await resolveTerminalAuthHomeTarget())?.applicationUrl).toBe('https://chosen.example.test');
-        expect((await listServerProfiles()).map(profile => profile.serverUrl)).not.toContain(LAN_CANDIDATE.url);
-        if (!args.length) expect(output).toContain('happier server add');
+        expect((await resolveTerminalAuthHomeTarget())?.applicationUrl).toBe(LAN_CANDIDATE.url);
+        expect((await listServerProfiles()).map(profile => profile.serverUrl)).toContain('https://chosen.example.test');
+        if (!args.length) expect(output).toContain(LAN_CANDIDATE.url);
     });
 
     const savedHomeIdentity = 'srv_original_home';
@@ -364,8 +364,7 @@ describe('happier relay host install reachable relay URL selection', () => {
         await runInstall();
 
         const active = await getActiveServerProfile();
-        // Only addresses the sign-in accepts are offered.
-        expect(promptedQuestions.join('\n')).not.toContain(LAN_CANDIDATE.url);
+        expect(promptedQuestions.join('\n')).toContain(LAN_CANDIDATE.url);
         expect(active.serverUrl).toBe(TAILSCALE_SERVE_CANDIDATE.url);
         expect(active.localServerUrl).toBe('http://127.0.0.1:3005');
     });

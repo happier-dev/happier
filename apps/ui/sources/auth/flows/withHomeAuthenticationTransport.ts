@@ -7,10 +7,11 @@ export async function withHomeAuthenticationTransport<T>(
     target: ResolvedHomeAuthenticationTarget,
     use: (transport: Omit<HomeAuthenticationTransport, 'runtimeOrigin'> & Readonly<{ runtimeOrigin?: string }>) => Promise<T>,
     signal?: AbortSignal,
+    certificateScope: 'home' | 'accountService' = 'home',
 ): Promise<T> {
     const { transport, close } = await acquireHomeAuthenticationTransport({
         serverIdentityId: target.serverIdentityId, canonicalServerUrl: target.canonicalServerUrl,
-        savedAddress: target.endpointUrl, certificateScope: 'home', signal,
+        savedAddress: target.endpointUrl, certificateScope, signal,
     });
     try {
         return await use({ ...transport, runtimeOrigin: transport.runtimeOrigin ?? undefined });

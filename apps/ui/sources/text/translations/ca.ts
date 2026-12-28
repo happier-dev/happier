@@ -8414,6 +8414,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Cap compte de ${home} fa servir aquesta clau de recuperació. Comprova la clau, o que aquest sigui el Home correcte.`,
         homeIdentityMismatch: ({ home }: { home: string }) =>
             `${home} ha respost com un Home diferent del que hi ha desat aquí. No s'ha iniciat cap sessió. Comprova l'adreça o afegeix aquest Home com un de nou.`,
+        privateHomeHttpNotice: "Aquesta adreça no està xifrada. Altres persones d’aquesta xarxa podrien llegir el que hi envies, incloses les dades d’inici de sessió.",
+        homeUseSavedHttpsAddress: ({ address }: { address: string }) => `Fes servir l’adreça HTTPS desada d’aquest Home: ${address}.`,
         homeAddressMismatchTitle: 'És aquest el Home correcte?',
         homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
           `Aquest Home estava desat amb ${saved}. Hi has arribat a ${reached}, i ara diu que la seva adreça principal és ${claimed}. Continua només si reconeixes aquestes adreces com el mateix Home.`,

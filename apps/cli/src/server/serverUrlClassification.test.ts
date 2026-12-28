@@ -26,6 +26,7 @@ describe('serverUrlClassification', () => {
   it('does not treat public hostnames as local-ish', () => {
     expect(isLocalishHostname('api.happier.dev')).toBe(false);
     expect(isLocalishHostname('example.com')).toBe(false);
+    expect(isLocalishHostname('home.office.ts.net')).toBe(false);
   });
 
   it('detects loopback http URLs', () => {
@@ -43,6 +44,7 @@ describe('serverUrlClassification', () => {
 
     expect(isInsecureRemoteHttpServerUrl('http://example.com:3005')).toBe(true);
     expect(isInsecureRemoteHttpServerUrl('http://127.0.0.1:3005')).toBe(false);
+    expect(isInsecureRemoteHttpServerUrl('http://home.office.ts.net:3005')).toBe(false);
     expect(isInsecureRemoteHttpServerUrl('https://example.com:3005')).toBe(false);
   });
 });

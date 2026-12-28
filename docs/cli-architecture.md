@@ -8903,7 +8903,7 @@ interoperability is retired. It does not import legacy relay configuration.
 
 In current 0.3 development, `home pair-device` also accepts an authenticated
 URL-only profile retained from 0.2 or created by Stack auth seeding. The shared
-terminal enrollment carrier verifies its selected HTTPS or loopback origin;
+terminal enrollment carrier verifies its selected Home application origin;
 the authenticated features projection supplies the complete Home descriptor.
 `serverProfiles.adoptServerProfileHomeConnectionDescriptor` persists it on that
 same immutable profile before pairing starts. When `HAPPIER_SERVER_URL` or a

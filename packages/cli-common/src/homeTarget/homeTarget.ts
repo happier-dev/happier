@@ -81,10 +81,18 @@ function nonEmptyString(value: unknown): string | null {
   return normalized || null;
 }
 
-function parseApplicationUrl(value: unknown): string {
+export function parseApplicationUrl(value: unknown): string {
   const parsed = HomeApplicationOriginV1Schema.safeParse(value);
   if (!parsed.success) {
-    throw new HomeTargetResolutionError('invalid_target', 'Home target URL is invalid');
+    let address = '';
+    if (typeof value === 'string') {
+      try {
+        address = new URL(value).origin;
+      } catch {
+        // An unparseable value may contain credentials, so omit it.
+      }
+    }
+    throw new HomeTargetResolutionError('invalid_target', `Home target URL is invalid${address ? ` (${address})` : ''}. Use HTTPS or HTTP on this computer or a private network.`);
   }
   return new URL(parsed.data).toString().replace(/\/+$/u, '');
 }

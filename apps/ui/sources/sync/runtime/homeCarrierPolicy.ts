@@ -1,3 +1,4 @@
+import { HttpsOrLoopbackApplicationOriginV1Schema } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import {
     acquireHomeCarrierByPolicy,
     createOwnedHomeCarrierRelease,
@@ -76,6 +77,7 @@ export type HomeCarrierAcquisitionInput = Readonly<{
     verification: IrohHomeTunnelVerification;
     credentials?: AuthCredentials;
     certificateScope?: 'home' | 'accountService';
+    directoryEnrollment?: true;
     certificate?: Readonly<{ attempt?: HomeCertificateAttempt; signal?: AbortSignal }>;
     acquireNative?: (input: IrohHomeTunnelAcquireInput) => Promise<IrohHomeRuntimeOriginLease>;
     /** Optional consumer-owned handoff for the verified HTTPS origin readiness lease. */
@@ -317,7 +319,10 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     };
     try {
     // The address the person kept or entered through is the chosen route, not proof of the Home.
-    if (selected?.runtimeOrigin) return await admitApplicationOrigin(selected.runtimeOrigin);
+    if (selected?.runtimeOrigin && (!input.directoryEnrollment
+        || HttpsOrLoopbackApplicationOriginV1Schema.safeParse(selected.runtimeOrigin).success)) {
+        return await admitApplicationOrigin(selected.runtimeOrigin);
+    }
     // A Home saved at its plain-HTTP address declares no origin the policy may carry; that address is its route.
     const canonicalServerUrl = input.descriptor.canonicalServerUrl;
     if (preferredTransport !== 'iroh' && isPlainHttpOrigin(canonicalServerUrl)

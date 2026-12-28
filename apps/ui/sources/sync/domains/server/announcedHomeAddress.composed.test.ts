@@ -203,8 +203,8 @@ describe('a Home that announces another address', () => {
     });
 
     it('asks a changed public address too while the main address stays the same', async () => {
-        await adoptHomeProfile({ descriptor: descriptorAt(BEFORE, 2, LOCAL), source: 'manual', descriptorAuthority: 'current_connection_observation' });
-        announced = descriptorAt(ANNOUNCED, 3, LOCAL);
+        await adoptHomeProfile({ descriptor: descriptorAt(BEFORE, 2), source: 'manual', descriptorAuthority: 'current_connection_observation' });
+        announced = descriptorAt(ANNOUNCED, 3, BEFORE);
         await connect();
         await settled();
         await reload();

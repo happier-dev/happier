@@ -9022,6 +9022,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Nenhuma conta em ${home} usa esta chave de recuperação. Verifique a chave ou se este é o Home certo.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} respondeu como um Home diferente do que está salvo aqui. Nenhuma sessão foi iniciada. Confira o endereço ou adicione esse Home como um novo.`,
+      privateHomeHttpNotice: "Este endereço não é criptografado. Outras pessoas nesta rede podem ler o que você envia, incluindo seus dados de acesso.",
+      homeUseSavedHttpsAddress: ({ address }: { address: string }) => `Use o endereço HTTPS salvo deste Home: ${address}.`,
       homeAddressMismatchTitle: 'Este é o Home correto?',
       homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
         `Este Home estava salvo em ${saved}. Você o acessou em ${reached}, e agora ele informa ${claimed} como endereço principal. Continue apenas se reconhecer esses endereços como o mesmo Home.`,

@@ -1,3 +1,4 @@
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import * as React from 'react';
@@ -10,6 +11,8 @@ import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthentica
 import { useHomeAuthenticationCertificate } from '@/components/account/auth/useHomeAuthenticationCertificate';
 import { useHomeEntryCertificateProblem } from '@/components/navigation/connectionStatus/useHomeCertificateProblem';
 import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
+import { StepFieldHelp } from '@/components/onboarding/unauthShell/StepFormParts';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
 import { composeWelcomeEntryModel, type WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { WelcomeEntryView } from '@/components/onboarding/preAuth/WelcomeEntryView';
@@ -51,6 +54,8 @@ export function HomeSignInPane(props: Readonly<{
     const catalog = useExactSavedHomeAuthenticationCatalog(profile);
     const label = resolveHomeDisplayLabel(profile, profile.id);
     const address = resolveHomeDisplayAddress(profile);
+    const transportNotice = isPrivateHttpHomeApplicationUrl(resolveHomeConnectionAddress(profile))
+        ? <StepFieldHelp>{t('errors.privateHomeHttpNotice')}</StepFieldHelp> : null;
     const paneBack = props.backControl !== 'host';
     // In the Add a Home sheet the head says "Sign in" for this Home; the view draws no greeting of its own.
     const inSheet = React.useContext(JourneyPanePresentationContext) === 'sheet';
@@ -206,6 +211,7 @@ export function HomeSignInPane(props: Readonly<{
         ) : null;
         return (
             <View style={styles.pane} testID="already-use-happier.pane.home-sign-in">
+                {transportNotice}
                 <WelcomeEntryView model={viewModel} compact={compact}
                     chosenWay={way ? { id: way.id, detail: wayHasDetail ? wayFlow : undefined } : undefined}
                     interaction={{
@@ -224,6 +230,7 @@ export function HomeSignInPane(props: Readonly<{
 
     return (
         <View style={styles.pane} testID="already-use-happier.pane.home-sign-in">
+            {transportNotice}
             {paneBack ? (
                 <HappierPressable testID="already-use-happier.another-way" accessibilityRole="button"
                     onPress={leave} style={styles.back}>

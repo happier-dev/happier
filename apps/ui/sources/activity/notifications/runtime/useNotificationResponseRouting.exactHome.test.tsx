@@ -1623,7 +1623,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
 
             notifications.listener!(permissionResponse({ actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
                 serverId: 'unverified-notification-id',
-                serverUrl: 'http://entered-home.example.test',
+                serverUrl: 'http://192.168.10.20:3005',
                 identifier: 'n-connected',
             }));
             // Plain http asks before anything is sent, so the answer can come after another intent.

@@ -20,6 +20,7 @@ import { getIrohHomeTunnelRuntime, disposeIrohHomeTunnelRuntime } from '@/sync/r
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { t } from '@/text';
+import { Modal } from '@/modal';
 
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('linked-home-address', { preserveGenerations: true });
@@ -230,6 +231,52 @@ describe.each(Object.keys(LINKS) as (keyof typeof LINKS)[])('a Home known only f
             expect(screen!.getTextContent()).not.toContain(new URL(link.claimed).host);
         }
     });
+});
+
+it.each([true, false])('requires a decision before signing in to an HTTP Home from a link (yes=%s)', async (accepted) => {
+    const address = 'http://10.200.94.10:3005';
+    answerAsHome(address);
+    const link = { claimed: address, leadsTo: address };
+    const home = await save(descriptorOf(link));
+    let answer!: (result: boolean) => void;
+    const prompt = vi.spyOn(Modal, 'confirm').mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const attempt = authenticate({ ...link, home, reached: address }, { kind: 'generated_key' });
+    try {
+        await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+        expect(prompt).toHaveBeenCalledWith(t('errors.homeAddressMismatchTitle'), expect.stringContaining(new URL(address).host), expect.anything());
+        expect(asked.filter(({ body, bearer }) => body || bearer)).toEqual([]);
+        answer(accepted);
+        await attempt;
+        if (accepted) expect(askedFor('/v1/auth')).toEqual([address]);
+        else expect(asked.filter(({ body, bearer }) => body || bearer)).toEqual([]);
+    } finally {
+        answer?.(false);
+        await attempt.catch(() => undefined);
+        prompt.mockRestore();
+    }
+});
+
+it('asks once before using a private HTTP address from a password reset link', async () => {
+    const address = 'http://10.200.94.10:3005';
+    const link = { claimed: address, leadsTo: address };
+    answerAsHome(address);
+    let answer!: (result: boolean) => void;
+    const prompt = vi.spyOn(Modal, 'confirm').mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    try {
+        await mount(<NativeAuthPasswordResetScreen token={'R'.repeat(43)} homeTarget={carrierOf(link)} />);
+        await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+        expect(asked.filter(({ body, bearer }) => body || bearer)).toEqual([]);
+        await act(async () => answer(true));
+        await until('native-auth-reset-password');
+        await fill('native-auth-reset-password', PASSWORD);
+        await fill('native-auth-reset-confirm', PASSWORD);
+        await screen!.pressByTestIdAsync('native-auth-reset-submit');
+        await sent('/v1/auth/password/reset/submit');
+        expect(prompt).toHaveBeenCalledTimes(1);
+    } finally {
+        answer?.(false);
+        prompt.mockRestore();
+    }
 });
 
 describe('the address the person chose, and a Home that confirmed its own', () => {

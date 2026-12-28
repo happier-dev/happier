@@ -8913,6 +8913,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Kein Konto auf ${home} nutzt diesen Wiederherstellungsschlüssel. Prüfe den Schlüssel oder ob dies das richtige Home ist.`,
         homeIdentityMismatch: ({ home }: { home: string }) =>
             `${home} hat als ein anderes Home geantwortet als das hier gespeicherte. Es wurde nichts angemeldet. Prüfe die Adresse oder füge dieses Home als neues hinzu.`,
+        privateHomeHttpNotice: "Diese Adresse ist nicht verschlüsselt. Andere in diesem Netzwerk könnten mitlesen, auch deine Anmeldedaten.",
+        homeUseSavedHttpsAddress: ({ address }: { address: string }) => `Verwende die gespeicherte HTTPS-Adresse dieses Home: ${address}.`,
         homeAddressMismatchTitle: 'Ist das das richtige Home?',
         homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
           `Dieses Home war unter ${saved} gespeichert. Du hast es über ${reached} erreicht, und es nennt jetzt ${claimed} als seine Hauptadresse. Fahre nur fort, wenn du diese Adressen als dasselbe Home erkennst.`,

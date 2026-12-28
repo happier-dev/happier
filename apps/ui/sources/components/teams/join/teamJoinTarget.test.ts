@@ -18,6 +18,7 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
+    adoptHomeProfile,
     buildHomeConnectionDescriptorForProfile,
     getServerProfileById,
     listServerProfiles,
@@ -126,6 +127,27 @@ describe('resolvePortableHomeLinkTarget', () => {
             serverId: profileId,
             target: { kind: 'saved_profile', profileRef: profileId },
         });
+    });
+
+    it.each([
+        { url: 'http://localhost:3010', kind: 'resolved' },
+        { url: 'http://127.0.0.1:3010', kind: 'resolved' },
+        { url: 'http://[::1]:3010', kind: 'resolved' },
+        { url: 'http://10.23.45.67:3010', kind: 'acquisition_required' },
+    ] as const)('uses the right link confirmation path for $url', async ({ url, kind }) => {
+        const homeServerIdentityId = 'srv_home_from_earlier_link';
+        const descriptor = {
+            v: 1 as const,
+            homeServerIdentityId,
+            canonicalServerUrl: url,
+            revision: 1,
+            endpoints: [{ kind: 'https' as const, url }],
+        };
+        await adoptHomeProfile({ descriptor, source: 'url', descriptorAuthority: 'advisory' });
+
+        const carrier = currentLinkCarrier({ homeServerIdentityId, canonicalServerUrl: url });
+        expect(resolvePortableHomeLinkTarget(carrier)).toMatchObject({ kind });
+        expect(resolvePortableHomeLinkTarget(homeServerIdentityId)).toMatchObject({ kind });
     });
 
     it('does not treat the carrier as a device-local profile id', async () => {

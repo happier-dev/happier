@@ -1,64 +1,16 @@
+import { classifyHomeHttpHostname, HomeApplicationOriginV1Schema, isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { isLoopbackHostname as isProtocolLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
-
-function stripBrackets(hostname: string): string {
-    const host = String(hostname ?? '').trim();
-    if (host.startsWith('[') && host.endsWith(']')) return host.slice(1, -1);
-    return host;
-}
-
-function isPrivateIpv4(hostname: string): boolean {
-    const host = String(hostname ?? '').trim();
-    const parts = host.split('.');
-    if (parts.length !== 4) return false;
-    const nums = parts.map((p) => Number(p));
-    if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-    const [a, b] = nums;
-    if (a === 10) return true;
-    if (a === 127) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 169 && b === 254) return true; // link-local
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT (used by some VPNs like Tailscale)
-    return false;
-}
-
-function isTailscaleIpv4(hostname: string): boolean {
-    return hostname.startsWith('100.') && isPrivateIpv4(hostname);
-}
 
 /** A tailnet or VPN address: private like a LAN one, but reached from elsewhere. */
 export function isPrivateNetworkHostname(hostname: string): boolean {
-    const host = stripBrackets(hostname).toLowerCase().replace(/\.$/, '');
-    if (!host) return false;
-    if (isTailscaleIpv4(host)) return true;
-    if (host.endsWith('.ts.net')) return true;
-    if (host.includes(':') && (host.startsWith('fc') || host.startsWith('fd'))) return true;
-    return false;
-}
-
-function isLocalishIpv6(hostname: string): boolean {
-    const raw = stripBrackets(hostname).toLowerCase();
-    if (!raw) return false;
-    if (raw === '::1') return true;
-    // ULA: fc00::/7 (typically fd00::/8)
-    if (raw.startsWith('fc') || raw.startsWith('fd')) return true;
-    // Link-local: fe80::/10
-    if (raw.startsWith('fe8') || raw.startsWith('fe9') || raw.startsWith('fea') || raw.startsWith('feb')) return true;
-    return false;
+    const range = classifyHomeHttpHostname(hostname);
+    return range === 'cgnat' || range === 'ula' || range === 'tailnet';
 }
 
 export function isLocalishHostname(hostname: string): boolean {
-    const host = stripBrackets(String(hostname ?? '').trim().toLowerCase());
-    if (!host) return false;
-
-    if (host === 'localhost' || host === '0.0.0.0' || host === '::1') return true;
-    if (host.endsWith('.localhost') || host.endsWith('.local')) return true;
-    if (!host.includes('.') && !host.includes(':')) return true; // likely a LAN hostname
-
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return isPrivateIpv4(host);
-    if (host.includes(':')) return isLocalishIpv6(host);
-
-    return false;
+    const range = classifyHomeHttpHostname(hostname);
+    // A tailnet hostname can also be a public HTTPS address.
+    return (range !== null && range !== 'tailnet') || normalizeHostnameForLoopbackCheck(hostname) === '0.0.0.0';
 }
 
 export function isLoopbackHostname(hostname: string): boolean {
@@ -87,12 +39,11 @@ export function isLoopbackServerUrl(serverUrl: string): boolean {
     }
 }
 
-/** Over http:// a public address lets others on the way read the sign-in; a LAN, tailnet or loopback one does not. */
 export function isInsecureRemoteHttpServerUrl(serverUrl: string): boolean {
     try {
         const url = new URL(serverUrl);
         if (url.protocol !== 'http:') return false;
-        return !isLocalishHostname(url.hostname) && !isPrivateNetworkHostname(url.hostname);
+        return classifyHomeHttpHostname(url.hostname) === null && !isLoopbackHostname(url.hostname);
     } catch {
         return false;
     }
@@ -111,8 +62,8 @@ export function canSafelyAutoAdoptCanonicalServerUrl(params: Readonly<{
         return false;
     }
 
-    if (advertised.protocol !== 'http:' && advertised.protocol !== 'https:') return false;
-    if (current.protocol === 'https:' && advertised.protocol === 'http:') return false;
+    if (!HomeApplicationOriginV1Schema.safeParse(params.advertisedUrl).success
+        || isHomeApplicationTransportDowngrade(params.currentUrl, params.advertisedUrl)) return false;
 
     const currentPath = current.pathname.replace(/\/+$/, '');
     const advertisedPath = advertised.pathname.replace(/\/+$/, '');

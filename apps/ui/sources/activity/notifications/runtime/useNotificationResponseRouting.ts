@@ -244,8 +244,8 @@ export function useNotificationResponseRouting(params: Readonly<{
                     const connected = await connectHomeAtAddress({
                         serverUrl,
                         source: 'notification',
-                        confirmInsecureHttp: async () => {
-                            const accepted = await questions.confirmInsecureHttp();
+                        confirmInsecureHttp: async (address) => {
+                            const accepted = await questions.confirmInsecureHttp(address);
                             if (accepted && !cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
                             return accepted;
                         },
@@ -257,7 +257,9 @@ export function useNotificationResponseRouting(params: Readonly<{
                     });
                     if (isInactive()) return;
                     if (connected.kind !== 'connected') {
-                        if (connected.kind === 'declined') clearPendingNotificationNav();
+                        if (connected.kind === 'declined' || (connected.kind === 'invalid_address' && connected.secureAddress)) {
+                            clearPendingNotificationNav();
+                        }
                         const message = homeConnectFailureMessage(connected);
                         if (message) Modal.alert(t('common.error'), message);
                         return;

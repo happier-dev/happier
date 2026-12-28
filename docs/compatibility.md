@@ -19575,7 +19575,7 @@ the same-revision conflict rule.
 Stack starts for an established Home wait for its matching authenticated
 descriptor before refreshing profile endpoints or starting the daemon. The
 existing readiness deadline owns that wait. A settled optional Iroh failure
-publishes the remaining explicitly configured HTTPS or loopback HTTP ingress at
+publishes the remaining explicitly configured HTTPS or private HTTP ingress at
 the next descriptor revision; it does not retire or replace the pinned native
 EndpointId. The existing `home.reachability.get` projection retains the typed
 Iroh state and failure reason. Recovery may restore the same native identity;

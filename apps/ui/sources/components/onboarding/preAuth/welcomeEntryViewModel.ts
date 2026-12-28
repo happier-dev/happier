@@ -2,6 +2,7 @@ import { describeHomeCertificateFailure } from '@/components/homes/add/homeClien
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import type { HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import type { OrganizationPolicyField } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { getAuthProvider } from '@/auth/providers/registry';
@@ -39,7 +40,7 @@ type Way = Readonly<{
 }>;
 
 type Notice = Readonly<{
-    slot: 'signup' | 'home' | 'service' | 'home_change';
+    slot: 'signup' | 'home' | 'service' | 'home_change' | 'home_transport';
     testID: string;
     kind: 'loading' | 'unavailable' | 'warning';
     title: string;
@@ -51,7 +52,7 @@ type Notice = Readonly<{
 /** Display-only payload shared by live Welcome and the opening window. */
 /** The facts about the Home a welcome is for: the focused Home's entry options, or one exact Home's catalog. */
 export type WelcomeHomeFacts = Pick<AuthEntryOptions, 'homeLabel' | 'homeName' | 'serverAvailability' | 'showAuthActions'
-    | 'authenticationActions' | 'isPersonalHome' | 'retentionDisclosure' | 'authEntryUnavailable' | 'authEntryRefusal' | 'certificateFailure' | 'verifiedServerFeatures'>;
+    | 'authenticationActions' | 'isPersonalHome' | 'retentionDisclosure' | 'authEntryUnavailable' | 'authEntryRefusal' | 'certificateFailure' | 'verifiedServerFeatures' | 'homeAddress'>;
 
 export type WelcomeEntryViewModel = Readonly<{
     /** The one quiet line naming the Home this welcome belongs to, above its heading (a Home reached by address). */
@@ -275,6 +276,10 @@ export function projectWelcomeEntryViewModel(
         if (display) (row.emphasis === 'tertiary' ? quietWays : doors).push({ index, display });
     });
     const notices: Notice[] = [];
+    if (input.hasHome && options.homeAddress && isPrivateHttpHomeApplicationUrl(options.homeAddress)) {
+        notices.push({ slot: 'home_transport', testID: 'welcome-home-plain-http', kind: 'warning',
+            title: t('errors.privateHomeHttpNotice') });
+    }
     let homeBlocked: WelcomeEntryViewModel['homeBlocked'];
     const signupClosed = (status === 'ready' || status === 'legacy') && options.showAuthActions
         && options.authenticationActions && !options.authenticationActions.some(({ action }) => action.id === 'provision');

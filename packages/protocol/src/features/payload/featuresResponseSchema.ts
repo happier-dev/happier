@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
-import { HomeApplicationOriginV1Schema } from '../../auth/homeApplicationOriginV1.js';
+import { HttpsOrLoopbackApplicationOriginV1Schema } from '../../auth/homeApplicationOriginV1.js';
 import {
   ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES,
   HomeConnectionDescriptorV1Schema,
@@ -24,7 +24,7 @@ export const HomeSignInServicePolicyV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({
     v: z.literal(1),
     mode: z.literal('external'),
-    endpoint: HomeApplicationOriginV1Schema,
+    endpoint: HttpsOrLoopbackApplicationOriginV1Schema,
     expectedServerIdentityId: z.optional(ServerIdentityIdSchema),
   }),
 ]));

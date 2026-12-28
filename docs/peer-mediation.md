@@ -148,13 +148,14 @@ unavailable.
 
 In 0.3 development, the canonical server publisher
 `homeConnectionDescriptorPublication.ts#httpsEndpointFromIngress` publishes an explicit
-ingress as a `kind: 'https'` endpoint when it uses HTTPS or loopback HTTP. The Protocol
-`HomeApplicationOriginV1Schema` and shared `isLoopbackHostname` own endpoint validation
-and loopback classification. LAN/public HTTP and URLs with credentials, queries, or
-fragments are rejected. Canonical identity alone never supplies an ingress endpoint.
-Loopback HTTP is a same-computer route without TLS confidentiality; it does not establish
-cross-device reachability. CLI first-contact trust still requires its exact selected
-HTTPS/loopback origin, and public projection never supplies exact descriptor authority.
+ingress as a `kind: 'https'` endpoint when it uses HTTPS or private network HTTP.
+`HomeApplicationOriginV1Schema` owns the explicit address policy and uses the shared
+`isLoopbackHostname` classification. The policy rejects public HTTP and URLs with
+credentials, queries, or fragments. Canonical identity alone never supplies an ingress
+endpoint. Loopback HTTP is a same-computer route. CLI first contact uses the person's
+selected address. The App confirms a private HTTP address supplied only by a link or QR
+code before using it for credentials. Public projection never supplies exact descriptor
+authority or downgrades a saved HTTPS Home to HTTP.
 
 Transport selection defaults to automatic. The 0.3 client-local Standard-only setting in the UI,
 or `HAPPIER_HOME_CARRIER_POLICY=standard_only` in the CLI/daemon process environment, prevents

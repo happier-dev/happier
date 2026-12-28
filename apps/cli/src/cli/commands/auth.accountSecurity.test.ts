@@ -55,10 +55,10 @@ describe('trusted interactive CLI Account Security vertical', () => {
     home = await createTempDir('happier-account-security-');
     env.patch({
       HAPPIER_HOME_DIR: home,
-      HAPPIER_SERVER_URL: 'http://account.test',
-      HAPPIER_PUBLIC_SERVER_URL: 'http://account.test',
+      HAPPIER_SERVER_URL: 'http://account.localhost',
+      HAPPIER_PUBLIC_SERVER_URL: 'http://account.localhost',
       HAPPIER_LOCAL_SERVER_URL: undefined,
-      HAPPIER_WEBAPP_URL: 'http://account.test',
+      HAPPIER_WEBAPP_URL: 'http://account.localhost',
       HAPPIER_TOKEN: undefined,
       HAPPIER_ACCOUNT_SETTINGS_MODE: 'never',
       HAPPIER_ACTIONS_SETTINGS_V1: undefined,
@@ -83,7 +83,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     'demands only the HTTP reads needed for shared Account security admission (%s)', async scenario => {
     env.patch({ HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' });
     // Each row exercises the first invocation against its own Home.
-    const runtimeOrigin = `http://${scenario}.runtime.account.test`;
+    const runtimeOrigin = `http://${scenario}.runtime.account.localhost`;
     const release = publishServerHttpRuntimeOrigin(runtimeOrigin, 'iroh');
     const app = fastify();
     const requests: string[] = [];
@@ -154,7 +154,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
         password: { status: 'enrolled', revision: 2 },
       };
     });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     try {
       env.patch({ HAPPIER_TOKEN: apiToken });
@@ -214,7 +214,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
         error: 'Not Found',
         message: 'Account Security is unavailable on this Home.',
       }));
-      const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+      const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
       const output = captureConsoleText();
       try {
         env.patch({ HAPPIER_TOKEN: apiToken });
@@ -241,7 +241,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
       hits += 1;
       return { v: 1, status: 'updated' };
     });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     try {
       await writeCredentialsTokenOnly({ token: 'interactive' });
@@ -330,7 +330,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     const app = fastify();
     const homeRequests: string[] = [];
     app.addHook('onRequest', async request => { homeRequests.push(request.url); });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     try {
       await writeCredentialsTokenOnly({ token: storedSignInFixture({
@@ -356,7 +356,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     const app = fastify();
     const homeRequests: string[] = [];
     app.addHook('onRequest', async request => { homeRequests.push(request.url); });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     const input = Readable.from([JSON.stringify({ v: 1, secrets })]);
     const readStdin = vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(() => input[Symbol.asyncIterator]());
@@ -446,7 +446,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
       expect(request.body).toEqual({ v: 1, verificationToken });
       return { v: 1, status: 'updated' };
     });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     const input = Readable.from([JSON.stringify({ v: 1, secrets: { verificationToken } })]);
     const readStdin = vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(() => input[Symbol.asyncIterator]());
@@ -470,7 +470,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
       hits += 1;
       return { error: 'invalid_request' };
     });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     try {
       await writeCredentialsTokenOnly({ token: 'interactive' });
@@ -492,7 +492,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
   it('reaches the Home recovery challenge with a valid leading-hyphen key from JSON stdin', async () => {
     const app = fastify();
     app.post('/v1/auth/challenge', async (_request, reply) => reply.code(503).send({ error: 'unavailable' }));
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.localhost' });
     const output = captureConsoleText();
     const recoveryKey = Buffer.alloc(32, 0xf8).toString('base64url');
     try {

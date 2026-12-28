@@ -8767,6 +8767,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Żadne konto w ${home} nie używa tego klucza odzyskiwania. Sprawdź klucz lub czy to właściwy Home.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} odpowiedział jako inny Home niż ten zapisany tutaj. Nikt nie został zalogowany. Sprawdź adres lub dodaj ten Home jako nowy.`,
+      privateHomeHttpNotice: "Ten adres nie jest szyfrowany. Inni użytkownicy tej sieci mogą odczytać przesyłane dane, w tym dane logowania.",
+      homeUseSavedHttpsAddress: ({ address }: { address: string }) => `Użyj zapisanego adresu HTTPS tego Home: ${address}.`,
       homeAddressMismatchTitle: 'Czy to właściwy Home?',
       homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
         `Ten Home był zapisany pod adresem ${saved}. Połączyłeś się z nim pod adresem ${reached}, a teraz podaje on ${claimed} jako swój główny adres. Kontynuuj tylko wtedy, gdy rozpoznajesz te adresy jako ten sam Home.`,

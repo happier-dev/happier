@@ -66,7 +66,7 @@ const terminalBearer = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', 
 
 function installNativeAuthTransport(app: FastifyInstance, mode: 'plain' | 'e2ee' = 'plain', failRegistration = false, older = false, reportedAddress?: string): () => void {
   // Only the Home HTTP boundary is substituted; both transports see the same routes.
-  const origin = 'http://account.test';
+  const origin = 'http://account.localhost';
   const features = {
     features: {},
     capabilities: {
@@ -131,11 +131,11 @@ describe('native email and recovery CLI commands', () => {
     home = await createTempDir('happier-native-email-command-');
     env.patch({
       HAPPIER_HOME_DIR: home,
-      HAPPIER_SERVER_URL: 'http://account.test',
-      HAPPIER_PUBLIC_SERVER_URL: 'http://account.test',
+      HAPPIER_SERVER_URL: 'http://account.localhost',
+      HAPPIER_PUBLIC_SERVER_URL: 'http://account.localhost',
       HAPPIER_LOCAL_SERVER_URL: undefined,
       HAPPIER_ACTIVE_SERVER_ID: undefined,
-      HAPPIER_WEBAPP_URL: 'http://account.test',
+      HAPPIER_WEBAPP_URL: 'http://account.localhost',
       HAPPIER_TOKEN: undefined,
     });
     reloadConfiguration();
@@ -158,7 +158,7 @@ describe('native email and recovery CLI commands', () => {
     app.post('/v1/auth/challenge', async () => ({
       challengeId: 'missing-account-challenge', nonce: 'one-missing-account-nonce',
       issuedAt: '2026-09-10T10:00:00.000Z', expiresAt: '2026-09-10T18:00:00.000Z',
-      audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' },
+      audience: { origin: 'http://account.localhost', serverIdentityId: 'srv_home' },
     }));
     let proofRequests = 0;
     app.post('/v1/auth', async (request, reply) => {
@@ -202,7 +202,7 @@ describe('native email and recovery CLI commands', () => {
       challenges++;
       return { challengeId: 'challenge-existing-account', nonce: 'nonce-existing-account',
         issuedAt: '2026-09-10T10:00:00.000Z', expiresAt: '2026-09-10T18:00:00.000Z',
-        audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' } };
+        audience: { origin: 'http://account.localhost', serverIdentityId: 'srv_home' } };
     });
     app.post('/v1/auth', async () => ({ success: true, token: terminalBearer }));
     const restore = installNativeAuthTransport(app, 'e2ee');
@@ -264,7 +264,7 @@ describe('native email and recovery CLI commands', () => {
     const challenge = {
       challengeId: 'rotated-home-challenge', nonce: 'one-rotated-home-nonce',
       issuedAt: '2026-09-10T10:00:00.000Z', expiresAt: '2026-09-10T18:00:00.000Z',
-      audience: { origin: 'http://account.test', serverIdentityId: homeId },
+      audience: { origin: 'http://account.localhost', serverIdentityId: homeId },
     };
     app.post('/v1/auth/challenge', async () => challenge);
     app.post('/v1/auth', async request => {
@@ -506,7 +506,7 @@ describe('native email and recovery CLI commands', () => {
     app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }));
     app.post('/v1/auth/email/login', async () => ({ token: terminalBearer }));
     const restore = installNativeAuthTransport(app);
-    const saved = { serverId: configuration.activeServerId, serverUrl: 'http://account.test' };
+    const saved = { serverId: configuration.activeServerId, serverUrl: 'http://account.localhost' };
     await saveHttpHomeIdentityId({ ...saved, homeServerIdentityId: 'srv_before_reinstall' });
     const output = captureConsoleJsonOutput<unknown>();
     try {
@@ -556,7 +556,7 @@ describe('native email and recovery CLI commands', () => {
     app.post('/v1/auth/challenge', async () => ({
       challengeId: 'renewal-challenge', nonce: 'renewal-nonce',
       issuedAt: '2026-09-10T10:00:00.000Z', expiresAt: '2026-09-10T18:00:00.000Z',
-      audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' },
+      audience: { origin: 'http://account.localhost', serverIdentityId: 'srv_home' },
     }));
     app.post('/v1/auth', async () => ({ success: true, token: initialToken }));
     app.get('/v1/account/encryption/currentness', async () => createAccountSealCurrentnessFixture(
@@ -624,9 +624,9 @@ describe('native email and recovery CLI commands', () => {
   });
 
   it.each([
-    { canonicalUrl: 'http://account.test', audienceOrigin: 'http://account.test', identity: 'srv_home', succeeds: true },
+    { canonicalUrl: 'http://account.localhost', audienceOrigin: 'http://account.localhost', identity: 'srv_home', succeeds: true },
     { canonicalUrl: 'https://public.account.test', audienceOrigin: 'https://public.account.test', identity: 'srv_home', succeeds: true },
-    { canonicalUrl: 'https://public.account.test', audienceOrigin: 'http://account.test', identity: 'srv_home', succeeds: false, failureCode: 'home-address-mismatch' },
+    { canonicalUrl: 'https://public.account.test', audienceOrigin: 'http://account.localhost', identity: 'srv_home', succeeds: false, failureCode: 'home-address-mismatch' },
     { canonicalUrl: 'https://public.account.test', audienceOrigin: 'https://other.account.test', identity: 'srv_home', succeeds: false, failureCode: 'home-address-mismatch' },
     { canonicalUrl: 'https://public.account.test', audienceOrigin: 'https://public.account.test', identity: 'srv_other', succeeds: false, failureCode: 'home-identity-mismatch' },
     { canonicalUrl: 'https://public.account.test', audienceOrigin: 'https://public.account.test', identity: 'srv_home', succeeds: true, failRegistration: true },
@@ -639,7 +639,7 @@ describe('native email and recovery CLI commands', () => {
     : index === 2 || index === 5
       ? ['canonical', 'stdin'] as const
     : ['canonical'] as const).map((entry) => ({ ...scenario, entry, enrolled: index === 0 && entry === 'canonical' }))))('binds $entry recovery login to canonical $canonicalUrl and audience $audienceOrigin / $identity ($failRegistration)', async ({ canonicalUrl, audienceOrigin, identity, succeeds, failRegistration, failureCode, entry, enrolled, reportedAddress }) => {
-    env.patch({ HAPPIER_PUBLIC_SERVER_URL: canonicalUrl, HAPPIER_LOCAL_SERVER_URL: 'http://account.test', HAPPIER_ACTIVE_SERVER_ID: 'stack_qa__id_default' });
+    env.patch({ HAPPIER_PUBLIC_SERVER_URL: canonicalUrl, HAPPIER_LOCAL_SERVER_URL: 'http://account.localhost', HAPPIER_ACTIVE_SERVER_ID: 'stack_qa__id_default' });
     reloadConfiguration();
     const app = fastify();
     const recoverySecret = new Uint8Array(32).fill(7);
@@ -771,7 +771,7 @@ describe('native email and recovery CLI commands', () => {
     app.post('/v1/auth/challenge', async (_request, reply) => registration ? {
       challengeId: 'older-home-challenge', nonce: 'older-home-nonce',
       issuedAt: '2026-09-10T10:00:00.000Z', expiresAt: '2026-09-10T18:00:00.000Z',
-      audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' },
+      audience: { origin: 'http://account.localhost', serverIdentityId: 'srv_home' },
     } : reply.code(status ?? 500).send(body));
     app.post('/v1/auth', async () => ({ success: true, token: terminalBearer }));
     app.get('/v1/account/encryption/currentness', async () => createAccountSealCurrentnessFixture(
@@ -862,7 +862,7 @@ describe('native email and recovery CLI commands', () => {
     app.post('/v1/auth/challenge', async () => ({
       challengeId: 'provision-challenge', nonce: 'provision-nonce',
       issuedAt: '2026-10-11T12:00:00Z', expiresAt: '2026-10-11T13:00:00Z',
-      audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' },
+      audience: { origin: 'http://account.localhost', serverIdentityId: 'srv_home' },
     }));
     app.post('/v1/auth/email/provision', async () => ({ accountId: 'account-1', teamId: null, token: terminalBearer }));
     // A Home answers a just-created Account like this until its first enrollment.
@@ -891,8 +891,8 @@ describe('native email and recovery CLI commands', () => {
   });
 
   it.each([
-    { json: true, address: 'http://account.test' },
-    { json: false, address: 'http://account.test' },
+    { json: true, address: 'http://account.localhost' },
+    { json: false, address: 'http://account.localhost' },
     { json: true, address: null },
   ])('says the Account exists when this computer cannot be registered, and email sign-in then opens the same recovery key (json=$json, address=$address)', async ({ json, address }) => {
     const app = fastify();
@@ -963,7 +963,7 @@ describe('native email and recovery CLI commands', () => {
       const { envelope } = await prepareNativeEmailPasswordCredential({ password, secret });
       const challenge = { challengeId: 'sign-in-challenge', nonce: 'sign-in-nonce',
         issuedAt: '2026-10-11T12:00:00Z', expiresAt: '2026-10-11T13:00:00Z',
-        audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' } };
+        audience: { origin: 'http://account.localhost', serverIdentityId: 'srv_home' } };
       const calls = { machines: 0, created: 0, signedIn: 0, signedOut: 0 };
       app.addHook('onRequest', async request => {
         if (request.method === 'POST' && request.url === '/v1/machines') calls.machines++;
@@ -1027,7 +1027,7 @@ describe('native email and recovery CLI commands', () => {
     app.post('/v1/auth/challenge', async () => ({ challengeId: 'provision-challenge', nonce: 'provision-nonce',
       issuedAt: '2026-10-11T12:00:00Z', expiresAt: '2026-10-11T13:00:00Z', audience: { origin: null, serverIdentityId: 'srv_home' } }));
     app.post('/v1/auth/email/provision', async (_request, reply) => { provisioned += 1; return reply.code(500).send({}); });
-    const restore = installNativeAuthTransport(app, 'e2ee', false, false, 'http://account.test');
+    const restore = installNativeAuthTransport(app, 'e2ee', false, false, 'http://account.localhost');
     const output = captureConsoleJsonOutput<unknown>();
     try {
       await handleAuthCommand(['email', 'provision', '--email', 'person@example.test', '--mode', 'e2ee',

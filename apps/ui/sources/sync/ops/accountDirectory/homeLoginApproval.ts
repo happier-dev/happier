@@ -270,7 +270,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                 createRequesterKeyPair: async () => { throw new Error('not used'); },
                 requestAssertion: async () => { throw new Error('not used'); },
                 openHomeTransport: async (home) => {
-                    const resolved = await resolveHomeEnrollmentTransport(home.connectionDescriptor);
+                    const resolved = await resolveHomeEnrollmentTransport(home.connectionDescriptor, { directoryEnrollment: true });
                     if (!resolved.ok) {
                         const retryable = resolved.reason === 'iroh_transport_unavailable';
                         throw new HomeEnrollmentBoundaryError(retryable

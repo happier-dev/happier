@@ -671,7 +671,7 @@ describe('acquireEligibleHomeCarrier', () => {
                 ...baseInput.descriptor,
                 endpoints: [
                     { kind: 'iroh', ...endpoint },
-                    { kind: 'https', url: 'HTTPS://Public.Example.test:443/api///?ignored=yes#fragment' },
+                    { kind: 'https', url: 'HTTPS://Public.Example.test:443/api///' },
                 ],
             },
         })).resolves.toEqual({

@@ -1,3 +1,6 @@
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { confirmLinkedHomeHttpAddress } from '@/auth/flows/homeAddressTrust';
 import { Platform } from 'react-native';
 import type { TerminalAuthRequestStatus } from '@happier-dev/protocol/auth/terminalApproval';
 import { readAuthRequestStatus, TerminalApprovalRefusal, type AdmittedTerminalAuthRequest } from '@/auth/flows/approve';
@@ -15,7 +18,8 @@ import { focusTerminalConnectHome } from './focusTerminalConnectHome';
 import { clearPendingTerminalConnect, getPendingTerminalConnect, setPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import { isTerminalPairingExpired } from '@/sync/domains/pending/pendingTerminalConnect.shared';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { getActiveServerUrl, resolveServerProfileForPortableIdentity, resolveUniqueServerProfileByUrl, buildHomeConnectionDescriptorForProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerUrl, resolveLinkOnlyHomeDescriptor, resolveServerProfileForPortableIdentity, resolveUniqueServerProfileByUrl, buildHomeConnectionDescriptorForProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { isSelectedHomeConnectionAddress, resolveHomeConnectionAddress, resolveHttpsHomeAddressForUnselectedHttp } from '@/sync/domains/server/homeAddressSelection';
 import { normalizeServerUrl, setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { shouldSwitchToServerUrl } from '@/sync/domains/server/url/serverUrlOverridePolicy';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
@@ -123,10 +127,34 @@ export async function resolveTerminalConnectLinkState(
         signal?.throwIfAborted();
         let status: TerminalAuthRequestStatus | undefined;
         let profile = resolveSavedHomeForTerminalLink(usable);
+        let descriptor = request.homeConnectionDescriptor;
+        if (descriptor) {
+            const saved = resolveServerProfileForPortableIdentity(usable.serverIdentityId);
+            const savedProfile = saved.kind === 'resolved' ? saved.profile : null;
+            const candidateAddress = resolveDescriptorApplicationOrigin(descriptor);
+            const secureAddress = savedProfile && candidateAddress
+                ? resolveHttpsHomeAddressForUnselectedHttp(savedProfile, candidateAddress) : null;
+            if (savedProfile && secureAddress) {
+                profile = savedProfile;
+                descriptor = buildHomeConnectionDescriptorForProfile(profile) ?? buildEstablishedHomeTransportDescriptor({
+                    canonicalServerUrl: secureAddress, homeServerIdentityId: usable.serverIdentityId,
+                }) ?? undefined;
+                if (!descriptor) return {
+                    ...unavailable, homeFailure: { kind: 'invalid_address', secureAddress },
+                };
+            } else if (candidateAddress && isPrivateHttpHomeApplicationUrl(candidateAddress)
+                && (!savedProfile || resolveLinkOnlyHomeDescriptor(savedProfile) || !isSelectedHomeConnectionAddress(savedProfile, candidateAddress))
+                && !await confirmLinkedHomeHttpAddress(candidateAddress, signal)) {
+                return { kind: 'declined' };
+            }
+        } else if (profile?.serverIdentityId && resolveLinkOnlyHomeDescriptor(profile)
+            && !await confirmLinkedHomeHttpAddress(resolveHomeConnectionAddress(profile), signal)) {
+            return { kind: 'declined' };
+        }
         const target = await resolveTerminalConnectPreAuthTarget({
             requestedServerUrl: profile?.serverUrl ?? request.serverUrl,
             activeServerUrl,
-            homeConnectionDescriptor: request.homeConnectionDescriptor,
+            homeConnectionDescriptor: descriptor,
             allowLegacyLoopbackOverride: options.allowLoopbackServerOverride,
             transportOptions: { certificate: { attempt: certificateAttempt, signal } },
             onTransport: async transport => { status = await readStatus(transport); },
@@ -143,7 +171,6 @@ export async function resolveTerminalConnectLinkState(
             return { ...unavailable, code: target.transportFailure };
         }
 
-        let descriptor = request.homeConnectionDescriptor;
         let saveHome: AdmittedTerminalConnect['saveHome'];
         if (!descriptor) {
             profile ??= resolveUniqueServerProfileByUrl(serverUrl);
@@ -199,7 +226,10 @@ export async function resolveTerminalConnectLinkState(
 
         const admitted: AdmittedTerminalConnect = {
             kind: 'ready',
-            request: { ...usable, serverUrl: targetHomeUrl },
+            request: {
+                ...usable, serverUrl: targetHomeUrl,
+                ...(request.homeConnectionDescriptor ? { homeConnectionDescriptor: descriptor } : {}),
+            },
             admittedRequest: { installationBindingCandidate: status.installationBindingCandidate },
             ...(profile ? { admittedProfile: profile } : {}),
             ...(saveHome ? { saveHome } : {}),

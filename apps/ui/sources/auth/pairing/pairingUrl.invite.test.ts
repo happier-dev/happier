@@ -42,6 +42,12 @@ describe('HomeQrInviteV2 deep link', () => {
         expect(link.length).toBeLessThan(4_096);
     });
 
+    it('round-trips a QR invite that names a Home at a private HTTP address', () => {
+        const url = 'http://10.200.94.10:3005';
+        const invite = { ...INVITE_BASE, home: { ...INVITE_BASE.home, canonicalServerUrl: url, endpoints: [{ kind: 'https' as const, url }] } };
+        expect(parseHomeQrInviteDeepLink(buildHomeQrInviteDeepLink({ invite }))).toEqual({ invite });
+    });
+
     it('round-trips the invite through the strict protocol schema', () => {
         const link = buildHomeQrInviteDeepLink({ invite: INVITE_BASE });
         expect(parseHomeQrInviteDeepLink(link)).toEqual({ invite: INVITE_BASE });

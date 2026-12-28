@@ -8920,6 +8920,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Ninguna cuenta en ${home} usa esta clave de recuperación. Revisa la clave o que este sea el Home correcto.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} respondió como un Home distinto al guardado aquí. No se inició ninguna sesión. Comprueba la dirección o añade ese Home como uno nuevo.`,
+      privateHomeHttpNotice: "Esta dirección no está cifrada. Otras personas de esta red podrían leer lo que envías, incluidos tus datos de inicio de sesión.",
+      homeUseSavedHttpsAddress: ({ address }: { address: string }) => `Usa la dirección HTTPS guardada de este Home: ${address}.`,
       homeAddressMismatchTitle: '¿Es este el Home correcto?',
       homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
         `Este Home estaba guardado en ${saved}. Llegaste a él en ${reached}, y ahora dice que su dirección principal es ${claimed}. Continúa solo si reconoces estas direcciones como el mismo Home.`,

@@ -65,7 +65,7 @@ happier relay host install --expose
 happier relay host install --host 192.168.1.25
 ```
 
-`happier relay access ...` is a separate share/public URL strategy. Installing with `--lan` does not configure Tailscale, Cloudflare, or any other access provider. Signing in needs an HTTPS address, or the loopback address on the computer itself. A Home that listens only on a LAN address is therefore not selected until you put HTTPS in front of it and add that address with `happier server add`.
+`happier relay access ...` is a separate share/public URL strategy. Installing with `--lan` does not configure Tailscale, Cloudflare, or any other access provider. The native App and terminal can sign in to an HTTP Home using its private network address. This address isn't encrypted. Others in this network could read along, including your sign-in. A Home that listens only on a LAN address can use that address, and the installer prefers HTTPS or its loopback address when available. An ordinary browser still requires HTTPS to open the web UI on a LAN address.
 
 Inspect current relay access status:
 

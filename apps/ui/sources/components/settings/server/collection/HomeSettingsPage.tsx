@@ -1,3 +1,4 @@
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { Redirect, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
@@ -24,6 +25,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useHomeAdministrationSettingsAdmission } from '@/hooks/home/useHomeAdministrationSettingsAdmission';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isServerProfilePersonalHomeBootstrapCompleted, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { retrySessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
@@ -166,6 +168,9 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
             />
 
             <OrganizationPolicyFieldNotice field="home" />
+            {isPrivateHttpHomeApplicationUrl(resolveHomeConnectionAddress(profile)) ? (
+                <AttentionBanner testID="settings.homes.home.private-http" title={t('errors.privateHomeHttpNotice')} />
+            ) : null}
             {certificateProblem ? (
                 <AttentionBanner
                     testID="settings.homes.home.attention"

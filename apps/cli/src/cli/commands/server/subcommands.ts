@@ -1,4 +1,7 @@
 import chalk from 'chalk';
+import { parseApplicationUrl } from '@happier-dev/cli-common/homeTarget';
+import { HomeApplicationOriginV1Schema, isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import {
@@ -35,7 +38,6 @@ import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { tailscaleServeHttpsUrlForInternalServerUrl } from '@/integrations/tailscale/tailscaleServe';
 import { fetchServerAdvertisedUrls } from '@/server/serverCapabilities';
 import {
-  isInsecureRemoteHttpServerUrl,
   isLocalishServerUrl,
   isLoopbackHttpServerUrl,
 } from '@/server/serverUrlClassification';
@@ -327,7 +329,7 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
       serverUrlRaw = (await promptInput('Home address (https://...): ')).trim();
     }
 
-    const serverUrlForDefaults = normalizeUrlOrThrow(serverUrlRaw, '--server-url');
+    const serverUrlForDefaults = parseApplicationUrl(serverUrlRaw);
     if (!name) {
       const defaultName = defaultNameFromUrl(serverUrlForDefaults);
       const answer = await promptInput(`Name for this Home [${defaultName}]: `);
@@ -352,8 +354,8 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     }
   }
 
-  let serverUrl = normalizeUrlOrThrow(serverUrlRaw, '--server-url');
-  let localServerUrl = localServerUrlRaw ? normalizeUrlOrThrow(localServerUrlRaw, '--local-server-url') : '';
+  let serverUrl = parseApplicationUrl(serverUrlRaw);
+  let localServerUrl = localServerUrlRaw ? parseApplicationUrl(localServerUrlRaw) : '';
 
   if (!publicServerUrlRaw && shouldAutoInferPublicServerUrl() && isLoopbackHttpServerUrl(serverUrl) && !localServerUrl) {
     const inferred = await tailscaleServeHttpsUrlForInternalServerUrl({
@@ -384,10 +386,12 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
       const advertisedCanonical = advertised?.canonicalServerUrl ?? null;
       const advertisedWebappUrl = advertised?.webappUrl ?? null;
 
-      if (advertisedCanonical && advertisedCanonical !== serverUrl) {
+      if (advertisedCanonical && advertisedCanonical !== serverUrl
+        && HomeApplicationOriginV1Schema.safeParse(advertisedCanonical).success
+        && !isHomeApplicationTransportDowngrade(serverUrl, advertisedCanonical)) {
         const shouldAdopt = canPrompt
           ? parseYesNoWithDefault(await promptInput(`Server reports canonical URL ${advertisedCanonical}. Use it? [Y/n]: `), true)
-          : (!localServerUrl && !requiresCertificate && (isLocalishServerUrl(serverUrl) || isInsecureRemoteHttpServerUrl(serverUrl)));
+          : (!localServerUrl && !requiresCertificate && isLocalishServerUrl(serverUrl));
 
         if (shouldAdopt) {
           if (!localServerUrl && (requiresCertificate || isLocalishServerUrl(serverUrl))) {
@@ -419,6 +423,7 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     ? normalizeUrlOrThrow(webappUrlRaw, '--webapp-url')
     : defaultWebappUrlFromServerUrl(serverUrl);
 
+  warnAboutPrivateHomeHttp(localServerUrl || serverUrl);
   const created = await addServerProfile({ name, serverUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse, clientCertificate });
 
   if (json) {
@@ -545,7 +550,7 @@ async function cmdTest(args: string[], selection?: EphemeralResolvedServerSelect
   const nonFlagArgs = args.filter((a) => !String(a).startsWith('-'));
   const identifier = String(nonFlagArgs[0] ?? '').trim() || selection?.homeTarget.profileId;
   const profile = identifier ? await getServerProfile(identifier) : selection ?? await getActiveServerProfile();
-  const url = profile.localServerUrl ?? profile.serverUrl;
+  const url = parseApplicationUrl(profile.localServerUrl ?? profile.serverUrl);
   const trial = await prepareHomeCertificateTrial(url, 'clientCertificate' in profile ? profile.clientCertificate : undefined, { savedFiles: true });
   const result = await probeServerVersion(url, trial?.fetch).finally(() =>
     trial?.close().catch(() => logger.warn('Failed to release the Home connection trial.')),
@@ -636,8 +641,8 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
     }
   }
 
-  let serverUrl = normalizeUrlOrThrow(serverUrlRaw, '--server-url');
-  let localServerUrl = localServerUrlRaw ? normalizeUrlOrThrow(localServerUrlRaw, '--local-server-url') : '';
+  let serverUrl = parseApplicationUrl(serverUrlRaw);
+  let localServerUrl = localServerUrlRaw ? parseApplicationUrl(localServerUrlRaw) : '';
 
   if (!serverId && !publicServerUrlRaw && shouldAutoInferPublicServerUrl() && isLoopbackHttpServerUrl(serverUrl) && !localServerUrl) {
     const inferred = await tailscaleServeHttpsUrlForInternalServerUrl({
@@ -658,9 +663,11 @@ async function cmdSet(args: string[], options: ServerSubcommandOptions): Promise
       const advertisedCanonical = advertised?.canonicalServerUrl ?? null;
       const advertisedWebappUrl = advertised?.webappUrl ?? null;
 
-      if (advertisedCanonical && advertisedCanonical !== serverUrl) {
+      if (advertisedCanonical && advertisedCanonical !== serverUrl
+        && HomeApplicationOriginV1Schema.safeParse(advertisedCanonical).success
+        && !isHomeApplicationTransportDowngrade(serverUrl, advertisedCanonical)) {
         // cmdSet is always non-interactive today; adopt only when the current serverUrl is unshareable or insecure.
-        const shouldAdopt = !localServerUrl && (isLocalishServerUrl(serverUrl) || isInsecureRemoteHttpServerUrl(serverUrl));
+        const shouldAdopt = !localServerUrl && isLocalishServerUrl(serverUrl);
         if (shouldAdopt) {
           if (isLocalishServerUrl(serverUrl)) {
             localServerUrl = serverUrl;

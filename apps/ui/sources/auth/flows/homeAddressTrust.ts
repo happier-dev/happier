@@ -1,3 +1,4 @@
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import type { KeyChallengeV2Audience } from '@happier-dev/protocol/auth/keyChallenge';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -55,4 +56,17 @@ export async function confirmAlternateIssuedHomeAddress(params: Readonly<{
         }),
         { confirmText: t('common.continue'), cancelText: t('common.cancel') },
     );
+}
+
+/** A link supplies an address, but the person supplies permission to send secrets over plain HTTP. */
+export async function confirmLinkedHomeHttpAddress(address: string, signal?: AbortSignal): Promise<boolean> {
+    signal?.throwIfAborted();
+    if (!isPrivateHttpHomeApplicationUrl(address)) return true;
+    const accepted = await Modal.confirm(
+        t('errors.homeAddressMismatchTitle'),
+        `${address}\n\n${t('errors.privateHomeHttpNotice')}`,
+        { confirmText: t('common.continue'), cancelText: t('common.cancel'), signal },
+    );
+    signal?.throwIfAborted();
+    return Boolean(accepted);
 }

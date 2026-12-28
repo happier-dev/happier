@@ -687,17 +687,6 @@ async function runExecutableHomeAuthentication(
                     && current.certificateTarget.status === 'ready'
                     && current.certificateTarget.applicationUrl === certificateTarget.applicationUrl;
             };
-            const ordinaryTransport = homeTransportFields(await acquireHomeTransport(resolvedTarget));
-            const requestOrdinaryHome = createServerFetchAtEndpoint({
-                endpointUrl: callbackTarget.serverUrl,
-                serverId: callbackTarget.serverId,
-                ...ordinaryTransport,
-                isCurrent: isCurrentCertificateHome,
-            });
-            const post = (path: string, body: object, signal?: AbortSignal) => requestOrdinaryHome(path, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-                signal, redirect: 'error',
-            }, { includeAuth: false, retry: 'none' });
             const proof = encodeBase64(await getRandomBytesAsync(32), 'base64url');
             const proofHash = encodeHex(await digest('SHA-256', new TextEncoder().encode(proof))).toLowerCase();
             options.signal?.throwIfAborted();
@@ -735,6 +724,17 @@ async function runExecutableHomeAuthentication(
             }
             if (pending?.success !== true || typeof pending.pending !== 'string' || !pending.pending) throw new Error('Invalid certificate enrollment response');
 
+            const ordinaryTransport = homeTransportFields(await acquireHomeTransport(resolvedTarget));
+            const requestOrdinaryHome = createServerFetchAtEndpoint({
+                endpointUrl: callbackTarget.serverUrl,
+                serverId: callbackTarget.serverId,
+                ...ordinaryTransport,
+                isCurrent: isCurrentCertificateHome,
+            });
+            const post = (path: string, body: object, signal?: AbortSignal) => requestOrdinaryHome(path, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+                signal, redirect: 'error',
+            }, { includeAuth: false, retry: 'none' });
             const completion = await finalizeMtlsKeyedEnrollment({
                 claim: { code: pending.pending, proof },
                 home: { canonicalServerUrl: resolvedTarget.canonicalServerUrl, audience: expectedAudience },

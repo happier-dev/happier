@@ -9,6 +9,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { authAndSetupMachineIfNeeded, resolveMachineSignInRePairTarget } from '@/ui/auth';
 import { isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
 import { logger } from '@/ui/logger';
+import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { createOutputBuilder, definitionList, errorFrame, ok, warn } from '@happier-dev/cli-common/output';
 import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/argvFlags';
@@ -187,6 +188,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
   }
 
   try {
+    if (callerIntent === 'standalone') warnAboutPrivateHomeHttp(configuration.apiServerUrl);
     const result = await authAndSetupMachineIfNeeded({
       callerIntent,
       ...(requireManualSignIn ? { requireManualSignIn: true } : {}),

@@ -2,6 +2,7 @@ import { MMKV } from 'react-native-mmkv';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isHomeApplicationTransportDowngrade, isHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { HomeConnectionDescriptorV1Schema, StoredHomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeServerIdentityIdCapability, areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, isHappierCloudServerUrl, resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
@@ -2276,7 +2277,9 @@ function readUnconfirmedLink(profile: Pick<ServerProfile, 'id' | 'serverUrl'> & 
     const address = resolveHomeConnectionAddress(profile);
     if (!link || address !== (profile.canonicalServerUrl ?? profile.serverUrl)) return null;
     if (!readHomeAddressSelection(profile)) return link;
-    // Opening a link saves the exact address that answered, which is no choice of the person's.
+    // The existing address selection records the person's consent for HTTP.
+    if (isHttpHomeApplicationUrl(address)) return null;
+    // Opening an HTTPS link saves the exact address that answered.
     const linked = link.endpoints.find((endpoint) => endpoint.kind === 'https');
     return profile.source === 'url' && linked && comparableUrlKey(linked.url) === comparableUrlKey(address) ? link : null;
 }
@@ -2406,6 +2409,9 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
     }
     if (profile.serverIdentityId !== observedIdentity) {
         return { kind: 'conflict', code: 'identity_mismatch', profile };
+    }
+    if (isHomeApplicationTransportDowngrade(resolveHomeConnectionAddress(profile), descriptor.canonicalServerUrl, profile.canonicalServerUrl)) {
+        return { kind: 'unchanged', profile };
     }
     if (params.observation === 'public') {
         // Public features are first-contact verification only. A redacted public
@@ -2557,7 +2563,9 @@ function resolveHomeProfileAdoption(
         throw new Error('Exact Home descriptor is required to change this Home connection');
     }
     let descriptorAdjudication: DescriptorRevisionAdjudication | null;
-    if (parsedCanonicalDescriptor.success && existing) {
+    if (existing && isHomeApplicationTransportDowngrade(resolveHomeConnectionAddress(existing), url, existing.canonicalServerUrl)) {
+        descriptorAdjudication = 'unchanged';
+    } else if (parsedCanonicalDescriptor.success && existing) {
         if (params.descriptorAuthority === 'advisory') {
             // Advisory data never retargets an established Home or one the Account directory named. A Home known
             // only from an earlier link follows the link the person just opened.

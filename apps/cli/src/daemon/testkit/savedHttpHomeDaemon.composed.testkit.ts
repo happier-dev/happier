@@ -24,7 +24,8 @@ const PROFILE_ID = 'plain-home';
 export async function startDaemonAwayFromSavedHttpHome(input: Readonly<{
   serverUrl: string;
   token: string;
-  saveHome(serverId: string): Promise<void>;
+  saveHome?(serverId: string): Promise<void>;
+  writePredecessorSettings?(settingsFile: string, serverId: string): Promise<void>;
   /** A Home with a connection record is waited for before local control opens. */
   startsBeforeLocalControl?: boolean;
 }>) {
@@ -46,10 +47,14 @@ export async function startDaemonAwayFromSavedHttpHome(input: Readonly<{
     HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDirectory, HAPPIER_DAEMON_PROCESS_INVENTORY_FALLBACK: '0',
     [firstPartyRuntime.FIRST_PARTY_INSTALL_HOME_ENV_KEY]: join(homeDirectory, 'native-components') });
   reloadConfiguration();
-  await setServerProfileEndpointsById({ id: PROFILE_ID, serverUrl: input.serverUrl, webappUrl: input.serverUrl, use: true });
+  if (input.writePredecessorSettings) {
+    await input.writePredecessorSettings(configuration.settingsFile, PROFILE_ID);
+  } else {
+    await setServerProfileEndpointsById({ id: PROFILE_ID, serverUrl: input.serverUrl, webappUrl: input.serverUrl, use: true });
+  }
   reloadConfiguration();
   await writeStoredCredentialsForServerId(PROFILE_ID, { token: input.token, encryption: null });
-  await input.saveHome(PROFILE_ID);
+  await input.saveHome?.(PROFILE_ID);
   const plugin = await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: homeDirectory,
     plugins: [createFirstConversationAgentFixture('AWAY_DAEMON')] });
   // Process exit and downloads are the OS and network boundaries.
@@ -62,12 +67,8 @@ export async function startDaemonAwayFromSavedHttpHome(input: Readonly<{
   const added = (name: typeof names[number]) => events.listeners(name).filter(listener => !before.get(name)?.has(listener));
   const { startDaemon } = await import('@/daemon/startDaemon');
   const running = startDaemon();
-  running.catch(() => undefined);
-  await vi.waitFor(async () => {
-    const state = await readDaemonState();
-    if (input.startsBeforeLocalControl ? !state?.homeRoute : !state?.httpPort) throw new Error('The daemon has not started');
-  }, { timeout: 240_000, interval: 250 });
-  return {
+  let exited = false;
+  const daemon = {
     directory,
     readState: readDaemonState,
     list: () => daemonPost('/list', {}),
@@ -85,4 +86,20 @@ export async function startDaemonAwayFromSavedHttpHome(input: Readonly<{
       await rm(homeDirectory, { recursive: true, force: true });
     },
   };
+  try {
+    await Promise.race([
+      vi.waitFor(async () => {
+        if (exited) return;
+        const state = await readDaemonState();
+        if (input.startsBeforeLocalControl ? !state?.homeRoute : !state?.httpPort) throw new Error('The daemon has not started');
+      }, { timeout: 240_000, interval: 250 }),
+      running.then(() => { throw new Error('The daemon exited before opening local control'); })
+        .finally(() => { exited = true; }),
+    ]);
+    if (exited) throw new Error('The daemon exited before opening local control');
+    return daemon;
+  } catch (error) {
+    await daemon.stop();
+    throw error;
+  }
 }

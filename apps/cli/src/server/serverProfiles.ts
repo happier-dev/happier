@@ -1,3 +1,5 @@
+import { parseApplicationUrl } from '@happier-dev/cli-common/homeTarget';
+import { isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { bindStoredCredentialToHomeAddress, canBindStoredCredentialToHomeAddress, clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readSavedHttpHomeIdentityId, readSignedInHomeIdentityId, readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId, saveHttpHomeIdentityId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { describeServerSelectionRetry, deriveServerIdFromName, deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from '@/server/serverId';
@@ -564,6 +566,8 @@ export async function useServerProfile(idRaw: string): Promise<ServerProfile> {
       throw new Error(`Server profile not found: ${resolvedId}`);
     }
     selectedProfile = requireProfileProjection(existing, resolvedId);
+    parseApplicationUrl(selectedProfile.serverUrl);
+    if (selectedProfile.localServerUrl) parseApplicationUrl(selectedProfile.localServerUrl);
     assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', selectedProfile.serverUrl);
     return {
       ...current,
@@ -788,6 +792,10 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
 
     const rawExisting = servers[resolvedId];
     const existing = rawExisting ? coerceProfile(rawExisting) : null;
+    if (existing && isHomeApplicationTransportDowngrade(existing.serverUrl, descriptor.canonicalServerUrl)) {
+      adoptedProfile = requireProfileProjection(rawExisting, resolvedId);
+      return current;
+    }
     if (opts.use === true || (current?.activeServerId === resolvedId && existing && !urlsReferToSameServer(existing.serverUrl, incoming.canonicalServerUrl))) {
       assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', incoming.canonicalServerUrl);
     }

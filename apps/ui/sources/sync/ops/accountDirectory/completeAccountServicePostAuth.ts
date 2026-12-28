@@ -226,7 +226,9 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
                 return materialRequired('invalid_material');
             }
         }
-        const transportResult = await resolveHomeEnrollmentTransport(descriptor, { verification: { kind: 'authenticated', token: credentials.token } });
+        const transportResult = await resolveHomeEnrollmentTransport(descriptor, {
+            directoryEnrollment: true, verification: { kind: 'authenticated', token: credentials.token },
+        });
         if (!transportResult.ok) return failure('material', { source: 'home', code: 'transport_unavailable' }, 'retry_stage', true, homeServerIdentityId, homeAccountId);
         const transport = transportResult.transport;
         try {

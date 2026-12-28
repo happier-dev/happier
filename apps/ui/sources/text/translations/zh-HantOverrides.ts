@@ -7744,6 +7744,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         recoveryKeyAccountNotFound: ({ home }: { home: string }) => `${home} 上沒有使用此復原金鑰的帳號。請檢查金鑰，或確認這是正確的 Home。`,
         homeIdentityMismatch: ({ home }: { home: string }) =>
             `${home} 以另一個 Home 的身分回應，與這裡儲存的 Home 不同。尚未登入。請檢查位址，或將該 Home 新增為新的 Home。`,
+        privateHomeHttpNotice: "此位址未加密。此網路中的其他人可能讀取你的通訊，包括登入資訊。",
+        homeUseSavedHttpsAddress: ({ address }: { address: string }) => `請使用此 Home 已儲存的 HTTPS 位址：${address}。`,
         homeAddressMismatchTitle: '這是正確的 Home 嗎？',
         homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
           `此 Home 儲存的位址是 ${saved}。你透過 ${reached} 連線到它，它現在聲稱自己的主要位址是 ${claimed}。只有在你確認這些位址屬於同一個 Home 時才繼續。`,

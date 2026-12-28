@@ -55,6 +55,9 @@ export function resolveCredentialRequestRedirect(params: Readonly<{
     if (!['http:', 'https:'].includes(destination.protocol) || destination.username || destination.password) {
       throw new Error('Invalid redirect destination');
     }
+    if (source.protocol === 'https:' && destination.protocol === 'http:') {
+      throw new CredentialRequestRedirectError(params.status);
+    }
     if (!params.location.includes('#')) destination.hash = source.hash;
   } catch {
     throw new CredentialRequestRedirectError(params.status);

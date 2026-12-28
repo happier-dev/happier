@@ -110,8 +110,9 @@ const LANDING_TARGET_UNAVAILABLE: NativeAuthLandingTargetState = Object.freeze({
  * device records it — belongs to the portable Home link owner, so this landing
  * has no second adoption path of its own. It never substitutes the focused Home.
  */
-function useNativeAuthLandingTarget(carrier: string | null): NativeAuthLandingTargetState {
+function useNativeAuthLandingTarget(carrier: string | null, purpose?: 'account_service' | null): NativeAuthLandingTargetState {
     const resolution = usePortableHomeLinkTarget(carrier);
+    const certificateScope = purpose === 'account_service' ? 'accountService' : 'home';
 
     return React.useMemo<NativeAuthLandingTargetState>(() => {
         if (resolution.kind === 'acquiring') return LANDING_TARGET_LOADING;
@@ -129,7 +130,7 @@ function useNativeAuthLandingTarget(carrier: string | null): NativeAuthLandingTa
                     serverUrl: target.canonicalServerUrl, runtimeOrigin: transport.runtimeOrigin ?? target.endpointUrl, serverIdentityId: target.serverIdentityId,
                 });
                 return await createServerFetchAtEndpoint({ ...target, ...transport, ...options })(path, init, requestOptions, bufferResponse);
-            }));
+            }, undefined, certificateScope));
         return {
             kind: 'ready',
             target: resolution.target,
@@ -140,12 +141,12 @@ function useNativeAuthLandingTarget(carrier: string | null): NativeAuthLandingTa
             readEntry: (signal, scope, purpose) => withHomeAuthenticationTransport(target, async (transport) => {
                 const input = { ...transport, endpointUrl: target.endpointUrl, serverId: target.serverId, signal };
                 return scope ? await fetchAuthEntry({ ...input, scope }) : await fetchHomeAuthEntry({ ...input, ...(purpose ? { purpose } : {}) });
-            }, signal),
+            }, signal, certificateScope),
             publicRequest: requestAtHome({ credentials: null }),
             authenticatedRequest: requestAtHome({}),
             createAuthenticatedRequest: (credentials) => requestAtHome({ credentials }),
         };
-    }, [resolution]);
+    }, [certificateScope, resolution]);
 }
 
 /** The address the new service sign-in is kept for: for a Home known only from a link, the one that answers there. */
@@ -273,7 +274,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
 ) {
     const auth = useAuth();
     const router = useRouter();
-    const landingTarget = useNativeAuthLandingTarget(props.homeTarget);
+    const landingTarget = useNativeAuthLandingTarget(props.homeTarget, props.purpose);
     const targetAccountScope = useServerCredentialAccountScopeResolution(
         landingTarget.kind === 'ready' ? landingTarget.serverId : null,
     );
@@ -733,7 +734,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
     const accountService = props.purpose === 'account_service';
     const auth = useAuth();
     const router = useRouter();
-    const landingTarget = useNativeAuthLandingTarget(props.homeTarget);
+    const landingTarget = useNativeAuthLandingTarget(props.homeTarget, props.purpose);
     const { theme } = useUnistyles();
     const [state, setState] = React.useState<LandingState<null> | Readonly<{ kind: 'done' }>>({ kind: 'loading' });
     const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft());

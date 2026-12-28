@@ -8743,6 +8743,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       recoveryKeyAccountNotFound: ({ home }: { home: string }) => `Aucun compte sur ${home} n’utilise cette clé de récupération. Vérifie la clé, ou qu’il s’agit du bon Home.`,
       homeIdentityMismatch: ({ home }: { home: string }) =>
           `${home} a répondu comme un Home différent de celui enregistré ici. Aucune connexion n’a été établie. Vérifie l’adresse ou ajoute ce Home comme un nouveau.`,
+      privateHomeHttpNotice: "Cette adresse n’est pas chiffrée. D’autres personnes sur ce réseau pourraient lire ce que vous échangez, y compris vos données de connexion.",
+      homeUseSavedHttpsAddress: ({ address }: { address: string }) => `Utilise l’adresse HTTPS enregistrée de ce Home : ${address}.`,
       homeAddressMismatchTitle: 'Est-ce le bon Home ?',
       homeMainAddressChangedBody: ({ saved, reached, claimed }: { saved: string; reached: string; claimed: string }) =>
         `Ce Home était enregistré à ${saved}. Tu l’as atteint à ${reached}, et il indique maintenant ${claimed} comme adresse principale. Continue seulement si tu reconnais ces adresses comme le même Home.`,

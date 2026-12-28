@@ -3,6 +3,7 @@ export { showRelayHostHelp } from './hostHelp';
 import { existsSync, lstatSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
+import { HttpsOrLoopbackApplicationOriginV1Schema } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { reportTempDirCleanupFailure } from '@happier-dev/cli-common/tempDirOwnership';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import type { ServerProfile } from '@/server/serverProfiles';
@@ -82,8 +83,8 @@ function resolveInstalledRelayProfileTarget(params: Readonly<{
   webappUrl: string;
 }> | null {
   const relayUrl = params.relayUrl;
-  // Sign-in checks this address as well, so a plain LAN address can't be a Home's local one either.
-  const localServerUrl = params.isEligibleHomeUrl(relayUrl) ? { localServerUrl: relayUrl } : {};
+  // The bind address can stand in for the selected address when it is this computer or uses HTTPS.
+  const localServerUrl = HttpsOrLoopbackApplicationOriginV1Schema.safeParse(relayUrl).success ? { localServerUrl: relayUrl } : {};
   const configuredServerUrl = params.configuredServerUrl;
   const configuredApiServerUrl = params.configuredApiServerUrl;
   const configuredWebappUrl = params.configuredWebappUrl;
@@ -875,7 +876,7 @@ export async function runRelayHostSubcommand(
 
     if (reachable?.rejectedAnswer) {
       console.log(chalk.yellow(`  Not a usable Home address: ${reachable.rejectedAnswer}`));
-      console.log(chalk.yellow('  Other devices need an HTTPS address.'));
+      console.log(chalk.yellow('  Use HTTPS or HTTP on this computer or a private network.'));
     }
     if (reachable?.kind === 'localOnly') {
       for (const line of buildServerUrlReachabilityHintLines(payload.relayUrl)) {
@@ -909,7 +910,7 @@ export async function runRelayHostSubcommand(
       : activeProfileBeforeInstall;
     if (!installedProfile && !json) {
       console.log(chalk.yellow('  You can’t sign in to this Home at its plain HTTP address, so it was not selected.'));
-      console.log(chalk.yellow('  Put HTTPS in front of it, then run `happier server add` with that address.'));
+      console.log(chalk.yellow('  Run `happier server add` with an HTTPS address or an address on your private network.'));
     }
     configMod.reloadConfiguration();
 
