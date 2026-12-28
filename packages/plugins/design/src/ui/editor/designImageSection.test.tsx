@@ -28,6 +28,29 @@ async function renderSection(props: Parameters<typeof DesignImageSection>[0]) {
   return host;
 }
 
+describe('DesignImageSection focal presets', () => {
+  it.each([
+    ['0 0', 'Top left'],
+    ['20px 30px', undefined],
+    ['right 10% bottom 20%', undefined],
+  ])('marks the preset accurately for %s', async (position, expected) => {
+    const onPatch = vi.fn();
+    const el = await renderSection({
+      styles: { 'object-fit': 'cover', 'object-position': position },
+      src: 'blob:test',
+      box: { width: 100, height: 100 },
+      onPatch,
+    });
+    const grid = el.querySelector('[aria-label="Focal point"]')!;
+    const selected = [...grid.querySelectorAll('[aria-checked="true"]')];
+    expect(selected.map(button => button.getAttribute('aria-label'))).toEqual(expected ? [expected] : []);
+    if (!expected) {
+      await act(async () => grid.querySelector<HTMLButtonElement>('[aria-label="Middle right"]')!.click());
+      expect(onPatch).toHaveBeenCalledExactlyOnceWith({ 'object-position': '100% 50%' });
+    }
+  });
+});
+
 describe('DesignImageSection (U6 remove background)', () => {
   it('renders Remove background beside Replace and triggers onStart', async () => {
     const onReplace = vi.fn();

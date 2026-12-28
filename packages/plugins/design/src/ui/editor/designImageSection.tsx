@@ -49,7 +49,7 @@ export function designCropWindow(
   image: Size,
   box: Size,
   fit: DesignImageFit | undefined,
-  point: DesignFocalPoint,
+  point: DesignFocalPoint | undefined,
 ) {
   if (
     fit !== 'cover' ||
@@ -59,6 +59,7 @@ export function designCropWindow(
     !box.height
   )
     return { left: 0, top: 0, width: 100, height: 100 };
+  if (!point) return undefined;
   const ratio = image.width / image.height / (box.width / box.height);
   const width = ratio > 1 ? 100 / ratio : 100;
   const height = ratio < 1 ? 100 * ratio : 100;
@@ -94,7 +95,8 @@ export function DesignImageSection({
     .trim();
   const fit =
     written === 'cover' || written === 'contain' ? written : undefined;
-  const point = designFocalPoint(styles['object-position']);
+  const position = styles['object-position'];
+  const point = designFocalPoint(position);
   const preset = designFocalPreset(point);
   const image = natural ?? box ?? { width: 16, height: 10 };
   const crop = designCropWindow(image, box ?? image, fit, point);
@@ -130,16 +132,18 @@ export function DesignImageSection({
             }
           />
         ) : null}
-        <span
-          className="crop"
-          aria-hidden="true"
-          style={{
-            left: `${crop.left}%`,
-            top: `${crop.top}%`,
-            width: `${crop.width}%`,
-            height: `${crop.height}%`,
-          }}
-        />
+        {crop ? (
+          <span
+            className="crop"
+            aria-hidden="true"
+            style={{
+              left: `${crop.left}%`,
+              top: `${crop.top}%`,
+              width: `${crop.width}%`,
+              height: `${crop.height}%`,
+            }}
+          />
+        ) : null}
         <div className="grid" role="radiogroup" aria-label={say('plugins.design.ui.focalPoint', 'Focal point')}>
           {([0, 1, 2] as const).flatMap((y) =>
             ([0, 1, 2] as const).map((x) => {
@@ -168,7 +172,7 @@ export function DesignImageSection({
       <p className="dce-fcap">
         <DesignIcon name="focus" size={14} />
         <span>
-          {say('plugins.design.ui.focalPoint', 'Focal point')} · <b>{preset ? focalName(preset) : `${point.x}% ${point.y}%`}</b>
+          {say('plugins.design.ui.focalPoint', 'Focal point')} · <b>{preset ? focalName(preset) : point ? `${point.x}% ${point.y}%` : position}</b>
           {fit === 'contain' ? ` · ${say('plugins.design.ui.theWholeImageShows', 'the whole image shows')}` : ''}
         </span>
       </p>
