@@ -81,7 +81,7 @@ describe("Team seats and checkout (database integration)", () => {
             const pending = await db.teamSeatRequest.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } });
             const decision = (accountId: string) => app.inject({
                 method: "POST", url: "/v1/teams/seats/requests/decide", headers: { "x-test-user-id": accountId },
-                payload: { v: 1, teamId: team.id, requestId: pending.id, decision: "approve" },
+                payload: { v: 1, teamId: team.id, requestId: pending.id, decision: "approve", purchaseShown: "pool-subscription" },
             });
             expect((await decision(guest.id)).statusCode).toBe(403);
             expect(providerUnits).toBe(1);
@@ -339,7 +339,8 @@ describe("Team seats and checkout (database integration)", () => {
             overlappingBillingReads = Math.max(overlappingBillingReads, pendingBillingReads);
             pendingBillingReads--;
         } });
-        const result = await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar: {
+        const result = await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env,
+            approval: { purchaseShown: "removed-guest-subscription" }, polar: {
             listSubscriptionsForTeam: async () => {
                 providerStarted = true;
                 return [{
@@ -375,7 +376,7 @@ describe("Team seats and checkout (database integration)", () => {
         ] });
         const request = await db.teamSeatRequest.create({ data: {
             teamId: team.id, accountId: guest.id, requestedRole: "member",
-            historyAccess: "from_membership", status: "pending_confirmation",
+            historyAccess: "from_membership", status: "pending_confirmation", purchaseAgreed: true,
         } });
         const env = {
             POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",

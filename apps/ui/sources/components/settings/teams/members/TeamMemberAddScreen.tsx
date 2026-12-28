@@ -6,6 +6,7 @@ import {
     type HomeAccountPickerRowV1,
 } from '@happier-dev/protocol/home/governance';
 import {
+    isTeamSeatPriceConfirmationRequiredV1,
     type SessionHistoryAccessV1,
     type TeamAdmissibleRoleV1,
 } from '@happier-dev/protocol/teams';
@@ -86,7 +87,10 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
     const seatsRead = useTeamPlanRead(context, readTeamSeats, paidSeats);
     const seatCost = role !== 'guest' && seatsRead.value && seatsRead.value.paidSeats > 0 && shownTeamSeatPrice(seatsRead.value)
         ? readTeamSeatCost(seatsRead.value, getPreferredLanguage()) : null;
-    const readingSeatCost = paidSeats && role !== 'guest' && seatsRead.loading && !seatsRead.value;
+    const needsPriceConfirmation = failure !== null && isTeamSeatPriceConfirmationRequiredV1(failure.code, failure.details);
+    const readingSeatCost = paidSeats && role !== 'guest' && seatsRead.loading && (!seatsRead.value || needsPriceConfirmation);
+    const retryPriceRead = needsPriceConfirmation && (seatsRead.failure !== null || !seatsRead.value);
+    const reloadSeats = seatsRead.reload;
     const error = failure ? teamMemberRefusalLabel(failure) : null;
     const blocksAdmission = Boolean(error && failure && (
         !failure.retryable || failure.code === 'team_authentication_unavailable'
@@ -169,6 +173,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
 
     const submit = React.useCallback(async () => {
         if (!selected || submitting || blocksAdmission || readingSeatCost || submitInFlightRef.current) return;
+        if (retryPriceRead) return reloadSeats();
         submitInFlightRef.current = true;
         setSubmitting(true);
         setFailure(null);
@@ -187,14 +192,17 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                 historyAccess: historyChoiceAvailable ? historyAccess : 'from_membership',
                 approveSeat,
                 renewalShown: seatCost?.renewsAgain,
+                purchaseShown: seatCost?.purchaseShown,
                 onApprovalSucceeded: (membership) => settleAdmission(membership, includeHistory),
                 onApprovalSeatPending: () => {
                     context.refresh();
                     setSeatRequestedFor({ name: candidateName, approved: approveSeat });
                 },
-                onApprovalFailed: (code, refused) => setFailure(
-                    homeDomainFailureFromActionFailure(refused ?? { errorCode: code }, 'teams.members.add'),
-                ),
+                onApprovalFailed: (code, refused) => {
+                    const failure = homeDomainFailureFromActionFailure(refused ?? { errorCode: code }, 'teams.members.add');
+                    setFailure(failure);
+                    if (isTeamSeatPriceConfirmationRequiredV1(failure.code, failure.details)) reloadSeats();
+                },
             });
         } catch (cause) {
             submitInFlightRef.current = false;
@@ -219,8 +227,9 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
             return;
         }
         setFailure(outcome.failure);
+        if (isTeamSeatPriceConfirmationRequiredV1(outcome.failure.code, outcome.failure.details)) reloadSeats();
         if (outcome.failure.kind === 'outcome_unknown') context.refresh();
-    }, [selected, submitting, blocksAdmission, readingSeatCost, seatCost, context, role, historyAccess, historyChoiceAvailable, settleAdmission]);
+    }, [selected, submitting, blocksAdmission, readingSeatCost, retryPriceRead, reloadSeats, seatCost, context, role, historyAccess, historyChoiceAvailable, settleAdmission]);
 
     if (!context.team.capabilities.manageMembers) {
         return (
@@ -381,7 +390,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                     <RoundButton
                         testID="team-member-add-submit"
                         size="small"
-                        title={seatCost?.monthlyIncrease
+                        title={retryPriceRead ? t('common.retry') : seatCost?.monthlyIncrease
                             ? `${t('teams.members.addSubmit')} · +${t('teams.billing.perMonthShort', { price: seatCost.monthlyIncrease })}`
                             : t('teams.members.addSubmit')}
                         loading={submitting}

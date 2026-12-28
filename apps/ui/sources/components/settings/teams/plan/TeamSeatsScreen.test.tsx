@@ -670,7 +670,7 @@ describe('Team seat review sheet', () => {
           <TeamSeatReviewSheet
             context={context}
             subject={{ kind: 'request', requestId: 'seat-1', requestedRole: 'member', name: 'Jun', accountId: 'account-jun', avatarUrl: null, askedAt: '2026-12-05T09:00:00.000Z', status: 'pending_confirmation' }}
-            seats={seats({ nextSeatDueNowMinor: 1200, billingActions: { ...billingActions, cancellationScheduled: true } })}
+            seats={seats({ nextSeatDueNowMinor: 1200, nextSeatPurchase: 'plan-oak', billingActions: { ...billingActions, cancellationScheduled: true } })}
             onClose={vi.fn()}
             setChrome={setChrome}
           />
@@ -687,7 +687,7 @@ describe('Team seat review sheet', () => {
     const footerScreen = await renderScreen(footer);
     await footerScreen.pressByTestIdAsync(`team-seat-review-${button}`);
     expect(harness.requestsFor(DECIDE_PATH).map((request) => request.input)).toEqual([
-      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision, ...(decision === 'approve' && { renewalShown: true }) },
+      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision, ...(decision === 'approve' && { renewalShown: true, purchaseShown: 'plan-oak' }) },
     ]);
     await footerScreen.unmount();
     await screen.unmount();
@@ -804,6 +804,63 @@ describe('Team seat review sheet', () => {
     for (const text of shows) expect(copy).toContain(text);
     for (const text of hides) expect(copy).not.toContain(text);
     expect(ids(screen).includes('team-seat-review-renews')).toBe(renews);
+    await screen.unmount();
+  });
+
+  it('keeps the sheet open and asks for a new approval when a paid place has been taken', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    const paidPlace = seats({ nextSeatDueNowMinor: 0, nextSeatBuysSeat: false });
+    harness.answer(serverId, SEATS_PATH, { body: paidPlace });
+    harness.answer(serverId, DECIDE_PATH, { select: () => {
+      harness.answer(serverId, SEATS_PATH, { body: seats({
+        nextSeatDueNowMinor: 1200, nextSeatBuysSeat: true, nextSeatPurchase: 'plan-oak',
+      }) });
+      return { status: 409, body: { error: 'team_seat_request_conflict', details: { reason: 'seat_price_confirmation_required' } } };
+    } });
+    const onDecided = vi.fn();
+    const onClose = vi.fn();
+    const setChrome = vi.fn();
+    const { TeamSection } = await import('../TeamSection');
+    const screen = await renderScreen(
+      <TeamSection serverId={serverId} teamId="team-1" title="Seats">
+        {(context) => (
+          <TeamSeatReviewSheet
+            context={context}
+            subject={{ kind: 'request', requestId: 'seat-1', requestedRole: 'member', name: 'Jun', accountId: 'account-jun', avatarUrl: null, askedAt: '2026-12-05T09:00:00.000Z' }}
+            seats={paidPlace}
+            onDecided={onDecided}
+            onClose={onClose}
+            setChrome={setChrome}
+          />
+        )}
+      </TeamSection>,
+    );
+    const chrome = () => setChrome.mock.calls.at(-1)?.[0] as { footer?: React.ReactElement; subtitle?: string } | undefined;
+    const footer = await vi.waitFor(() => {
+      expect(chrome()?.footer).toBeTruthy();
+      return chrome()!.footer!;
+    });
+    expect(screen.getTextContent()).toContain('$0');
+    const initialFooter = await renderScreen(footer);
+    await initialFooter.pressByTestIdAsync('team-seat-review-confirm');
+    await vi.waitFor(() => {
+      expect(chrome()?.subtitle).toBe('teams.billing.priceConfirmationRequired');
+      expect(screen.getTextContent()).toContain('$12');
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onDecided).not.toHaveBeenCalled();
+    expect(harness.requestsFor(DECIDE_PATH)[0]?.input).not.toHaveProperty('purchaseShown');
+
+    harness.answer(serverId, DECIDE_PATH, { body: { requestId: 'seat-1', status: 'confirmed' } });
+    const refreshedFooter = await renderScreen(chrome()!.footer!);
+    await refreshedFooter.pressByTestIdAsync('team-seat-review-confirm');
+    await vi.waitFor(() => expect(onDecided).toHaveBeenCalledOnce());
+    expect(harness.requestsFor(DECIDE_PATH).map((request) => request.input)).toEqual([
+      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision: 'approve', renewalShown: false },
+      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision: 'approve', renewalShown: false, purchaseShown: 'plan-oak' },
+    ]);
+    await refreshedFooter.unmount();
+    await initialFooter.unmount();
     await screen.unmount();
   });
 

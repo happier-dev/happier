@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
-import type { TeamRoleV1, TeamSeatsV1 } from '@happier-dev/protocol/teams';
+import { isTeamSeatPriceConfirmationRequiredV1, type TeamRoleV1, type TeamSeatsV1 } from '@happier-dev/protocol/teams';
 import type { AccountDisplayProfileV1 } from '@happier-dev/protocol';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -114,7 +114,7 @@ export function TeamSeatReviewSheet(
   const [phase, setPhase] = React.useState<Phase>({ kind: 'choose' });
   const [failure, setFailure] = React.useState<HomeDomainFailure<string> | null>(null);
   const request = subject.kind === 'request';
-  const { value: currentSeats, reload: reloadSeats } = useTeamPlanRead(context, readTeamSeats);
+  const { value: currentSeats, loading: readingPrice, failure: priceReadFailure, reload: reloadSeats } = useTeamPlanRead(context, readTeamSeats);
   const quotedSeats = currentSeats ?? props.seats;
   // Stable between reads: the chrome effect below depends on it.
   const quotedCost = React.useMemo(() => readTeamSeatCost(quotedSeats, locale), [locale, quotedSeats]);
@@ -127,6 +127,8 @@ export function TeamSeatReviewSheet(
     : undefined;
   const recovering = request && (currentRequest?.status ?? subject.status) === 'pending_confirmation';
   const reviewEnded = request && currentSeats !== null && !currentRequest;
+  const needsPriceConfirmation = failure !== null && isTeamSeatPriceConfirmationRequiredV1(failure.code, failure.details);
+  const retryPriceRead = needsPriceConfirmation && (priceReadFailure !== null || !currentSeats);
   const message = failure && !(recovering && failure.code === 'provider_unavailable')
     ? teamMutationFailureLabel(failure, 'seat')
     : null;
@@ -157,38 +159,44 @@ export function TeamSeatReviewSheet(
     setPhase({ kind: 'choose' });
     setAgreedCost(null);
     setFailure(failure);
-  }, []);
+    if (failure.code === 'provider_unavailable' || isTeamSeatPriceConfirmationRequiredV1(failure.code, failure.details)) {
+      reloadSeats();
+    }
+  }, [reloadSeats]);
 
   const decide = React.useCallback(
-    async (requestId: string, decision: 'approve' | 'reject', renewalShown?: boolean) => {
+    async (requestId: string, decision: 'approve' | 'reject', shownCost?: TeamSeatCost) => {
       const outcome = await decideTeamSeatRequest({
         scope: context.scope,
         address: context.address,
         requestId,
         decision,
-        renewalShown,
+        renewalShown: shownCost?.renewsAgain,
+        purchaseShown: shownCost?.purchaseShown,
       });
       if (outcome.kind === 'succeeded') return finish(outcome.value);
       if (outcome.kind === 'approvalPending') return onClose();
       refused(outcome.failure);
-      if (outcome.failure.code === 'provider_unavailable') reloadSeats();
     },
-    [context.address, context.scope, finish, onClose, refused, reloadSeats],
+    [context.address, context.scope, finish, onClose, refused],
   );
 
   const confirm = React.useCallback(async () => {
     if (phase.kind !== 'choose' || reviewEnded) return;
     if (!charges) return onClose();
+    if (needsPriceConfirmation && readingPrice) return;
+    if (retryPriceRead) return reloadSeats();
     setFailure(null);
     setAgreedCost(cost);
     setPhase({ kind: 'busy' });
-    if (subject.kind === 'request') return decide(subject.requestId, 'approve', cost.renewsAgain);
+    if (subject.kind === 'request') return decide(subject.requestId, 'approve', cost);
     const target = {
       scope: context.scope,
       address: context.address,
       membershipId: subject.membershipId,
       approveSeat: true,
       renewalShown: cost.renewsAgain,
+      purchaseShown: cost.purchaseShown,
       onApprovalSucceeded: onDecided,
     };
     let changed: Awaited<ReturnType<typeof setTeamMemberRole>>;
@@ -210,10 +218,14 @@ export function TeamSeatReviewSheet(
     cost,
     decide,
     finish,
+    needsPriceConfirmation,
     onClose,
     onDecided,
     phase.kind,
+    readingPrice,
     refused,
+    reloadSeats,
+    retryPriceRead,
     reviewEnded,
     role,
     subject,
@@ -242,7 +254,7 @@ export function TeamSeatReviewSheet(
             : suspended
               ? t('teams.members.reactivateTitle', { name: subject.name })
               : t('teams.billing.giveTitle', { name: subject.name });
-  const subtitle = recovering
+  const subtitle = needsPriceConfirmation ? message ?? undefined : recovering
     ? phase.kind === 'declined' ? t('teams.billing.declinedLead')
       : phase.kind === 'done' ? undefined : t('teams.billing.requestAdding')
     : phase.kind === 'done'
@@ -259,7 +271,7 @@ export function TeamSeatReviewSheet(
             : suspended
               ? t('teams.billing.suspendedSeatSub')
               : t('teams.billing.giveLead');
-  const primaryTitle = recovering ? t('common.retry') : !charges
+  const primaryTitle = recovering || retryPriceRead ? t('common.retry') : !charges
     ? t('common.done')
     : request
       ? t('teams.billing.approve', { price: monthlyIncrease ?? '' })
@@ -317,7 +329,7 @@ export function TeamSeatReviewSheet(
             size="small"
             testID="team-seat-review-confirm"
             title={primaryTitle}
-            loading={phase.kind === 'busy'}
+            loading={phase.kind === 'busy' || Boolean(needsPriceConfirmation && readingPrice)}
             onPress={() => void confirm()}
           />
         </ModalCardFooterActions>
@@ -327,11 +339,13 @@ export function TeamSeatReviewSheet(
     charges,
     confirm,
     decline,
+    needsPriceConfirmation,
     note,
     onClose,
     phase.kind,
     phoneSheet,
     primaryTitle,
+    readingPrice,
     recovering,
     request,
     setChrome,
@@ -430,7 +444,7 @@ export function TeamSeatReviewSheet(
           {t('planSurface.renewsAgain')}
         </Text>
       ) : null}
-      {message ? (
+      {message && !needsPriceConfirmation ? (
         <Text
           variant="body"
           style={styles.error}

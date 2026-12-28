@@ -19981,6 +19981,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             asAdmin: '作为管理员',
             asMember: '作为成员',
             failed: '无法更改席位。请重试。',
+            priceConfirmationRequired: "席位价格已变更。请确认当前价格后继续。",
             paymentFailed: "付款未成功，因此没有添加席位。请在账单门户中检查银行卡，然后重试。",
             spareSeats: ({ count }: { count: number }) => `有 ${count} 个已付费席位空闲。在下次账单之前使用不另收费。`,
             spareSeatsEnding: ({ count }: { count: number }) => `有 ${count} 个已付费席位空闲。在方案结束之前使用不另收费。`,

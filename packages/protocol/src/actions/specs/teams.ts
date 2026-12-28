@@ -1032,6 +1032,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('requestId', 'Seat request ID', { required: true }),
       approvalField('decision', 'Decision', { required: true }),
       approvalField('renewalShown', 'Renew a plan that is set to end'),
+      approvalField('purchaseShown', 'Plan shown for a seat purchase'),
     ] },
   }),
   homeDomainActionRow({
@@ -1345,6 +1346,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('historyAccess', 'History access', { required: true }),
       approvalField('approveSeat', 'Approve the seat’s charge'),
       approvalField('renewalShown', 'Renew a plan that is set to end'),
+      approvalField('purchaseShown', 'Plan shown for a seat purchase'),
     ] },
   }),
   homeDomainActionRow({
@@ -1366,6 +1368,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('role', 'Team role', { required: true }),
       approvalField('approveSeat', 'Approve the seat’s charge'),
       approvalField('renewalShown', 'Renew a plan that is set to end'),
+      approvalField('purchaseShown', 'Plan shown for a seat purchase'),
     ] },
   }),
   homeDomainActionRow({
@@ -1399,6 +1402,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       MEMBERSHIP_ID_FIELD,
       approvalField('approveSeat', 'Approve the seat’s charge'),
       approvalField('renewalShown', 'Renew a plan that is set to end'),
+      approvalField('purchaseShown', 'Plan shown for a seat purchase'),
     ] },
   }),
   homeDomainActionRow({

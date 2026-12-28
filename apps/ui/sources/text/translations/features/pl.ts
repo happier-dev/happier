@@ -20133,6 +20133,7 @@ const polish: TeamsTranslationRoot = {
             asAdmin: 'jako administrator',
             asMember: 'jako członek',
             failed: 'Nie udało się zmienić miejsca. Spróbuj ponownie.',
+            priceConfirmationRequired: "Cena miejsca się zmieniła. Potwierdź aktualną cenę, aby kontynuować.",
             paymentFailed: "Płatność się nie powiodła, więc nie dodano miejsca. Sprawdź kartę w portalu rozliczeń i spróbuj ponownie.",
             spareSeats: ({ count }: { count: number }) => `Wolne opłacone miejsca: ${count}. Do następnego rachunku ich zajęcie nic nie kosztuje.`,
             spareSeatsEnding: ({ count }: { count: number }) => `Wolne opłacone miejsca: ${count}. Do końca planu ich zajęcie nic nie kosztuje.`,

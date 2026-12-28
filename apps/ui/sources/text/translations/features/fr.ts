@@ -20178,6 +20178,7 @@ const french: TeamsTranslationRoot = {
             asAdmin: 'comme administrateur',
             asMember: 'comme membre',
             failed: 'Le siège n’a pas pu être modifié. Réessayez.',
+            priceConfirmationRequired: "Le prix du siège a changé. Confirmez le prix actuel pour continuer.",
             paymentFailed: "Le paiement n’a pas abouti, aucun siège n’a donc été ajouté. Vérifiez la carte dans le portail de facturation, puis réessayez.",
             spareSeats: ({ count }: { count: number }) => count === 1 ? '1 siège payé est libre. L’attribuer ne coûte rien jusqu’à la prochaine facture.' : `${count} sièges payés sont libres. Les attribuer ne coûte rien jusqu’à la prochaine facture.`,
             spareSeatsEnding: ({ count }: { count: number }) => count === 1 ? '1 siège payé est libre. L’attribuer ne coûte rien jusqu’à la fin du forfait.' : `${count} sièges payés sont libres. Les attribuer ne coûte rien jusqu’à la fin du forfait.`,

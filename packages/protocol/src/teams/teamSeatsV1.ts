@@ -33,6 +33,9 @@ export const TeamBillingCancellationV1Schema = lazyZodSchema(() => z.strictObjec
   status: z.enum(['cancelled', 'scheduled', 'pending']),
 }));
 
+/** Identifies the plan shown for a seat purchase. */
+export const TeamSeatPurchaseReferenceV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+
 export const TeamSeatRequestDecisionInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   teamId: z.string().check(z.minLength(1)),
@@ -40,6 +43,8 @@ export const TeamSeatRequestDecisionInputV1Schema = lazyZodSchema(() => z.strict
   decision: z.enum(['approve', 'reject']),
   /** Whether the price shown said the seat renews an ending plan. Without it the plan keeps ending and nobody is charged. */
   renewalShown: z.optional(z.boolean()),
+  /** The plan shown for this purchase. Omit for an already-paid seat. */
+  purchaseShown: z.optional(TeamSeatPurchaseReferenceV1Schema),
 }));
 
 export const TeamSeatRequestDecisionResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -66,6 +71,8 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
   nextBillSeatCount: z.optional(z.int().check(z.minimum(1))),
   /** Whether one more person needs a new seat, even when the prorated charge rounds to zero. */
   nextSeatBuysSeat: z.optional(z.boolean()),
+  /** The plan the next seat would be bought on. */
+  nextSeatPurchase: z.optional(TeamSeatPurchaseReferenceV1Schema),
   /** What adding one more seat charges today, before tax. Absent when unknown. */
   nextSeatDueNowMinor: z.optional(z.int().check(z.minimum(0))),
   checkoutAvailable: z.boolean(),
@@ -95,11 +102,14 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
 export type TeamSeatsV1 = z.infer<typeof TeamSeatsV1Schema>;
 
 /** What one more seated person does to the bill. Someone new takes a seat the Team already pays for before another is bought. */
-export function readNextTeamSeatChargeV1(seats: TeamSeatsV1): Readonly<{ seatedAfter: number; buysSeat: boolean; renewsPlan: boolean }> {
+export function readNextTeamSeatChargeV1(seats: TeamSeatsV1): Readonly<{ seatedAfter: number; buysSeat: boolean; renewsPlan: boolean; purchaseShown?: string }> {
   const seatedAfter = seats.activeMemberCount - seats.activeGuestCount + 1;
   // Earlier Homes reported only the estimate, which also accounts for seats Polar has not yet projected locally.
   const buysSeat = seats.nextSeatBuysSeat
     ?? (seats.nextSeatDueNowMinor === undefined ? seatedAfter > seats.paidSeats : seats.nextSeatDueNowMinor > 0);
   // Buying a seat for a plan set to end turns its renewal on again; filling a paid one lets it end.
-  return { seatedAfter, buysSeat, renewsPlan: buysSeat && seats.billingActions?.cancellationScheduled === true };
+  return {
+    seatedAfter, buysSeat, renewsPlan: buysSeat && seats.billingActions?.cancellationScheduled === true,
+    ...(buysSeat && seats.nextSeatPurchase ? { purchaseShown: seats.nextSeatPurchase } : {}),
+  };
 }

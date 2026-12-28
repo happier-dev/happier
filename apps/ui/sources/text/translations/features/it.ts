@@ -20105,6 +20105,7 @@ const italian: TeamsTranslationRoot = {
             asAdmin: 'come amministratore',
             asMember: 'come membro',
             failed: 'Non è stato possibile cambiare il posto. Riprova.',
+            priceConfirmationRequired: "Il prezzo del posto è cambiato. Conferma il prezzo attuale per continuare.",
             paymentFailed: "Il pagamento non è andato a buon fine, quindi non è stato aggiunto alcun posto. Controlla la carta nel portale di fatturazione e riprova.",
             spareSeats: ({ count }: { count: number }) => count === 1 ? '1 posto pagato è libero. Assegnarlo non costa nulla fino alla prossima fattura.' : `${count} posti pagati sono liberi. Assegnarli non costa nulla fino alla prossima fattura.`,
             spareSeatsEnding: ({ count }: { count: number }) => count === 1 ? '1 posto pagato è libero. Assegnarlo non costa nulla fino alla fine del piano.' : `${count} posti pagati sono liberi. Assegnarli non costa nulla fino alla fine del piano.`,

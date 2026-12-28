@@ -222,6 +222,7 @@ export const actionFieldLabelsRu = {
     "Allow ad hoc": "Разрешить разовые запуски",
     "Anchor id": "Идентификатор привязки",
     "Approve the seat’s charge": "Подтвердить оплату места",
+    "Plan shown for a seat purchase": "Тариф, показанный при покупке места",
     "Renew a plan that is set to end": "Возобновить продление плана, который должен завершиться",
     "Auth expired": "Срок действия аутентификации истёк",
     "Authentication mode": "Режим аутентификации",

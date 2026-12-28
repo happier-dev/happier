@@ -138,7 +138,7 @@ it.for(["reconcile", "seat confirmation"] as const)(
         } else {
             const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest.id, role: "guest" } });
             const request = await db.teamSeatRequest.create({ data: { teamId: team.id, accountId: guest.id,
-                requestedRole: "member", historyAccess: "from_membership", status: "pending_confirmation" } });
+                requestedRole: "member", historyAccess: "from_membership", status: "pending_confirmation", purchaseAgreed: true } });
             expect(await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar }))
                 .toEqual({ ok: true, outcome: "confirmed" });
             expect(await db.teamMembership.findUniqueOrThrow({ where: { id: membership.id } })).toMatchObject({ role: "member" });
@@ -151,6 +151,34 @@ it.for(["reconcile", "seat confirmation"] as const)(
     }
     expect(await read()).toMatchObject({ paidSeats: publisher === "reconcile" ? 1 : 2,
         planEndsAt: newEnd, planVoiceBillingBlocked: false });
+});
+
+it("asks again before a pending confirmation with the database default can purchase a seat", async ({ onTestFinished }) => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const guest = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const planEndsAt = new Date(Date.now() + 30 * DAY_MS);
+    const team = await db.team.create({ data: { name: "Team with a pending seat", paidSeats: 1, planEndsAt } });
+    onTestFinished(async () => {
+        await db.team.delete({ where: { id: team.id } });
+        await db.account.deleteMany({ where: { id: { in: [owner.id, guest.id] } } });
+    });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+    const request = await db.teamSeatRequest.create({ data: { teamId: team.id, accountId: guest.id,
+        requestedRole: "member", historyAccess: "from_membership", status: "pending_confirmation" } });
+    expect(request.purchaseAgreed).toBe(false);
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({
+        items: [{ id: "team-plan", status: "active", product_id: teamProductId, recurring_interval: "month",
+            current_period_end: planEndsAt.toISOString(), units: 1, metadata: { team_id: team.id },
+            product: { metadata: { happier_kind: "team" } } }],
+        pagination: { max_page: 1, total_count: 1 },
+    }));
+    const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
+
+    expect(await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar }))
+        .toEqual({ ok: false, reason: "purchase_not_agreed" });
+    expect(await db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } }))
+        .toMatchObject({ status: "pending_approval", purchaseAgreed: false });
+    expect(fetchImpl.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
 });
 
 it("recovers missed subscription changes without rereading an unchanged Polar subscriber", async () => {

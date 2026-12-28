@@ -209,7 +209,7 @@ describe('Leaving after someone was added', () => {
 
 describe('Adding someone to a Team that pays per seat', () => {
     const seats = { freeSeats: 0, paidSeats: 3, activeMemberCount: 3, activeGuestCount: 0, monthlyPrice: { amountMinor: 2400, currency: 'usd' },
-        nextSeatDueNowMinor: 1200, checkoutAvailable: false, autoApproveSeats: false, pendingRequests: [] };
+        nextSeatDueNowMinor: 1200, nextSeatPurchase: 'plan-oak', checkoutAvailable: false, autoApproveSeats: false, pendingRequests: [] };
     async function chooseGrace(manageOwners: boolean, answer: object | null = seats) {
         const serverId = await harness.addHome({
             name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada', teamsEnabled: true, plansEnabled: true, paidPlansEnabled: true,
@@ -247,7 +247,7 @@ describe('Adding someone to a Team that pays per seat', () => {
         expect(screen.getTextContent()).toContain('teams.billing.requestAdding');
         expect(screen.getTextContent()).not.toContain('teams.billing.requestedFor');
         expect(harness.requestsFor(MEMBER_ADD_PATH).map(request => request.input)).toEqual(
-            Array.from({ length: 2 }, () => expect.objectContaining({ accountId: 'account-grace', role: 'member', approveSeat: true, renewalShown: false })));
+            Array.from({ length: 2 }, () => expect.objectContaining({ accountId: 'account-grace', role: 'member', approveSeat: true, renewalShown: false, purchaseShown: 'plan-oak' })));
         await screen.unmount();
     });
 
@@ -265,7 +265,7 @@ describe('Adding someone to a Team that pays per seat', () => {
         await screen.pressByTestIdAsync('team-member-add-submit');
         await waitForTestId(screen, 'team-member-add-seat-pending');
         expect(harness.requestsFor(MEMBER_ADD_PATH).map(request => request.input)).toEqual(
-            Array.from({ length: 3 }, () => expect.objectContaining({ approveSeat: true, renewalShown: true })));
+            Array.from({ length: 3 }, () => expect.objectContaining({ approveSeat: true, renewalShown: true, purchaseShown: 'plan-oak' })));
         await screen.unmount();
     });
 

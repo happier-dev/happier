@@ -20118,6 +20118,7 @@ const catalan: TeamsTranslationRoot = {
             asAdmin: 'com a administrador',
             asMember: 'com a membre',
             failed: 'No s’ha pogut canviar la plaça. Torna-ho a provar.',
+            priceConfirmationRequired: "El preu de la plaça ha canviat. Confirma el preu actual per continuar.",
             paymentFailed: "El pagament no s’ha completat, així que no s’ha afegit cap plaça. Revisa la targeta al portal de facturació i torna-ho a provar.",
             spareSeats: ({ count }: { count: number }) => count === 1 ? '1 plaça pagada està lliure. Ocupar-la no costa res fins a la propera factura.' : `${count} places pagades estan lliures. Ocupar-les no costa res fins a la propera factura.`,
             spareSeatsEnding: ({ count }: { count: number }) => count === 1 ? '1 plaça pagada està lliure. Ocupar-la no costa res fins que acabi el pla.' : `${count} places pagades estan lliures. Ocupar-les no costa res fins que acabi el pla.`,

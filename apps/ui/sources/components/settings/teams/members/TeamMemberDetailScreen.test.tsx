@@ -1087,7 +1087,7 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
                     reactivate: entry.member.status === 'suspended' },
             }) });
             harness.answer(serverId, SEATS_PATH, { body: {
-                freeSeats: 0, paidSeats: 2, activeMemberCount: 3, activeGuestCount: 1, nextSeatDueNowMinor: 1200,
+                freeSeats: 0, paidSeats: 2, activeMemberCount: 3, activeGuestCount: 1, nextSeatDueNowMinor: 1200, nextSeatPurchase: 'plan-oak',
                 monthlyPrice: { amountMinor: 2400, currency: 'usd' },
                 checkoutAvailable: true, autoApproveSeats: false, pendingRequests: [], ...seats,
             } });
@@ -1115,7 +1115,7 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
             await footer.pressByTestIdAsync('team-seat-review-confirm');
 
             await vi.waitFor(() => expect(harness.requestsFor(entry.path).map((request) => request.input)).toEqual([
-                { v: 1, teamId: 'team-1', membershipId: 'membership-1', ...entry.sends, approveSeat: true, renewalShown: false },
+                { v: 1, teamId: 'team-1', membershipId: 'membership-1', ...entry.sends, approveSeat: true, renewalShown: false, purchaseShown: 'plan-oak' },
             ]));
             expect(harness.requestsFor(DECIDE_PATH)).toEqual([]);
         });

@@ -164,7 +164,7 @@ export function registerTeamBillingRoutes(
         if (request.validationError) return reply.code(400).send({ error: "invalid_team_input" });
         const env = await readHomeEffectiveEnv({ env: input.env, request });
         if (!isServerFeatureEnabledForRequest("plans", env)) return reply.code(503).send({ error: "teams_unavailable" });
-        const { teamId, requestId, decision, renewalShown } = request.body;
+        const { teamId, requestId, decision, renewalShown, purchaseShown } = request.body;
         const decided = await inTx(async tx => {
             const qualified = await qualifyTeamBillingOwnerInTx(tx, {
                 teamId, actorAccountId: request.userId,
@@ -182,12 +182,10 @@ export function registerTeamBillingRoutes(
                     ? { ok: false, error: "team_seat_request_conflict" } as const
                     : { ok: true, status: "confirmed" } as const;
             }
-            if (decision === "reject" || seatRequest.status === "pending_approval") {
-                // Acquire the Team publication audience before the request row, in confirmation order.
-                await acquireTeamMutationAccountAdmissionInTx(tx, {
-                    teamId, accountIds: [seatRequest.accountId], intent: "exclusive", discussions: "unchanged",
-                });
-            }
+            // Acquire the Team publication audience before the request row, in confirmation order.
+            await acquireTeamMutationAccountAdmissionInTx(tx, {
+                teamId, accountIds: [seatRequest.accountId], intent: "exclusive", discussions: "unchanged",
+            });
             if (decision === "reject") {
                 const declined = await tx.teamSeatRequest.updateMany({
                     where: { id: requestId, status: { in: ["pending_approval", "pending_confirmation"] } },
@@ -202,26 +200,24 @@ export function registerTeamBillingRoutes(
                 await publishTeamChangedInTx(tx, { teamId, additionalAccountIds: [seatRequest.accountId], discussions: "unchanged" });
                 return { ok: true, status: "cancelled" } as const;
             }
-            if (seatRequest.status === "pending_approval") {
-                // The request can be corrected or withdrawn at the same moment; this yes was for what the owner saw.
-                const approved = await approveWaitingTeamSeatRequestInTx(tx, { teamId, requestId });
-                if (!approved) {
-                    // Another owner's yes at the same moment is the same yes.
-                    const now = await tx.teamSeatRequest.findUnique({ where: { id: requestId }, select: { status: true } });
-                    if (now?.status !== "pending_confirmation" && now?.status !== "confirmed") {
-                        return { ok: false, error: "team_seat_request_conflict" } as const;
-                    }
+            const approved = await approveWaitingTeamSeatRequestInTx(tx, { teamId, requestId, status: seatRequest.status });
+            if (!approved) {
+                const now = await tx.teamSeatRequest.findUnique({ where: { id: requestId }, select: { status: true } });
+                if (now?.status !== "pending_confirmation" && now?.status !== "confirmed") {
+                    return { ok: false, error: "team_seat_request_conflict" } as const;
                 }
             }
             return { ok: true, status: "pending_confirmation" } as const;
         });
         if (!decided.ok) return reply.code(teamErrorHttpStatusV1(decided.error)).send({ error: decided.error });
         if (decided.status !== "pending_confirmation") return reply.send({ requestId, status: decided.status });
-        const confirmed = await confirmPendingTeamSeatRequest({ teamId, requestId, env, polar: input.polar, mayRenew: renewalShown });
+        const confirmed = await confirmPendingTeamSeatRequest({ teamId, requestId, env, polar: input.polar, mayRenew: renewalShown, approval: { purchaseShown } });
         const refusal = readTeamSeatConfirmationRefusal(confirmed);
         if (refusal?.status === 402) return reply.code(402).send({ error: refusal.error });
         if (refusal?.status === 502) return reply.code(502).send({ error: refusal.error });
-        if (refusal) return reply.code(refusal.status).send({ error: refusal.error });
+        if (refusal) return reply.code(refusal.status).send({
+            error: refusal.error, ...("details" in refusal ? { details: refusal.details } : {}),
+        });
         return reply.send({ requestId, status: confirmed.ok ? "confirmed" : "pending_confirmation" });
     });
     teams.post(homeDomainActionPathForMethod(TEAM_SEATS_GET_ACTION_ID_V1, "POST"), {

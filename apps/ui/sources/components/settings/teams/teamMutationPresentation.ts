@@ -1,5 +1,5 @@
 import { isActionApprovalDeclinedErrorCode, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { TeamErrorV1Schema, isTeamFreeLimitRefusalV1, isTeamLegacyCredentialRefusalV1 } from '@happier-dev/protocol/teams';
+import { TeamErrorV1Schema, isTeamFreeLimitRefusalV1, isTeamLegacyCredentialRefusalV1, isTeamSeatPriceConfirmationRequiredV1 } from '@happier-dev/protocol/teams';
 
 import { describeKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCustodyCopy';
 import type { AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
@@ -92,6 +92,7 @@ function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
     if (isTeamFreeLimitRefusalV1(failure.code, failure.details)) return t('teams.errors.freeTeamLimit');
     // Approving a seat opens no checkout: billing did not answer, so the seat stays as it was.
     if (context === 'seat' && failure.code === 'provider_unavailable') return t('teams.billing.failed');
+    if (isTeamSeatPriceConfirmationRequiredV1(failure.code, failure.details)) return t('teams.billing.priceConfirmationRequired');
     if (context === 'seat' && failure.code === 'payment_failed') return t('teams.billing.paymentFailed');
     if (context === 'billing_portal' && failure.code === 'provider_unavailable') return t('teams.billing.portalFailed');
     if (context === 'billing_portal' && failure.code === 'customer_not_found') return t('teams.billing.portalAccountMissing');

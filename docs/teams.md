@@ -411,9 +411,16 @@ the last reading and its freshness notice.
 
 A request to add or promote a paid member creates `TeamSeatRequest`. With
 `autoApproveSeats` off by default, the billing owner approves it; approval keeps
-the person pending until the existing Polar subscription confirms the increased
-quantity. In 0.3 development, someone joining through a directory or first sign-in sees
-that they are waiting for a seat in the Team sign-in page during both stages. The page
+the person pending until billing confirms the seat. A direct approval for an
+already-paid seat can only fill a paid place, including when billing continues
+the approval in the background. If the paid place is taken, the request goes
+back to the owner for a new price confirmation. A live purchase approval names
+the subscription shown in the seat price. If billing cannot check that plan
+and a seat purchase is needed, the owner confirms the price again. Pending
+confirmations created before the upgrade also need a new approval to buy a
+seat. Invitation approval and automatic approval can still buy a seat. In 0.3
+development, someone joining through a directory or first sign-in sees that
+they are waiting for a seat in the Team sign-in page during both stages. The page
 updates when the seat is confirmed and shows sign-in choices again if the request
 is declined. A failed provider update leaves the requested role ungranted. Removal,
 leave, suspension, or demotion releases the seat through the existing post-commit

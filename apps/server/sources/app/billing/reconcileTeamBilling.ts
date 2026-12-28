@@ -1,3 +1,4 @@
+import { TEAM_SEAT_PRICE_CONFIRMATION_DETAILS_V1 } from "@happier-dev/protocol/teams";
 import { markAccountChangedForPlanInTx, writeTeamPlanStateInTx } from "@/app/plans/accountPlanState";
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { readPlansConfig } from '@/app/plans/plansConfig';
@@ -59,16 +60,19 @@ function readLatestCancellation(reader: Pick<Tx, "teamBillingCancellation">, tea
 
 export type TeamSeatConfirmationResult =
     | Readonly<{ ok: true; outcome: "confirmed" | "already_confirmed" }>
-    | Readonly<{ ok: false; reason: "request_not_ready" | "waiting_for_prior_request" | "payment_failed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "billing_unavailable" | "provider_unavailable" | "admission_unavailable" | "member_limit_reached" }>;
+    | Readonly<{ ok: false; reason: "request_not_ready" | "waiting_for_prior_request" | "payment_failed" | "purchase_not_agreed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "billing_unavailable" | "provider_unavailable" | "subscription_lookup_unavailable" | "admission_unavailable" | "member_limit_reached" }>;
 
 /** The refusal every route gives when an owner's yes did not add the seat; null while it is added or still being added. */
 export function readTeamSeatConfirmationRefusal(result: TeamSeatConfirmationResult) {
     if (result.ok || result.reason === "waiting_for_prior_request") return null;
     switch (result.reason) {
         case "payment_failed": return { status: 402, error: "payment_failed" } as const;
-        case "provider_unavailable": return { status: 502, error: "provider_unavailable" } as const;
-        case "billing_unavailable":
+        case "subscription_lookup_unavailable": return { status: 502, error: "provider_unavailable", purchaseMayContinue: false } as const;
+        case "provider_unavailable": return { status: 502, error: "provider_unavailable", purchaseMayContinue: true } as const;
         case "approved_for_earlier_plan":
+        case "purchase_not_agreed":
+            return { status: 409, error: "team_seat_request_conflict", details: TEAM_SEAT_PRICE_CONFIRMATION_DETAILS_V1 } as const;
+        case "billing_unavailable":
         case "renewal_not_agreed": return { status: 409, error: "team_seat_request_conflict" } as const;
         case "admission_unavailable": return { status: 409, error: "team_seat_admission_unavailable" } as const;
         case "member_limit_reached": return { status: 409, error: "team_member_limit_reached" } as const;
@@ -79,12 +83,12 @@ export function readTeamSeatConfirmationRefusal(result: TeamSeatConfirmationResu
 /** Whether one more person needs a seat, and what it would cost for the rest of the paid period. */
 export function readNextTeamSeatQuote(
     subscription: PolarUnitSubscription, input: Readonly<{ seated: number; seatAmountMinor: number; now: Date }>,
-): Readonly<{ nextSeatBuysSeat: boolean; nextSeatDueNowMinor?: number }> | undefined {
+): Readonly<{ nextSeatBuysSeat: boolean; nextSeatDueNowMinor?: number; nextSeatPurchase?: string }> | undefined {
     if (!subscription.units || isPolarSubscriptionPastDue(subscription)) return undefined;
     const added = resolveTeamSubscriptionUnits(input.seated + 1) - subscription.units;
     if (added <= 0) return { nextSeatBuysSeat: false, nextSeatDueNowMinor: 0 };
     const remaining = readRemainingPolarPeriodShare(subscription, input.now);
-    return { nextSeatBuysSeat: true,
+    return { nextSeatBuysSeat: true, nextSeatPurchase: subscription.id,
         ...(remaining === null ? {} : { nextSeatDueNowMinor: Math.round(added * input.seatAmountMinor * remaining) }) };
 }
 
@@ -111,24 +115,40 @@ async function releaseSeatOfEndingTeam(
     return true;
 }
 
+/** Another confirmation changed the request during the provider call. Use its current outcome. */
+async function readChangedTeamSeatConfirmation(
+    requestId: string, unavailable: "request_not_ready" | "member_limit_reached" | "admission_unavailable" = "request_not_ready",
+): Promise<TeamSeatConfirmationResult> {
+    const current = await db.teamSeatRequest.findUnique({ where: { id: requestId }, select: { status: true } });
+    if (current?.status === "confirmed") return { ok: true, outcome: "already_confirmed" };
+    if (current?.status === "pending_approval") return { ok: false, reason: "purchase_not_agreed" };
+    if (current?.status === "pending_confirmation") return { ok: false, reason: "waiting_for_prior_request" };
+    return { ok: false, reason: unavailable };
+}
+
 /** The person did not join, so the owner is asked again instead of the seat staying half added. */
-async function returnTeamSeatRequestToApproval<Reason extends "payment_failed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "member_limit_reached" | "admission_unavailable">(
-    request: Readonly<{ id: string; teamId: string }>, reason: Reason,
+async function returnTeamSeatRequestToApproval(
+    request: Readonly<{ id: string; teamId: string; updatedAt: Date; purchaseAgreed: boolean }>,
+    reason: "payment_failed" | "purchase_not_agreed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "member_limit_reached" | "admission_unavailable",
     /** The Team was set to end before this seat, and ends again. */
     ending?: Readonly<{ paidSeats: number; env: NodeJS.ProcessEnv }>,
-) {
-    await inTx(async tx => {
+): Promise<TeamSeatConfirmationResult> {
+    const returned = await inTx(async tx => {
         if (ending) await enqueueEndingTeamBillingInTx(tx, { id: request.teamId, paidSeats: ending.paidSeats }, ending.env, false);
-        const returned = await tx.teamSeatRequest.updateMany({
-            where: { id: request.id, status: "pending_confirmation" }, data: { status: "pending_approval" },
+        const updated = await tx.teamSeatRequest.updateMany({
+            where: { id: request.id, status: "pending_confirmation", updatedAt: request.updatedAt, purchaseAgreed: request.purchaseAgreed },
+            data: { status: "pending_approval", purchaseAgreed: false },
         });
-        if (returned.count === 0) return;
+        if (updated.count === 0) return false;
         await publishTeamChangedInTx(tx, { teamId: request.teamId, discussions: "unchanged" });
         // Nothing changed at Polar before these answers. When the Home had no place, Polar may already hold the seat.
-        if (reason === "payment_failed" || reason === "renewal_not_agreed" || reason === "approved_for_earlier_plan") await scheduleNextTeamSeatConfirmationInTx(tx, request.teamId);
+        if (reason === "payment_failed" || reason === "purchase_not_agreed" || reason === "renewal_not_agreed" || reason === "approved_for_earlier_plan") await scheduleNextTeamSeatConfirmationInTx(tx, request.teamId);
         else if (!ending) await scheduleReleasedTeamSeatInTx(tx, request.teamId);
+        return true;
     });
-    return { ok: false, reason } as const;
+    if (returned) return { ok: false, reason };
+    const refusal = reason === "member_limit_reached" || reason === "admission_unavailable" ? reason : "request_not_ready";
+    return await readChangedTeamSeatConfirmation(request.id, refusal);
 }
 
 /** Rolls the admission back, so the person is confirmed again against the current number of seats. */
@@ -142,23 +162,28 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     polar: Pick<PolarTeamClient, "listSubscriptionsForTeam" | "changeTeamSubscriptionUnits" | "resumeSubscription" | "cancelSubscriptionAtPeriodEnd">;
     /** True only for an owner's own yes to a price that said so: nothing else turns the renewal of an ending plan on again. */
     mayRenew?: boolean;
+    /** A live owner's yes. A worker continues the approval saved on the request. */
+    approval?: Readonly<{ purchaseShown?: string }>;
 }>): Promise<TeamSeatConfirmationResult> {
     const request = await db.teamSeatRequest.findUnique({ where: { id: input.requestId } });
     if (!request || request.teamId !== input.teamId || !isSeatedTeamRole(request.requestedRole)) {
         return { ok: false, reason: "request_not_ready" };
     }
     if (request.status === "confirmed") return { ok: true, outcome: "already_confirmed" };
+    if (input.approval && request.status === "pending_approval") return { ok: false, reason: "purchase_not_agreed" };
     if (request.status !== "pending_confirmation") return { ok: false, reason: "request_not_ready" };
     const oldest = await db.teamSeatRequest.findFirst({
         where: { teamId: input.teamId, status: "pending_confirmation" },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: { id: true },
     });
-    if (oldest?.id !== request.id) {
+    const waitsForPrior = oldest?.id !== request.id;
+    const waitForPrior = async () => {
         // One that got stuck when Polar didn't answer is tried again now, so it doesn't hold up this one.
         await inTx(async tx => { await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId); });
-        return { ok: false, reason: "waiting_for_prior_request" };
-    }
+        return { ok: false, reason: "waiting_for_prior_request" } as const;
+    };
+    if (waitsForPrior && !input.approval?.purchaseShown) return await waitForPrior();
 
     const [team, pendingCancellation] = await Promise.all([
         db.team.findUnique({ where: { id: input.teamId }, select: TEAM_BILLING_LIFECYCLE_SELECT }),
@@ -179,25 +204,44 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     try {
         subscriptions = await input.polar.listSubscriptionsForTeam(input.teamId);
     } catch {
-        return { ok: false, reason: "provider_unavailable" };
+        if (waitsForPrior) await waitForPrior();
+        return { ok: false, reason: "subscription_lookup_unavailable" };
     }
     const [subscription] = readMonthlyTeamPlanSubscriptions(subscriptions, input.teamId, offer.polarProductId);
     if (subscription && isPolarSubscriptionPastDue(subscription)) return await returnTeamSeatRequestToApproval(request, "payment_failed");
     if (!subscription || !["active", "trialing"].includes(subscription.status) || !subscription.units) {
         return { ok: false, reason: "billing_unavailable" };
     }
-    // A yes to a seat of a plan that has ended buys nothing on the one that followed it.
-    if (subscription.started_at && request.updatedAt < new Date(subscription.started_at)) {
-        return await returnTeamSeatRequestToApproval(request, "approved_for_earlier_plan");
-    }
     const planEndsAt = subscription.current_period_end ? new Date(subscription.current_period_end) : null;
     if (planEndsAt && Number.isNaN(planEndsAt.getTime())) return { ok: false, reason: "provider_unavailable" };
     // The same request can be confirmed twice at once; its person is one seat, whether or not they already joined.
     const desired = resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, input.teamId, request.accountId) + 1);
     const current = { ...subscription, units: subscription.units };
+    const buysSeat = current.units < desired;
+    const shownPurchase = input.approval?.purchaseShown === subscription.id;
+    if (buysSeat) {
+        if (input.approval ? !shownPurchase : !request.purchaseAgreed) {
+            return await returnTeamSeatRequestToApproval(request, "purchase_not_agreed");
+        }
+        // A stored yes from an earlier plan cannot buy a seat on its successor.
+        if (!input.approval && subscription.started_at && request.updatedAt < new Date(subscription.started_at)) {
+            return await returnTeamSeatRequestToApproval(request, "approved_for_earlier_plan");
+        }
+    }
     // An ending plan needs no change at Polar for a seat it already paid for, and it still ends.
-    const keepsPlan = subscription.cancel_at_period_end === true && current.units < desired;
+    const keepsPlan = subscription.cancel_at_period_end === true && buysSeat;
     if (keepsPlan && !input.mayRenew) return await returnTeamSeatRequestToApproval(request, "renewal_not_agreed");
+    // A prior request can still take a paid place. Verify the queued owner's price while the live answer is here.
+    if (shownPurchase && (buysSeat || waitsForPrior)) {
+        const agreed = await db.teamSeatRequest.updateMany({
+            where: { id: request.id, status: "pending_confirmation", updatedAt: request.updatedAt },
+            // Keep the approval time, even if a replacement subscription started during the lookup.
+            data: { purchaseAgreed: true, updatedAt: request.updatedAt },
+        });
+        if (agreed.count === 0) return await readChangedTeamSeatConfirmation(request.id);
+        request.purchaseAgreed = true;
+    }
+    if (waitsForPrior) return await waitForPrior();
     let confirmedUnits = current.units;
     try {
         if (keepsPlan || !subscription.cancel_at_period_end) {

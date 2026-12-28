@@ -88,16 +88,16 @@ type TeamMemberAdmissionParams = Readonly<{
     env?: NodeJS.ProcessEnv;
 }>;
 
-/** Move a waiting request into billing once, and wake its Team readers when it changes. */
+/** Record the owner's yes. Billing verifies the subscription before saving consent to buy. */
 export async function approveWaitingTeamSeatRequestInTx(
-    tx: Tx, input: Readonly<{ teamId: string; requestId: string; publishChange?: boolean }>,
+    tx: Tx, input: Readonly<{ teamId: string; requestId: string; status: "pending_approval" | "pending_confirmation"; publishChange?: boolean }>,
 ): Promise<boolean> {
     const approved = await tx.teamSeatRequest.updateMany({
-        where: { id: input.requestId, teamId: input.teamId, status: "pending_approval" },
-        data: { status: "pending_confirmation" },
+        where: { id: input.requestId, teamId: input.teamId, status: input.status },
+        data: { status: "pending_confirmation", purchaseAgreed: false },
     });
     if (approved.count === 0) return false;
-    if (input.publishChange !== false) {
+    if (input.status === "pending_approval" && input.publishChange !== false) {
         await publishTeamChangedInTx(tx, { teamId: input.teamId, discussions: "unchanged" });
     }
     return true;
@@ -131,9 +131,9 @@ export async function queueTeamSeatRequestInTx(
         if (!sameSource) return { ok: false, error: "team_seat_request_conflict" };
         if (context !== undefined
             || (previous.requestedRole === input.requestedRole && previous.historyAccess === input.historyAccess)) {
-            if (seatApproved && previous.status === "pending_approval") {
+            if (seatApproved) {
                 await approveWaitingTeamSeatRequestInTx(tx, {
-                    teamId: input.teamId, requestId: previous.id, publishChange: input.publishChange,
+                    teamId: input.teamId, requestId: previous.id, status: previous.status, publishChange: input.publishChange,
                 });
             }
             return { ok: true, outcome: "seat_pending", requestId: previous.id, seatApproved };
@@ -152,7 +152,10 @@ export async function queueTeamSeatRequestInTx(
         if (replaced.count === 0) return { ok: false, error: "team_seat_request_conflict" };
     }
     const request = await tx.teamSeatRequest.create({
-        data: teamSeatRequestData(input, seatApproved || input.autoApproveSeats, context),
+        data: {
+            ...teamSeatRequestData(input, seatApproved || input.autoApproveSeats, context),
+            purchaseAgreed: input.autoApproveSeats && !seatApproved,
+        },
         select: { id: true },
     });
     if (input.autoApproveSeats && !seatApproved) await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId);

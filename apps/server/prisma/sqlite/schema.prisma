@@ -615,6 +615,7 @@ model TeamSeatRequest {
     requestedRole            TeamRole
     historyAccess            SessionHistoryAccess
     status                   TeamSeatRequestStatus @default(pending_approval)
+    purchaseAgreed           Boolean               @default(false)
     provisionedIdentityId    String?
     teamIdentityConnectionId String?
     createdAt                DateTime              @default(now())

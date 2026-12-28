@@ -20040,6 +20040,7 @@ const spanish: TeamsTranslationRoot = {
             asAdmin: 'como administrador',
             asMember: 'como miembro',
             failed: 'No se pudo cambiar la plaza. Inténtalo de nuevo.',
+            priceConfirmationRequired: "El precio de la plaza ha cambiado. Confirma el precio actual para continuar.",
             paymentFailed: "El pago no se completó, así que no se añadió ninguna plaza. Revisa la tarjeta en el portal de facturación e inténtalo de nuevo.",
             spareSeats: ({ count }: { count: number }) => count === 1 ? '1 plaza pagada está libre. Ocuparla no cuesta nada hasta la próxima factura.' : `${count} plazas pagadas están libres. Ocuparlas no cuesta nada hasta la próxima factura.`,
             spareSeatsEnding: ({ count }: { count: number }) => count === 1 ? '1 plaza pagada está libre. Ocuparla no cuesta nada hasta que termine el plan.' : `${count} plazas pagadas están libres. Ocuparlas no cuesta nada hasta que termine el plan.`,

@@ -5,6 +5,7 @@ import type { ActionExecuteFailure } from './types.js';
 import { isRpcError, RpcError, RPC_ERROR_CODES } from '../../rpc/errors.js';
 import { ActionExecuteFailureSchema, readActionFailureCauseV1 } from '../actionExecutionResult.js';
 import { carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
+import { isTeamSeatPriceConfirmationRequiredV1 } from '../../teams/errors.js';
 import { readHomeDomainConfirmedRollbackV1 } from '../homeDomainHttpBinding.js';
 
 /** Undeclared Machine transport prose and details never enter a public Action result. */
@@ -45,10 +46,15 @@ export function projectConfirmedActionHttpRefusal<T>(result: T, status: number, 
 }
 
 /**
- * The same no-effect fact for a Home Action's received refusal. A Home conflict is left as it is:
- * it also reports work that already started, such as an Account removal that has to be finished.
+ * Project the received Home refusal. A seat price refusal needs a fresh approval before any purchase.
+ * Other Home conflicts can report work that already started, such as an Account removal.
  */
 export function projectConfirmedHomeActionRefusal<T>(result: T, status: number): T {
+  if (status === 409 && result && typeof result === 'object'
+    && 'errorCode' in result && 'details' in result
+    && isTeamSeatPriceConfirmationRequiredV1(result.errorCode, result.details)) {
+    return { ...result, error: 'Confirm the current seat price to continue.', effectAttempted: false };
+  }
   return status === 409 ? result : projectConfirmedActionHttpRefusal(result, status);
 }
 

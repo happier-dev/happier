@@ -19910,6 +19910,7 @@ const german: TeamsTranslationRoot = {
             asAdmin: 'als Administrator',
             asMember: 'als Mitglied',
             failed: 'Der Platz konnte nicht geändert werden. Versuche es erneut.',
+            priceConfirmationRequired: "Der Platzpreis hat sich geändert. Bestätige den aktuellen Preis, um fortzufahren.",
             paymentFailed: "Die Zahlung hat nicht geklappt, deshalb wurde kein Platz hinzugefügt. Prüfe die Karte im Abrechnungsportal und versuche es erneut.",
             spareSeats: ({ count }: { count: number }) => count === 1 ? '1 bezahlter Platz ist frei. Ihn zu besetzen kostet bis zur nächsten Rechnung nichts.' : `${count} bezahlte Plätze sind frei. Sie zu besetzen kostet bis zur nächsten Rechnung nichts.`,
             spareSeatsEnding: ({ count }: { count: number }) => count === 1 ? '1 bezahlter Platz ist frei. Ihn zu besetzen kostet bis zum Ende des Tarifs nichts.' : `${count} bezahlte Plätze sind frei. Sie zu besetzen kostet bis zum Ende des Tarifs nichts.`,

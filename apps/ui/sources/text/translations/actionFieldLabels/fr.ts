@@ -222,6 +222,7 @@ export const actionFieldLabelsFr = {
     "Allow ad hoc": "Autoriser les exécutions ponctuelles",
     "Anchor id": "ID de l’ancre",
     "Approve the seat’s charge": "Approuver la facturation de la place",
+    "Plan shown for a seat purchase": "Forfait affiché pour l’achat d’une place",
     "Renew a plan that is set to end": "Renouveler un forfait qui doit prendre fin",
     "Auth expired": "Authentification expirée",
     "Authentication mode": "Mode d’authentification",

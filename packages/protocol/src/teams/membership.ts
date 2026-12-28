@@ -1,6 +1,7 @@
 import { TeamArtifactCustodyLossV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { TeamSeatPurchaseReferenceV1Schema } from './teamSeatsV1.js';
 
 import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
 import {
@@ -116,6 +117,7 @@ export const TeamMemberAddInputV1Schema = lazyZodSchema(() => z.strictObject({
   approveSeat: z.optional(z.literal(true)),
   /** Whether that price said the seat renews an ending plan. Without it the plan keeps ending and nobody is charged. */
   renewalShown: z.optional(z.boolean()),
+  purchaseShown: z.optional(TeamSeatPurchaseReferenceV1Schema),
 }));
 export type TeamMemberAddInputV1 = z.infer<typeof TeamMemberAddInputV1Schema>;
 
@@ -267,6 +269,7 @@ export const TeamMemberReactivateInputV1Schema = lazyZodSchema(() => z.strictObj
   ...TeamMemberRefInputV1Schema.shape,
   approveSeat: TeamMemberAddInputV1Schema.shape.approveSeat,
   renewalShown: TeamMemberAddInputV1Schema.shape.renewalShown,
+  purchaseShown: TeamMemberAddInputV1Schema.shape.purchaseShown,
 }));
 
 export const TeamMemberGetInputV1Schema = lazyZodSchema(() => z.strictObject({

@@ -20041,6 +20041,7 @@ const japanese: TeamsTranslationRoot = {
             asAdmin: '管理者として',
             asMember: 'メンバーとして',
             failed: 'シートを変更できませんでした。もう一度お試しください。',
+            priceConfirmationRequired: "シートの料金が変わりました。続けるには現在の料金を確認してください。",
             paymentFailed: "支払いが完了しなかったため、シートは追加されていません。請求ポータルでカードを確認してから、もう一度お試しください。",
             spareSeats: ({ count }: { count: number }) => `支払い済みのシートが${count}席空いています。次の請求までは追加料金なしで使えます。`,
             spareSeatsEnding: ({ count }: { count: number }) => `支払い済みのシートが${count}席空いています。プランが終了するまでは追加料金なしで使えます。`,

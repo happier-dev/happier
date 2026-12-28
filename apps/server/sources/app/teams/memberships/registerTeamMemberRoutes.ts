@@ -76,7 +76,8 @@ type TeamErrorReply = Readonly<{
 }>;
 
 type TeamMemberMutationReply = TeamErrorReply & Readonly<{
-    code: (status: 402) => { send: (payload: { error: "payment_failed" }) => void };
+    code: ((status: 402) => { send: (payload: { error: "payment_failed" }) => void })
+        & ((status: 502) => { send: (payload: { error: "provider_unavailable" }) => void });
     send: (payload: TeamMemberMutationResultV1) => void;
 }>;
 
@@ -117,7 +118,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
     async function settleMemberMutation(
         request: object,
         reply: TeamMemberMutationReply,
-        { teamId, renewalShown }: Readonly<{ teamId: string; renewalShown?: boolean }>,
+        { teamId, renewalShown, purchaseShown }: Readonly<{ teamId: string; renewalShown?: boolean; purchaseShown?: string }>,
         run: () => ReturnType<typeof addTeamMemberForActorInTx>,
     ) {
         let result = await run();
@@ -125,12 +126,13 @@ export function registerTeamMemberRoutes(app: Fastify) {
             const env = await readHomeEffectiveEnv({ request });
             const config = readPolarConfig(env);
             const confirmed = config && await confirmPendingTeamSeatRequest({
-                teamId, requestId: result.requestId, env, polar: createPolarClient(config), mayRenew: renewalShown,
+                teamId, requestId: result.requestId, env, polar: createPolarClient(config), mayRenew: renewalShown, approval: { purchaseShown },
             });
             const refusal = confirmed && readTeamSeatConfirmationRefusal(confirmed);
             if (refusal?.status === 402) return reply.code(402).send({ error: refusal.error });
-            // When Polar doesn't answer, the owner's yes stands and the seat is still being added.
-            if (refusal && refusal.status !== 502) return fail(reply, refusal.error);
+            if (refusal?.status === 502 && !refusal.purchaseMayContinue) return reply.code(502).send({ error: refusal.error });
+            // An answer lost during the seat change can still finish in the background.
+            if (refusal && refusal.status !== 502) return fail(reply, refusal.error, "details" in refusal ? refusal.details : undefined);
             // The person is in now, so asking again answers with their membership.
             if (confirmed?.ok) result = await run();
         }
@@ -220,7 +222,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
             body: TeamMemberAddInputV1Schema,
             response: {
                 200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES,
-                402: TeamSeatPaymentFailedV1Schema,
+                402: TeamSeatPaymentFailedV1Schema, 502: z.strictObject({ error: z.literal("provider_unavailable") }),
             },
         },
     }, async (request, reply) => {
@@ -247,6 +249,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         attachValidation: true,
         schema: { body: TeamMemberRoleSetInputV1Schema, response: {
             200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES, 402: TeamSeatPaymentFailedV1Schema,
+            502: z.strictObject({ error: z.literal("provider_unavailable") }),
         } },
     }, async (request, reply) => {
         // A malformed body is answered in the one shared Team error envelope. Without
@@ -291,6 +294,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         attachValidation: true,
         schema: { body: TeamMemberReactivateInputV1Schema, response: {
             200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES, 402: TeamSeatPaymentFailedV1Schema,
+            502: z.strictObject({ error: z.literal("provider_unavailable") }),
         } },
     }, async (request, reply) => {
         // A malformed body is answered in the one shared Team error envelope. Without

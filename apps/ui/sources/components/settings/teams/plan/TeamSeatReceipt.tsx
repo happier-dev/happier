@@ -15,6 +15,7 @@ export type TeamSeatCost = Readonly<{
   paidSeats: number;
   seats: number;
   buysSeat: boolean;
+  purchaseShown?: string;
   /** The seat turns the renewal of an ending plan on again. */
   renewsAgain: boolean;
   dueNow: string | null;
@@ -27,7 +28,7 @@ export type TeamSeatCost = Readonly<{
 export function readTeamSeatCost(value: TeamSeatsV1, locale: string): TeamSeatCost {
   const { paidSeats, nextSeatDueNowMinor } = value;
   const price = shownTeamSeatPrice(value);
-  const { seatedAfter, buysSeat, renewsPlan } = readNextTeamSeatChargeV1(value);
+  const { seatedAfter, buysSeat, renewsPlan, purchaseShown } = readNextTeamSeatChargeV1(value);
   const nextTotal = teamNextBill(renewsPlan ? { ...value, billingActions: undefined } : value, locale, seatedAfter);
   const dueNowAmount = price && nextSeatDueNowMinor !== undefined
     ? formatMinorAmount(nextSeatDueNowMinor, price.currency, locale)
@@ -36,6 +37,7 @@ export function readTeamSeatCost(value: TeamSeatsV1, locale: string): TeamSeatCo
     paidSeats,
     seats: Math.max(paidSeats, seatedAfter),
     buysSeat,
+    purchaseShown,
     renewsAgain: renewsPlan,
     // A discount, an open balance or the moment of the charge can move it a little; a paid seat costs nothing for certain.
     dueNow: dueNowAmount && buysSeat ? t('teams.billing.aboutAmount', { amount: dueNowAmount }) : dueNowAmount,

@@ -222,6 +222,7 @@ export const actionFieldLabelsIt = {
     "Allow ad hoc": "Consenti esecuzioni ad hoc",
     "Anchor id": "ID dell’ancora",
     "Approve the seat’s charge": "Approva l’addebito del posto",
+    "Plan shown for a seat purchase": "Piano mostrato per l’acquisto di un posto",
     "Renew a plan that is set to end": "Rinnova un piano che sta per terminare",
     "Auth expired": "Autenticazione scaduta",
     "Authentication mode": "Modalità di autenticazione",

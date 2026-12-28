@@ -75,7 +75,7 @@ import { invokeHostReviewedChildV1 } from './deploymentRoleChild.js';
 import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../specs/deploymentPreparationScope.js';
 import { readReviewedDeploymentDomainRemovalsV1 } from './hostReviewedChildrenV1.js';
 import { DeploymentRemovalApprovalReviewV1Schema } from '../../deployments/deploymentReviewV1.js';
-import { bindTeamSeatRenewalShown, prepareTeamMemberApprovalPresentation, prepareTeamMemberSeatApproval } from '../specs/teamMemberApproval.js';
+import { bindTeamSeatPriceShown, prepareTeamMemberApprovalPresentation, prepareTeamMemberSeatApproval } from '../specs/teamMemberApproval.js';
 import { prepareScmApproval, type ScmApprovalRepository } from '../specs/scmApproval.js';
 import { LOCAL_HISTORY_ACTION } from '../specs/localHistoryActionIdsV1.js';
 import { prepareLocalHistoryApproval } from './machine/localHistoryApproval.js';
@@ -955,7 +955,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   }
 
   if (params.actionId !== 'teams.invitations.accept' || !params.deps.homeDomainAction) {
-    return { actionArgs: bindTeamSeatRenewalShown(params.actionArgs, teamMemberSeat), preview };
+    return { actionArgs: bindTeamSeatPriceShown(params.actionArgs, teamMemberSeat), preview };
   }
   const admission = TeamInvitationAcceptInputV1Schema.safeParse(params.input);
   if (!admission.success || !('token' in admission.data)) {
