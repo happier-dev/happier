@@ -242,6 +242,69 @@ describe('PostHog Triage source operations', () => {
         expect(secondHost.request.mock.calls.at(-1)?.[0].url).toContain('/api/projects/4822/');
     });
 
+    const localRef = {
+        kindId: 'error-issue',
+        collisionScope: 'posthog:https://eu.posthog.com:00000000-0000-4000-8000-0000000000d1',
+        entryId: '00000000-0000-4000-8000-000000000001',
+    };
+
+    it('reads an issue in a retained selected environment even if a sibling is missing', async () => {
+        const base = configuredInstance();
+        const configuration = decodePosthogConfiguration(base.configuration)!;
+        const encoded = encodePosthogConfiguration({
+            ...configuration,
+            include: { kind: 'selected', unitIds: [
+                configuration.environments[0]!.teamUuid, '00000000-0000-4000-8000-0000000000d2',
+            ] },
+        });
+        if (!encoded.ok) throw new Error('fixture config');
+        const instance = { ...base, configuration: { v: 1, token: encoded.token } };
+        const host = context([crudIssueRead, queryIssueDetail]);
+        await expect(getPosthogSourceEntry({ v: 1, instance, localRef }, host.value))
+            .resolves.toMatchObject({ kind: 'present' });
+        expect(host.request.mock.calls.map(([request]) => new URL(request.url).pathname))
+            .toEqual([expect.stringContaining('/api/projects/4821/'), expect.stringContaining('/api/projects/4821/')]);
+
+        const excluded = context([]);
+        await expect(getPosthogSourceEntry({ v: 1, instance, localRef: {
+            ...localRef, collisionScope: localRef.collisionScope.replace(/d1$/u, 'd3'),
+        } }, excluded.value)).resolves.toMatchObject({
+            kind: 'unresolved', failure: { code: POSTHOG_FAILURE_CODES.environmentNotConfigured },
+        });
+        expect(excluded.request).not.toHaveBeenCalled();
+    });
+
+    it('stops the live directory at the exact environment and refuses an absent one', async () => {
+        const organization = '00000000-0000-4000-8000-0000000000a1';
+        const directory = {
+            next: `https://eu.posthog.com/api/organizations/${organization}/projects/?offset=1`,
+            results: [{ ...projectsPage.results[0], organization }],
+        };
+        const host = context([], [], {
+            request: async ({ url, method }) => {
+                const continuation = new URL(url).searchParams.has('offset');
+                const body = continuation ? {} : url.includes('/organizations/') ? directory
+                    : method === 'POST' ? queryIssueDetail : crudIssueRead;
+                return {
+                    status: continuation ? 429 : 200,
+                    finalUrl: url,
+                    headers: { 'content-type': 'application/json' },
+                    body: new TextEncoder().encode(JSON.stringify(body)),
+                };
+            },
+        });
+        const instance = allEnvironmentsInstance();
+        await expect(getPosthogSourceEntry({ v: 1, instance, localRef }, host.value))
+            .resolves.toMatchObject({ kind: 'present' });
+        expect(host.request.mock.calls.map(([request]) => new URL(request.url).pathname))
+            .toEqual([expect.stringContaining('/organizations/'), expect.stringContaining('/api/projects/4821/'), expect.stringContaining('/api/projects/4821/')]);
+
+        const absent = context([{ ...directory, next: null, results: [] }]);
+        await expect(getPosthogSourceEntry({ v: 1, instance, localRef }, absent.value))
+            .resolves.toMatchObject({ kind: 'unresolved', failure: { code: POSTHOG_FAILURE_CODES.environmentNotConfigured } });
+        expect(absent.request).toHaveBeenCalledTimes(1);
+    });
+
     it('does not call an incomplete All environment directory a clean empty scan', async () => {
         const host = context([{ next: null, results: [{ invalid: true }] }]);
         const result = await scanPosthogSource({
