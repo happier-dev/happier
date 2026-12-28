@@ -235,6 +235,9 @@ export const PLUGIN = definePlugin({
         if (result.kind === 'rejected') return { kind: 'rejected',
           code: result.reason === 'credential_unavailable' ? result.reason : result.reason === 'provider-unavailable' ? 'provider_unavailable' : 'invalid_request',
           ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) };
+        if (result.kind === 'refused') return { kind: 'rejected',
+          code: result.reason === 'volume-unavailable' ? 'invalid_request' : 'provider_unavailable',
+          ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) };
         const reference = { contributionRef: { pluginId: PLUGIN_ID, localId: PROVISIONER_ID }, schemaVersion: 1 };
         return result.kind === 'bound' ? { kind: 'bound', resource: { ...reference, value: result.resource, origin: 'created' as const } }
           : { kind: 'pending', nativeOperationRef: { ...reference, value: { operation: result.operation, launch: input.launch } },

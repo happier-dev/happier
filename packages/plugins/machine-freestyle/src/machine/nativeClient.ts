@@ -12,10 +12,11 @@ export function isFreestyleVmList(value: unknown): value is Readonly<{ vms: unkn
 }
 const open = { policy: 'additive-open/drop' } as const;
 const text = defineProtocolString({ minLength: 1 });
-const dtoSchema = defineProtocolObject({ id: text, slug: text, state: text,
+const identityFields = { id: text, slug: text, metadata: defineProtocolObject({ 'happier-managed-id': text }, open) };
+const vmIdentitySchema = defineProtocolObject(identityFields, open);
+const dtoSchema = defineProtocolObject({ ...identityFields, state: text,
   resources: defineProtocolObject({ cpu: defineProtocolNumber({ integer: true, minimum: 0 }),
     memory: defineProtocolNumber({ integer: true, minimum: 0 }), storage: defineProtocolNumber({ integer: true, minimum: 0 }) }, open).optional(),
-  metadata: defineProtocolObject({ 'happier-managed-id': text }, open),
   createdAt: text, autoDeleteSeconds: defineProtocolNumber({ integer: true, minimum: 0 }).nullable().optional(),
   ttlSeconds: defineProtocolNumber({ integer: true, minimum: 0 }).nullable().optional(),
 }, open);
@@ -23,7 +24,7 @@ const missingVmSchema = defineProtocolUnion([
   defineProtocolObject({ code: defineProtocolString() }, open),
   defineProtocolObject({ error: defineProtocolObject({ code: defineProtocolString() }, open) }, open),
 ]);
-type Native = ProtocolSchemaOutput<typeof dtoSchema>;
+type NativeIdentity = ProtocolSchemaOutput<typeof vmIdentitySchema>;
 const executionSchema = defineProtocolObject({ statusCode: defineProtocolNumber({ integer: true }).nullable().optional(),
   stdout: defineProtocolString().nullable().optional(), stderr: defineProtocolString().nullable().optional() }, open);
 const outputSchema = defineProtocolObject({ exitCode: defineProtocolNumber({ integer: true }), stdoutBase64: defineProtocolString(), stderrBase64: defineProtocolString() }, open);
@@ -54,28 +55,30 @@ export function createFreestyleHttp(request: typeof fetch, signal?: AbortSignal)
 
 export function createFreestyleNativeClient(request: typeof fetch, signal?: AbortSignal, observedAt = Date.now()) {
   const http = createFreestyleHttp(request, signal);
-  function identity(value: unknown, expected: { name: string; managedId: string; vmId?: string }): Native {
-    const parsed = dtoSchema.safeParse(value);
+  function identity<T extends NativeIdentity>(
+    parsed: { success: true; data: T } | { success: false },
+    expected: { name: string; managedId: string; vmId?: string },
+  ): T {
     if (!parsed.success) throw new NativeError('freestyle_invalid_response');
     const native = parsed.data;
     if (native.slug !== expected.name || native.metadata['happier-managed-id'] !== expected.managedId
       || expected.vmId !== undefined && native.id !== expected.vmId) throw new NativeError('freestyle_identity_mismatch');
     return native;
   }
-  function resource(native: Native, managedId: string): FreestyleResource {
+  function resource(native: NativeIdentity, managedId: string): FreestyleResource {
     return { vmId: native.id, name: native.slug, managedId };
   }
   const path = (id: string) => FREESTYLE_API + '/vms/' + encodeURIComponent(id);
-  async function read(value: FreestyleResource) { return identity(await http(path(value.vmId)), value); }
+  async function read(value: FreestyleResource) { return identity(dtoSchema.safeParse(await http(path(value.vmId))), value); }
   async function readResource(value: { name: string; managedId: string; vmId?: string }): Promise<FreestyleResource> {
-    return resource(identity(await http(path(value.vmId ?? value.name)), value), value.managedId);
+    return resource(identity(dtoSchema.safeParse(await http(path(value.vmId ?? value.name))), value), value.managedId);
   }
   async function createResource(input: FreestyleLaunch, managedId: string): Promise<FreestyleResource> {
     const launch = FreestyleLaunchSchema.parse(input);
     const expected = { name: 'happier-' + managedId, managedId };
-    return resource(identity(await http(FREESTYLE_API + '/vms', 'POST', { ...launch, slug: expected.name,
+    return resource(identity(vmIdentitySchema.safeParse(await http(FREESTYLE_API + '/vms', 'POST', { ...launch, slug: expected.name,
       metadata: { 'happier-managed-id': managedId }, autoDeleteSeconds: -1, idleTimeoutSeconds: -1,
-      firewall: { rules: [{ action: 'allow', source: {}, destination: { public: true } }] } }), expected), managedId);
+      firewall: { rules: [{ action: 'allow', source: {}, destination: { public: true } }] } })), expected), managedId);
   }
   async function check(): Promise<MachineProvisionerCheckResultV1> {
     try {
@@ -98,7 +101,7 @@ export function createFreestyleNativeClient(request: typeof fetch, signal?: Abor
   async function recover(input: FreestyleOperation): Promise<Acquisition> {
     const operation = FreestyleOperationSchema.parse(input);
     try {
-      const native = identity(await http(path(operation.name)), operation);
+      const native = identity(vmIdentitySchema.safeParse(await http(path(operation.name))), operation);
       return { kind: 'bound', resource: { ...reference(resource(native, operation.managedId)), origin: 'created' as const } };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => pending(operation)); }
   }
@@ -170,7 +173,7 @@ export function createFreestyleNativeClient(request: typeof fetch, signal?: Abor
   async function power(value: FreestyleResource, intent: string): Promise<MachineProvisionerPowerResultV1> {
     if (!['start', 'resume', 'suspend'].includes(intent)) return { kind: 'refused', code: 'freestyle_intent_unsupported' };
     try {
-      const native = identity(await http(path(value.vmId) + (intent === 'suspend' ? '/pause' : '/start'), 'POST'), value);
+      const native = identity(dtoSchema.safeParse(await http(path(value.vmId) + (intent === 'suspend' ? '/pause' : '/start'), 'POST')), value);
       if (native.state !== (intent === 'suspend' ? 'paused' : 'running')) return { kind: 'unknown', code: 'freestyle_power_unconfirmed' };
       return { kind: 'confirmed' };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: code(error) })); }

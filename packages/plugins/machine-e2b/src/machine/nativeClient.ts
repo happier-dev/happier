@@ -10,7 +10,9 @@ import { executeEnvd, type EnvdSession } from './envd.js';
 // the upstream revision. No vendor SDK or lifecycle retry loop.
 const open = { policy: 'additive-open/drop' } as const;
 const text = defineProtocolString({ minLength: 1 });
-const identitySchema = defineProtocolObject({ sandboxID: text, envdAccessToken: text.optional() }, open);
+const sandboxIdentityFields = { sandboxID: text };
+const sandboxIdentitySchema = defineProtocolObject(sandboxIdentityFields, open);
+const identitySchema = defineProtocolObject({ ...sandboxIdentityFields, envdAccessToken: text.optional() }, open);
 const listedSchema = defineProtocolObject({ sandboxID: text,
   metadata: defineProtocolObject({ 'happier-managed-id': text.optional() }, open).optional(),
 }, open);
@@ -312,10 +314,12 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
         const credentialRefusal = readMachineProvisionerCredentialRefusal(response.status);
         if (credentialRefusal) return { kind: 'rejected', code: credentialRefusal };
         if (isMachineProvisionerCreateRefusal(response.status, [409, 422])) return { kind: 'rejected', code: 'provider_unavailable' };
-        const decoded = identitySchema.safeParse(await json(response));
-        if (!decoded.success) return pending(operation);
-        seedGuest(decoded.data.sandboxID, decoded.data.envdAccessToken);
-        return { kind: 'bound', resource: { ...reference(resourceOf(decoded.data.sandboxID, managedId, launch)), origin: 'created' as const } };
+        const body = await json(response);
+        const identity = sandboxIdentitySchema.safeParse(body);
+        if (!identity.success) return pending(operation);
+        const guest = identitySchema.safeParse(body);
+        if (guest.success) seedGuest(identity.data.sandboxID, guest.data.envdAccessToken);
+        return { kind: 'bound', resource: { ...reference(resourceOf(identity.data.sandboxID, managedId, launch)), origin: 'created' as const } };
       } catch (error) { return projectE2bNativeFailure(error, () => safeCode(error) === 'credential_unavailable' ? { kind: 'rejected', code: 'credential_unavailable' } : pending(operation)); }
     },
     recover, inspect, exec, power, renew, destroy,

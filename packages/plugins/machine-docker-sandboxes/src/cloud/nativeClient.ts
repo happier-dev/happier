@@ -37,9 +37,16 @@ export function cloudFailure(error: unknown): never {
   throw error;
 }
 type Sandbox = { name: string; status: string; etag: string; labels: Record<string, unknown>; displayName?: string; endpoint?: unknown; expiresAt?: string };
-function sandbox(value: unknown): Sandbox {
-  const item = object(value), core = object(item.core), name = text(item.name);
+function sandboxIdentity(value: unknown) {
+  const item = object(value), name = text(item.name);
   if (!/^sandboxes\/[^/]+$/.test(name) || item.uid !== name.slice('sandboxes/'.length)) return invalidResponse();
+  return { item, name };
+}
+function sandbox(value: unknown): Sandbox {
+  return sandboxDetails(sandboxIdentity(value));
+}
+function sandboxDetails({ item, name }: ReturnType<typeof sandboxIdentity>): Sandbox {
+  const core = object(item.core);
   const features = item.effectiveFeatures === undefined ? undefined : object(item.effectiveFeatures);
   const timeouts = features?.timeouts === undefined ? undefined : object(features.timeouts);
   return { name, status: text(core.status), etag: text(core.etag), labels: core.labels === undefined ? {} : object(core.labels),
@@ -175,6 +182,7 @@ export function createCloudClient(context: CloudContext) {
       return { kind: 'unknown', recovery: { reference: operation.managedId, reason: 'provider_unavailable' } };
     } catch (error) {
       cloudCode(error);
+      if (operation.sandboxName) return { kind: 'pending', nativeOperationRef: reference(operation) };
       return { kind: 'unknown', recovery: { reference: operation.managedId, reason: 'provider_unavailable' } };
     }
   }
@@ -185,7 +193,7 @@ export function createCloudClient(context: CloudContext) {
       if (error instanceof CloudError && error.code === 'credential_unavailable') return { kind: 'rejected', code: error.code };
       throw error;
     }
-    const operation = { managedId, launch };
+    let operation: Operation = { managedId, launch };
     try {
       const response = 'snapshotName' in launch
         ? await management(launch.snapshotName + '/restore', 'POST', { displayName: restoreName(managedId) }, { 'Idempotency-Key': managedId })
@@ -194,9 +202,11 @@ export function createCloudClient(context: CloudContext) {
         labels: { 'happier-managed-id': managedId }, startupExecution: { rawImage: { start: { argv: ['sleep', 'infinity'] } } },
         ...(launch.timeoutSeconds === undefined ? {} : { features: { timeouts: { timeout: `${launch.timeoutSeconds}s` } } }),
       }, { 'Idempotency-Key': managedId });
-      return settle(sandbox(json(response.body)), operation);
+      const identity = sandboxIdentity(json(response.body));
+      operation = { ...operation, sandboxName: identity.name };
+      return settle(sandboxDetails(identity), operation);
     } catch (error) {
-      if (error instanceof CloudError && isMachineProvisionerCreateRefusal(error.status)) return { kind: 'rejected', code: error.code };
+      if (error instanceof CloudError && isMachineProvisionerCreateRefusal(error.status, [429])) return { kind: 'rejected', code: error.code };
       if (error instanceof PluginError && error.code !== 'docker_cloud_invalid_response') throw error;
       return { kind: 'pending', nativeOperationRef: reference(operation) };
     }

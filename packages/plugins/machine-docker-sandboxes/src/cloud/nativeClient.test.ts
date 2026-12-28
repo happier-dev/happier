@@ -5,14 +5,16 @@ import { DOCKER_SANDBOXES_PLUGIN } from '../manifest.js';
 import { DOCKER_ACCOUNT_SERVICE } from '../machine/dockerAccount.js';
 import { sandboxFixture, endpointCredentialFixture, conflictFixture } from './fixtures.js';
 import { createCloudClient, type CloudContext } from './nativeClient.js';
+import { RECONCILIATION } from './schemas.js';
 
 const resource = { sandboxName: sandboxFixture.name };
 const launch = { imageRef: 'ubuntu:24.04', cpus: 2, memoryMib: 4096, timeoutSeconds: 3600 };
 const json = (value: unknown, status = 200) => ({ status, body: new TextEncoder().encode(JSON.stringify(value)), headers: { 'content-type': 'application/json' } });
-function vendor(options: { loseCreate?: boolean; createStatus?: number; pending?: boolean; deleteStatus?: number; refusal?: number; mismatch?: boolean;
+function vendor(options: { loseCreate?: boolean; createStatus?: number; pending?: boolean; incompleteCreate?: boolean; rateLimitedRead?: boolean; deleteStatus?: number; refusal?: number; mismatch?: boolean;
   emptyList?: boolean; largeInventory?: boolean; requester?: string; rejectManagementOnce?: boolean; rejectEndpointOnce?: boolean } = {}) {
   const requests: HttpRequest[] = [];
   const run = vi.fn(); const dependency = vi.fn(); let status = options.pending ? 'creating' : 'running';
+  let rateLimitedRead = options.rateLimitedRead;
   let rejectManagement = options.rejectManagementOnce;
   let rejectEndpoint = options.rejectEndpointOnce;
   const requester = options.requester ?? 'fixture';
@@ -41,6 +43,8 @@ function vendor(options: { loseCreate?: boolean; createStatus?: number; pending?
       if (url.pathname.endsWith('/sandboxes') && request.method === 'POST') {
         if (options.loseCreate) throw new Error('private fixture-management-token');
         if (options.createStatus === 409) return json(conflictFixture, 409);
+        if (options.createStatus === 429) return json({ code: 'resourceExhausted' }, 429);
+        if (options.incompleteCreate) return json({ name: sandboxFixture.name, uid: sandboxFixture.uid }, 202);
         return json({ ...sandboxFixture, core: { ...sandboxFixture.core, status } }, options.pending ? 202 : 201);
       }
       if (url.pathname.endsWith('/sandboxes')) {
@@ -56,6 +60,7 @@ function vendor(options: { loseCreate?: boolean; createStatus?: number; pending?
         return json({ sandboxes: matches.slice(offset, offset + pageSize),
           ...(offset + pageSize < matches.length ? { nextPageToken: String(offset + pageSize) } : {}) });
       }
+      if (rateLimitedRead) { rateLimitedRead = false; return json({ code: 'resourceExhausted' }, 429); }
       return json({ ...sandboxFixture, core: { ...sandboxFixture.core, status } });
     })();
     return { ...response, finalUrl: request.url };
@@ -200,6 +205,35 @@ describe('Docker cloud through registered Actions and vendor HTTP', () => {
     });
     await withVendor({ pending: true }, async (_h, invoke) => {
       expect(await invoke('cloud-acquire', { launch, managedId: 'managed-fixture' })).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { sandboxName: sandboxFixture.name } } });
+    });
+  });
+  it('recovers the accepted sandbox id after a partial create response and a rate-limited exact read', async () => {
+    await withVendor({ incompleteCreate: true, rateLimitedRead: true }, async (h, invoke) => {
+      const acquired = RECONCILIATION.result.parse(await invoke('cloud-acquire', { launch, managedId: 'managed-fixture' }));
+      expect(acquired).toMatchObject({ kind: 'pending', nativeOperationRef: { value: resource } });
+      if (acquired.kind !== 'pending') throw new Error('Expected retained sandbox id');
+      const input = { nativeOperation: acquired.nativeOperationRef.value };
+      expect(await invoke('cloud-reconcile', input)).toMatchObject({ kind: 'pending', nativeOperationRef: { value: resource } });
+      expect(await invoke('cloud-reconcile', input)).toMatchObject({ kind: 'bound', resource: { value: resource } });
+      const sandboxRequests = h.requests.filter(request => new URL(request.url).hostname === 'connect.docker.com');
+      expect(sandboxRequests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+        ['POST', '/sandboxes/v1/sandboxes'],
+        ['GET', '/sandboxes/v1/' + resource.sandboxName],
+        ['GET', '/sandboxes/v1/' + resource.sandboxName],
+      ]);
+    });
+  });
+  it('keeps an ambiguous create 429 recoverable and a definite create 403 rejected', async () => {
+    await withVendor({ createStatus: 429 }, async (h, invoke) => {
+      const acquired = RECONCILIATION.result.parse(await invoke('cloud-acquire', { launch, managedId: 'managed-fixture' }));
+      if (acquired.kind !== 'pending') throw new Error('Expected ambiguous create to retain its correlation');
+      expect(await invoke('cloud-reconcile', { nativeOperation: acquired.nativeOperationRef.value }))
+        .toMatchObject({ kind: 'bound', resource: { value: resource } });
+      expect(h.requests.filter(request => request.method === 'POST' && request.url.endsWith('/v1/sandboxes'))).toHaveLength(1);
+    });
+    await withVendor({ refusal: 403 }, async (_h, invoke) => {
+      expect(await invoke('cloud-acquire', { launch, managedId: 'managed-fixture' }))
+        .toMatchObject({ kind: 'rejected', code: 'credential_unavailable' });
     });
   });
   it('preserves vendor refusal codes while redacting vendor messages and treats accepted deletion as unsettled', async () => {

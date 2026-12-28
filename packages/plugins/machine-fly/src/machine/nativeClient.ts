@@ -178,11 +178,23 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
       app: { name: launch.app.name, ownership: launch.app.ownership === 'created' ? 'unknown' : 'existing' },
       requestId, phase: launch.app.ownership === 'created' ? 'app' : 'volume',
     };
-    const failed = (result: HttpResult): FlyAcquireResult => ({ kind: result.kind === 'absent' || result.kind === 'refused' && isMachineProvisionerCreateRefusal(result.status) ? 'refused' : 'unknown', reason: result.kind === 'absent' ? 'native-absent' : result.kind === 'ok' ? 'invalid-response' : result.reason, operation,
-      ...('nativeCause' in result && result.nativeCause ? { nativeCause: result.nativeCause } : {}) });
-    // Every successful stage's exact ids are returned even when a later stage
-    // is ambiguous. The host retains this native operation value on its row;
-    // this leaf has no private acquisition ledger or retry loop.
+    const hasPaidAttachment = () => operation.app.ownership === 'created' || operation.volume?.ownership === 'created';
+    const failed = (result: Exclude<HttpResult, { kind: 'ok' }>): FlyAcquireResult => {
+      const status = 'status' in result ? result.status : undefined;
+      const nativeCause = result.nativeCause ? { nativeCause: result.nativeCause } : {};
+      if (!hasPaidAttachment()) {
+        const credentials = readMachineProvisionerCredentialRefusal(status);
+        if (credentials) return { kind: 'rejected', reason: credentials, ...nativeCause };
+        if (result.kind === 'absent' || isMachineProvisionerCreateRefusal(status, [409, 429])) {
+          return { kind: 'refused', reason: result.kind === 'absent' ? 'native-absent' : result.reason, operation, ...nativeCause };
+        }
+      }
+      return { kind: 'unknown', reason: result.kind === 'absent' ? 'native-absent' : result.reason, operation, ...nativeCause };
+    };
+    // A thrown host failure after a paid attachment must carry its exact operation.
+    const createAfterAttachments = (request: Promise<HttpResult>) => hasPaidAttachment()
+      ? request.catch((): HttpResult => ({ kind: 'unknown', reason: 'transport' }))
+      : request;
     if (launch.app.ownership === 'created') {
       const created = await createApp(launch.app.name, requestId);
       if (created.kind !== 'ok') return failed(created);
@@ -191,7 +203,7 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
       operation = { ...operation, app: { name: launch.app.name, id: parsed.data.id, ownership: 'created' }, phase: 'volume' };
     }
     const volume = launch.volume.kind === 'create'
-      ? await http(`${appPath(launch.app.name)}/volumes`, 'POST', { name: await volumeName(requestId), region: launch.region, size_gb: launch.volume.sizeGb, encrypted: true })
+      ? await createAfterAttachments(http(`${appPath(launch.app.name)}/volumes`, 'POST', { name: await volumeName(requestId), region: launch.region, size_gb: launch.volume.sizeGb, encrypted: true }))
       : { kind: 'ok' as const, value: current.volumes.find(volume => launch.volume.kind === 'attach' && volume.id === launch.volume.volumeId) };
     if (volume.kind !== 'ok') return failed(volume);
     if (launch.volume.kind === 'create') {
@@ -202,12 +214,11 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
     const parsed = FlyVolumeSchema.safeParse(volume.value);
     if (!parsed.success || (launch.volume.kind === 'attach' && parsed.data.id !== launch.volume.volumeId)) return failed({ kind: 'unknown', reason: 'invalid-response' });
     const selectedVolume = { id: parsed.data.id, ownership: launch.volume.kind === 'create' ? 'created' as const : 'attached' as const };
-    // Record a successfully created volume before refusing any native placement
-    // mismatch: cleanup must still see the actual paid attachment.
-    if (launch.volume.kind === 'create') operation = { ...operation, volume: selectedVolume };
-    if (parsed.data.state !== 'created' || parsed.data.region !== launch.region || parsed.data.attached_machine_id !== null) return { kind: 'refused', reason: 'volume-unavailable', operation };
+    if (parsed.data.state !== 'created' || parsed.data.region !== launch.region || parsed.data.attached_machine_id !== null) {
+      return { kind: hasPaidAttachment() ? 'unknown' : 'refused', reason: 'volume-unavailable', operation };
+    }
     operation = { ...operation, volume: selectedVolume, phase: 'machine' };
-    const machine = await http(`${appPath(launch.app.name)}/machines`, 'POST', {
+    const machine = await createAfterAttachments(http(`${appPath(launch.app.name)}/machines`, 'POST', {
       region: launch.region,
       config: {
         image: launch.imageReference ?? FLY_DEFAULT_IMAGE,
@@ -217,7 +228,7 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
         rootfs: { persist: 'never' }, services: [], restart: { policy: 'no' }, auto_destroy: false,
         metadata: { 'happier.request': requestId },
       },
-    });
+    }));
     if (machine.kind !== 'ok') return failed(machine);
     // A paid resource's native identity is independent of readiness/config.
     // Retain it immediately; inspect can truthfully report invalid observation.

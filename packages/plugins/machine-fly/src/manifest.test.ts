@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { describeManagedSize } from '@happier-dev/protocol/machines/managed/configurationPresentation';
-import { definePlugin, type PluginAccountApi } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError, type PluginAccountApi } from '@happier-dev/plugin-sdk';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import type { ConnectedAccountMaterializationRequest, ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import { resolveEffectiveInputFields, writeInputPath, type PluginAccountActionHandler, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
@@ -397,14 +397,58 @@ describe('public fly machine provisioner', () => {
     expect(await handlers.get('acquire')!({ launch, managedId: 'managed-retained' }, context))
       .toEqual({ kind: 'rejected', code: refusal.code, nativeCause });
   });
-  it('keeps the native acquisition failure beside its exact retained recovery reference', async () => {
-    const { handlers, context } = await activated(request => request.url.endsWith('/volumes')
+  it('retains the paid Fly app and volume when the Machine reply is lost and the first recovery read returns 429', async () => {
+    const ownedLaunch = { ...launch, app: { ...launch.app, ownership: 'created', organizationSlug: 'selected-org' }, volume: { kind: 'create', sizeGb: 1 } };
+    let machine: unknown;
+    let rateLimitedRead = true;
+    const runtime = await activated(request => {
+      if (request.url.includes('/apps?')) return { total_apps: 0, apps: [] };
+      if (request.url.endsWith('/apps')) return { id: 'app-created' };
+      if (request.url.endsWith('/volumes')) return { id: 'vol-created', region: 'ams', state: 'created', attached_machine_id: null };
+      if (request.url.endsWith('/machines') && request.method === 'POST') {
+        machine = { id: 'machine-created', state: 'started', region: 'ams', config: JSON.parse(new TextDecoder().decode(request.body)).config };
+        throw new PluginError({ code: 'plugin_fetch_interceptor_failed' });
+      }
+      return [machine];
+    }, request => {
+      if (rateLimitedRead && request.method === 'GET' && request.url.includes('/machines?')) {
+        rateLimitedRead = false;
+        return 429;
+      }
+      return 200;
+    });
+    const retained = { app: { name: 'managed', id: 'app-created', ownership: 'created' }, volume: { id: 'vol-created', ownership: 'created' } };
+    const acquired = MachineProvisionerAcquireResultV1Schema.parse(await runtime.handlers.get('acquire')!(
+      { launch: ownedLaunch, managedId: 'managed-retained' }, runtime.context));
+    expect(acquired).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { operation: retained } } });
+    if (acquired.kind !== 'pending') throw new Error('Expected paid Fly attachments to survive');
+    const input = { nativeOperation: acquired.nativeOperationRef.value };
+    expect(await runtime.handlers.get('reconcile')!(input, runtime.context))
+      .toMatchObject({ kind: 'pending', nativeOperationRef: { value: { operation: retained } } });
+    expect(await runtime.handlers.get('reconcile')!(input, runtime.context))
+      .toMatchObject({ kind: 'bound', resource: { value: { ...retained, machineId: 'machine-created' } } });
+    expect(runtime.requests.filter(request => request.method === 'POST' && !request.url.endsWith('/graphql'))
+      .map(request => new URL(request.url).pathname)).toEqual(['/v1/apps', '/v1/apps/managed/volumes', '/v1/apps/managed/machines']);
+  });
+  it.each([403, 429])('classifies a first Fly create response of %i without an earlier paid stage', async status => {
+    const runtime = await activated(request => request.url.endsWith('/volumes')
       ? [{ id: 'vol-1', region: 'ams', state: 'created', attached_machine_id: null }]
+      : { status: 'unknown' },
+    request => request.url.endsWith('/machines') && request.method === 'POST' ? status : 200);
+    expect(await runtime.handlers.get('acquire')!({ launch, managedId: 'managed-retained' }, runtime.context))
+      .toMatchObject(status === 403 ? { kind: 'rejected', code: 'credential_unavailable' } : { kind: 'pending' });
+    expect(runtime.requests.filter(request => request.method === 'POST' && request.url.endsWith('/machines'))).toHaveLength(1);
+  });
+  it('keeps the native acquisition failure beside its exact retained recovery reference', async () => {
+    const ownedLaunch = { ...launch, volume: { kind: 'create', sizeGb: 1 } };
+    const { handlers, context } = await activated(request => request.url.endsWith('/volumes') && request.method === 'POST'
+      ? { id: 'vol-created', region: 'ams', state: 'created', attached_machine_id: null }
       : { status: 'insufficient_capacity', error: 'private reflected input' },
     request => request.url.endsWith('/machines') && request.method === 'POST' ? 422 : 200);
-    const result = MachineProvisionerAcquireResultV1Schema.parse(await handlers.get('acquire')!({ launch, managedId: 'managed-retained' }, context));
+    const result = MachineProvisionerAcquireResultV1Schema.parse(await handlers.get('acquire')!({ launch: ownedLaunch, managedId: 'managed-retained' }, context));
     expect(result).toMatchObject({ kind: 'pending', nativeCause: { httpStatusClass: '4xx', code: 'insufficient_capacity' },
-      nativeOperationRef: { value: { operation: { requestId: 'managed-retained', phase: 'machine' } } } });
+      nativeOperationRef: { value: { operation: { requestId: 'managed-retained', phase: 'machine',
+        volume: { id: 'vol-created', ownership: 'created' } } } } });
     expect(JSON.stringify(result)).not.toContain('private');
   });
   it.skipIf(process.platform === 'win32')('writes an exact maximum host-produced fragment through the activated file Action and native client', async () => {
