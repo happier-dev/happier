@@ -14,11 +14,13 @@ type FakeKeyboardEvent = KeyboardEvent & Readonly<{
 
 function createFakeKeyboardEvent(input: Readonly<{
     key: string;
+    repeat?: boolean;
     isComposing?: boolean;
     target?: unknown;
 }>): FakeKeyboardEvent {
     return {
         key: input.key,
+        repeat: input.repeat === true,
         defaultPrevented: false,
         metaKey: false,
         ctrlKey: false,
@@ -51,7 +53,7 @@ describe('StoryDeckKeyboardShortcuts (web)', () => {
         vi.unstubAllGlobals();
     });
 
-    it('advances with navigation keys when focus is outside editable surfaces', async () => {
+    it('allows a held navigation key to keep turning a tour', async () => {
         const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
         const onAdvance = vi.fn();
         const fakeWindow = installFakeWindow();
@@ -62,8 +64,9 @@ describe('StoryDeckKeyboardShortcuts (web)', () => {
         });
 
         fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowRight' }));
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowRight', repeat: true }));
 
-        expect(onAdvance).toHaveBeenCalledTimes(1);
+        expect(onAdvance).toHaveBeenCalledTimes(2);
 
         act(() => {
             tree?.unmount();

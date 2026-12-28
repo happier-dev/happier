@@ -9,6 +9,7 @@ export type StoryDeckKeyboardShortcutsProps = Readonly<{
     onAdvance: () => void;
     onBack?: () => void;
     onDismiss?: () => void;
+    allowNavigationRepeat?: boolean;
 }>;
 
 /**
@@ -32,16 +33,17 @@ export function StoryDeckKeyboardShortcuts(props: StoryDeckKeyboardShortcutsProp
             if (isHappierTextEntryTarget(event.target)) return;
             if (event.metaKey || event.ctrlKey || event.altKey) return;
             if (event.key === 'Enter' && isEnterPressTarget(event.target)) return;
+            const shouldNavigate = props.allowNavigationRepeat !== false || !event.repeat;
             switch (event.key) {
                 case 'ArrowRight':
                 case 'Enter':
                     event.preventDefault();
-                    props.onAdvance();
+                    if (shouldNavigate) props.onAdvance();
                     return;
                 case 'ArrowLeft':
                     if (props.onBack) {
                         event.preventDefault();
-                        props.onBack();
+                        if (shouldNavigate) props.onBack();
                     }
                     return;
                 case 'Escape':
@@ -59,7 +61,7 @@ export function StoryDeckKeyboardShortcuts(props: StoryDeckKeyboardShortcutsProp
         return () => {
             w.removeEventListener('keydown', handler);
         };
-    }, [props.onAdvance, props.onBack, props.onDismiss, surface]);
+    }, [props.onAdvance, props.onBack, props.onDismiss, props.allowNavigationRepeat, surface]);
 
     return null;
 }

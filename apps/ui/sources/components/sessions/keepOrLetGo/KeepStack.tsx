@@ -705,7 +705,7 @@ export function KeepStack(props: KeepStackProps) {
     const behind = visible.slice(1).reverse();
     return (
         <View style={styles.container} testID={props.testID}>
-            <StoryDeckKeyboardShortcuts onAdvance={keep} onBack={letGo} onDismiss={props.onDismiss} />
+            <StoryDeckKeyboardShortcuts onAdvance={keep} onBack={letGo} onDismiss={props.onDismiss} allowNavigationRepeat={false} />
             {top ? (
                 <StoryDeckA11yAnnouncements
                     currentIndex={items.length - remaining.length}
