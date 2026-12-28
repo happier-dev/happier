@@ -4855,6 +4855,66 @@ describe('Studio editing commands', () => {
         expect(f.persist).toHaveBeenCalledTimes(kept);
     });
 
+    it.each([
+        ['the same text', 'refused', true], ['the same text', 'offline', true], ['the same deletion', 'offline', true],
+        ['the same text', 'offline', false],
+    ] as const)('after %s was saved elsewhere, %s here, asks before replacing other work: %s', async (same, answer, touched) => {
+        const first = Promise.withResolvers<void>();
+        const f = await studio({ device: true, ...(answer === 'refused' ? { beforeEdit: () => first.promise } : {}) });
+        const texts = Object.entries(f.nodes()).flatMap(([id, node]) => node.kind === 'element' && node.children.length === 1
+            && f.nodes()[node.children[0]!]?.kind === 'text' ? [{ id, textId: node.children[0]! }] : []);
+        const heading = { id: f.layerId, textId: (f.nodes()[f.layerId] as { children: string[] }).children[0]! };
+        const others = texts.filter(({ id }) => id !== heading.id);
+        const [subtitle, footer] = [others[0]!, others.at(-1)!];
+        expect(footer.id).not.toBe(subtitle.id);
+        const layer = (id: string) => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`)).find(Boolean)!;
+        const type = (id: string, text: string) => act(async () => {
+            layer(id).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer(id).textContent = text;
+            layer(id).dispatchEvent(new FocusEvent('blur'));
+        });
+        if (answer === 'offline') f.conflict(offline());
+        try {
+            if (same === 'the same text') await type(heading.id, 'Same heading');
+            else {
+                await act(async () => {
+                    layer(heading.id).dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+                });
+                await act(async () => { f.key('Delete'); });
+                expect(layer(heading.id)).toBeUndefined();
+            }
+            await type(subtitle.id, 'My subtitle');
+            await f.editFromAnotherStudio([
+                same === 'the same text' ? { op: 'set_text', nodeId: heading.textId, text: 'Same heading' } : { op: 'delete', nodeId: heading.id },
+                { op: 'set_text', nodeId: (touched ? subtitle : footer).textId, text: 'Collaborator' },
+            ]);
+        } finally {
+            await act(async () => first.resolve());
+        }
+        f.recover();
+        const saves = f.persist.mock.calls.length;
+        if (!touched) {
+            await f.reload();
+            expect(f.nodes()[subtitle.textId]).toMatchObject({ text: 'My subtitle' });
+            expect(f.nodes()[footer.textId]).toMatchObject({ text: 'Collaborator' });
+            expect(f.persist).toHaveBeenCalledTimes(saves + 1);
+            return;
+        }
+        for (let visit = 0; visit < 2; visit++) {
+            f.status.mockClear();
+            await f.reload();
+            await vi.waitFor(() => expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) }));
+            expect(f.nodes()[subtitle.textId]).toMatchObject({ text: 'Collaborator' });
+            expect(f.persist).toHaveBeenCalledTimes(saves);
+        }
+        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        expect(f.nodes()[subtitle.textId]).toMatchObject({ text: 'My subtitle' });
+        const kept = f.persist.mock.calls.length;
+        await f.reload();
+        expect(f.persist).toHaveBeenCalledTimes(kept);
+    });
+
     it.each(['Edit with an agent', 'Copy to', 'Update available · v2', 'Export / Code', 'Share'] as const)(
         'uses the saved design for %s after a failed save', async action => {
             vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });

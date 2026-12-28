@@ -7,11 +7,13 @@ import { isDesignNetworkFailure } from '../designMessages.js';
 import type { DesignDraftDevice } from './designMarkupDrafts.js';
 
 const WaitingEditSchema = z.union([
-  z.object({ id: z.string(), frameId: z.string(), frameRevision: z.number(), operations: DesignLayerEditV1Schema.array() }),
+  z.object({ id: z.string(), frameId: z.string(), frameRevision: z.number(), operations: DesignLayerEditV1Schema.array(),
+    /** What the change replaced when it was made; only compared. */
+    inverse: z.unknown() }),
   z.object({ id: z.string(), title: z.string(), basis: z.object({ title: z.string(), headerVersion: z.number() }).optional() }),
 ]);
 export type DesignWaitingEdit = z.infer<typeof WaitingEditSchema>;
-type NewWaitingEdit = Readonly<{ frameId: string; frameRevision: number; operations: readonly DesignLayerEditV1[] } | Omit<Extract<DesignWaitingEdit, { title: string }>, 'id'>>;
+type NewWaitingEdit = Readonly<{ frameId: string; frameRevision: number; operations: readonly DesignLayerEditV1[]; inverse: readonly DesignLayerEditV1[] } | Omit<Extract<DesignWaitingEdit, { title: string }>, 'id'>>;
 
 const EMPTY = { edits: [] };
 /**

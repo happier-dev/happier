@@ -340,6 +340,12 @@ function sameDesignContent(left: DesignWorkV1, right: DesignWorkV1): boolean {
   return pluginJsonValuesEqual(content(left), content(right));
 }
 
+/** Whether a change would replace what it replaced when it was made. Added layers replace nothing. */
+function replacesTheSame(inverse: readonly DesignLayerEditV1[], before: unknown): boolean {
+  const replaced = (edits: unknown) => Array.isArray(edits) ? edits.filter(edit => edit.op !== 'delete') : [];
+  return pluginJsonValuesEqual(projectNativeJsonValueForTransport(replaced(inverse)), replaced(before));
+}
+
 export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const opened = input.opened;
   const artifact = 'artifactId' in opened ? {
@@ -3610,7 +3616,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function edit(frameId: string, operations: DesignLayerEditV1[], editOptions?: DesignEditOptions,
-    restored?: Readonly<{ id: string; frameRevision?: number }>, replaying?: LayerWriteOptions['replaying']) {
+    restored?: Readonly<{ id: string; asks: boolean }>, replaying?: LayerWriteOptions['replaying']) {
     const frame = work.frames[frameId];
     if (!frame || !editable()) return;
     const allowLocked = editOptions?.allowLocked === true;
@@ -3635,7 +3641,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (entry) layerHistory.record(entry);
     } else {
       if (entry) repo?.pendingEdits.add(entry);
-      const kept = local && !repo ? waitingEdits.keep({ frameId, frameRevision: frame.frameRevision, operations }, restored?.id) : undefined;
+      const kept = local && !repo ? waitingEdits.keep({ frameId, frameRevision: frame.frameRevision, operations, inverse: local.inverse }, restored?.id) : undefined;
       let recordedDraftHistory = false;
       const send: SaveWrite = async (snapshot, refuse, retrying) => {
         if (local && restoredCheckoutDraft()) {
@@ -3648,7 +3654,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           throw new Error(repo ? say('plugins.design.ui.theSelectedFrameIsMissing', 'The selected frame is missing from the checkout.') : say('plugins.design.ui.thisFrameIsNoLongerIn', 'This frame is no longer in the design.'));
         }
         const optimistic = snapshot === draftBasis && (artifact?.revision.bodyVersion ?? previous.frameRevision) + 1 === draftVersion ? local?.work : undefined;
-        const saved = await writeLayers(snapshot, frameId, repo || retrying ? previous.frameRevision : restored?.frameRevision ?? frame.frameRevision,
+        if (restored?.asks && !retrying) {
+          throw new PluginError({ code: 'version_mismatch', message: 'The Design work changed. Open the latest version to continue.',
+            details: { frameRevision: previous.frameRevision } });
+        }
+        const saved = await writeLayers(snapshot, frameId, repo || retrying ? previous.frameRevision : frame.frameRevision,
           operations, refuse, { optimistic, allowLocked, recordedDraftHistory, replaying });
         if (saved) advanceWaitingFrame(frameId, local?.work.frames[frameId]);
         if (entry) repo?.pendingEdits.delete(entry);
@@ -3687,9 +3697,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         else updateWork({ title: waiting.title }, waiting);
         continue;
       }
-      const { id, frameId, frameRevision, operations } = waiting;
+      const { id, frameId, frameRevision, operations, inverse } = waiting;
       const current = work.frames[frameId];
-      const followsRead = continued.has(frameId) || current?.frameRevision === frameRevision;
+      let followsRead = continued.has(frameId) || current?.frameRevision === frameRevision;
+      if (followsRead && current) {
+        // Its number was foreseen from the change before it. Somebody else's save can carry the same number.
+        try {
+          followsRead = replacesTheSame(editLinkedDesignLayers(work, repoTokenModes, frameId, operations, frameRevision + 1).inverse, inverse);
+        } catch { followsRead = false; }
+      }
       if (!followsRead) {
         // The Home may have saved this one just before the page closed.
         let changes = false;
@@ -3703,7 +3719,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
         if (!changes) { waitingEdits.drop(id); continue; }
       }
-      edit(frameId, operations, undefined, { id, ...(followsRead ? {} : { frameRevision }) });
+      edit(frameId, operations, undefined, { id, asks: !followsRead });
       continued.add(frameId);
     }
     if (!homelessEdits.length) return;

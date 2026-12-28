@@ -7,8 +7,8 @@ import { createDesignWaitingEdits, type DesignWaitingEdit } from './designWaitin
 describe('waiting Design edits', () => {
   it('keeps restored edits after a layer lock sent before the device read completed is saved', async () => {
     const frameId = 'frame';
-    const a = { id: 'a', frameId, frameRevision: 1, operations: [{ op: 'set_text', nodeId: 'text', text: 'A' }] } satisfies DesignWaitingEdit;
-    const b = { id: 'b', frameId, frameRevision: 2, operations: [{ op: 'set_text', nodeId: 'text', text: 'B' }] } satisfies DesignWaitingEdit;
+    const a = { id: 'a', frameId, frameRevision: 1, inverse: [], operations: [{ op: 'set_text', nodeId: 'text', text: 'A' }] } satisfies DesignWaitingEdit;
+    const b = { id: 'b', frameId, frameRevision: 2, inverse: [], operations: [{ op: 'set_text', nodeId: 'text', text: 'B' }] } satisfies DesignWaitingEdit;
     const initialRead = Promise.withResolvers<void>();
     let edits = [a, b];
     const request: DesignDraftDevice['request'] = async input => {
@@ -23,7 +23,7 @@ describe('waiting Design edits', () => {
     const device = { request, key: 'design' };
     const current = createDesignWaitingEdits(device);
     const restoring = current.restore();
-    const lock = current.keep({ frameId, frameRevision: 3,
+    const lock = current.keep({ frameId, frameRevision: 3, inverse: [],
       operations: [{ op: 'set_attributes', nodeId: 'other-layer', attributes: { 'data-design-lock': 'full' } }] });
     initialRead.resolve();
     expect(await restoring).toEqual([a, b]);
