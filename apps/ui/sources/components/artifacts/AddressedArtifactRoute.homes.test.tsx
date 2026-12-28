@@ -406,6 +406,23 @@ describe('A link to a kind with its own page', () => {
     await page.unmount();
   });
 
+  it('takes an addressed editor to the Team sign-in and returns to that editor', async () => {
+    const { other, current, serverId } = await createHomes(document);
+    other.fixture.artifacts.requireTeamSignIn(ID, 'team-acme');
+    const { EditArtifactScreen } = await import('@/app/(app)/artifacts/edit/[id]');
+    navigation.params = { id: ID, serverId };
+    const page = await current.fixture.render(<EditArtifactScreen />);
+    await vi.waitFor(() => expect(page.findByTestId('artifact-editor:failed-action')).not.toBeNull(), WAIT);
+    await page.pressByTestIdAsync('artifact-editor:failed-action');
+    const { router } = await import('expo-router');
+    const target = new URL(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]), 'https://app.test');
+    expect(target.pathname).toBe('/teams/team-acme/sign-in');
+    expect(target.searchParams.get('serverId')).toBe(serverId);
+    expect(target.searchParams.get('returnTo')).toBe(`/artifacts/edit/${ID}?serverId=${encodeURIComponent(serverId)}`);
+    expect(new Set(bodyReads(other).map(read => read.accountId))).toEqual(new Set(['alice-on-other']));
+    await page.unmount();
+  });
+
   it('says another person’s approval there is not found, with nothing that names its kind', async () => {
     // Bob's approval, never shared with Alice: that Home withholds the row itself.
     const { current, serverId } = await createHomes(approval, 'bob');

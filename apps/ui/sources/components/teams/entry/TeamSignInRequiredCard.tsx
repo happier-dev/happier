@@ -19,6 +19,7 @@ export function TeamSignInRequiredCard(props: Readonly<{
     /** `null` when the Home did not say which Team; then there is no step to offer. */
     teamId: string | null;
     serverId: string | null;
+    returnTo?: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -33,7 +34,8 @@ export function TeamSignInRequiredCard(props: Readonly<{
         accessibilitySemantics="status"
         icon={<Icon name={presentation?.glyph ?? 'key'} size={32} color={theme.colors.state.warning.foreground} />}
         action={teamId ? { label: t('teams.entry.signInToTeam'), onPress: () => {
-            router.push(teamSignInReturnPath({ teamId, serverId, returnTo: teamSignInOrigin(readCurrentRouteAddress()) }));
+            const returnTo = props.returnTo ?? teamSignInOrigin(readCurrentRouteAddress());
+            router.push(teamSignInReturnPath({ teamId, serverId, returnTo }));
         } } : undefined}
     />;
 }

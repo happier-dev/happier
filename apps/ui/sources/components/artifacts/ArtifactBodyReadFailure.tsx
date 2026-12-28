@@ -1,11 +1,20 @@
 import * as React from 'react';
 
+import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
+import { readSignInTeamId } from '@/components/teams/entry/teamAuthenticationFailure';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
 import { presentArtifactActionFailure } from './artifactActionFailure';
 import { readArtifactActionFailure } from './artifactActionsClient';
+
+/** The Team that owns the Artifact only accepts another sign-in from this person. */
+export function readArtifactSignInTeamId(failure: unknown): string | null {
+    return typeof failure === 'object' && failure !== null
+        && 'code' in failure && failure.code === 'team_authentication_required' && 'details' in failure
+        ? readSignInTeamId(failure.details) : null;
+}
 
 /** The opened Artifact read keeps its typed cause through every kind's failure page. */
 export function ArtifactBodyReadFailure(props: Readonly<{
@@ -14,8 +23,14 @@ export function ArtifactBodyReadFailure(props: Readonly<{
     testID?: string;
     title?: string;
     replacesContent?: boolean;
+    teamSignIn?: Readonly<{ serverId: string | null; returnTo: string }>;
 }>): React.ReactElement {
     const failure = readArtifactActionFailure(props.failure);
+    const teamId = readArtifactSignInTeamId(failure);
+    if (teamId && props.teamSignIn) {
+        return <TeamSignInRequiredCard testID={props.testID ?? 'artifact:teamSignInRequired'} teamId={teamId}
+            serverId={props.teamSignIn.serverId} returnTo={props.teamSignIn.returnTo} />;
+    }
     const canRetry = failure.code !== 'artifact_content_unavailable' || failure.failureCause?.httpStatus === 503;
     const refusal = presentArtifactActionFailure(failure,
         t('artifacts.browser.loadFailedBody'), { safeToRetry: canRetry });

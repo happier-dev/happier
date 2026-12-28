@@ -24,7 +24,7 @@ import { t } from '@/text';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { artifactEditRoute } from './artifactViewRoute';
-import { ArtifactBodyReadFailure } from './ArtifactBodyReadFailure';
+import { ArtifactBodyReadFailure, readArtifactSignInTeamId } from './ArtifactBodyReadFailure';
 import { ArtifactNotFound } from './ArtifactNotFound';
 
 import {
@@ -42,7 +42,7 @@ import { presentLockedArtifact } from './presentLockedArtifact';
 import { ArtifactProvenanceLabel, readArtifactProvenanceFallback } from './ArtifactProvenance';
 import { useArtifactOperations } from './useArtifactOperations';
 import { useArtifactNetworkEditor } from './useArtifactNetworkEditor';
-import { isArtifactKindRefused, readArtifactKindRefusalHeader, readArtifactSignInTeamId, useArtifactBody } from './useArtifactBody';
+import { isArtifactKindRefused, readArtifactKindRefusalHeader, useArtifactBody } from './useArtifactBody';
 import { ArtifactBodyActionsProvider, useArtifactBodyActionsHost, type ArtifactBodyActions } from './artifactBodyActions';
 import { ArtifactBody } from './ArtifactBody';
 import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
@@ -103,7 +103,7 @@ export function ArtifactView(props: Readonly<{
 function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): React.ReactElement {
     const body = useArtifactBody(props.artifactId, props.artifact, { readPolicy: 'addressed', lifetime: props.lifetime });
     const artifact = body.result?.artifact ?? props.artifact;
-    const signInTeamId = readArtifactSignInTeamId(body);
+    const signInTeamId = body.state === 'failed' ? readArtifactSignInTeamId(body.failure) : null;
     const activeScope = useActiveServerAccountScope();
     const activeServerId = activeScope?.serverId ?? null;
     // An opened Review stays on screen while its next revision is read: closing it would cancel what the person just

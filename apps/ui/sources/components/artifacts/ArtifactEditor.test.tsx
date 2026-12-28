@@ -778,7 +778,7 @@ describe('ArtifactEditor', () => {
         await screen.unmount();
     });
 
-    it.each(['updated', 'read failed', 'deleted'] as const)('keeps the edit page draft when the Home document is %s', async outcome => {
+    it.each(['updated', 'read failed', 'Team sign-in required', 'deleted'] as const)('keeps the edit page draft when the Home document is %s', async outcome => {
         const serverUrl = 'https://artifact-editor-reread.test';
         const serverId = await restoreEditorHome(serverUrl);
         const { sync } = await import('@/sync/sync');
@@ -815,6 +815,9 @@ describe('ArtifactEditor', () => {
             homes.answer(serverId, `GET ${path}`, { select: async (_input, request) => {
                 rereadStarted = true;
                 if (fail) return { status: 503, body: { error: 'temporarily_unavailable' }, respondAfter: releaseRead.promise };
+                if (outcome === 'Team sign-in required') return {
+                    status: 404, body: { error: 'Artifact not found', signInTeamId: 'team-acme' }, respondAfter: releaseRead.promise,
+                };
                 const reply = await persisted.handle(path, request.init);
                 if (!reply) throw new Error('Expected the Home Document read');
                 return { status: reply.status, body: await reply.json(), respondAfter: releaseRead.promise };
@@ -833,9 +836,11 @@ describe('ArtifactEditor', () => {
             await vi.waitFor(() => {
                 if (outcome === 'deleted') expect(screen.findByTestId('artifact-editor:unavailable')).not.toBeNull();
                 else if (outcome === 'read failed') expect(screen.findByTestId('artifact-editor:failed')).not.toBeNull();
+                else if (outcome === 'Team sign-in required') expect(screen.getTextContent()).toContain('teams.entry.ssoRequiredTitle');
                 else expect(getStorage().getState().artifacts[id]?.body).toBe('Concurrent body');
                 expect(draft()).toBe('My unsaved draft');
             });
+            if (outcome === 'Team sign-in required') return;
             fail = false;
             await screen.pressByTestIdAsync('artifact-editor:save');
             if (outcome === 'deleted') {
