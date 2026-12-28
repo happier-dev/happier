@@ -21,7 +21,7 @@ const OAUTH_PROVIDER_ERROR_CODE_PATTERN =
 const MODULE_RESOLUTION_PATTERN =
   /\b(?:Cannot find module|MODULE_NOT_FOUND|Require stack|node_modules|ERR_MODULE_NOT_FOUND)\b/u;
 
-function redactNotificationText(value: string): string {
+export function redactNotificationText(value: string): string {
   return redactBugReportSensitiveText(value.replace(RAW_JSON_SECRET_KEY_PATTERN, '$1[redacted]$3'));
 }
 
