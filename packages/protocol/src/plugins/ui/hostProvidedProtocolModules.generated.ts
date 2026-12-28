@@ -3564,6 +3564,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/usage/coach/coachDigestSuggestion': () => import('../../usage/coach/coachDigestSuggestion.js'),
     '@happier-dev/protocol/usage/coach/coachFinding': () => import('../../usage/coach/coachFinding.js'),
     '@happier-dev/protocol/usage/coach/coachRemedy': () => import('../../usage/coach/coachRemedy.js'),
+    '@happier-dev/protocol/usage/coach/coachSuppressionsKey': () => import('../../usage/coach/coachSuppressionsKey.js'),
     '@happier-dev/protocol/usage/coach/coachVendorFacts': () => import('../../usage/coach/coachVendorFacts.js'),
     '@happier-dev/protocol/usage/coach/evaluateUsageCoach': () => import('../../usage/coach/evaluateUsageCoach.js'),
     '@happier-dev/protocol/usage/coach/usageCoachUnusedAllowance': () => import('../../usage/coach/usageCoachUnusedAllowance.js'),

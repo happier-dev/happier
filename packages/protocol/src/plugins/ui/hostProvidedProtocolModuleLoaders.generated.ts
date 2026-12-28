@@ -3563,6 +3563,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/usage/coach/coachDigestSuggestion': () => require('@happier-dev/protocol/usage/coach/coachDigestSuggestion'),
     '@happier-dev/protocol/usage/coach/coachFinding': () => require('@happier-dev/protocol/usage/coach/coachFinding'),
     '@happier-dev/protocol/usage/coach/coachRemedy': () => require('@happier-dev/protocol/usage/coach/coachRemedy'),
+    '@happier-dev/protocol/usage/coach/coachSuppressionsKey': () => require('@happier-dev/protocol/usage/coach/coachSuppressionsKey'),
     '@happier-dev/protocol/usage/coach/coachVendorFacts': () => require('@happier-dev/protocol/usage/coach/coachVendorFacts'),
     '@happier-dev/protocol/usage/coach/evaluateUsageCoach': () => require('@happier-dev/protocol/usage/coach/evaluateUsageCoach'),
     '@happier-dev/protocol/usage/coach/usageCoachUnusedAllowance': () => require('@happier-dev/protocol/usage/coach/usageCoachUnusedAllowance'),
