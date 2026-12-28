@@ -186,12 +186,12 @@ describe('getPendingQueueWakeResumeOptions', () => {
             resumeCapabilityOptions: { accountSettings: {} },
             resumeTargetOverride: {
                 machineId: 'm-target',
-                directory: '/tmp/target',
+                directory: '/tmp/target ',
             },
         })).toEqual({
             sessionId: 's1',
             machineId: 'm-target',
-            directory: '/tmp/target',
+            directory: '/tmp/target ',
             agentTarget: agentTarget('claude'),
             resume: 'c1',
         });
@@ -213,7 +213,7 @@ describe('getPendingQueueWakeResumeOptions', () => {
                     updatedAt: 10,
                     metadata: {
                         machineId: 'm-target',
-                        path: '/tmp/target',
+                        path: '/tmp/target ',
                         homeDir: '/Users/test',
                         host: 'target.local',
                     },
@@ -244,7 +244,7 @@ describe('getPendingQueueWakeResumeOptions', () => {
         })).toEqual({
             sessionId: 's1',
             machineId: 'm-target',
-            directory: '/tmp/target',
+            directory: '/tmp/target ',
             agentTarget: agentTarget('claude'),
             resume: 'c1',
         });
