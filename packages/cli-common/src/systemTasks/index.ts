@@ -73,6 +73,7 @@ export {
 
 export {
   readLocalCliUpdateFact,
+  readLocalHappierCliVersion,
   type LocalCliUpdateFact,
 } from './executors/cliUpdateFact.js';
 

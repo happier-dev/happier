@@ -49,7 +49,7 @@ export function createDaemonServiceStatusHandler() {
   return systemTasks.createExecutionRunnerFromKind({ run: readDaemonServiceTaskStatus });
 }
 
-async function readDaemonServiceTaskStatus(ctx: InteractiveSystemTaskContext) {
+async function readDaemonServiceTaskStatus(ctx: InteractiveSystemTaskContext, installedPin?: HappierService) {
   const params = systemTasks.parseDaemonServiceTaskParams(ctx.params);
   const target = resolveTarget(params);
   let services: readonly HappierService[];
@@ -62,7 +62,7 @@ async function readDaemonServiceTaskStatus(ctx: InteractiveSystemTaskContext) {
   try {
     status = await readDaemonStatus({
       ...target, signal: ctx.signal, onProgress: reportCliAcquisitionProgress(ctx.emit), readServices: async () => services,
-    });
+    }, installedPin);
   } catch (error) {
     throw describeUnservedCliChoiceFailure(error, {
       ...(target.releaseRing ? { releaseRing: target.releaseRing } : {}), processEnv: process.env,
@@ -115,7 +115,7 @@ function createManagedServiceHandler(action: ServiceAction | 'autostart', makeKi
       if (action === 'autostart' && !params.autostart) throw new systemTasks.SystemTaskExecutionError('invalid_params', 'An explicit autostart mode is required.');
       const target = resolveTarget(params);
       let services: readonly HappierService[];
-      if (target.relayUrl) {
+      if (target.relayUrl && !params.serviceServerId) {
         services = [await resolveAppManagedRelayService({ ...target, relayUrl: target.relayUrl, signal: ctx.signal })];
       } else {
         try {
@@ -127,6 +127,13 @@ function createManagedServiceHandler(action: ServiceAction | 'autostart', makeKi
           throw new systemTasks.SystemTaskExecutionError('service_inventory_unavailable', `This computer's background services could not be read: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
+      const installedPin = params.serviceServerId
+        ? services.find((service) => service.targetMode === 'pinned' && service.instanceId === params.serviceServerId)
+        : undefined;
+      if (params.serviceServerId && !installedPin) {
+        throw new systemTasks.SystemTaskExecutionError('daemon_service_not_installed', 'This Home has no installed background service.');
+      }
+      if (installedPin) services = [installedPin];
       if (services.length === 0) {
         if (action !== 'stop' && !(action === 'start' && params.onDemandOnly)) throw new systemTasks.SystemTaskExecutionError('daemon_service_not_installed', 'No managed background service is installed on this computer.');
         return { ...EMPTY_SERVICE_STATUS, managedServiceInstalled: false, runningManagedServiceCount: 0, serviceRows: [], serviceRowsComplete: true };
@@ -162,7 +169,7 @@ function createManagedServiceHandler(action: ServiceAction | 'autostart', makeKi
         }
       }
       if (failures.length > 0) throw new systemTasks.SystemTaskExecutionError('daemon_service_control_failed', `Background service ${action} failed: ${failures.join('; ')}`);
-      return await readDaemonServiceTaskStatus(ctx);
+      return await readDaemonServiceTaskStatus(ctx, installedPin);
     },
   });
 }

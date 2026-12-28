@@ -108,6 +108,7 @@ export type ThisComputerServiceRow = Readonly<{
     state: ThisComputerServiceRowState;
     appManaged: boolean;
     serviceTargetMode: 'default-following' | 'pinned';
+    serviceServerId?: string;
     actions: readonly ThisComputerServiceAction[];
     /** A13-07 — agent sessions running for this service, only when the app can see them; omitted otherwise. */
     activeSessionCount?: number;
@@ -129,6 +130,7 @@ export function readThisComputerServiceRows(value: unknown): ThisComputerService
         const record = raw as Record<string, unknown>;
         const relayUrl = typeof record.relayUrl === 'string' ? record.relayUrl.trim() : '';
         const state = typeof record.state === 'string' ? record.state : '';
+        const serviceServerId = typeof record.serviceServerId === 'string' ? record.serviceServerId.trim() : '';
         if (!relayUrl || !SERVICE_ROW_STATES.has(state)) return [];
         const actions = Array.isArray(record.actions)
             ? record.actions.filter((action): action is ThisComputerServiceAction => typeof action === 'string' && SERVICE_ACTIONS.has(action))
@@ -138,6 +140,7 @@ export function readThisComputerServiceRows(value: unknown): ThisComputerService
             state: state as ThisComputerServiceRowState,
             appManaged: record.appManaged === true,
             serviceTargetMode: record.serviceTargetMode === 'default-following' ? 'default-following' : 'pinned',
+            ...(serviceServerId ? { serviceServerId } : {}),
             actions,
         }];
     });

@@ -298,6 +298,18 @@ pub(crate) fn app_managed_service_running(app: &AppHandle) -> Option<bool> {
     inner.model.app_managed_service_running()
 }
 
+#[cfg(desktop)]
+pub(crate) fn service_server_id(app: &AppHandle, relay_url: &str) -> Option<String> {
+    let state = app.try_state::<TrayState>()?;
+    let inner = state.0.lock().ok()?;
+    let ServiceList::Listed { rows, .. } = &inner.model.services else {
+        return None;
+    };
+    rows.iter()
+        .find(|row| row.relay_url == relay_url)
+        .and_then(|row| row.service_server_id.clone())
+}
+
 /// The relay's display name: the web UI's, else its host.
 #[cfg(desktop)]
 pub(crate) fn relay_display_name(app: &AppHandle, relay_url: &str) -> String {
@@ -1223,6 +1235,7 @@ mod tests {
             services: Some(DesktopTrayServices::Listed {
                 rows: vec![ServiceRow {
                     relay_url: "https://relay.example.test".into(),
+                    service_server_id: None,
                     name: Some("Home".into()),
                     state: ServiceState::Connected,
                     app_managed: true,

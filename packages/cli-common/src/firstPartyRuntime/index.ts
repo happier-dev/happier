@@ -368,6 +368,7 @@ export {
   renderHappierCliPathExportLine,
   resolveForeignHappierCli,
   resolveHappierCliSearchPath,
+  resolveLocalHappierCliEnv,
   resolveHappierCliShellProfilePlan,
   resolveTerminalHappierCli,
 } from './ensureHappierCliPathExposure.js';

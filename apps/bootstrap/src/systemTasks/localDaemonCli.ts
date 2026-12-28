@@ -8,6 +8,7 @@ import {
   DEFAULT_HAPPIER_CLI_ENV_VAR_NAMES,
   disconnectHappierHomeService,
   readLocalCliUpdateFact,
+  readLocalHappierCliVersion,
   readCurrentHappierServices,
   isInstalledDaemonServiceOfHappierHomeAndRing,
   resolveExplicitOrInstalledLocalFirstPartyCommand,
@@ -121,15 +122,21 @@ export async function restartService(options: LocalDaemonCliOptions = {}): Promi
   await runScopedLocalHappierJsonCommand(['service', 'restart', '--json'], options);
 }
 
-export async function readDaemonStatus(options: LocalDaemonCliOptions = {}): Promise<DaemonStatusSnapshot> {
+export async function readDaemonStatus(options: LocalDaemonCliOptions = {}, installedPin?: HappierService): Promise<DaemonStatusSnapshot> {
   const onCommandReady = () => options.onProgress?.({ phase: 'checkingDaemon' });
-  const readCliUpdate = () => readLocalCliUpdateFact({ ...(options.releaseRing ? { releaseRing: options.releaseRing } : {}) });
+  const readCliUpdate = () => readLocalCliUpdateFact({
+    releaseRing: options.releaseRing,
+    probeVersion: readLocalHappierCliVersion,
+  });
   let parsed: unknown;
   let selectedService: HappierService | null = null;
-  if (options.relayUrl) {
+  if (installedPin) {
+    selectedService = installedPin;
+    parsed = await createInstalledServiceExecutor({ ...options, service: installedPin }).runHappierJson(['daemon', 'status', '--json']);
+  } else if (options.relayUrl) {
     const scoped = await createHomeScopedExecutor({ ...options, relayUrl: options.relayUrl, onCommandReady });
     if (!scoped) {
-      return { ...NO_HOME_DAEMON_STATUS, cliUpdate: readCliUpdate() };
+      return { ...NO_HOME_DAEMON_STATUS, cliUpdate: await readCliUpdate() };
     }
     selectedService = scoped.service;
     parsed = await scoped.executor.runHappierJson(['daemon', 'status', '--json']);
@@ -143,7 +150,7 @@ export async function readDaemonStatus(options: LocalDaemonCliOptions = {}): Pro
         happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env), releaseRing: options.releaseRing,
       })) ?? null;
   }
-  return parseDaemonStatus(parsed, selectedService, readCliUpdate());
+  return parseDaemonStatus(parsed, selectedService, await readCliUpdate());
 }
 
 function parseDaemonStatus(parsed: unknown, selectedService: HappierService | null, cliUpdate: LocalCliUpdateFact | null): DaemonStatusSnapshot {
@@ -207,7 +214,7 @@ function parseDaemonStatus(parsed: unknown, selectedService: HappierService | nu
 export async function readInstalledDaemonStatus(options: LocalDaemonCliOptions & Readonly<{ service: HappierService }>): Promise<DaemonStatusSnapshot> {
   const scoped = createInstalledServiceExecutor(options);
   const parsed = await scoped.runHappierJson(['daemon', 'status', '--json']);
-  return parseDaemonStatus(parsed, options.service, readLocalCliUpdateFact({ ...(options.releaseRing ? { releaseRing: options.releaseRing } : {}) }));
+  return parseDaemonStatus(parsed, options.service, null);
 }
 
 function createInstalledServiceExecutor(options: LocalDaemonCliOptions & Readonly<{ service: HappierService }>): HappierJsonExecutor {

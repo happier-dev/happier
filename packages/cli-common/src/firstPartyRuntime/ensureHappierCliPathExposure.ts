@@ -237,6 +237,12 @@ export function resolveHappierCliSearchPath(processEnv: NodeJS.ProcessEnv): stri
     : String(processEnv.PATH ?? '');
 }
 
+export function resolveLocalHappierCliEnv(processEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return process.platform === 'darwin'
+    ? { ...processEnv, PATH: resolveHappierCliSearchPath(processEnv) }
+    : processEnv;
+}
+
 function isSameFile(left: string, right: string): boolean {
   try {
     return realpathSync(left) === realpathSync(right);

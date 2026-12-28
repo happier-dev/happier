@@ -16,7 +16,7 @@ import {
 import type { FirstPartyComponentId } from '../../firstPartyRuntime/componentCatalog.js';
 import { readDesktopInstallationContext, recordDesktopInstallation } from '../../firstPartyRuntime/desktopInstallations.js';
 import { recordDesktopResourceUse } from '../../firstPartyRuntime/desktopResourceOwnership.js';
-import { resolveTerminalHappierCli } from '../../firstPartyRuntime/ensureHappierCliPathExposure.js';
+import { resolveLocalHappierCliEnv, resolveTerminalHappierCli } from '../../firstPartyRuntime/ensureHappierCliPathExposure.js';
 import { readHappierCliChoiceSync } from '../../firstPartyRuntime/happierCliChoice.js';
 import { resolveFirstPartyInstallLayout } from '../../firstPartyRuntime/installLayout.js';
 import { installVersionedPayload } from '../../firstPartyRuntime/installVersionedPayload.js';
@@ -427,7 +427,7 @@ export async function ensureLocalRelayServerInstallCommand(params: Omit<LocalFir
  * Reads the version a staged or installed executable reports (`<command> --version`) within the
  * owner's process budget (`runCommandCapture` default). `null` when it did not run.
  */
-async function readCommandVersion(command: string, processEnv: NodeJS.ProcessEnv): Promise<string | null> {
+export async function readCommandVersion(command: string, processEnv: NodeJS.ProcessEnv): Promise<string | null> {
   const result = await runCommandCapture({ command, args: ['--version'], env: processEnv }).catch(() => null);
   if (!result || result.status !== 0) return null;
   return result.stdout.trim().split(/\r?\n/u)[0]?.trim() || null;
@@ -539,7 +539,6 @@ async function acquireFirstPartyComponentRelease(
     if (!params.signal?.aborted) params.onProgress?.(progress);
   };
   try {
-    const desktop = params.componentId === 'happier-cli' ? await recordDesktopInstallation(params.processEnv) : null;
     prepared = await deps.preparePayload({
       componentId: params.componentId,
       channel: releaseRing,
@@ -548,6 +547,7 @@ async function acquireFirstPartyComponentRelease(
       onProgress,
     });
 
+    const desktop = params.componentId === 'happier-cli' ? await recordDesktopInstallation(params.processEnv) : null;
     await deps.installPayload({
       ...(desktop ? { desktopBundleId: desktop.bundleId } : {}),
       componentId: params.componentId,
@@ -654,7 +654,7 @@ export function createLocalHappierJsonExecutor(params: FirstPartyAcquisitionOpti
       const command = await ensureCommand(processEnv, signal);
       signal?.throwIfAborted();
       params.onCommandReady?.();
-      const scopedEnv = { ...applyPublicReleaseRingScopeToEnv(processEnv, releaseRing ?? null) };
+      const scopedEnv = { ...applyPublicReleaseRingScopeToEnv(resolveLocalHappierCliEnv(processEnv), releaseRing ?? null) };
       // Attribution is an install request, never an inherited daemon/session identity. The CLI's
       // service owner validates the bundle identifier and preserves installed attribution.
       delete scopedEnv.HAPPIER_DAEMON_SERVICE_BUNDLE_ID;

@@ -341,6 +341,14 @@ pub fn parse_persisted_tray_state(bytes: Option<&[u8]>) -> PersistedTrayState {
     }
 }
 
+pub fn service_row_task_params(relay_url: String, service_server_id: Option<String>) -> Vec<(&'static str, Value)> {
+    let mut params = vec![("relayUrl", Value::String(relay_url))];
+    if let Some(id) = service_server_id {
+        params.push(("serviceServerId", Value::String(id)));
+    }
+    params
+}
+
 /// The spec a native run sends to hsetup: the web UI's params plus the kind's own fields.
 pub fn build_native_task_spec(
     kind: &str,
@@ -348,6 +356,7 @@ pub fn build_native_task_spec(
     extra: &[(&str, Value)],
 ) -> Option<String> {
     let mut params = base_params.as_object()?.clone();
+    params.remove("serviceServerId");
     let relay = extra
         .iter()
         .find(|(key, _)| *key == "relayUrl")
@@ -541,6 +550,18 @@ mod tests {
             })
         );
         assert_eq!(build_native_task_spec("x", &json!("nope"), &[]), None);
+    }
+
+    #[test]
+    fn native_service_row_tasks_use_the_installed_pin_with_a_different_home_active() {
+        let base = json!({"relayUrl": "https://active.example", "serverIdentityId": "active"});
+        let extra = service_row_task_params("https://selected.example".into(), Some("pin-id".into()));
+        let serialized = build_native_task_spec("daemon.service.stop.v1", &base, &extra).unwrap();
+        let task: Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(
+            task["params"],
+            json!({"relayUrl": "https://selected.example", "serviceServerId": "pin-id"})
+        );
     }
     #[test]
     fn per_relay_mutation_drops_foreign_identity_and_stop_all_drops_the_home_target() {

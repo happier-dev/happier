@@ -33,6 +33,7 @@ import {
   SystemTaskExecutionError,
   type DaemonServiceStatusSnapshot,
   readLocalCliUpdateFact,
+  readLocalHappierCliVersion,
   type DaemonServiceTaskParams,
   type RelayRuntimeStatusSnapshot,
   type RelayRuntimeTaskParams,
@@ -61,7 +62,10 @@ async function readLiveDaemonServiceStatusSnapshot(_params: DaemonServiceTaskPar
     daemonAccountId: status.auth.accountId ?? null,
     daemonMachineRegistered: typeof status.auth.machineRegistered === 'boolean' ? status.auth.machineRegistered : null,
     daemonAccountLabel: status.auth.accountLabel ?? null,
-    cliUpdate: readLocalCliUpdateFact({ releaseRing: configuration.publicReleaseRing }),
+    cliUpdate: await readLocalCliUpdateFact({
+      releaseRing: configuration.publicReleaseRing,
+      probeVersion: readLocalHappierCliVersion,
+    }),
   };
 }
 

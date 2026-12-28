@@ -193,6 +193,8 @@ pub enum ServiceAction {
 #[serde(rename_all = "camelCase")]
 pub struct ServiceRow {
     pub relay_url: String,
+    #[serde(default)]
+    pub service_server_id: Option<String>,
     /// The web UI's name for the relay; absent in menu-bar mode reads, where the persisted name
     /// (or the URL's host) stands in.
     #[serde(default)]
@@ -1109,6 +1111,7 @@ mod tests {
         };
         ServiceRow {
             relay_url: url.to_string(),
+            service_server_id: None,
             name: None,
             state,
             app_managed,
@@ -1502,6 +1505,7 @@ mod tests {
                 rows: vec![
                     ServiceRow {
                         relay_url: "https://a.example.com".into(),
+                        service_server_id: None,
                         name: None,
                         state: ServiceState::Offline,
                         app_managed: true,
@@ -1510,6 +1514,7 @@ mod tests {
                     },
                     ServiceRow {
                         relay_url: "https://b.example.com".into(),
+                        service_server_id: None,
                         name: None,
                         state: ServiceState::Connected,
                         app_managed: false,

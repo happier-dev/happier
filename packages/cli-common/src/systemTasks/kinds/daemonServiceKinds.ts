@@ -33,6 +33,8 @@ export type DaemonServiceTaskParams = Readonly<{
   relayUrl?: string;
   /** That Home's server identity, which tells apart CLI profiles sharing its URL (RV-11). */
   serverIdentityId?: string;
+  /** The installed pin selected from the service inventory. */
+  serviceServerId?: string;
   autostart?: 'at-login' | 'on-demand';
   /** App-open aggregate start: only stopped desktop-managed on-demand targets. */
   onDemandOnly?: boolean;
@@ -266,6 +268,12 @@ export function parseDaemonServiceTaskParams(params: unknown): DaemonServiceTask
   if (relayUrl !== undefined && (typeof relayUrl !== 'string' || relayUrl.trim().length === 0)) {
     throw new SystemTaskExecutionError('invalid_params', 'relayUrl must be a non-empty string when provided.');
   }
+  const serviceServerId = record.serviceServerId;
+  if (serviceServerId !== undefined && (
+    typeof serviceServerId !== 'string' || serviceServerId.trim().length === 0 || relayUrl === undefined
+  )) {
+    throw new SystemTaskExecutionError('invalid_params', 'serviceServerId must be a non-empty string next to relayUrl when provided.');
+  }
   const serverIdentityId = record.serverIdentityId;
   if (serverIdentityId !== undefined && (
     typeof serverIdentityId !== 'string' || serverIdentityId.trim().length === 0 || relayUrl === undefined
@@ -302,6 +310,7 @@ export function parseDaemonServiceTaskParams(params: unknown): DaemonServiceTask
     ...(taskChannel ? { channel: taskChannel } : {}),
     ...(typeof relayUrl === 'string' ? { relayUrl: relayUrl.trim() } : {}),
     ...(typeof serverIdentityId === 'string' ? { serverIdentityId: serverIdentityId.trim() } : {}),
+    ...(typeof serviceServerId === 'string' ? { serviceServerId: serviceServerId.trim() } : {}),
     ...(autostart === undefined ? {} : { autostart }),
     ...(onDemandOnly === undefined ? {} : { onDemandOnly }),
   };

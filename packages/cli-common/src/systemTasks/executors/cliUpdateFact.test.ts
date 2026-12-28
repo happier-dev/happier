@@ -39,7 +39,7 @@ describe('readLocalCliUpdateFact', () => {
       });
       const refresh = vi.fn();
 
-      expect(readLocalCliUpdateFact({ processEnv: env, nowMs, refresh })).toEqual({
+      expect(await readLocalCliUpdateFact({ processEnv: env, nowMs, refresh })).toEqual({
         currentVersion: '0.3.0',
         latestVersion: '0.3.2',
         updateAvailable: true,
@@ -70,7 +70,7 @@ describe('readLocalCliUpdateFact', () => {
       }
       const refresh = vi.fn();
 
-      expect(readLocalCliUpdateFact({ processEnv: env, nowMs, refresh })).toEqual({
+      expect(await readLocalCliUpdateFact({ processEnv: env, nowMs, refresh })).toEqual({
         currentVersion: '0.3.1',
         latestVersion: cacheState === 'stale' ? '0.3.2' : null,
         updateAvailable: cacheState === 'stale',
@@ -97,7 +97,7 @@ describe('readLocalCliUpdateFact', () => {
         updateAvailable: false,
         notifiedAt: null,
       });
-      expect(readLocalCliUpdateFact({ processEnv: env, nowMs: 1_800_000_000_000, refresh: vi.fn() })).toEqual({
+      expect(await readLocalCliUpdateFact({ processEnv: env, nowMs: 1_800_000_000_000, probeVersion: async () => '0.3.2' })).toEqual({
         currentVersion: '0.3.2',
         latestVersion: '0.3.2',
         updateAvailable: false,
@@ -126,7 +126,7 @@ describe('readLocalCliUpdateFact', () => {
         updateAvailable: true,
         notifiedAt: null,
       });
-      expect(readLocalCliUpdateFact({ processEnv: env, nowMs, refresh: vi.fn() })).toMatchObject({
+      expect(await readLocalCliUpdateFact({ processEnv: env, nowMs, refresh: vi.fn() })).toMatchObject({
         currentVersion: '0.3.0',
         latestVersion: null,
         updateAvailable: false,

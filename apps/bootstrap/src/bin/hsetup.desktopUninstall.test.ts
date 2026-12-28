@@ -161,6 +161,31 @@ fi
     expect(JSON.parse(await readFile(path, 'utf8')).installations).toEqual([]);
   });
 
+  it.skipIf(process.platform === 'win32')('cleans both POSIX homes whose spellings differ by a literal backslash', async () => {
+    const root = await temporaryStateDir();
+    const stateDir = join(root, 'desktop-state');
+    const command = join(root, 'user-happier');
+    const log = join(root, 'cleaned');
+    const homes = [join(root, 'parent\\home'), join(root, 'parent', 'home')];
+    await writeFile(command, `#!/bin/sh
+case " $* " in
+  *" --help "*) printf '%s\\n' '{"flags":["--desktop-bundle-id"]}'; exit 0 ;;
+  *" --dry-run "*) ;;
+  *) printf '%s\\n' "$HAPPIER_HOME_DIR" >> '${log}' ;;
+esac
+printf '%s\\n' '{"ok":true,"remainingServiceLaunchers":[]}'
+`);
+    await chmod(command, 0o755);
+    for (const home of homes) {
+      await recordDesktopInstallation({
+        HAPPIER_HOME_DIR: home, HAPPIER_FIRST_PARTY_INSTALL_HOME: home,
+        HAPPIER_DESKTOP_BUNDLE_ID: 'dev.happier.app', HAPPIER_DESKTOP_STATE_DIR: stateDir,
+      }, command);
+    }
+    expect(await runUninstall(stateDir)).toMatchObject({ exitCode: 0, stderr: '' });
+    expect((await readFile(log, 'utf8')).trimEnd().split('\n').sort()).toEqual(homes.sort());
+  });
+
   it.skipIf(process.platform === 'win32')('uses the already selected user CLI to remove Desktop-owned services without deleting that CLI', async () => {
     const root = await temporaryStateDir();
     const stateDir = join(root, 'desktop-state');

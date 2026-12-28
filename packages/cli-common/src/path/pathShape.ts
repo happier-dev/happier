@@ -22,8 +22,10 @@ export function joinPathForPathShape(root: string, ...parts: string[]): string {
 
 /** Comparable absolute spelling, preserving POSIX case and folding Windows path case. */
 export function normalizePathForComparison(pathLike: string): string {
-  const normalized = resolvePathForPathShape(pathLike).replaceAll('\\', '/').replace(/\/+$/u, '');
-  return isWin32ShapedAbsolutePath(pathLike) ? normalized.toLowerCase() : normalized;
+  const resolved = resolvePathForPathShape(pathLike);
+  return isWin32ShapedAbsolutePath(pathLike)
+    ? resolved.replaceAll('\\', '/').replace(/\/+$/u, '').toLowerCase()
+    : resolved.replace(/\/+$/u, '');
 }
 
 export function resolvePathForPathShape(pathLike: string): string {

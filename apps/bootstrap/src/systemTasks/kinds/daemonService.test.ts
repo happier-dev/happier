@@ -78,6 +78,7 @@ describe('daemonService system task handlers', () => {
       expect(calls).toEqual([
         { argv: ['server', 'list', '--json'], targetMode: 'default-following' },
         { argv: ['--server', 'home', 'daemon', 'status', '--json'], targetMode: 'pinned' },
+        { argv: ['--version'], targetMode: null },
       ]);
     } finally {
       vi.unstubAllEnvs();

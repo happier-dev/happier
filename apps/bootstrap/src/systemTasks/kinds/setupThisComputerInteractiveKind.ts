@@ -970,7 +970,7 @@ export function createProductionSetupThisComputerInteractiveDeps(): Pick<
     },
     createFlowExecutor: createLocalSetupFlowExecutor,
     upgradeCliForTokenOnlyPairing: async ({ releaseChannel, signal, onProgress }) => {
-      const fact = readLocalCliUpdateFact({ ...(releaseChannel ? { releaseRing: releaseChannel } : {}) });
+      const fact = await readLocalCliUpdateFact({ ...(releaseChannel ? { releaseRing: releaseChannel } : {}) });
       if (!fact?.managed || !fact.updateAvailable) return false;
       const updated = await updateManagedLocalFirstPartyComponent({
         componentId: 'happier-cli',

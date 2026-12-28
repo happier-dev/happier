@@ -6,7 +6,7 @@ import {
   readHappierCliChoiceSync,
   resolveFirstPartyInstallLayout,
   resolveForeignHappierCli,
-  resolveHappierCliSearchPath,
+  resolveLocalHappierCliEnv,
   resolveTerminalHappierCli,
   type FirstPartyAcquisitionOptions,
   type HappierCliChoice,
@@ -14,6 +14,7 @@ import {
 import {
   DEFAULT_HAPPIER_CLI_ENV_VAR_NAMES,
   ensureLocalFirstPartyComponentCommand,
+  readLocalHappierCliVersion,
   resolveExplicitOrInstalledLocalFirstPartyCommand,
   resolveRepoLocalFirstPartyCommandPath,
   resolveLocalHappierCommandTimeoutMs,
@@ -23,6 +24,8 @@ import type { SetupCliChoicePromptData, SetupCliOrigin } from '@happier-dev/prot
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { parseFirstJsonObject, runCommandCapture } from './taskRuntime.js';
+
+export { readLocalHappierCliVersion };
 
 export function resolveLocalHappierCommand(params: Readonly<{
   processEnv?: NodeJS.ProcessEnv;
@@ -62,7 +65,7 @@ export async function runLocalHappierJsonCommand(params: FirstPartyAcquisitionOp
   const result = await runCommandCapture({
     command,
     args: params.args,
-    env: processEnv,
+    env: resolveLocalHappierCliEnv(processEnv),
     stdinText: params.stdinText,
     signal: params.signal,
     timeoutMs: resolveLocalHappierCommandTimeoutMs(params.args),
@@ -143,26 +146,6 @@ function isJsonFailureEnvelope(value: unknown): value is Readonly<{ ok: false }>
       && 'ok' in value
       && (value as { ok?: unknown }).ok === false,
   );
-}
-
-/**
- * The environment a Happier CLI this app did not install runs with: the caller's, with PATH set to
- * the one it was found on (`resolveHappierCliSearchPath`). On macOS a Dock-launched app has
- * launchd's PATH, so an npm `happier` whose `#!/usr/bin/env node` needs Homebrew's `node` would
- * otherwise fail to start (R12). Elsewhere the environment is passed through untouched.
- */
-export function resolveLocalHappierCliEnv(processEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return process.platform === 'darwin' ? { ...processEnv, PATH: resolveHappierCliSearchPath(processEnv) } : processEnv;
-}
-
-/** What `<command> --version` answers; `null` when it answers nothing readable. Read-only. */
-export async function readLocalHappierCliVersion(params: Readonly<{ command: string; processEnv: NodeJS.ProcessEnv }>): Promise<string | null> {
-  const result = await runCommandCapture({ command: params.command, args: ['--version'], env: resolveLocalHappierCliEnv(params.processEnv) })
-    .catch(() => null);
-  const version = result?.status === 0
-    ? result.stdout.trim().split(/\r?\n/u).map((line) => line.trim()).find(Boolean) ?? ''
-    : '';
-  return /^v?\d+\.\d+\.\d+/u.test(version) ? version : null;
 }
 
 /**

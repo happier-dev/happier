@@ -36,6 +36,7 @@ export type ThisComputerServiceRow = Readonly<{
   state: 'connected' | 'offline' | 'needs_attention';
   appManaged: boolean;
   serviceTargetMode: 'pinned' | 'default-following';
+  serviceServerId?: string;
   actions: readonly ('start' | 'restart' | 'stop')[];
   /** Known only when the consuming app can see this service's machine/account sessions. */
   activeSessionCount?: number;
@@ -96,6 +97,7 @@ function projectServiceRows(
       state,
       appManaged: entry.appManaged,
       serviceTargetMode: entry.targetMode,
+      ...(status?.serviceServerId ? { serviceServerId: status.serviceServerId } : {}),
       actions: entry.appManaged && status?.serviceInstalled ? status.daemonRunning ? ['restart', 'stop'] : readDaemonServiceStartBlocker(status) === null ? ['start'] : [] : [],
     }];
   });
