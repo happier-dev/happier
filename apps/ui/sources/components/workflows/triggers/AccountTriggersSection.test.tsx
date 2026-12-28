@@ -4030,15 +4030,28 @@ const { addWorkflowTrigger: addTrigger } = await import('@/sync/domains/workflow
 describe('Board digest sheet over the Account trigger owner', () => {
     beforeAll(() => { homeServerIdentityId = 'srv_account_triggers'; });
     afterAll(() => { homeServerIdentityId = undefined; });
+    beforeEach(() => { home.answer(serverId, '/v1/account/encryption', { body: { mode: 'plain', updatedAt: 1 } }); });
     type DigestWidgets = Parameters<typeof showBoardDigestSheet>[0]['widgets'];
     const widgets: DigestWidgets = [
         { id: 'mrr', title: 'MRR', reach: 'sends' },
         { id: 'teams', title: 'Largest teams', reach: 'text' },
         { id: 'status', title: 'Status page', reach: 'unsendable' },
     ];
+    const renderSignedIn = async () => {
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { fetchAccountEncryptionMode, invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        invalidateAccountEncryptionModeCache();
+        const credentials = await TokenStorage.getCredentialsForServerUrl(getActiveServerSnapshot().serverUrl);
+        if (!credentials) throw new Error('Expected the signed-in Account');
+        // The sheet opens with the Account's answered mode, as on a Board that is already in use.
+        await fetchAccountEncryptionMode(credentials);
+        return renderScreen(<React.Fragment />, { wrapper: ({ children }: React.PropsWithChildren) =>
+            <InjectedAuthProvider credentials={credentials}><AccountModalHost>{children}</AccountModalHost></InjectedAuthProvider> });
+    };
     // The Board menu opens the sheet on a press, after ModalProvider has registered in its own effect.
     const openSheet = async (list: DigestWidgets) => {
-        const screen = await renderAccountScreen(<React.Fragment />);
+        const screen = await renderSignedIn();
         await act(async () => { showBoardDigestSheet({ boardId: 'board-1', boardName: 'Business', widgets: list }); });
         return screen;
     };
@@ -4418,7 +4431,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
     });
 
     it('shows saved widgets that left the Board or cannot be sent, and leaves both out on save', async () => {
-        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr', 'gone', 'status'], attachPdf: false, discloseToHome: false }, false);
+        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr', 'gone', 'status'], attachPdf: false, discloseToHome: false }, 'plain');
         if (!built.ready) throw new Error('Expected a digest write');
         const { write } = built;
         await addTrigger(write);
@@ -4487,15 +4500,8 @@ describe('Board digest sheet over the Account trigger owner', () => {
     });
 
     it('keeps both sends off on an encrypted Account until Home may read the digest, and says why', async () => {
-        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
         home.answer(serverId, '/v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 2 } });
-        invalidateAccountEncryptionModeCache();
-        const credentials = await TokenStorage.getCredentialsForServerUrl(getActiveServerSnapshot().serverUrl);
-        if (!credentials) throw new Error('Expected the signed-in Account');
-        const screen = await renderScreen(<React.Fragment />, { wrapper: ({ children }: React.PropsWithChildren) =>
-            <InjectedAuthProvider credentials={credentials}><AccountModalHost>{children}</AccountModalHost></InjectedAuthProvider> });
+        const screen = await renderSignedIn();
         await act(async () => { showBoardDigestSheet({ boardId: 'board-1', boardName: 'Business', widgets }); });
         await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.disclose')).not.toBeNull());
         const reason = () => screen.findByTestId('board-digest.status')?.props.children;
@@ -4634,7 +4640,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
         { kind: 'cron', scheduleExpr: '0 9,17 * * 1-5', everyMs: null, timezone: 'Europe/Amsterdam' },
     ] as const)('reopens and edits a digest with a $kind schedule without changing its trigger', async savedSchedule => {
         for (const when of [readScheduleWhen(savedSchedule), schedule]) {
-            const built = buildBoardDigestWrite('board-1', { when, channels: [], message: '', project, widgets: ['mrr'], attachPdf: false, discloseToHome: false }, false);
+            const built = buildBoardDigestWrite('board-1', { when, channels: [], message: '', project, widgets: ['mrr'], attachPdf: false, discloseToHome: false }, 'plain');
             if (!built.ready) throw new Error('Expected a digest write');
             await addTrigger(built.write);
         }
@@ -4671,7 +4677,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
 
     it('lets the person pick between two digests an agent saved for the same Board', async () => {
         for (const widgetIds of [['mrr'], ['mrr', 'teams']]) {
-            const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: widgetIds, attachPdf: false, discloseToHome: false }, false);
+            const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: widgetIds, attachPdf: false, discloseToHome: false }, 'plain');
             if (!built.ready) throw new Error('Expected a digest write');
             const { write } = built;
             await addTrigger(write);
@@ -4691,7 +4697,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
     });
 
     it.each(['time', 'workflow', 'project'] as const)('keeps a digest\'s automatic approval through the person\'s own edit in the Workflow editor (%s changed)', async changed => {
-        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], attachPdf: false, discloseToHome: false }, false);
+        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], attachPdf: false, discloseToHome: false }, 'plain');
         if (!built.ready) throw new Error('Expected a digest write');
         await addTrigger(built.write);
         const saved = rows[0]!;
@@ -4721,7 +4727,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
 
     /** A saved digest, approved for its schedule, open in the Workflow editor. */
     const openSavedDigest = async () => {
-        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], attachPdf: false, discloseToHome: false }, false);
+        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], attachPdf: false, discloseToHome: false }, 'plain');
         if (!built.ready) throw new Error('Expected a digest write');
         await addTrigger(built.write);
         const saved = rows[0]!;
@@ -4771,7 +4777,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
     });
 
     it('opens a digest edited in the Workflow editor there instead of overwriting it', async () => {
-        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], attachPdf: false, discloseToHome: false }, false);
+        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], attachPdf: false, discloseToHome: false }, 'plain');
         if (!built.ready) throw new Error('Expected a digest write');
         const { write } = built;
         if (write.target.kind !== 'inline') throw new Error('Expected an inline digest write');
