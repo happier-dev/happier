@@ -650,7 +650,8 @@ export async function tests({ entry, sha, tell, only }) {
 }
 
 /** Counts what a finished run on GitHub found green at `sha`. A file that landed again after it stays open, and so do the
- *  tests of the engines: they come back when code of an Agent changes. What was red there runs here first, for its row. */
+ *  tests of the engines: they come back when code of an Agent changes. A red row from an older commit goes with its file.
+ *  What was red there runs here first, for its row. */
 export function credit(entry, sha, { green, red }) {
   const time = Number(git('show', '-s', '--format=%ct', sha)) * 1000;
   const changed = new Set(lines(git('diff', '--name-only', '--no-renames', sha, entry.sha)));
@@ -658,7 +659,11 @@ export function credit(entry, sha, { green, red }) {
   const taken = green.filter(file => counts(file) && !ENGINE_TEST.test(file));
   for (const file of taken) { delete entry.open[file]; entry.ran[file] = sha; }
   for (const file of red) if (counts(file)) entry.open[file].tried = 1;
-  return taken.length;
+  const rows = new Map(Object.values(entry.failures).map(({ file, since }) => [file, since]));
+  const cleared = new Set(green.filter(file => rows.has(file) && !changed.has(file) && !entry.open[file] && !ENGINE_TEST.test(file)
+    && spawnSync('git', ['merge-base', '--is-ancestor', entry.ran[file] ?? rows.get(file), sha], { cwd: root }).status === 0));
+  for (const file of cleared) entry.ran[file] = sha;
+  return [`${taken.length} test files off the list, green on GitHub at ${sha.slice(0, 11)}`, ...compare(entry, { failures: new Map(), keep: ({ file }) => !cleared.has(file) }, sha, 'tests')];
 }
 
 // ---------------------------------------------------------------- one step on the worker
@@ -955,7 +960,7 @@ async function follow(folder) {
         if (name === 'tests' && entry.sha && existsSync(results)) {
           const runs = JSON.parse(readFileSync(results, 'utf8'));
           rmSync(results);
-          for (const [sha, found] of runs) appendFileSync(join(folder, 'LANDED.log'), `${clock(Date.now())} ${credit(entry, sha, found)} test files off the list, green on GitHub at ${sha.slice(0, 11)}\n`);
+          for (const [sha, found] of runs) heard(own, { events: credit(entry, sha, found) });
         }
         await step({ entry, sha: revision(), tell: message => heard(own, message ?? {}) });
         delete entry.stopped;

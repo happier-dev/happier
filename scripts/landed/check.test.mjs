@@ -851,20 +851,23 @@ test('a test that waits for Docker holds up no other kind, and nothing runs twic
   assert.equal(readFileSync(join(repo, 'asked'), 'utf8').match(/^--base=/gmu).length, 3);
 });
 
-test('a green result from GitHub counts for what landed before it and did not change since', async t => {
+test('a green result from GitHub counts for what landed before it and did not change since, and takes older red rows along', async t => {
   const { repo, entry, commit, file } = await repositoryWithTests(t);
   const { credit } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
   const path = name => `packages/a/src/${name}.test.ts`;
-  for (const name of ['same', 'edited', 'red', 'late']) file(name, "it('is there', () => expect(value).toBe(1));");
-  commit('test: add four', 'TWO');
+  for (const name of ['same', 'edited', 'red', 'late', 'repaired', 'broken']) file(name, "it('is there', () => expect(value).toBe(1));");
+  commit('test: add six', 'TWO');
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   const [sha, time] = git('show', '-s', '--format=%H %ct', 'HEAD').split(' ');
   file('edited', "it('is there', () => expect(value).toBe(2));");
   commit('test: change one', 'THREE');
   const waits = since => ({ reason: 'waits for its turn', next: 'round', since });
-  Object.assign(entry, { sha: git('rev-parse', 'HEAD'), ran: {}, open: { [path('same')]: waits(time * 1000), [path('edited')]: waits(time * 1000), [path('red')]: waits(time * 1000), [path('late')]: waits(time * 1000 + 1) } });
-  assert.equal(credit(entry, sha, { green: ['same', 'edited', 'late', 'never'].map(path), red: [path('red')] }), 1);
-  assert.deepEqual([entry.ran, Object.keys(entry.open).sort(), entry.open[path('red')].tried], [{ [path('same')]: sha }, ['edited', 'late', 'red'].map(path), 1]);
+  const [older, newer] = [git('rev-parse', 'HEAD~2'), git('rev-parse', 'HEAD')];
+  const row = name => ({ file: path(name), text: `${name} is red` });
+  Object.assign(entry, { sha: newer, ran: { [path('repaired')]: older, [path('broken')]: newer }, failures: { repaired: row('repaired'), broken: row('broken') }, open: { [path('same')]: waits(time * 1000), [path('edited')]: waits(time * 1000), [path('red')]: waits(time * 1000), [path('late')]: waits(time * 1000 + 1) } });
+  assert.deepEqual(credit(entry, sha, { green: ['same', 'edited', 'late', 'never', 'repaired', 'broken'].map(path), red: [path('red')] }), [`1 test files off the list, green on GitHub at ${sha.slice(0, 11)}`, 'GONE tests repaired is red']);
+  assert.deepEqual(entry.ran, { [path('same')]: sha, [path('repaired')]: sha, [path('broken')]: newer });
+  assert.deepEqual([Object.keys(entry.open).sort(), entry.open[path('red')].tried, Object.keys(entry.failures)], [['edited', 'late', 'red'].map(path), 1, ['broken']]);
 });
 
 test('a log of GitHub gives the files it names as finished, each in its folder', async () => {
