@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseDescriptorV1Schema, DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseReadStatementInputV1 } from '@happier-dev/plugin-sdk/database';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import type { PluginDynamicResourceRuntime, ResourcesService } from '@happier-dev/plugin-sdk/resources';
@@ -26,6 +27,57 @@ import { activatePluginRuntimeRegistry } from '../manager';
 import { createDatabaseEnginesService } from './databaseEngines';
 
 describe('installed ClickHouse engine through Workbench', () => {
+    it('scans fragmented ClickHouse rows once and still drains late exceptions', async () => {
+        const { clickHouseEngine } = await import('../../../../../../../packages/plugins/database-clickhouse/src/connection');
+        const runtime = clickHouseEngine.runtime;
+        const connection = await runtime.open({ connectionString: 'clickhouse://fixture@fixture.invalid', access: 'read' });
+        const read: DatabaseReadStatementInputV1 = {
+            operation: 'statement.run', target: { kind: 'connection', ownerAccountId: 'owner', connectionId: 'fixture' },
+            mode: 'read', demand: { rows: 1 }, statement: { sql: 'SELECT value FROM fixture', parameters: [] },
+        };
+        const wideCell = 'a'.repeat(32 * 1024);
+        const body = `["value"]\n["String"]\n["${wideCell}"]\n["next"]\n["last"]`;
+        const select = async (payload: string, chunkSize: number) => {
+            const bytes = new TextEncoder().encode(payload);
+            vi.stubGlobal('fetch', async () => new Response(new ReadableStream<Uint8Array>({
+                start(controller) {
+                    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+                        controller.enqueue(bytes.subarray(offset, offset + chunkSize));
+                    }
+                    controller.close();
+                },
+            }), { headers: { 'X-ClickHouse-Exception-Tag': 'fixture-tag' } }));
+            try { return await runtime.execute(connection, read); }
+            finally { vi.unstubAllGlobals(); }
+        };
+        const singleChunk = await select(body, body.length);
+        expect(singleChunk).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: wideCell }] }] }] });
+        const exception = body + '\n__exception__\nfixture-tag\nCode: 395. Private native message';
+        const lateFailure = await select(exception, exception.length);
+        expect(lateFailure).toMatchObject({ ok: false, status: 'failed', cause: { code: '395' } });
+
+        const indexOf = String.prototype.indexOf;
+        let searched = 0;
+        // This fixture is ASCII, so scanned code units equal scanned bytes.
+        const scan = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (this: string, needle, from = 0) {
+            const end = indexOf.call(this, needle, from);
+            if (needle === '\n') searched += (end === -1 ? this.length : end + 1) - from;
+            return end;
+        });
+        let counts: number[];
+        try {
+            counts = [];
+            for (const chunkSize of [4096, 256]) {
+                searched = 0;
+                const fragmented = await select(body, chunkSize);
+                counts.push(searched);
+                expect(fragmented).toEqual(singleChunk);
+            }
+        } finally { scan.mockRestore(); }
+        expect(await select(exception, 256)).toEqual(lateFailure);
+        expect(counts).toEqual([body.length, body.length]);
+    });
+
     it('activates the separately installed ClickHouse engine, pages through Workbench, and preserves one-time Describe and saved Connect refusals', async () => {
         const candidates = import.meta.glob<PluginDaemonModuleNamespace & { manifest: { id: string; version: string } }>(
             '../../../../../../../packages/plugins/database-clickhouse/src/index.ts',

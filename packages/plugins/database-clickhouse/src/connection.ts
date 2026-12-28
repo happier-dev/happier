@@ -102,7 +102,7 @@ async function readStatement(response: Response, input: DatabaseReadStatementInp
     let names: readonly string[] | undefined;
     let columns: readonly DatabaseColumnV1[] | undefined;
     const rows: DatabaseRowV1[] = [];
-    let pending = '';
+    const pending: string[] = [];
     let exceptionBlock: 'tag' | 'message' | undefined;
     const exceptionTag = response.headers.get('x-clickhouse-exception-tag');
     const consume = (line: string) => {
@@ -135,15 +135,16 @@ async function readStatement(response: Response, input: DatabaseReadStatementInp
         }
     };
     for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-        pending += chunk;
         let start = 0;
-        for (let end = pending.indexOf('\n'); end !== -1; end = pending.indexOf('\n', start)) {
-            consume(pending.slice(start, end));
+        for (let end = chunk.indexOf('\n'); end !== -1; end = chunk.indexOf('\n', start)) {
+            const line = chunk.slice(start, end);
+            consume(pending.length ? pending.join('') + line : line);
+            pending.length = 0;
             start = end + 1;
         }
-        pending = pending.slice(start);
+        if (start < chunk.length) pending.push(chunk.slice(start));
     }
-    consume(pending);
+    consume(pending.join(''));
     if (exceptionBlock) throw new ClickHouseRefusal('late_query_failure');
     if (!columns) throw new ClickHouseRefusal('missing_result_columns');
     return fitDatabaseOperationResult(input, { ok: true, operation: 'statement.run', results: [{ columns: [...columns], rows,
