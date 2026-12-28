@@ -107,14 +107,20 @@ describe('continuing a conversation begun outside Happier', () => {
   });
 
   const agentIds = realOpenCode ? ['claude', 'opencode'] as const : ['claude'] as const;
-  const cases = agentIds.flatMap(agentId => [
-    { agentId, storage: 'machine_only', encryptionMode: 'plain' },
-    { agentId, storage: 'snapshot_complete', encryptionMode: 'plain' },
-    { agentId, storage: 'snapshot_complete', encryptionMode: 'encrypted' },
-  ] as const);
+  const cases = [
+    ...agentIds.flatMap(agentId => [
+      { agentId, storage: 'machine_only', encryptionMode: 'plain', follow: false },
+      { agentId, storage: 'snapshot_complete', encryptionMode: 'plain', follow: false },
+      { agentId, storage: 'snapshot_complete', encryptionMode: 'encrypted', follow: false },
+    ] as const),
+    ...(realOpenCode ? [
+      { agentId: 'opencode', storage: 'machine_only', encryptionMode: 'encrypted', follow: false },
+      { agentId: 'opencode', storage: 'machine_only', encryptionMode: 'encrypted', follow: true },
+    ] as const : []),
+  ];
 
-  it.each(cases)('$agentId $storage $encryptionMode takes input after linked takeover and preserves the Home transcript', async ({ agentId, storage, encryptionMode }) => {
-    const testDir = run.testDir(`${agentId}-${storage}-${encryptionMode}`);
+  it.each(cases)('$agentId $storage $encryptionMode with Follow $follow takes input after linked takeover and preserves the Home transcript', async ({ agentId, storage, encryptionMode, follow }) => {
+    const testDir = run.testDir(`${agentId}-${storage}-${encryptionMode}${follow ? '-following' : ''}`);
     const project = join(testDir, 'project');
     await mkdir(project, { recursive: true });
     await mkdir(join(testDir, 'agent'), { recursive: true });
@@ -161,6 +167,15 @@ describe('continuing a conversation begun outside Happier', () => {
     if (!linked?.qualifiedIdentity) throw new Error('Expected a readable link');
     const status = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET, { machineId, sessionId, agentId, remoteSessionId, source: linked.source });
     expect(status, JSON.stringify(status)).toMatchObject({ ok: true, result: { runnerActive: false, canTakeOverDirect: true, canTakeOverPersist: true } });
+
+    if (follow) {
+      const followed = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET, {
+        machineId, sessionId, agentId, remoteSessionId, source: linked.source, enabled: true,
+      });
+      expect(followed, JSON.stringify(followed)).toMatchObject({
+        ok: true, result: { ok: true, enabled: true, leaseActive: true },
+      });
+    }
 
     type OperationResult = { result: { progress: { operationId: string; revision: number } } };
     const waitForCompleted = async (operationId: string, context: string) => await waitFor(async () => {
@@ -220,6 +235,14 @@ describe('continuing a conversation begun outside Happier', () => {
       await waitFor(async () => (await agent.asked()).some(entry => entry.includes(text)), { timeoutMs: 180_000, intervalMs: 1_000, context: `the Agent received ${text}` });
       words.push(text);
     };
+    if (storage === 'machine_only' && encryptionMode === 'encrypted') {
+      const text = 'ASKED_IN_APP';
+      const sent = await account.withPersonActionClient(async (_execute, compose) => await compose(sessionId, text));
+      expect(sent, JSON.stringify(sent)).toMatchObject({ type: 'success' });
+      await waitFor(async () => (await agent.asked()).some(entry => entry.includes(text)),
+        { timeoutMs: 180_000, context: 'the Agent received the first App message' });
+      words.push(text);
+    }
     if (storage === 'snapshot_complete') {
       const row = await readAppSession();
       const text = 'ASKED_IN_APP';

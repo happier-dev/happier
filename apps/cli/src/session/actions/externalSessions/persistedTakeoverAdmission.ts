@@ -996,19 +996,34 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
       })) {
         throw new Error('external_linked_takeover_admission_follow_not_suspended');
       }
-      const context = await refreshAdmissionContext(record, input.context);
+      const context = input.context;
       const provisionalTargetTrackingKey = dependencies.admissionWaiter.getRegistration?.(correlation)
         ?.provisionalTargetMarker?.read(input.sessionId);
       const current = await loadExternalLinkedCurrent(
         record,
         context?.linked ? { linked: context.linked } : undefined,
-        input.context?.credentials,
+        context?.credentials,
         provisionalTargetTrackingKey,
         dependencies.readAgentStatus,
       );
+      assertExternalLinkedCurrentAuthority(record, current, publisherPrecondition);
+
+      const finalCurrent = await loadExternalLinkedCurrent(
+        record,
+        { linked: current.linked },
+        context?.credentials,
+        provisionalTargetTrackingKey,
+        dependencies.readAgentStatus,
+      );
+      // Native inspection can outlast the Home metadata revision. Capture the
+      // revision after inspection, then use it for the record and Home admission.
+      const currentContext = await refreshAdmissionContext(
+        record,
+        context && { ...context, linked: finalCurrent.linked },
+      );
       const authority = assertExternalLinkedCurrentAuthority(
         record,
-        current,
+        { ...finalCurrent, linked: currentContext?.linked ?? finalCurrent.linked },
         publisherPrecondition,
       );
       const prepared = await mutateExternalSessionOperationRecordAtRevision(
@@ -1042,14 +1057,6 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         throw new Error(`external_linked_takeover_admission_prepare_${prepared.code}`);
       }
       const authorityRecord = prepared.record as ExternalLinkedTakeoverAdmissionRecord;
-      const finalCurrent = await loadExternalLinkedCurrent(
-        authorityRecord, { linked: current.linked }, input.context?.credentials, provisionalTargetTrackingKey, dependencies.readAgentStatus,
-      );
-      const finalAuthority = assertExternalLinkedCurrentAuthority(
-        authorityRecord,
-        finalCurrent,
-        publisherPrecondition,
-      );
       const command: Extract<
         ExternalSessionOperationSocketCommandV1,
         { kind: 'admit_persisted_takeover'; mode: 'external_linked' }
@@ -1065,8 +1072,8 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         expectedRevision: authorityRecord.revision,
         attemptId: input.attemptId,
         publisherPrecondition,
-        expectedSessionMetadataVersion: finalAuthority.metadataVersion,
-        expectedSessionSeq: finalAuthority.seq,
+        expectedSessionMetadataVersion: authority.metadataVersion,
+        expectedSessionSeq: authority.seq,
         expectedPriorStableStorage: authorityRecord.priorStableStorage,
       };
       let response: ExternalSessionOperationSocketResponseV1;

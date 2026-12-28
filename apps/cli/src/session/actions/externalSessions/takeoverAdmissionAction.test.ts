@@ -58,6 +58,8 @@ import type {
   SpawnSessionOptions,
   SpawnSessionResult,
 } from '@/session/shared/spawnSessionContract';
+import { createAdmittedPluginRuntimeFixture, type AdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { logger } from '@/ui/logger';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -793,6 +795,121 @@ describe('external-session persisted takeover admission action', () => {
       expect(loadExternalLinkedCurrent).toHaveBeenCalledTimes(2);
       expect(sendHistoricalCommand).not.toHaveBeenCalled();
     } finally {
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
+  it('admits a linked Session when Home metadata advances during native inspection', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-linked-admission-metadata-'));
+    const record = externalLinkedAdmissionReadyRecord();
+    const waiter = createPersistedTakeoverAdmissionWaiter();
+    const correlation = {
+      mode: 'external_linked' as const,
+      sessionId: record.request.sessionId,
+      operationId: record.operationId,
+      attemptId: 'attempt-a',
+      publisherPrecondition,
+    };
+    waiter.register({ mode: correlation.mode, operationId: correlation.operationId, attemptId: correlation.attemptId });
+    const credentials = {
+      token: `e30.${Buffer.from(JSON.stringify({ sub: 'linked-admission-metadata' })).toString('base64url')}.signature`,
+      encryption: null,
+    };
+    const accountScope = resolveExternalSessionOperationAccountScope(activeServerDir, credentials.token);
+    if (!accountScope) throw new Error('Expected the linked Session Account scope');
+
+    const agentId = 'codex';
+    const source = { kind: 'codexHome', home: 'user', homePath: join(activeServerDir, 'native') } as const;
+    const qualifiedIdentity = buildLinkedExternalSessionQualifiedIdentityV1({
+      agent: { pluginId: 'happier.agent.codex', localId: agentId }, sourceKind: source.kind,
+    });
+    const { machineId, remoteSessionId } = record.request.source;
+    const linkedAtMs = 10;
+    const initial = {
+      ...record,
+      request: { ...record.request, source: { ...record.request.source, linkGeneration: String(linkedAtMs), qualifiedIdentity } },
+    };
+    const metadataVersion = record.canonicalOwnerEvidence.linkedSessionRevision;
+    const currentMetadataVersion = metadataVersion + 1;
+    let rawSession = {
+      ...createSessionRecordFixture({
+        id: record.request.sessionId,
+        encryptionMode: 'plain',
+        metadataLayoutVersion: 1,
+        metadata: JSON.stringify({ v: 1 }),
+        metadataVersion,
+        active: true,
+        share: null,
+        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({
+          v: 1,
+          nativeSession: { externalSessionV1: {
+            v: 1, agentId, source, machineId, remoteSessionId, linkedAtMs,
+            qualifiedIdentity,
+          } },
+        })),
+      }),
+      currentStorageState: 'machine_only' as const,
+      acceptedThroughServerSeq: null,
+      materializationPublicationId: null,
+      materializedThroughSourceAt: null,
+      publishedThroughServerSeq: null,
+      thinking: false,
+    };
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      }
+      expect(path).toBe(`/v2/sessions/${correlation.sessionId}`);
+      return { status: 200, data: { session: rawSession } };
+    });
+    let runtime: AdmittedPluginRuntimeFixture | undefined;
+    try {
+      runtime = await createAdmittedPluginRuntimeFixture({
+        controller: pluginReloadController,
+        happyHomeDir: join(activeServerDir, 'happier'),
+        runtimeOptions: { pluginIds: ['happier.agent.codex'] },
+      });
+      await writeExternalSessionOperationRecord(activeServerDir, initial, { accountScope });
+      const loaded = await loadPersistedLinkedExternalSession({ credentials, sessionId: correlation.sessionId, machineId });
+      if (!loaded.ok) throw new Error(loaded.error);
+      const linked: LoadedLinkedExternalSession = { ...loaded.session, sessionPath: '/workspace' };
+      const owner = createExternalSessionPersistedTakeoverAdmissionOwner({
+        activeServerDir,
+        admissionWaiter: waiter,
+        isFollowSuspended: () => true,
+        suspendFollow: async () => undefined,
+        loadExternalLinkedCurrent: async (_record, context) => {
+          rawSession = { ...rawSession, metadataVersion: currentMetadataVersion };
+          return {
+            linked: context?.linked ?? linked,
+            occurrenceId: 'plugin-occurrence-1',
+            quiescenceIdentity: 'verified-source-and-process',
+            takeoverRefusal: null,
+          };
+        },
+        sendHistoricalCommand: async (command) => {
+          if (command.kind !== 'admit_persisted_takeover' || command.mode !== 'external_linked') {
+            throw new Error('Expected linked takeover admission');
+          }
+          if (command.expectedSessionMetadataVersion !== rawSession.metadataVersion) {
+            return { v: 1, kind: 'error', errorCode: 'invalid_state', message: 'Session metadata advanced.' };
+          }
+          return {
+            v: 1, kind: 'takeover_admitted', mode: command.mode,
+            claim: command.claim, revision: command.expectedRevision, attemptId: command.attemptId,
+          };
+        },
+      });
+      await expect(owner.admit({ ...correlation, context: { credentials, accountScope, linked } })).resolves.toBeUndefined();
+      await expect(readExternalSessionOperationRecord(activeServerDir, record.operationId, accountScope))
+        .resolves.toMatchObject({
+          phase: 'spawning',
+          canonicalOwnerEvidence: { linkedSessionRevision: currentMetadataVersion, transcriptAuthorityRevision: rawSession.seq },
+        });
+    } finally {
+      get.mockRestore();
+      await runtime?.dispose();
       await rm(activeServerDir, { recursive: true, force: true });
     }
   });
