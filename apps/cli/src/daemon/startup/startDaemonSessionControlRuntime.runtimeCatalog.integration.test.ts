@@ -20093,7 +20093,7 @@ describe('startDaemonSessionControlRuntime', () => {
             poolMoveAgents[3],
         ] as const).flatMap(agent => (['idle pool edited', 'idle pool key changed'] as const)
             .map(scenario => ({ scenario, ...agent }))),
-        ...(['idle', 'active turn'] as const).map(scenario => ({
+        ...(['idle', 'active turn', 'Claude sign-in manually moved'] as const).map(scenario => ({
             scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude',
             localId: 'claude-subscription', legacyService: 'claude-subscription' as const,
         })),
@@ -20101,7 +20101,7 @@ describe('startDaemonSessionControlRuntime', () => {
             { agent: 'pi', pluginId: 'happier.agent.claude', localId: 'claude-subscription', legacyService: 'claude-subscription' },
             { ...poolMoveAgents[5], agent: 'pi' },
         ] as const).flatMap(agent => (['idle', 'active turn'] as const).map(scenario => ({ scenario, ...agent }))),
-        ...(['idle', 'active turn', 'reattachment', 'claimed before daemon startup', 'queued during reattachment',
+        ...(['idle', 'active turn', 'automatic move with a stale restart', 'reattachment', 'claimed before daemon startup', 'queued during reattachment',
             'unchanged during reattachment', 'empty during reattachment', 'second move after reattachment'] as const)
             .map(scenario => ({ scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const })),
         ...([
@@ -20156,7 +20156,9 @@ describe('startDaemonSessionControlRuntime', () => {
         const service = { pluginId, localId };
         const sharedClaudeHome = agent === 'claude' && legacyService === 'claude-subscription';
         const piRequestTime = agent === 'pi' && (legacyService === 'claude-subscription' || legacyService === 'openai-codex');
-        const oauthCredential = legacyService === 'openai-codex';
+        const manualSignInMove = scenario === 'Claude sign-in manually moved';
+        const staleRestart = scenario === 'automatic move with a stale restart';
+        const oauthCredential = legacyService === 'openai-codex' || manualSignInMove;
         const authenticationModeId = oauthCredential ? 'oauth'
             : legacyService === 'claude-subscription' ? 'setup-token'
             : legacyService === 'github' ? 'fine-grained-pat' : 'api-key';
@@ -20192,9 +20194,11 @@ describe('startDaemonSessionControlRuntime', () => {
         const sessionId = 'claude-manual-pool-move';
         const accountA = 'account-a';
         const accountB = 'account-b';
+        const { CLAUDE_CODE_REQUIRED_OAUTH_SCOPES } = await import('../../../../../packages/plugins/claude/src/agent/auth/services/native/scopes');
         const codexOAuth = (accountId: string) => ({
-            accessToken: 'fixture-access-for-' + accountId, refreshToken: 'fixture-refresh-for-' + accountId,
-            idToken: null, scope: null, tokenType: null, providerAccountId: accountId, providerEmail: null,
+            accessToken: (manualSignInMove ? 'fixture-key-for-' : 'fixture-access-for-') + accountId, refreshToken: 'fixture-refresh-for-' + accountId,
+            idToken: null, scope: manualSignInMove ? CLAUDE_CODE_REQUIRED_OAUTH_SCOPES.join(' ') : null,
+            tokenType: null, providerAccountId: accountId, providerEmail: null,
         });
         let revisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
         const revisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
@@ -20233,6 +20237,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const { buildConnectedServicesAccountChangeV1 } = await import('@happier-dev/protocol/changes');
         const groupRead = Promise.withResolvers<void>();
         const releaseGroupRead = Promise.withResolvers<void>();
+        let onPoolRead: (() => Promise<void>) | undefined;
         const homeRead = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const request = new URL(String(url));
             if (request.pathname === '/v1/account/encryption/currentness') {
@@ -20261,6 +20266,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 }) };
             }
             if (request.pathname === '/v4/connect/qualified/group') {
+                await onPoolRead?.();
                 if (duringReattachment) {
                     groupRead.resolve();
                     await releaseGroupRead.promise;
@@ -20284,7 +20290,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     ref, revisionSemantics: 'revisioned', credentialRevision: ref.accountId === accountB ? revisionB : revisionA,
                     authenticationModeId, configurationRevision: null, metadata: { scopes: [] },
                     content: { t: 'plain', v: oauthCredential ? buildConnectedServiceCredentialRecord({
-                        now: 1, serviceId: 'openai-codex', profileId: ref.accountId, kind: 'oauth',
+                        now: 1, serviceId: manualSignInMove ? 'claude-subscription' : 'openai-codex', profileId: ref.accountId, kind: 'oauth',
                         expiresAt: null, oauth: codexOAuth(ref.accountId),
                     }) : legacyService ? buildConnectedServiceCredentialRecord({
                         now: 1, serviceId: legacyService, profileId: ref.accountId, kind: 'token',
@@ -20399,6 +20405,7 @@ describe('startDaemonSessionControlRuntime', () => {
             registerSessionControlHandlers({ registerHandler: (method, handler) => { codexRpc.set(method, handler); } },
                 { sessionRuntimeControls: adaptAgentSessionRuntimeAuthControl(codex.runtimeAuth) });
         }
+        let onRestartHold: (() => Promise<void>) | undefined;
         vi.mocked(callSessionRpc).mockImplementation(async ({ method, request, signal }) => {
             if (method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)) {
                 const action = Reflect.get(request as object, 'action');
@@ -20409,7 +20416,13 @@ describe('startDaemonSessionControlRuntime', () => {
                     if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
                     return { status: 'released' };
                 }
-                return await runner.handleAdmission(request);
+                const result = await runner.handleAdmission(request);
+                if (staleRestart && action === 'enforce') {
+                    // Input arrives after the runner has accepted the hold and
+                    // before the daemon completes the final restart check.
+                    await onRestartHold?.();
+                }
+                return result;
             }
             const codexHandler = [...codexRpc].find(([rpcMethod]) => method.endsWith(rpcMethod))?.[1];
             if (codexHandler) return await codexHandler(request);
@@ -20445,7 +20458,12 @@ describe('startDaemonSessionControlRuntime', () => {
         const realSignal = await vi.importActual<typeof import('../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal')>(
             '../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal',
         );
-        requestConnectedServiceSessionRestartSignalMock.mockImplementationOnce(realSignal.requestConnectedServiceSessionRestartSignal);
+        const restartOutcome = vi.fn();
+        requestConnectedServiceSessionRestartSignalMock.mockImplementationOnce(async input => {
+            const result = await realSignal.requestConnectedServiceSessionRestartSignal(input);
+            restartOutcome(result.status);
+            return result;
+        });
         if (backgroundRun) {
             const previousSignal = requestConnectedServiceSessionRestartSignalMock.getMockImplementation()!;
             requestConnectedServiceSessionRestartSignalMock.mockImplementation(realSignal.requestConnectedServiceSessionRestartSignal);
@@ -20681,19 +20699,24 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(terminalSwitchAttempts).toEqual([
                         expect.objectContaining({ ok: false, errorCode: 'restart_disallowed_by_execution_policy' }),
                     ]);
-                    expect(pending).toEqual(['after Account change']);
-                    expect(vendor.mock.calls).toEqual([[accountA, 'before Account change']]);
                 } else {
-                    expect.soft(terminalSwitchAttempts).toEqual([]);
-                    expect.soft(pending).toEqual([]);
-                    expect.soft(vendor.mock.calls).toEqual([[accountA, 'before Account change'], [accountA, 'after Account change']]);
+                    expect(terminalSwitchAttempts).toEqual([]);
                 }
+                expect(pending).toEqual([]);
+                expect(vendor.mock.calls).toEqual([[accountA, 'before Account change'], [accountA, 'after Account change']]);
                 expect(runnerLive).toBe(true);
                 expect(spawn).not.toHaveBeenCalled();
                 return;
             }
             const lifecycle = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].handleConnectedServiceTurnLifecycle!;
             const inFlight = { sessionId, turnId: 'preceding-turn' };
+            if (staleRestart) onRestartHold = async () => {
+                const { applyTrackedSessionTurnLifecycle } = await import('../sessions/applyTrackedSessionTurnLifecycle');
+                expect(await applyTrackedSessionTurnLifecycle({
+                    trackedSessions: trackedSessions.values(), sessionId,
+                    turnId: 'turn-at-the-restart-fence', event: 'task_started',
+                })).toMatchObject({ status: 'recorded' });
+            };
             let readClaudeVendorAccount: (() => Promise<string>) | undefined;
             if (sharedClaudeHome) {
                 const { readCurrentCatalogHook } = await import('@/agent/catalog/runtimeEntry');
@@ -20916,6 +20939,28 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(pending).toEqual([]);
                 return;
             }
+            if (manualSignInMove || staleRestart) {
+                pending.unshift('alder');
+                const first = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                expect(first?.message).toBe('alder');
+                vendor(readClaudeVendorAccount ? await readClaudeVendorAccount() : accountA, first!.message);
+                expect(await lifecycle({ ...inFlight, event: 'task_started' })).toMatchObject({
+                    status: 'continue', turnCustody: { status: 'recorded', activeTurnId: inFlight.turnId },
+                });
+                await lifecycle({ ...inFlight, event: 'assistant_message_end', terminalStatus: 'completed' });
+            }
+            if (manualSignInMove && readClaudeVendorAccount) {
+                const readNativeAccount = readClaudeVendorAccount;
+                onPoolRead = async () => {
+                    if (await readNativeAccount() !== accountB) return;
+                    onPoolRead = undefined;
+                    // The running Claude host reports the new account before Home's
+                    // adoption check returns, replacing the daemon's old target witness.
+                    expect(registry.adoptProviderObservedGroupAccountForSession({
+                        sessionId, serviceId, groupId, profileId: accountB, observedAtMs: Date.now() + 1,
+                    })).toBeTruthy();
+                };
+            }
             if (scenario !== 'unchanged during reattachment') {
                 pool = { accountId: scenario === 'empty during reattachment' ? null : accountB, generation: 2 };
             }
@@ -20940,6 +20985,24 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
             const settlement = move.then(() => null, (error: Error) => error.message);
             const retirement = exit.promise.then(() => 'runner exit');
+            if (manualSignInMove || staleRestart) {
+                expect(await Promise.race([settlement, retirement])).not.toBe('runner exit');
+                if (staleRestart) {
+                    expect(restartOutcome).toHaveBeenCalledWith('skipped_stale_owner');
+                } else {
+                    expect(await readClaudeVendorAccount?.()).toBe(accountB);
+                    expect(onPoolRead).toBeUndefined();
+                }
+                await predecessor.consumer.drainPending({ reason: 'pending-wake' });
+                expect(pending).toEqual([]);
+                const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                expect(next?.message).toBe('birch');
+                if (readClaudeVendorAccount) {
+                    vendor(await readClaudeVendorAccount(), next!.message);
+                    expect(vendor.mock.calls).toEqual([[accountA, 'alder'], [accountB, 'birch']]);
+                }
+                return;
+            }
             if (terminal) {
                 expect(await Promise.race([retirement, settlement])).not.toBe('runner exit');
                 if (scenario === 'terminal manual') {
@@ -20949,9 +21012,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     });
                 } else {
                     expect(await settlement).toBe('connected_service_generation_reconciliation_not_acknowledgeable');
-                    expect(predecessor.consumer.readProviderInputAdmission()).toMatchObject({
-                        kind: 'action_required', reason: 'generation_pending',
-                    });
+                    expect(predecessor.consumer.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
                 }
                 expect(terminalSwitchAttempts).toEqual([
                     expect.objectContaining({ ok: false, errorCode: 'restart_disallowed_by_execution_policy' }),
