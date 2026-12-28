@@ -54,6 +54,8 @@ export const DESKTOP_HTTP_COMMANDS = {
 } as const;
 
 const REQUEST_CANCELLED = 'Request cancelled';
+// https://fetch.spec.whatwg.org/#redirect-status
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 // https://fetch.spec.whatwg.org/#null-body-status
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304]);
 /** Last byte of a body channel message: 0 = a data chunk follows it, 1 = the body ended. */
@@ -152,7 +154,10 @@ async function prepareRequest(input: RequestInfo | URL, init?: RequestInit): Pro
 }
 
 /** Compose the host frame from prepared body bytes and the headers supplied at issuance. */
-function encodeRequestFrame(requestId: number, prepared: PreparedRequest, init?: RequestInit, certificateLease?: string): Uint8Array {
+function encodeRequestFrame(
+    requestId: number, prepared: PreparedRequest, redirect: RequestRedirect | undefined,
+    init?: RequestInit, certificateLease?: string,
+): Uint8Array {
     const headers = new Headers(init?.headers ?? prepared.requestHeaders);
     if (prepared.defaultContentType && !headers.has('content-type')) headers.set('content-type', prepared.defaultContentType);
     const head = sharedTextEncoder.encode(JSON.stringify({
@@ -162,7 +167,7 @@ function encodeRequestFrame(requestId: number, prepared: PreparedRequest, init?:
         headers: Array.from(headers.entries()),
         ...(certificateLease === undefined ? {} : { certificateLease }),
         // The host reads redirect control from here, not from RequestInit.redirect.
-        ...(init?.redirect === 'manual' || init?.redirect === 'error' ? { maxRedirections: 0 } : {}),
+        ...(redirect === 'manual' || redirect === 'error' ? { maxRedirections: 0 } : {}),
     }));
     const frame = new Uint8Array(4 + head.byteLength + (prepared.body?.byteLength ?? 0));
     writeUint32Le(frame, head.byteLength);
@@ -217,6 +222,7 @@ async function desktopHttpFetch(
     input: RequestInfo | URL, init?: RequestInit, onIssued?: () => void, certificateLease?: string,
 ): Promise<Response> {
     const signal = init?.signal;
+    const redirect = init?.redirect ?? (typeof Request !== 'undefined' && input instanceof Request ? input.redirect : undefined);
     if (signal?.aborted) throw new Error(REQUEST_CANCELLED);
     const requestId = nextDesktopRequestId++;
     const prepared = await prepareRequest(input, init);
@@ -230,7 +236,7 @@ async function desktopHttpFetch(
         decoded = decodeFetchFrame(await invokeDesktopHost<unknown>(DESKTOP_HTTP_COMMANDS.fetch, () => {
             if (signal?.aborted) throw new Error(REQUEST_CANCELLED);
             onIssued?.();
-            const frame = encodeRequestFrame(requestId, prepared, init, certificateLease);
+            const frame = encodeRequestFrame(requestId, prepared, redirect, init, certificateLease);
             signal?.addEventListener('abort', cancelHost, { once: true });
             return frame;
         }));
@@ -247,6 +253,11 @@ async function desktopHttpFetch(
     if (signal?.aborted) {
         if (head.streamed) cancelHost();
         throw new Error(REQUEST_CANCELLED);
+    }
+
+    if (redirect === 'error' && REDIRECT_STATUSES.has(head.status)) {
+        if (head.streamed) cancelHost();
+        throw new TypeError('Failed to fetch');
     }
 
     const responseBody = NULL_BODY_STATUSES.has(head.status) ? null
