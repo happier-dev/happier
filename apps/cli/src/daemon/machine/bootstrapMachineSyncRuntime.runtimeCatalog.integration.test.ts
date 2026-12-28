@@ -3004,8 +3004,9 @@ describe('bootstrapMachineSyncRuntime', () => {
         };
         // Test harness boundary: bootstrap accepts the concrete ApiMachineClient class, so this fixture supplies only methods the bootstrap path calls.
         const connectedApiMachine = fakeConnectedApiMachine as unknown as ConnectedApiMachineForBootstrap;
-        const machine: Machine = {
+        const encryptedMachine: Machine = {
             id: 'machine-1',
+            encryptionMode: 'e2ee',
             encryptionKey: new Uint8Array(32).fill(7),
             encryptionVariant: 'legacy',
             metadata: null,
@@ -3013,7 +3014,8 @@ describe('bootstrapMachineSyncRuntime', () => {
             daemonState,
             daemonStateVersion: 1,
         };
-        if (turnEncryptionOn) machine.encryptionMode = 'plain';
+        const { encryptionKey: _key, encryptionVariant: _variant, ...plainMachineFields } = encryptedMachine;
+        const machine: Machine = turnEncryptionOn ? { ...plainMachineFields, encryptionMode: 'plain' } : encryptedMachine;
         // Keep the capability fold/publication real; avoid unrelated constructor
         // RPC registration while the transport fixture controls bootstrap lifecycle.
         Object.setPrototypeOf(fakeConnectedApiMachine, ApiMachineClient.prototype);
@@ -3132,7 +3134,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         if (turnEncryptionOn) {
             expect(daemonState.peerMediation?.iroh?.endpointProof).toBeUndefined();
             expect(await writeAccountE2eeCustodyForServerId(configuration.activeServerId, credentials.token, 'active')).toBe(true);
-            Reflect.set(fakeConnectedApiMachine, 'machine', { ...machine, encryptionMode: 'e2ee' });
+            Reflect.set(fakeConnectedApiMachine, 'machine', encryptedMachine);
             await result.refreshPeerMediationEndpointPublication?.();
         }
 
@@ -3321,7 +3323,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         }
         const reader = { credentials: currentReaderCredentials, homeId,
             activeKeys: await readCliInstalledActiveAccountKeys(currentReaderCredentials) };
-        const expectRefusal = (candidate: typeof publication) => {
+        const expectRefusal = (candidate: Parameters<typeof readExpectedMachineEndpoint>[0]) => {
             expect(() => readExpectedMachineEndpoint(candidate, accountId, reader))
                 .toThrow(expect.objectContaining({ code: MACHINE_ENDPOINT_PROOF_REQUIRED }));
         };
@@ -3351,7 +3353,8 @@ describe('bootstrapMachineSyncRuntime', () => {
             expect(readExpectedMachineEndpoint(publication, accountId, dataKeyReader(contentRoot))).toBe(iroh.endpoint.endpointId);
             expect(() => readExpectedMachineEndpoint(publication, accountId, dataKeyReader()))
                 .toThrow(expect.objectContaining({ code: MACHINE_ENDPOINT_PROOF_REQUIRED }));
-            expectRefusal({ ...publication, installation: { ...installation, installationKeySelfBindingV1: undefined } });
+            const { installationKeySelfBindingV1: _binding, ...unboundInstallation } = installation;
+            expectRefusal({ ...publication, installation: unboundInstallation });
             expectRefusal({ ...publication, installation: await bindInstallation(readOrCreateInstallationIdentitySync(join(homeDir, 'another-installation.json'))) });
         }
 

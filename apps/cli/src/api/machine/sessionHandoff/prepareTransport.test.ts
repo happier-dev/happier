@@ -23,10 +23,10 @@ import { isTerminalHandoffStatus, readPersistedPrepareJob } from './prepareTarge
 import { acquireHandoffPayloadTransport } from './prepareTransport';
 
 
-const request: SessionHandoffPrepareTargetRequest = {
+const request = {
   handoffId: 'handoff-finite-transfer', sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target',
   targetPath: '/repo', sourceSessionStorageMode: 'persisted', negotiatedTransportStrategy: 'direct_peer', endpointCandidates: [],
-};
+} satisfies SessionHandoffPrepareTargetRequest;
 const bundleId = buildSessionHandoffAgentBundleTransferId(request.handoffId);
 const managedSeedId = buildSessionHandoffWorkspaceSeedTransferId(request.handoffId);
 const bundle = createBufferTransferPayloadSource(Buffer.from('agent bundle'));
@@ -60,15 +60,15 @@ describe('handoff finite payload transport', () => {
       const installedAccountId = 'installed-account';
       const actorAccountId = exporter === 'guest' ? 'guest-account' : installedAccountId;
       const encryptionMode = exporter === 'plain' ? 'plain' : 'e2ee';
-      const credentials = {
-        token: tokenFor({ sub: installedAccountId, ...(exporter === 'Restricted' ? { sid: 'restricted-sign-in',
-          provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
-          restrictedMachine: { v: 1, homeId: 'srv_home', machineId: 'source', installationId: 'export-installation' },
-        } : {}) }),
-        encryption: exporter === 'plain' || exporter === 'Restricted' ? null
-          : { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) },
-      };
-      const claim: HandoffFiniteExportPrepareV1 = { ...request, root, t: 'session_handoff_finite_export_v1',
+      const token = tokenFor({ sub: installedAccountId, ...(exporter === 'Restricted' ? { sid: 'restricted-sign-in',
+        provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+        restrictedMachine: { v: 1, homeId: 'srv_home', machineId: 'source', installationId: 'export-installation' },
+      } : {}) });
+      const credentials = exporter === 'plain' || exporter === 'Restricted'
+        ? { token, encryption: null }
+        : { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) } };
+      const claim: HandoffFiniteExportPrepareV1 = {
+        handoffId: request.handoffId, sessionId: request.sessionId, root, t: 'session_handoff_finite_export_v1',
         actorAccountId, carrierGrantId: 'grant',
         exporter: { machineId: 'source', installationId: 'export-installation', custodianAccountId: installedAccountId },
         receiver: { machineId: 'target', installationId: 'receiving-installation', custodianAccountId: 'other-account' },
@@ -171,7 +171,7 @@ describe('handoff finite payload transport', () => {
             return { ...tunnel, finiteAdmission: { ...actor, grantId: carrierGrantId } };
           },
           prepare: async () => ({ kind: 'ready', allowServerRelay: false, carrier: {} as never,
-            prepared: { success: true, ...prepared } }),
+            prepared: { success: true, ...prepared, endpointCandidates: [...prepared.endpointCandidates] } }),
         });
         try {
           const destinationPath = join(activeServerDir, carrierGrantId);

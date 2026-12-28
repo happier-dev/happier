@@ -280,6 +280,7 @@ describe('Home Account encryption material lifetime', () => {
                 const recipient = createPlainSessionByIdResponseFixture(createSessionFixture({
                     id: 'retained-recipient-only', metadataVersion: 3, access: createSessionAccessFixture('view'), agentState: null,
                 })).session;
+                const applySessions = vi.fn<Parameters<typeof fetchAndApplySessionById>[0]['applySessions']>();
                 const open = (row: typeof owned, dataEncryptionKey: string, demanded: boolean) => fetchAndApplySessionById({
                     sessionId: row.id, serverId: resolveServerProfileScopeIdForIdentifier(home.id), credentials, accountCurrentness,
                     encryption: getScopedSessionByIdEncryption(encryption), sessionDataKeys: new Map(),
@@ -290,7 +291,7 @@ describe('Home Account encryption material lifetime', () => {
                             metadata: encodeBase64(metadata!), dataEncryptionKey } });
                     },
                     isHistoricalSessionDemandCurrent: () => demanded,
-                    applySessions: () => {}, log: { log: () => {} },
+                    applySessions, log: { log: () => {} },
                 });
                 const before = requests.length;
                 const readable = { encryptedContentAvailability: 'ready',
@@ -316,14 +317,20 @@ describe('Home Account encryption material lifetime', () => {
                     expect(requests.splice(before), 'recipient-only demand opens its independently admitted key from the verified history')
                         .toEqual([]);
                     const { hasSessionAgentInputAccess } = await import('@/sync/engine/sessions/normalizeSessionAccessProjection');
-                    const viewer = await open(recipient, envelope(), true);
+                    applySessions.mockClear();
+                    await open(recipient, envelope(), true);
+                    const viewerSession = applySessions.mock.lastCall?.[0][0];
                     const editor = createPlainSessionByIdResponseFixture(createSessionFixture({
                         id: 'retained-recipient-editor', metadataVersion: 3, access: createSessionAccessFixture('edit'), agentState: null,
                     })).session;
                     const editable = await open(editor, envelope(), true);
                     expect(editable).toMatchObject({ ok: true, session: { ...readable, access: { role: 'recipient' } } });
-                    expect(hasSessionAgentInputAccess(viewer.session!)).toBe(false);
-                    expect.soft(hasSessionAgentInputAccess(editable.session!)).toBe(true);
+                    const editorSession = applySessions.mock.lastCall?.[0][0];
+                    if (viewerSession?.id !== recipient.id || editorSession?.id !== editor.id) {
+                        throw new Error('Expected the published viewer and editor Sessions');
+                    }
+                    expect(hasSessionAgentInputAccess(viewerSession)).toBe(false);
+                    expect.soft(hasSessionAgentInputAccess(editorSession)).toBe(true);
                     await expect(encryption.getSessionEncryption(editor.id)?.encryptRaw({ text: 'New message' }))
                         .resolves.toEqual(expect.any(String));
                 } finally {
