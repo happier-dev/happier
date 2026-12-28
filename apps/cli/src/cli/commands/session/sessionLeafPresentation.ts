@@ -165,7 +165,7 @@ export const SESSION_STOP_PRESENTATION: ActionCliPresentation = {
     if (!result.success || result.data.stopped || result.data.stopOutcome?.status !== 'physical_stop_unconfirmed') return null;
     const { sessionId, stopOutcome, failureCause, effectAttempted, processFailure, holdFailure, holdRecorded } = result.data;
     const recovery = stopOutcome.reason === 'target_daemon_unavailable'
-      ? '. If the computer is gone for good, remove it with `happier machines remove --machine-id <id>`.'
+      ? '. If the computer is gone for good, remove it in the Happier app: Machines → Details → Remove machine.'
       : '';
     return {
       errorCode: 'session_stop_unconfirmed',

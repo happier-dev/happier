@@ -75,7 +75,7 @@ describe('Session stop presentation', () => {
   it('points to computer removal when the missing daemon cannot confirm Stop', () => {
     expect(SESSION_STOP_PRESENTATION.classifyResult!(payload, { actionId: 'session.stop' })).toMatchObject({
       errorCode: 'session_stop_unconfirmed',
-      errorMessage: expect.stringContaining('happier machines remove'),
+      errorMessage: expect.stringContaining('Machines → Details → Remove machine'),
     });
   });
 });
