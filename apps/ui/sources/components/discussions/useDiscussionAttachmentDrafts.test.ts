@@ -1,10 +1,32 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
 import { t } from '@/text';
+import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
 import { useDiscussionAttachmentDrafts } from './useDiscussionAttachmentDrafts';
 
 describe('Discussion shared attachment intake', () => {
+    it.each([{ kind: 'newDiscussion' as const }, { kind: 'discussion' as const, discussionId: 'marked' }])('marks the second of two identical pictures in a $kind and takes the marks off again', async address => {
+        installImageAnnotationCanvasBoundary();
+        const hook = await renderHook(() => useDiscussionAttachmentDrafts({
+            scope: { serverId: 'marking-home', accountId: 'marking-account' }, address, enabled: true, maxFileBytes: 5000,
+        }));
+        try {
+            const picture = { kind: 'memory' as const, name: 'same.png', mimeType: 'image/png', bytes: new Uint8Array([1]), previewUri: 'data:image/png;base64,AQ==' };
+            act(() => { hook.getCurrent().addWebFiles([], { sources: [picture, { ...picture }] }); });
+            const edit = () => hook.getCurrent().agentInputAttachments[1]!.stageEdit!;
+            const image = { width: 100, height: 60, scale: 1 };
+            const marks = [{ id: 'mark', kind: 'blur' as const, rect: { x: 0, y: 0, width: 20, height: 20 }, size: 's' as const }];
+            await act(async () => { expect(await edit().commit({ source: { uri: picture.previewUri, ...image }, document: { v: 1, image, marks } })).toEqual({ ok: true, status: 'replaced' }); });
+            expect(hook.getCurrent().drafts.map(draft => draft.edit?.document.marks.length)).toEqual([undefined, 1]);
+            await act(async () => { expect(await edit().revert()).toEqual({ ok: true, status: 'reverted' }); });
+            expect(hook.getCurrent().drafts.map(draft => draft.edit)).toEqual([undefined, undefined]);
+        } finally {
+            act(() => hook.getCurrent().clearDrafts());
+            await hook.unmount();
+            vi.unstubAllGlobals();
+        }
+    });
     it('settles and patches only the captured Home when a retained manager binds a new key with the same source', async () => {
         const initial = { scope: { serverId: 'old-home', accountId: 'key-account' },
             address: { kind: 'discussion' as const, discussionId: 'key-discussion' }, enabled: true, maxFileBytes: 50 };

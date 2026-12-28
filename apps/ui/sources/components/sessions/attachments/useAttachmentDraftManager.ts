@@ -330,7 +330,8 @@ export function useAttachmentDraftManager(params: Readonly<{
                     ? { onRemove: () => sendUpload.abort(), removeAccessibilityLabel: t('attachments.upload.cancel') }
                     : { onRemove: () => removeDraft(d.id) }),
                 preparePastedTextEdit: replacement => preparePastedTextEdit(d.id, replacement),
-                stageEdit: composerPictureStageEdit({ kind: 'picked', attachmentId: d.id, getDraftsSnapshot, replaceDrafts }, () => pictureEditAddressRef.current?.() ?? null),
+                stageEdit: composerPictureStageEdit({ kind: 'picked', attachmentId: d.id, getDraftsSnapshot, replaceDrafts },
+                    pictureEditAddressRef.current ? () => pictureEditAddressRef.current?.() ?? null : undefined),
             });
             rows.set(d.id, { draft: d, uri, item });
             return item;
