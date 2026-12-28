@@ -46,7 +46,7 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { ApprovalExecutionV2Schema, type ApprovalExecutionV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createDaemonExternalActionTargetResolver, createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
-import { projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
+import { createInstalledAccountActionCustody, projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionMachineRpcExecutionV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema,
@@ -120,7 +120,6 @@ import { projectRequesterActionChoicesV1, type ExternalActionRequesterInvocation
 import { prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createDaemonSessionAccountActionAuthorizationPreparer } from './createDaemonSessionAccountActionAuthorizationPreparer';
-import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 /** Real Sync receiver/native/controller composition; callers install OS boundaries only. */
 type RelationshipWriteActionId = 'workspace.sync.relationship.create' | 'workspace.sync.relationship.replace';
@@ -1142,7 +1141,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       resolveCurrentMachineExecutionOriginContext: resolveOrigin,
       createExecutor: admitted => createExecutor(admitted.credentials, undefined, undefined, undefined, undefined, undefined, admitted) });
     const ingressOwner: ExternalActionIngressOwner = {
-      receivingCustody: testAccountActionCustody,
+      receivingCustody: createInstalledAccountActionCustody(installed.bootstrap.credentials, sourceCustodianAccountId),
       currentServerId: installed.serverId, currentServerHttpBaseUrl: installed.serverHttpBaseUrl,
       prepareRequesterAccountContext,
       resolveEncryption: async () => {
