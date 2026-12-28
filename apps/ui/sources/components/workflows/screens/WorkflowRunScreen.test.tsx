@@ -1935,21 +1935,35 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.selectedInvocationId).toBe(failed.id);
         expect(screen.findAllByType(WorkflowInvocationDetail)[0]?.props.recovery).toBe(readContentProps()?.failurePresentation?.recovery);
     });
-    it('opens Debug in editor from a readable saved Team Run failure', async () => {
+    it.each(['failed', 'skipped', 'cancelled'] as const)('opens Debug for a failed step on a terminal %s Run', async (state) => {
         const definitionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled',
-            sourceArtifactId: definitionId, visibleTeamId: 'team-readable' });
+        const run = createWorkflowRunSummaryFixture({ state, workflowCustodyState: 'settled',
+            sourceArtifactId: definitionId, ...(state === 'failed' ? { visibleTeamId: 'team-readable' } : {}) });
+        const fromOccurrencePath = { blockId: state === 'failed' ? 'analyze' : 'cleanup', scope: [] };
+        const definition = state === 'failed' ? undefined : createWorkflowDefinitionFixture({ blocks: [
+            { kind: 'group', id: 'group',
+                body: state === 'skipped' ? [{ kind: 'finish', id: 'work', outcome: 'no_work' }]
+                    : [{ kind: 'wait', id: 'work', document: { text: 'Work', references: [], attachments: [] } }],
+                always: [{ kind: 'step', id: 'cleanup', document: { text: 'Clean up', references: [], attachments: [] },
+                    input: [], result: { kind: 'text' } }] },
+        ] });
         const failed = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed', sequence: '1' });
-        const screen = await renderRunScreen({ run, failedInvocation: failed, canEdit: false,
+        routeState.invocationId = failed.id;
+        const screen = await renderRunScreen({ run, definition, invocations: [failed], failedInvocation: failed, canEdit: state !== 'failed',
             failedInvocationDetails: [{ index: failed, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
                 kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: failed.attempt,
-                logicalInvocationRecordId: failed.id, invocationPath: { blockId: 'analyze', scope: [] },
+                logicalInvocationRecordId: failed.id, invocationPath: fromOccurrencePath,
                 reason: { code: 'session_input_failed', message: 'Turn failed' },
             }) }] });
         await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(failed.id));
-        await act(async () => readContentProps()?.onDebugInEditor?.());
+        await screen.pressByTestIdAsync('workflow-run-recovery-debug-in-editor');
         expect(routerSpy.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/workflows/[id]',
             params: expect.objectContaining({ id: definitionId, debugRunSeedId: expect.any(String) }) }));
+        const route = routerSpy.push.mock.calls.at(-1)?.[0] as { params: { debugRunSeedId: string } };
+        const { readWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
+        expect(readWorkflowDebugRunSeed(route.params.debugRunSeedId, storeState.state.profileScope)).toMatchObject({
+            sourceRunId: run.id, sourceAttemptId: failed.id, fromOccurrencePath,
+        });
         await screen.unmount();
     });
     it.each([390, 1440])('opens the first actionable review in Needs you order (%s)', async width => {

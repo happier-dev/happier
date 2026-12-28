@@ -2233,12 +2233,20 @@ async function executeSequenceBlock(
   const block = blocks[index]!;
   const path = { blockId: block.id, scope };
   const reused = context.seed !== undefined && !context.seed.shouldExecute(path);
+  let restoresOutcome = false;
   if (context.seed && reused) {
     assertWorkflowAbortSignal(context);
     const prior = context.seed.kind === 'replay' && !context.inCancelCleanup ? context.seed.readSeeded(path) : undefined;
-    if (prior?.lifecycle !== 'failed' && !(prior && block.runWhen === 'always')) return;
-    // An earlier failure still decides what follows it. Read its handlers from the same earlier rows,
-    // without counting a recovered failure as one of this Run.
+    if (!prior) return;
+    if (prior.lifecycle === 'cancelled') {
+      const failure = persistedFailure(prior, context.automationCause);
+      if (failure?.state === 'cancelled') throw failure;
+    }
+    restoresOutcome = prior.lifecycle === 'failed' || prior.lifecycle === 'skipped'
+      || (prior.lifecycle === 'completed' && block.kind === 'finish');
+    if (!restoresOutcome && block.runWhen !== 'always') return;
+    // Earlier control outcomes still decide what follows them. Read them and their handlers
+    // from the same seed rows so a recovered failure does not count as one of this Run.
     context = { ...context, deps: { ...context.deps, store: context.seed.results } };
     frame = { ...frame };
   }
@@ -2267,7 +2275,7 @@ async function executeSequenceBlock(
   }
   const nextBlock = blocks[index + 1];
   try {
-    if (!reused || current?.lifecycle === 'failed') {
+    if (!reused || restoresOutcome) {
       await executeBlock(block, scope, frame, context, parentKey, String(index), nextBlock?.runWhen === 'always');
     }
   } catch (error) {
@@ -2412,13 +2420,13 @@ async function executeBlockBody(
     }
   }
   if (block.kind === 'finish') {
-    if (context.seed && !context.seed.shouldExecute({ blockId: block.id, scope })) return;
     if (current?.lifecycle === 'completed') {
       const persistedSummary = typeof current.reasonMessage === 'string' && current.reasonMessage.length > 0
         ? current.reasonMessage
         : undefined;
       throw new WorkflowFinishNoWorkTermination(block.outcome, persistedSummary);
     }
+    if (context.seed && !context.seed.shouldExecute({ blockId: block.id, scope })) return;
     assertWorkflowAbortSignal(context);
     let summaryText: string | undefined;
     if (block.summary !== undefined) {

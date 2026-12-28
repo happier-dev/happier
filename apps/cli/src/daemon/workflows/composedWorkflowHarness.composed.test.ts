@@ -5193,14 +5193,23 @@ it.each([
   ['item', 'failed', false],
   ['group', 'recovered', false],
   ['group', 'cleanup_failed', false],
+  ['group', 'condition_false', false],
+  ['group', 'no_work', false],
+  ['group', 'cancelled', false],
 ] as const)('replays an edited cleanup with the original body outcome (%s, %s, restart: %s)', async (scope, outcome, restart) => {
   const directory = await projectDirectory();
   const sourceArtifactId = 'def-1';
   const stores = new Map<string, WorkflowRunStorageTestkit>();
   const context = { surface: 'ui' as const, authority: 'present_user' as const, callerPermissionMode: 'safe-yolo' as const,
     externalActionTarget: { kind: 'machine' as const, machineId, project: { machineId, directory } } };
+  const stopped = outcome === 'no_work' || outcome === 'cancelled';
   const makeDefinition = (prompt: string): WorkflowDefinitionV1 => {
-    const body = [step('work', outcome === 'recovered' ? { onFailure: { then: 'continue', steps: [step('explain')] } } : {})];
+    const body: WorkflowDefinitionV1['blocks'] = outcome === 'no_work'
+      ? [{ kind: 'finish', id: 'work', outcome: 'no_work' }, step('after')]
+      : [step('work', outcome === 'recovered' ? { onFailure: { then: 'continue', steps: [step('explain')] } }
+        : outcome === 'condition_false' ? { onlyWhen: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: 1 },
+          right: { kind: 'literal', value: 2 } } } : {}),
+        ...(outcome === 'cancelled' ? [step('after')] : [])];
     const always = [step('cleanup', { document: { text: prompt, references: [], attachments: [] } })];
     const group: WorkflowDefinitionV1['blocks'][number] = { kind: 'group', id: 'group', body, always };
     const blocks: WorkflowDefinitionV1['blocks'] = scope === 'root' ? body
@@ -5209,12 +5218,13 @@ it.each([
           repetition: { kind: 'items', items: { kind: 'literal', value: ['only'] }, execution: 'sequential', failurePolicy: 'collect_outcomes' } }
         : group, step('publish')];
     return { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks,
-      ...(scope === 'root' ? { alwaysAtEnd: always } : {}) };
+      ...(scope === 'root' ? { alwaysAtEnd: always } : stopped ? { alwaysAtEnd: [step('root-cleanup')] } : {}) };
   };
   const definition = makeDefinition('cleanup');
   // Collecting item outcomes lets the Run go on after the failed item, as in the source Run.
-  const publishes = outcome !== 'failed' || scope === 'item';
-  const following = [...(scope === 'nested' ? ['outer-cleanup'] : []), ...(publishes ? ['publish'] : [])];
+  const publishes = (!stopped && outcome !== 'failed') || scope === 'item';
+  const following = [...(scope === 'nested' ? ['outer-cleanup'] : []), ...(publishes ? ['publish'] : []),
+    ...(stopped ? ['root-cleanup'] : [])];
   const owner = createWorkflowRunActionOwner({
     resolveAccountId: async () => accountId,
     storage: { execute: (operation, options) => stores.get(operation.runId)!.execute(operation, options) },
@@ -5246,10 +5256,23 @@ it.each([
     });
   };
   const original = await start(definition);
-  const originalResult = await run(original, sessionInputBoundary(outcome === 'cleanup_failed' ? { cleanup: 'failed' } : { work: 'failed' }));
+  const originalInput = sessionInputBoundary(outcome === 'cancelled'
+    ? { work: { kind: 'cancelled', message: 'Provider stopped the turn' }, cleanup: 'failed' }
+    : stopped || outcome === 'cleanup_failed' || outcome === 'condition_false' ? { cleanup: 'failed' } : { work: 'failed' });
+  const originalResult = await run(original, originalInput);
   const failure = { state: 'failed', reason: 'session_input_failed' };
-  expect(originalResult).toMatchObject(outcome === 'recovered' || scope === 'item' ? { state: 'succeeded' } : failure);
-  expect(rowFor(original, 'work')?.lifecycle).toBe(outcome === 'cleanup_failed' ? 'completed' : 'failed');
+  const bodyStop = outcome === 'no_work' ? { state: 'skipped', reason: 'no_work' }
+    : { state: 'cancelled', reason: 'session_input_cancelled' };
+  expect(originalResult).toMatchObject(stopped ? bodyStop : outcome === 'recovered' || scope === 'item'
+    ? { state: 'succeeded' } : failure);
+  expect(rowFor(original, 'work')?.lifecycle).toBe(outcome === 'no_work' || outcome === 'cleanup_failed' ? 'completed'
+    : outcome === 'cancelled' ? 'cancelled' : outcome === 'condition_false' ? 'skipped' : 'failed');
+  if (stopped) {
+    // The failed cleanup is selectable in Debug, even when the body stopped quietly.
+    expect(rowFor(original, 'cleanup')?.lifecycle).toBe('failed');
+    expect(originalInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
+      .toEqual([...(outcome === 'cancelled' ? ['work'] : []), 'cleanup', 'root-cleanup']);
+  }
 
   let prior = original;
   for (const prompt of outcome === 'failed' ? ['revised cleanup', 'final cleanup'] : ['revised cleanup']) {
@@ -5270,8 +5293,12 @@ it.each([
     const result = await run(replay, sessionInput);
     const sent = sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text));
     expect(sent).toEqual([prompt, ...following]);
-    expect(result).toMatchObject(publishes ? { state: 'succeeded' } : failure);
-    expect(replay.run().state).toBe(publishes ? 'succeeded' : 'failed');
+    expect(result).toMatchObject(stopped ? bodyStop : publishes ? { state: 'succeeded' } : failure);
+    expect(replay.run().state).toBe(stopped ? bodyStop.state : publishes ? 'succeeded' : 'failed');
+    if (stopped) {
+      await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId: replay.run().id }, context }))
+        .resolves.toMatchObject({ run: { state: bodyStop.state } });
+    }
     expect(rowFor(replay, 'work')).toBeUndefined();
     expect(rowFor(replay, 'cleanup')?.lifecycle).toBe('completed');
     prior = replay;
