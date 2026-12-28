@@ -100,8 +100,9 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
           folder: { type: 'string' as const, minLength: 1, title: 'Folder' },
           limit: { type: 'integer' as const, minimum: 1, title: 'First N files', description: 'Review at most this many files from the scan. Leave blank to review all files.' },
         } : {}),
-        mode: { type: 'string' as const, enum: [...DEEPSEC_REVIEW_MODES], title: 'Review scope' },
-        profileId: { type: 'string' as const, enum: [DEEPSEC_REVIEW_PROFILE_ID, DEEPSEC_SECURITY_AUDIT_PROFILE_ID] },
+        mode: { type: 'string' as const, enum: DEEPSEC_REVIEW_MODES.filter(mode =>
+          (mode === 'repository_security_audit') === repositoryAudit), title: 'Review scope' },
+        profileId: { type: 'string' as const, enum: [repositoryAudit ? DEEPSEC_SECURITY_AUDIT_PROFILE_ID : DEEPSEC_REVIEW_PROFILE_ID] },
         thinkingLevel: { type: 'string' as const, enum: [...DEEPSEC_THINKING_LEVELS], title: 'Reasoning effort', description: 'Set how much reasoning the model uses. Leave blank for DeepSec’s default, xhigh in 2.3.16.' },
         openAiAccess: { type: 'string' as const, enum: [...DEEPSEC_OPENAI_ACCESS_PROGRAMS], title: openAiAccessText.title.fallback, description: openAiAccessText.description.fallback },
         confirmedCostWarning: { type: 'boolean' as const, title: deepSecCostConsentText.title.fallback, description: deepSecCostConsentText.description.fallback },

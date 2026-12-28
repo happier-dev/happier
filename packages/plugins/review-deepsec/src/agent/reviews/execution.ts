@@ -355,7 +355,8 @@ function createRuntime(
         profileId: `${request.profile.pluginId}/${request.profile.localId}`,
         agentId: context.agent.id,
       });
-      const warning = buildDeepSecCostWarning({ mode: startInput.mode, confirmedCostWarning: startInput.confirmedCostWarning });
+      const mode = preflightDeepSecReviewScope({ mode: startInput.mode, scope: startInput.scmScope, signal });
+      const warning = buildDeepSecCostWarning({ mode, confirmedCostWarning: startInput.confirmedCostWarning });
       if (warning.status === 'requires_confirmation') {
         emit({
           kind: 'output-delta',
@@ -376,7 +377,6 @@ function createRuntime(
         return { status: 'failed' as const, diagnostic: { code: 'deepsec_confirmation_required', severity: 'error' as const,
           message: 'DeepSec uses paid model access. Accept its charges, then start the review again.' } };
       }
-      const mode = preflightDeepSecReviewScope({ mode: startInput.mode, scope: startInput.scmScope, signal });
       const selectedScope = startInput.mode === 'selected_files' || startInput.mode === 'current_diff'
         || Boolean(startInput.scmScope?.comparison || startInput.scmScope?.revisionRange)
         ? await resolveSelectedScopePaths({ context, cwd: request.cwd, scope: startInput.scmScope, signal })

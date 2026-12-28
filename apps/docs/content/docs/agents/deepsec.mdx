@@ -154,7 +154,9 @@ chose; deleted files are left out because there is nothing to read.
   must have no uncommitted changes. Changes to other files do not matter.
 
 When one of these does not hold, the review stops before DeepSec starts and says
-what to do. A repository audit reads the repository or the selected folder.
+what to do. In 0.3 development, the DeepSec runner checks captured scope before
+it asks for charge confirmation. Choose a repository or a folder for a
+repository audit. Choose a change review for a captured comparison.
 
 DeepSec 2.3.12's native `--diff` selects filenames and then reads current root
 files, so that flag alone cannot review arbitrary captured endpoint bytes.

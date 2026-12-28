@@ -1781,8 +1781,8 @@ describe('activate', () => {
     const fixture = createRuntimeContext();
     const { runtime } = await createNativeDeepSecRuntime();
     const opened = await runtime.executionRuns?.open(createOpenRequest({
-      ...('comparison' in captured ? { profileLocalId: 'repository-security-audit', includeExplicitMode: false,
-        confirmedCostWarning: true } : {}),
+      ...('comparison' in captured ? { profileLocalId: 'repository-security-audit', includeExplicitMode: false } : {}),
+      confirmedCostWarning: false,
       scmReviewScope: ReviewScmScopeV1Schema.parse({ ...createSupportedScmReviewScope(), ...captured }),
     }), fixture.context);
     if (!opened) throw new Error('Expected DeepSec execution');
