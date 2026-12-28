@@ -82,6 +82,7 @@ function stableMutationId(params: Readonly<{
     sessionId: string;
     action: RuntimeSessionTurnMutationV1['action'];
     event: AgentSessionRuntimeEvent;
+    startingInputId?: string;
 }>): string {
     const digest = createHash('sha256')
         .update(JSON.stringify({
@@ -92,6 +93,7 @@ function stableMutationId(params: Readonly<{
             turnId: 'turnId' in params.event ? params.event.turnId : null,
             agentTurnId: 'agentTurnId' in params.event ? params.event.agentTurnId ?? null : null,
             ...(params.event.kind === 'input-accepted' ? { inputIds: params.event.inputIds } : {}),
+            ...(params.startingInputId !== undefined ? { startingInputId: params.startingInputId } : {}),
         }))
         .digest('hex')
         .slice(0, 32);
@@ -103,15 +105,12 @@ function buildMutationBase(params: Readonly<{
     agentId?: string;
     action: RuntimeSessionTurnMutationV1['action'];
     event: AgentSessionRuntimeEvent;
+    startingInputId?: string;
 }>): Pick<RuntimeSessionTurnMutationV1, 'v' | 'sessionId' | 'mutationId' | 'observedAt' | 'agentId'> {
     return {
         v: 1,
         sessionId: params.session.sessionId,
-        mutationId: stableMutationId({
-            sessionId: params.session.sessionId,
-            action: params.action,
-            event: params.event,
-        }),
+        mutationId: stableMutationId({ ...params, sessionId: params.session.sessionId }),
         observedAt: params.event.emittedAtMs,
         ...(params.agentId ? { agentId: params.agentId } : {}),
     };
@@ -414,18 +413,18 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 activeTurnId = event.turnId;
                 const facts = params.readTurnFacts?.();
                 const startingInput = params.readStartingInput?.(event.turnId);
+                const startingInputId = startingInput?.turnId === event.turnId ? startingInput.inputId : undefined;
                 const currentInput = params.readCurrentTurnInput?.();
                 authorityInputId = currentInput?.turnId === event.turnId ? currentInput.inputId : null;
                 // Home already has this turn; only what the Agent's start adds is worth another write.
-                if (announcesHandedOverTurn && !event.agentTurnId && startingInput?.turnId !== event.turnId) return;
+                if (announcesHandedOverTurn && !event.agentTurnId && startingInputId === undefined) return;
                 if (facts) params.onTurnFactsChanged?.({ turnId: event.turnId, facts });
                 publish(
                     {
-                        ...buildMutationBase({ session: params.session, agentId: params.agentId, action: 'begin', event }),
+                        ...buildMutationBase({ session: params.session, agentId: params.agentId, action: 'begin', event, startingInputId }),
                         action: 'begin',
                         turnId: event.turnId,
-                        ...(startingInput?.turnId === event.turnId
-                            ? { startingInputId: startingInput.inputId } : {}),
+                        ...(startingInputId !== undefined ? { startingInputId } : {}),
                         ...(currentInput?.turnId === event.turnId
                             ? { currentAuthorityInputId: currentInput.inputId } : {}),
                         ...facts,

@@ -73,6 +73,40 @@ describe('createSessionTurnLifecycle', () => {
         expect(new Set(mutations.map(mutation => 'turnId' in mutation && mutation.turnId))).toEqual(new Set(['turn-1']));
         lifecycle.dispose();
     });
+    it('publishes the accepted starting input after a handover in the same millisecond', async () => {
+        const sessionId = 'handed-over-session';
+        const turnId = 'turn-1';
+        const inputId = 'accepted-input';
+        const emittedAtMs = 100;
+        const mutations: SessionTurnMutationV1[] = [];
+        let startingInput: { inputId: string; turnId: string } | null = null;
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(mutation); } },
+            readStartingInput: () => startingInput,
+        });
+        const now = vi.spyOn(Date, 'now').mockReturnValue(emittedAtMs);
+        try {
+            lifecycle.beginHandedOverTurn(turnId);
+        } finally {
+            now.mockRestore();
+        }
+        await lifecycle.drainHomeLifecycle();
+        expect(mutations).toEqual([expect.objectContaining({ action: 'begin', turnId, observedAt: emittedAtMs })]);
+        expect(mutations[0]).not.toHaveProperty('startingInputId');
+
+        startingInput = { inputId, turnId };
+        const announcement = canonicalRuntimeEvent({ kind: 'turn-start', sessionId, turnId, emittedAtMs, startingInputId: inputId });
+        lifecycle.observeRuntimeEvent(announcement);
+        lifecycle.observeRuntimeEvent(announcement);
+        await lifecycle.drainHomeLifecycle();
+
+        const [handover, begin, retry] = mutations;
+        expect(begin).toMatchObject({ action: 'begin', turnId, startingInputId: inputId, observedAt: emittedAtMs });
+        expect(begin?.mutationId).not.toBe(handover?.mutationId);
+        expect(retry).toEqual(begin);
+        lifecycle.dispose();
+    });
+
     it('tells a finished turn the provider answered from one the Agent finished by itself', async () => {
         const sessionId = 'provider-answer-session';
         const ends: unknown[] = [];
