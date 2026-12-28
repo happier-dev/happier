@@ -118,9 +118,8 @@ export function observeUsageProjection(input: Readonly<{
     read(recordId?: ProviderAccountUsageRecordId): Promise<unknown>;
     busy(): boolean;
     nextReadAtMs(): number;
-    /** Aging a retained observation updates presentation without another GET. */
-    presentationDeadlineMs?(): number | undefined;
-    publish?(): void;
+    /** Work due for the retained observation, such as publishing a time-derived change. */
+    nextWake?(): Readonly<{ atMs: number; run(): void }> | undefined;
 }>): Readonly<{
     reconcile(): void;
     invalidate(): void;
@@ -145,16 +144,15 @@ export function observeUsageProjection(input: Readonly<{
             return;
         }
         const readDeadline = input.nextReadAtMs();
-        const presentationDeadline = input.presentationDeadlineMs?.();
-        const deadline = Math.min(readDeadline, presentationDeadline !== undefined && presentationDeadline > Date.now()
-            ? presentationDeadline : Number.POSITIVE_INFINITY);
+        const wake = input.nextWake?.();
+        const deadline = Math.min(readDeadline, wake?.atMs ?? Number.POSITIVE_INFINITY);
         if (!Number.isFinite(deadline)) return;
         timer = setTimeout(() => {
             timer = null;
             // Timer chunks observe the same owner deadline; an early chunk is not aging or a GET.
             if (deadline > Date.now()) { reconcile(); return; }
             if (readDeadline <= Date.now()) invalidate();
-            else { input.publish?.(); reconcile(); }
+            else { wake?.run(); reconcile(); }
         }, Math.min(2_147_483_647, Math.max(0, deadline - Date.now())));
     }
     function invalidate(): void { pending = true; reconcile(); }

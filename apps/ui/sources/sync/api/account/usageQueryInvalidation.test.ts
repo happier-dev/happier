@@ -226,8 +226,8 @@ it.each(['presentation', 'read'] as const)('preserves a long %s deadline through
         serverId: 'long-usage-deadline.test', busy: () => false,
         read: async () => { reads++; if (reads > 1) readDeadline = Number.POSITIVE_INFINITY; },
         nextReadAtMs: () => kind === 'read' ? readDeadline : Number.POSITIVE_INFINITY,
-        presentationDeadlineMs: () => kind === 'presentation' ? deadline : undefined,
-        publish: () => { publications++; },
+        nextWake: () => kind === 'presentation' && deadline > Date.now()
+            ? { atMs: deadline, run: () => { publications++; } } : undefined,
     });
     try {
         await vi.advanceTimersByTimeAsync(100);
