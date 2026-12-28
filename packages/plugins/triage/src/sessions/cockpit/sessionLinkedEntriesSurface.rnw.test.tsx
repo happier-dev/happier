@@ -34,6 +34,8 @@ import { Button, Text, defineUiSurface } from '@happier-dev/plugin-ui';
 import { useTriagePostMutationRow } from '../../ui/detail/useTriagePostMutationRow.js';
 import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema } from '../../actions/reobserveEntryProtocol.js';
 import { useLinkedPullRequestStatus } from './useLinkedPullRequestStatus.js';
+import { useTriageSessionPullRequestStatusV1 } from '../sessionPullRequestStatus.js';
+import { TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1 } from '../sessionPullRequestResourceId.js';
 import { useTriageScmPullRequestCardV1 } from '../scmPullRequestCard.js';
 import { TriageScmPullRequestCard } from '../../ui/scmPullRequestCard.js';
 import { projectTriageSessionLinkedEntrySummary } from './linkedEntrySummary.js';
@@ -225,6 +227,7 @@ function createCockpitAdapter(
     dataClient: PluginUiDataClient | null,
     sharedScope?: PluginUiEphemeralSharedScope | (() => PluginUiEphemeralSharedScope),
     watchResource?: PluginUiResourceClient['watchResource'],
+    sibling?: ReactElement,
 ): PluginUiSemanticSurfaceAdapter<typeof renderSessionLinkedEntriesSurface> {
     // Overlays mounted, so the link picker a press opens is observable like the host's.
     const rnwAdapter = createPluginUiRnwSemanticSurfaceAdapter({ overlays: true });
@@ -245,11 +248,16 @@ function createCockpitAdapter(
                         } };
                     }, [context.hostApi, scope]);
                     React.useEffect(() => () => resourceStore.dispose(), [resourceStore]);
+                    const cockpit = mountInput.surface(context) as ReactElement<{
+                        children: React.ReactNode; dataClient?: PluginUiDataClient; ephemeralSharedScope?: PluginUiEphemeralSharedScope;
+                        resourceStoreGeneration?: unknown; resourceStore?: PluginUiResourceStore;
+                    }>;
                     return cloneElement(
-                        mountInput.surface(context) as ReactElement<{ dataClient?: PluginUiDataClient; ephemeralSharedScope?: PluginUiEphemeralSharedScope; resourceStoreGeneration?: unknown; resourceStore?: PluginUiResourceStore }>,
+                        cockpit,
                         { ...(dataClient === null ? {} : { dataClient }),
                             resourceStore,
                             ...(scope === undefined ? {} : { ephemeralSharedScope: scope, resourceStoreGeneration: scope }) },
+                        sibling === undefined ? cockpit.props.children : <>{cockpit.props.children}{sibling}</>,
                     );
             }
             return await rnwAdapter.mount({
@@ -280,7 +288,10 @@ async function mountCockpit(
     unlinkResult: unknown = null,
     accountReachable = true,
     openSurfaceError: unknown = null,
-    statusFixture?: Readonly<{ scope: PluginUiEphemeralSharedScope; readStatus: () => Promise<TriagePullRequestStatusV1> }>,
+    statusFixture?: Readonly<{
+        scope: PluginUiEphemeralSharedScope; readStatus: () => Promise<TriagePullRequestStatusV1 | null>;
+        sibling?: ReactElement; onStatusWatch?: () => void;
+    }>,
     sourceOccurrencePresent = true,
     listEntries?: () => Promise<unknown>,
     sourceLinks?: () => Promise<unknown>,
@@ -297,6 +308,8 @@ async function mountCockpit(
     let fixture!: PluginUiTestkit;
     let resourceReady: ((digest: string) => void) | undefined;
     const firstResource = new Promise<string>(resolve => { resourceReady = resolve; });
+    let statusReady: ((digest: string) => void) | undefined;
+    const firstStatus = new Promise<string>(resolve => { statusReady = resolve; });
     const readRelations = async () => {
         actionCalls.push({ action: 'sessions/read-source-links-v1', input: { v: 1, sessionId: 'sessionId' in target ? target.sessionId : SESSION_ID } });
         const result = TriageReadSourceSessionLinksResultV1Schema.parse(await (sourceLinks ?? harness.readRelations)());
@@ -348,7 +361,8 @@ async function mountCockpit(
             authorPlugin: { id: PLUGIN_ID, version: '0.0.0' },
             surface,
             surfaceContext,
-            adapter: createCockpitAdapter(accountReachable ? harness.client : null, sourceScope ?? statusFixture?.scope),
+            adapter: createCockpitAdapter(accountReachable ? harness.client : null, sourceScope ?? statusFixture?.scope,
+                undefined, statusFixture?.sibling),
             handlers: {
                 confirm: async () => true,
                 presentActionFailure: async ({ failure }) => { navigationFailures.push(failure); return {
@@ -373,9 +387,13 @@ async function mountCockpit(
                                     url: 'https://github.com/example/repository/pull/42' },
                                 watch: { policy: { mode: 'notify', archiveAfterMerge: false },
                                     reason: null, fixAttemptLimit: 3, roundsStarted: 0, watchingMachine: null }, latestUpdate: null,
-                                nativeStatus: { kind: 'current', value: status, checkedAtMs: status.observedAtMs } }],
+                                nativeStatus: status === null
+                                    ? { kind: 'unavailable', failure: { class: 'transient', code: 'offline' } }
+                                    : { kind: 'current', value: status, checkedAtMs: status.observedAtMs } }],
                         }));
-                        return { contentType: 'application/json', digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`, bytes };
+                        const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+                        statusReady?.(digest);
+                        return { contentType: 'application/json', digest, bytes };
                     }
                     const text = await TRIAGE_SESSION_LINKS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
                         context: { kind: 'session', sessionId: 'sessionId' in target ? target.sessionId : SESSION_ID },
@@ -389,7 +407,14 @@ async function mountCockpit(
                     resourceReady?.(digest);
                     return { contentType: 'application/json', digest, bytes };
                 },
-                ...(observeResource ? { watchResource: async () => ({ digest: await firstResource }) } : {}),
+                ...(observeResource || statusFixture?.onStatusWatch ? { watchResource: async ({ resource }) => {
+                    if (typeof resource !== 'string' && 'localId' in resource && resource.localId === TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1
+                        && statusFixture?.onStatusWatch) {
+                        statusFixture.onStatusWatch();
+                        return { digest: await firstStatus };
+                    }
+                    return { digest: await firstResource };
+                } } : {}),
                 executeAction: async ({ action, input }) => {
                     actionCalls.push({ action: String(action), input });
                     if (String(action) === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 && readExactEntry !== undefined) return await readExactEntry(input) as never;
@@ -790,7 +815,7 @@ describe('expanded PR status from the exact linked source observation', () => {
         expect(parseTriageRouteSubPathV1(surfaceOpens[0]?.subPath).selection).toEqual(rows[0]!.entryRef);
     });
 
-    it('offers no Refresh for a PR status while the Machine that reads it is off', async () => {
+    it('offers Refresh for an unavailable linked PR with an eligible Machine, even when its Resource is already warm', async () => {
         const scope = createTriageEphemeralSharedScopeFixture();
         const link = linkRow();
         const observation = testkitObservation({ entryRef: link.entryRef, outcome: {
@@ -820,14 +845,30 @@ describe('expanded PR status from the exact linked source observation', () => {
             snapshot: { status: 'ready', rows: [queryRow('link-pr', link.linkedAtMs)] },
             rowsById: new Map([['link-pr', link]]),
         });
-        for (const machine of [false, 'off'] as const) {
+        let reads = 0;
+        let watches = 0;
+        let renders = 0;
+        function WarmStatus() {
+            renders += 1;
+            const result = useTriageSessionPullRequestStatusV1(snapshot => snapshot.value?.kind === 'ready' ? snapshot.value.pullRequests[0]?.nativeStatus.kind : undefined);
+            return <Text value={`Shared PR: ${result.value}`} />;
+        }
+        for (const machine of [false, 'off', 'warm'] as const) {
             const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null, { scope, readStatus: async () => {
-                throw new Error('The source is temporarily unavailable.');
-            } }, true, undefined, async () => ({ kind: 'complete', links: [{
+                if (machine !== 'warm') throw new Error('The source is temporarily unavailable.');
+                reads += 1;
+                return null;
+            }, ...(machine === 'warm' ? { sibling: <WarmStatus />, onStatusWatch: () => { watches += 1; } } : {}) },
+            true, undefined, async () => ({ kind: 'complete', links: [{
                 entryRef: link.entryRef, sessionId: SESSION_ID, linkedAtMs: link.linkedAtMs, displayPath: link.displayPathAtLink,
-            }] }), undefined, machine);
+            }] }), undefined, machine === 'off' ? 'off' : false);
+            if (machine === 'warm') await expect(fixture.getByText('Shared PR: unavailable')).resolves.toBeDefined();
+            const beforeExpansion = { reads, watches, renders };
             await openRow(fixture, 'Key settings modals by route');
-            await act(async () => { await Promise.resolve(); });
+            if (machine === 'warm') {
+                expect(beforeExpansion).toMatchObject({ reads: 1, watches: 1 });
+                expect({ reads, watches, renders }).toEqual(beforeExpansion);
+            }
             // The row and what is known of it stay either way.
             await expect(fixture.getByText('PR status is unavailable.')).resolves.toBeDefined();
             const refresh = (await fixture.queryAllByRole('button')).filter((button) => button.name === 'Refresh');
