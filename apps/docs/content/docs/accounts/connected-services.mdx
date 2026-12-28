@@ -1010,10 +1010,12 @@ apply any available reset yourself.
 
 If Happier could not confirm a reset, the request may already have used a credit.
 Use **Check** to request fresh account usage and credit inventory. Checking never
-applies another reset. Seeing the grant still available cannot settle the outcome
-while the original request is running. After that request ends, a fresh read can
-confirm that the grant remains available or is no longer available. A missing
-grant may have been used or expired; its expiry time alone does not prove which.
+applies another reset. If the refresh fails, Happier shows the reason and keeps
+**Check** available so you can retry. Seeing the grant still available cannot
+settle the outcome while the original request is running. After that request ends,
+fresh credit inventory clears the warning in sidebar Usage, on the Connected
+Account page, and in the Session. A missing grant may have been used or expired.
+The expiry time alone cannot tell you which.
 Until the daemon can settle the receipt, further manual and automatic resets for
 that account stay on hold in that daemon.
 

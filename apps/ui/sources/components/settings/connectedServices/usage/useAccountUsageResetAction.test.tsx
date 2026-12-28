@@ -6,6 +6,10 @@ import tweetnacl from 'tweetnacl';
 
 import { createRootLayoutFeaturesResponse, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { SidebarUsagePopoverView } from '@/components/navigation/shell/sidebarFooter/SidebarUsagePopoverContent';
+import { buildUsageSummary, buildUsageSummaryCache } from '@/components/hub/usage/usageSummaryPresentation';
+import type { ConnectedServiceQuotaSummary } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
+import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
 import { AccountDetailFactsSections } from '../account/AccountDetailSections';
 import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -60,7 +64,7 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); });
 
-it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'silent-machine', 'lost-machine-ack', 'daemon-control-timeout', 'available-after-check',
+it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'disabled', 'stale', 'machine-rpc-failed', 'silent-machine', 'lost-machine-ack', 'daemon-control-timeout', 'available-after-check', 'sidebar-after-check',
     'unconfirmed-provider-receipt', 'consumed-without-projection', 'confirmed-consume', 'cancel-wait', 'detail-machine-withdrawn', 'inventory-admission', 'plugin-inventory-admission'] as const)('settles the Connected Account reset through the shared Action (%s)', async decision => {
     const bridge = await loadSyncSingletonForTests();
     const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: {
@@ -116,6 +120,7 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
     const ref = { service, accountId: 'work' };
     const refreshPath = '/v4/connect/qualified/quotas/refresh';
     home.answer(serverId, 'POST ' + refreshPath, { body: { success: true } });
+    let refuseCheck = false;
     let finishIssuedConsume: (() => void) | undefined;
     let issuedConsumeSignal: AbortSignal | null | undefined;
     const unconfirmedReceipt = { idempotencyKey: 'reset-receipt', providerCreditId: 'credit-1', status: 'unknown_after_timeout' } as const;
@@ -124,6 +129,7 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
         expect(machineId).toBe(machine.id);
         if (method === CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD) {
             expect(payload).toMatchObject({ command: { operation: 'describeService', service, requiredOperation: 'quota_refresh' } });
+            if (refuseCheck) return { status: 'unavailable', code: 'quota_refresh_unavailable' };
             return {
                 status: 'described', service,
                 descriptor: { id: 'openai-codex', title: 'Codex', authentication: { defaultModeId: 'oauth', modes: [
@@ -136,7 +142,7 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
         throw new Error(`Unexpected machine RPC ${method}`);
     };
     const readResetExecution = () => {
-        if (decision === 'daemon-control-timeout' || decision === 'available-after-check') return {
+        if (decision === 'daemon-control-timeout' || decision === 'available-after-check' || decision === 'sidebar-after-check') return {
             ok: false,
             errorCode: 'daemon_control_failed',
             error: 'Request failed: /connected-service-quota-recovery-credit/consume, The operation was aborted due to timeout',
@@ -347,6 +353,14 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
                 expect(screen.findByTestId('account-detail-resets:check')).toBeTruthy();
                 expect(screen.findByTestId('account-detail-resets:credit-1:use')).toBeNull();
                 expect(Modal.alert).not.toHaveBeenCalled();
+                refuseCheck = true;
+                await screen.pressByTestIdAsync('account-detail-resets:check');
+                await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledTimes(1));
+                expect(screen.findByTestId('account-detail-resets:unknown')).toBeTruthy();
+                expect(screen.findByTestId('account-detail-resets:check')).toBeTruthy();
+                refuseCheck = false;
+                await screen.pressByTestIdAsync('account-detail-resets:check');
+                await vi.waitFor(() => expect(home.requestsFor(refreshPath)).toHaveLength(1));
                 expect(spends).toHaveLength(1);
             } finally {
                 finishIssuedConsume?.();
@@ -354,7 +368,7 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
             }
             return;
         }
-        if (decision === 'reject' || decision === 'daemon-control-timeout' || decision === 'available-after-check' || decision === 'cancel-wait' || decision === 'confirmed-consume') {
+        if (decision === 'reject' || decision === 'daemon-control-timeout' || decision === 'available-after-check' || decision === 'cancel-wait' || decision === 'confirmed-consume' || decision === 'sidebar-after-check') {
             const now = Date.now();
             type QuotaObservation = Readonly<{ fetchedAt: number; recoveryCredits: ConnectedServiceQuotaRecoveryCreditsV1 | null; stale?: boolean }>;
             const available: ConnectedServiceQuotaRecoveryCreditsV1 = {
@@ -365,6 +379,29 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
             function CreditRow() {
                 const [observation, setObservation] = React.useState<QuotaObservation>({ fetchedAt: 123, recoveryCredits: available });
                 publishQuota = setObservation;
+                if (decision === 'sidebar-after-check') {
+                    const summary: ConnectedServiceQuotaSummary = {
+                        key: 'codex:work', serviceGroupKey: 'happier.agent.codex/openai-codex',
+                        service, serviceLabel: 'Codex', legacyServiceId: 'openai-codex',
+                        accountId: 'work', profileId: 'work', profileLabel: 'Work', accountLabel: null, accountEmail: null,
+                        planLabel: null, fetchedAt: now - 1_000 + observation.fetchedAt,
+                        staleAfterMs: observation.stale ? 1 : 60_000, primaryMeter: null,
+                        meters: [{ meterId: 'session', label: 'Session', remainingPct: 0, utilizationPct: 100, resetsAt: null, status: 'ok' }],
+                        recoveryCredits: observation.recoveryCredits,
+                    };
+                    const usage = buildUsageSummary({
+                        live: buildUsageSummaryCache([summary]), liveSummaries: [summary], saved: null, accountsWithoutUsage: [],
+                    });
+                    return <SidebarUsagePopoverView
+                        usage={usage} facts={{ accountsNeedingSignIn: [], keysWithoutLimits: 0,
+                            accounts: { [summary.key]: { subscription: null, recoveryCredits: summary.recoveryCredits } } }}
+                        privacy={{ hidden: false, setHidden: () => {}, present: input => presentConnectedAccountIdentity({
+                            hidden: false, label: input.label ?? null, labelKind: input.labelKind,
+                            email: input.email ?? null, accountId: input.accountId ?? null,
+                        }) }}
+                        onOpenConnectedServices={() => {}} onOpenUsage={() => {}} onSignInAgain={() => {}}
+                    />;
+                }
                 return <AccountUsageResetsLine
                     testID="recovery-credit"
                     serviceId="openai-codex"
@@ -378,25 +415,26 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
                     onApplied={() => { applied = true; setObservation({ fetchedAt: 124, recoveryCredits: spent }); }}
                 />;
             }
+            const testId = decision === 'sidebar-after-check' ? 'sidebar-usage-resets-codex:work' : 'recovery-credit';
             const screen = await renderScreen(<CreditRow />);
             try {
-                await screen.pressByTestIdAsync('recovery-credit:use');
+                await screen.pressByTestIdAsync(`${testId}:use`);
                 await waitForHomeGovernance(() => expect(answerConsent).toBeTypeOf('function'));
                 expect(spends).toHaveLength(0);
                 if (decision === 'reject') {
-                    expect(screen.findByTestId('recovery-credit:waiting')).toBeTruthy();
-                    expect(screen.findByTestId('recovery-credit:use')).toBeNull();
+                    expect(screen.findByTestId(`${testId}:waiting`)).toBeTruthy();
+                    expect(screen.findByTestId(`${testId}:use`)).toBeNull();
                     await act(async () => { answerConsent!(false); });
-                    await waitForHomeGovernance(() => expect(screen.findByTestId('recovery-credit:use')).toBeTruthy());
-                    expect(screen.findByTestId('recovery-credit:waiting')).toBeNull();
-                    expect(screen.findByTestId('recovery-credit:unknown')).toBeNull();
+                    await waitForHomeGovernance(() => expect(screen.findByTestId(`${testId}:use`)).toBeTruthy());
+                    expect(screen.findByTestId(`${testId}:waiting`)).toBeNull();
+                    expect(screen.findByTestId(`${testId}:unknown`)).toBeNull();
                     expect(artifacts.list()).toEqual([]);
                     expect(spends).toHaveLength(0);
                     expect(applied).toBe(false);
                     expect(Modal.alert).not.toHaveBeenCalled();
                     return;
                 }
-                if (decision === 'daemon-control-timeout' || decision === 'available-after-check') {
+                if (decision === 'daemon-control-timeout' || decision === 'available-after-check' || decision === 'sidebar-after-check') {
                     // A scheduled publication can land while native consent is still open.
                     // This observation predates the pending provider effect.
                     await act(async () => { publishQuota({ fetchedAt: 124, recoveryCredits: available }); });
@@ -405,56 +443,56 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
                 if (decision === 'confirmed-consume') {
                     await waitForHomeGovernance(() => expect(applied).toBe(true));
                     expect(spends).toHaveLength(1);
-                    expect(screen.findByTestId('recovery-credit:use')).toBeNull();
-                    expect(screen.findByTestId('recovery-credit:check')).toBeNull();
-                    expect(screen.findByTestId('recovery-credit:used')).toBeNull();
+                    expect(screen.findByTestId(`${testId}:use`)).toBeNull();
+                    expect(screen.findByTestId(`${testId}:check`)).toBeNull();
+                    expect(screen.findByTestId(`${testId}:used`)).toBeNull();
                     expect(Modal.alert).not.toHaveBeenCalled();
                     return;
                 }
                 if (decision === 'cancel-wait') {
                     await waitForHomeGovernance(() => expect(finishIssuedConsume).toBeTypeOf('function'));
-                    expect(screen.findByTestId('recovery-credit:waiting')).toBeTruthy();
-                    expect(screen.findByTestId('recovery-credit:cancel-wait')).toBeTruthy();
-                    expect(screen.findByTestId('recovery-credit:use')).toBeNull();
-                    await screen.pressByTestIdAsync('recovery-credit:cancel-wait');
-                    await waitForHomeGovernance(() => expect(screen.findByTestId('recovery-credit:unknown')).toBeTruthy());
-                    expect(screen.findByTestId('recovery-credit:check')).toBeTruthy();
-                    expect(screen.findByTestId('recovery-credit:use')).toBeNull();
+                    expect(screen.findByTestId(`${testId}:waiting`)).toBeTruthy();
+                    expect(screen.findByTestId(`${testId}:cancel-wait`)).toBeTruthy();
+                    expect(screen.findByTestId(`${testId}:use`)).toBeNull();
+                    await screen.pressByTestIdAsync(`${testId}:cancel-wait`);
+                    await waitForHomeGovernance(() => expect(screen.findByTestId(`${testId}:unknown`)).toBeTruthy());
+                    expect(screen.findByTestId(`${testId}:check`)).toBeTruthy();
+                    expect(screen.findByTestId(`${testId}:use`)).toBeNull();
                     expect(spends).toHaveLength(1);
                     expect(Modal.alert).not.toHaveBeenCalled();
                     expect(issuedConsumeSignal?.aborted).toBe(false);
                     await act(async () => { finishIssuedConsume!(); });
                     expect(spends).toHaveLength(1);
-                    expect(screen.findByTestId('recovery-credit:unknown')).toBeTruthy();
+                    expect(screen.findByTestId(`${testId}:unknown`)).toBeTruthy();
                     expect(applied).toBe(false);
                     return;
                 }
                 await waitForHomeGovernance(() => expect(
-                    Boolean(screen.findByTestId('recovery-credit:unknown')) || vi.mocked(Modal.alert).mock.calls.length > 0,
+                    Boolean(screen.findByTestId(`${testId}:unknown`)) || vi.mocked(Modal.alert).mock.calls.length > 0,
                 ).toBe(true));
-                expect(screen.findByTestId('recovery-credit:check')).not.toBeNull();
-                expect(screen.findByTestId('recovery-credit:use')).toBeNull();
+                expect(screen.findByTestId(`${testId}:check`)).not.toBeNull();
+                expect(screen.findByTestId(`${testId}:use`)).toBeNull();
                 expect(applied).toBe(false);
                 expect(Modal.alert).not.toHaveBeenCalled();
                 expect(home.requestsFor(refreshPath)).toHaveLength(0);
-                await screen.pressByTestIdAsync('recovery-credit:check');
+                await screen.pressByTestIdAsync(`${testId}:check`);
                 await vi.waitFor(() => expect(home.requestsFor(refreshPath).map(request => request.input)).toEqual([{ ref }]));
-                expect(screen.findByTestId('recovery-credit:check')).not.toBeNull();
+                expect(screen.findByTestId(`${testId}:check`)).not.toBeNull();
                 await act(async () => { publishQuota({ fetchedAt: 124, recoveryCredits: spent }); });
-                expect(screen.findByTestId('recovery-credit:unknown')).toBeTruthy();
+                expect(screen.findByTestId(`${testId}:unknown`)).toBeTruthy();
                 await act(async () => { publishQuota({ fetchedAt: 123, recoveryCredits: available }); });
-                expect(screen.findByTestId('recovery-credit:unknown')).toBeTruthy();
+                expect(screen.findByTestId(`${testId}:unknown`)).toBeTruthy();
                 await act(async () => { publishQuota({ fetchedAt: 125, recoveryCredits: spent, stale: true }); });
-                expect(screen.findByTestId('recovery-credit:unknown')).toBeTruthy();
+                expect(screen.findByTestId(`${testId}:unknown`)).toBeTruthy();
                 await act(async () => { publishQuota({ fetchedAt: 126, recoveryCredits: null }); });
-                expect(screen.findByTestId('recovery-credit:unknown')).toBeTruthy();
+                expect(screen.findByTestId(`${testId}:unknown`)).toBeTruthy();
                 await act(async () => {
                     publishQuota({ fetchedAt: 127, recoveryCredits: decision === 'available-after-check' ? available : spent });
                 });
-                expect(screen.findByTestId('recovery-credit:unknown')).toBeNull();
-                expect(screen.findByTestId('recovery-credit:check')).toBeNull();
-                expect(Boolean(screen.findByTestId('recovery-credit:use'))).toBe(decision === 'available-after-check');
-                expect(screen.findByTestId('recovery-credit:used')).toBeNull();
+                expect(screen.findByTestId(`${testId}:unknown`)).toBeNull();
+                expect(screen.findByTestId(`${testId}:check`)).toBeNull();
+                expect(Boolean(screen.findByTestId(`${testId}:use`))).toBe(decision === 'available-after-check');
+                expect(screen.findByTestId(`${testId}:used`)).toBeNull();
                 expect(spends).toHaveLength(1);
             } finally {
                 finishIssuedConsume?.();

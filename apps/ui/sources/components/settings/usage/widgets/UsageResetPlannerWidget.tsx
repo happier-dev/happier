@@ -52,6 +52,7 @@ import {
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { summarizeConnectedServiceQuotaRecoveryCredits } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
+import { readFreshRecoveryCreditObservationTime } from '@/sync/domains/connectedServices/connectedServiceQuotaRecoveryCreditReceiptPresentation';
 import { formatWithCachedDateTimeFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 
 // Resets are real future events. Advance through the reader's calendar as on the
@@ -313,7 +314,11 @@ function WalletRows({ accounts, nameOf, nowMs, onApplied, retainWallet, testID }
           snapshotFetchedAtMs={account.observedAtMs}
           now={nowMs}
           onApplied={onApplied}
-          recoveryCreditsObservedAtMs={account.stale || !account.recoveryCredits ? null : account.observedAtMs}
+          recoveryCreditsObservedAtMs={readFreshRecoveryCreditObservationTime({
+            recoveryCredits: account.recoveryCredits,
+            fetchedAt: account.observedAtMs,
+            staleSince: account.stale ? account.observedAtMs : null,
+          })}
           onRetainRow={retain => retainWallet(account.key, retain)}
         />
         {advice ? (

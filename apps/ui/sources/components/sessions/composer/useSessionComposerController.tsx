@@ -158,7 +158,7 @@ import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { Modal } from "@/modal";
 import { useSessionModelUnarm } from "@/providers/session/useSessionModelUnarm";
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
+import { presentActionExecutionFailure, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
 import { admitTeamCredentialSelection } from "@/components/sessions/teamCredentials/teamCredentialSelection";
 import { resourceHasAvailableTeamCredentialProviderModel } from "@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness";
 import { useScmSessionAutoRefresh } from "@/scm/refresh/useScmSessionAutoRefresh";
@@ -2942,7 +2942,10 @@ export function useSessionComposerController({
         if (!input) return;
         setProviderUsageRecoveryCreditPending(true);
         try {
-            await executeRecoveryAction('connectedServices.quota.refresh', input, { defaultSessionId: sessionId, signal });
+            const result = await executeRecoveryAction('connectedServices.quota.refresh', input, { defaultSessionId: sessionId, signal });
+            if (!result.ok && !signal.aborted) {
+                await Modal.alert(t('common.error'), presentActionExecutionFailure(result).reason);
+            }
         } finally {
             setProviderUsageRecoveryCreditPending(false);
         }

@@ -17,7 +17,7 @@ import { readMachineAdministrationTargetObservation, readMachineAdministrationTa
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, readSelectedMachineAdministrationTarget } from '@/sync/domains/machines/administration/selectionPreferences';
 import { doesMachineAdministrationTargetMatchActiveAccount, resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/useTargetSelection';
 import { storage } from '@/sync/domains/state/storageStore';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 export type AccountUsageResetAction = Readonly<{
@@ -147,7 +147,10 @@ export function useAccountUsageResetAction(params: Readonly<{
         if (!input) return;
         setActivity('checking');
         try {
-            await execute('connectedServices.quota.refresh', input);
+            const result = await execute('connectedServices.quota.refresh', input);
+            if (!result.ok && isCurrent()) {
+                await Modal.alert(t('common.error'), presentActionExecutionFailure(result).reason);
+            }
         } finally {
             setActivity(null);
         }

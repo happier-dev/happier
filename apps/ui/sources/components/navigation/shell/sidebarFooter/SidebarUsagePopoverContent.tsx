@@ -43,6 +43,7 @@ import {
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { readFreshRecoveryCreditObservationTime } from '@/sync/domains/connectedServices/connectedServiceQuotaRecoveryCreditReceiptPresentation';
 import { formatConnectedServiceQuotaAllowance, formatConnectedServiceQuotaReportedAmount } from '@/sync/domains/connectedServices/accountUsage/formatProviderUsageAmount';
 import type { ConnectedServiceQuotaReportedAmount } from '@/sync/domains/connectedServices/accountUsage/presentProviderConnectionUsage';
 
@@ -514,6 +515,7 @@ const UsageAccountGroup = React.memo(function UsageAccountGroup(props: Readonly<
     now: number;
 }>) {
     const { account, content, expired } = props;
+    const recoveryCredits = props.facts?.recoveryCredits ?? null;
     const identity = accountHeaderLine(props.serviceLabel, props.name);
     const stateLabel = content === 'meters'
         ? null
@@ -556,10 +558,15 @@ const UsageAccountGroup = React.memo(function UsageAccountGroup(props: Readonly<
             {account.accountId ? (
                 <AccountUsageResetsLine
                     testID={`sidebar-usage-resets-${account.key}`}
-                    recoveryCredits={props.facts?.recoveryCredits ?? null}
+                    recoveryCredits={recoveryCredits}
                     serviceId={props.service ? buildQualifiedPluginContributionKey(props.service) : props.legacyServiceId}
                     accountId={account.accountId}
                     snapshotFetchedAtMs={account.fetchedAt}
+                    recoveryCreditsObservedAtMs={readFreshRecoveryCreditObservationTime({
+                        recoveryCredits,
+                        fetchedAt: account.fetchedAt,
+                        staleSince: expired ? account.staleAt : null,
+                    })}
                     now={props.now}
                     // The receipt is spoken by the action; the popover's meters refresh on the next read.
                     onApplied={noop}

@@ -389,15 +389,31 @@ describe('NotificationsSettingsView catalog control authority', () => {
         expect(fixture.secretPromotions).toEqual([]);
     });
 
-    it('keeps later creation URL input and saves it against the acknowledged channel instead of adding another', async () => {
-        const fixture = await openCatalogScreen('builtin');
+    it('submits Enter and Add once, keeps later URL input and saves it against the acknowledged channel instead of adding another', async () => {
+        const fixture = await openCatalogScreen('builtin', false, ActionsSettingsV1Schema.parse({ v: 1,
+            actions: { 'notifications.webhooks.add': { approvalRequiredSurfaces: [] } },
+            approvalWaivedSurfaces: { 'notifications.webhooks.add': ['ui'] },
+        }));
         const editorId = 'settings-notifications-webhook-new-url';
         await act(async () => { fixture.screen.pressRow('settings-notifications-add-webhook'); });
         await act(async () => { fixture.screen.changeTextByTestId(editorId, 'https://submitted.example.test/hook'); });
-        await approveCatalogMutation(fixture, 'notifications.webhooks.add', () =>
-            fixture.screen.findByTestId(`${editorId}-save`)?.props.onPress(), 'executed', async () => {
+        const write = fixture.deferNextCatalogWrite();
+        const submit = fixture.screen.findByTestId(editorId)?.props.onSubmitEditing;
+        const add = fixture.screen.findByTestId(`${editorId}-save`)?.props.onPress;
+        expect(submit).toBeTypeOf('function');
+        expect(add).toBeTypeOf('function');
+        const submissions: Promise<unknown>[] = [];
+        try {
+            await act(async () => {
+                submissions.push(submit(), add());
+            });
+            await write.started;
             await act(async () => { fixture.screen.changeTextByTestId(editorId, 'https://later.example.test/hook'); });
-        });
+        } finally {
+            write.release();
+            await act(async () => { await Promise.all(submissions); });
+        }
+        expect(fixture.readRecord().channels.filter(channel => channel.kind === 'webhook')).toHaveLength(1);
         const acknowledged = fixture.readRecord().channels.find(channel => channel.kind === 'webhook');
         expect(acknowledged).toMatchObject({ url: 'https://submitted.example.test/hook' });
         if (!acknowledged) throw new Error('The creation did not acknowledge its channel');

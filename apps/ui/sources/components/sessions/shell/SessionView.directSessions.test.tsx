@@ -4851,6 +4851,13 @@ describe('SessionView (direct sessions)', () => {
         machineId: 'machine-1',
         account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' },
       }, expect.anything());
+      const refresh = await actionExecutions.find(entry => entry.actionId === 'connectedServices.quota.refresh')?.result;
+      if (!refresh || refresh.ok) throw new Error('Expected the unavailable Machine to refuse the quota refresh');
+      const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+      expect(modalAlertSpy).toHaveBeenCalledWith('common.error', presentActionExecutionFailure(refresh).reason);
+      await pressTestInstanceAsync(screen.findByTestId('session-account-usage-reset:check'));
+      await settleDirectSessionView();
+      expect(actionExecutions.filter(entry => entry.actionId === 'connectedServices.quota.refresh')).toHaveLength(2);
       expect(attempts).toBe(1);
       expect(screen.findByTestId('session-account-usage-reset:check')).toBeTruthy();
       quotaSnapshotsState.current = {
