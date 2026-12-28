@@ -8,8 +8,17 @@ import {
 } from '@happier-dev/protocol/spawnSession';
 
 import { normalizeSpawnSessionResult } from './_shared';
+import { t } from '@/text';
 
 describe('normalizeSpawnSessionResult errorDetail carry-through (D2)', () => {
+    it('says the start could not be confirmed when the reply contains no recognized result', () => {
+        expect(normalizeSpawnSessionResult({})).toMatchObject({
+            type: 'error',
+            errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+            errorMessage: t('toolView.pending.unknownDescription'),
+        });
+    });
+
     it.each([{ type: 'error' }, { ok: false }])('normalizes Action resume failure without changing its typed cause (%j)', shape => {
         const errorDetail = { kind: 'launch_error', code: 'broker_unavailable', message: 'Broker transport is unavailable' };
         expect(normalizeSpawnSessionResult({ ...shape, errorCode: 'resume_failed', errorMessage: errorDetail.message,
