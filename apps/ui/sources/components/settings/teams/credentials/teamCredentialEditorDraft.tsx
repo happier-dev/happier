@@ -358,12 +358,20 @@ export function useTeamCredentialResourceDraft(input: Readonly<{
         setDraftState(append);
         setBaseline(append);
     };
+    /** Follows a name opened later. A name someone is typing stays. */
+    const takeOpenedName = (name: string) => {
+        if (draft.name !== baseline.name) return;
+        const take = (current: TeamCredentialResourceDraft) => ({ ...current, name });
+        setDraftState(take);
+        setBaseline(take);
+    };
     return {
         draft,
         baseline,
         setDraft,
         reset,
         appendLoadedLimits,
+        takeOpenedName,
         isDirty: teamCredentialResourceDraftFingerprint(draft) !== teamCredentialResourceDraftFingerprint(baseline),
         hasAudienceChanges: () => audienceKey(draft.audience) !== audienceKey(baseline.audience),
     } as const;

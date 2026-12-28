@@ -1403,6 +1403,46 @@ describe('TeamCredentialEditScreen broker placement', () => {
         expect(lastCredentialUpdateInput().replacement?.displayName?.content).toEqual({ t: 'plain', v: 'Half-typed' });
     });
 
+    it('follows a new name at the same version, unless someone is typing one', async () => {
+        const named = (v: string) => ({ content: { t: 'plain' as const, v }, recipientEnvelope: null });
+        const { screen, serverId, resource } = await renderEditor({ resourceOverrides: { displayName: named('Alpha') } });
+        const { refreshTeamCredentialResource } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+        const answerName = async (name: string) => {
+            harness.answer(serverId, CREDENTIAL_GET_PATH, { body: { ...resource, displayName: named(name) } });
+            await act(async () => {
+                await refreshTeamCredentialResource({ serverId, accountId: 'account-ada' }, { serverId, teamId: 'team-1' }, resource.id);
+            });
+        };
+        const shownName = () => screen.findByTestId('team-credential-edit-name')?.props.value;
+        expect(shownName()).toBe('Alpha');
+
+        await answerName('Beta');
+        await vi.waitFor(() => expect(shownName()).toBe('Beta'));
+        expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(true);
+
+        act(() => screen.changeTextByTestId('team-credential-edit-name', 'Half-typed'));
+        await answerName('Gamma');
+        expect(shownName()).toBe('Half-typed');
+    });
+
+    it('keeps a name it just saved while the kept answer still holds the earlier one', async () => {
+        const named = (v: string) => ({ content: { t: 'plain' as const, v }, recipientEnvelope: null });
+        const { screen, serverId, resource } = await renderEditor({ resourceOverrides: { displayName: named('Alpha') } });
+        const { refreshTeamCredentialResource } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+        // A name alone leaves the version where it was.
+        harness.answer(serverId, CREDENTIAL_UPDATE_PATH, { body: { resourceId: resource.id, revision: resource.revision } });
+        act(() => screen.changeTextByTestId('team-credential-edit-name', 'Beta'));
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalled());
+        const shownName = () => screen.findByTestId('team-credential-edit-name')?.props.value;
+        expect(shownName()).toBe('Beta');
+
+        await act(async () => {
+            await refreshTeamCredentialResource({ serverId, accountId: 'account-ada' }, { serverId, teamId: 'team-1' }, resource.id);
+        });
+        expect(shownName()).toBe('Beta');
+    });
+
     it('still refuses the form once the Team is archived', async () => {
         const { screen, serverId } = await renderEditor();
         act(() => applyTeamProjection({

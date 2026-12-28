@@ -164,6 +164,8 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
      * that a save which would overwrite somebody else's change is refused.
      */
     const [basis, setBasis] = React.useState<number | null>(null);
+    /** The opened name this form last took over; right after a save the kept answer still holds the earlier one. */
+    const takenName = React.useRef<string | null>(null);
     const [saving, setSaving] = React.useState(false);
     const [limitEditor, setLimitEditor] = React.useState<TeamCredentialLimitEditor | null>(null);
     const [notice, setNotice] = React.useState<string | null>(null);
@@ -262,12 +264,18 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
             if (showLimits && resource.revision === basis && limits.status === 'ready') {
                 resourceDraft.appendLoadedLimits(limits.rows);
             }
+            // A new name doesn't raise the version. Whoever is typing one keeps their text.
+            if (showFull && resource.revision === basis && view.displayName !== null && view.displayName !== takenName.current) {
+                takenName.current = view.displayName;
+                resourceDraft.takeOpenedName(view.displayName);
+            }
             return;
         }
         if (showLimits && resource.capabilities.manageLimits && limits.status !== 'ready') return;
         // The readable-copies choice starts from what the sharer chose, never from a guess.
         if (showFull && shareState?.kind === 'loading') return;
         resourceDraft.reset(teamCredentialResourceDraftFromSummary(resource, view.displayName ?? '', limits.rows, recordedReadableCopies(shareState)));
+        takenName.current = view.displayName;
         setBasis(resource.revision);
     }, [resource, basis, edited, limits.rows, limits.status, shareState, showFull, showLimits, view.displayName, view.nameOpening]);
 
