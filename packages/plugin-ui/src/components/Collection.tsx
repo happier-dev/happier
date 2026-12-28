@@ -218,7 +218,7 @@ export type CollectionField<Item> = Readonly<{
 type CollectionBylineLayout = Readonly<{
   fieldColumns: boolean;
   shownColumnKeys?: ReadonlySet<string>;
-  /** Column keys explicitly hidden in the person's Columns preferences. */
+  /** Explicitly hidden desktop column keys. Omitted from narrow row summaries. */
   hiddenColumnKeys?: ReadonlySet<string>;
 }>;
 
@@ -350,7 +350,7 @@ export type CollectionAnatomy<Item> = Readonly<{
    * Oduya"). Defaults to `where`. `layout.fieldColumns` says whether the row also draws its `listColumn`
    * fields as columns; when it doesn't (a phone), the byline is where those facts go. The optional
    * `layout.shownColumnKeys` carries the keys actually drawn after the person's choice and the width fit.
-   * `layout.hiddenColumnKeys` identifies explicitly hidden columns so their facts can stay hidden here too.
+   * `layout.hiddenColumnKeys` keeps explicitly hidden facts out of wide bylines. Narrow summaries ignore that choice.
    */
   byline?: (item: Item, layout?: CollectionBylineLayout) => ReactNode;
   /**
@@ -3169,7 +3169,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // inset, or nothing where the column already draws the text edge (a detail's body).
   const flatTextInsetPx = Math.max(0, HAPPIER_PAGE_METRICS.pageTextInsetPx - columnEdgePx - pageSheetInsetPx);
   const pageGutterInsetPx = useHappierColumnEdgeRemainder(HAPPIER_COLLECTION_LIST_METRICS.rowInset);
-  const narrowRows = wrapTitles && isHappierPageRowNarrow(size?.width ?? null);
+  const narrowRowWidth = isHappierPageRowNarrow(size?.width ?? null);
+  const narrowRows = wrapTitles && narrowRowWidth;
   // Standalone tables lie on the page. A section's sheet, if present, supplies the one outer frame.
   // Rows lie flat (DESIGN.md "Rows lie flat; a card is for one thing"): a page collection takes its own sheet only when
   // the person chose card sections, as every page section does. Then a wide page-section list sits on its sheet, and
@@ -3211,7 +3212,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // where the card is wide enough (lab Checks: the last checks and the result beside each name).
   const cardRows = onBodyEdge && pageScroll && presentation === 'list';
   const columnsShown = (pageSections || cardRows) && !pageTable && !catalogDirectory && rowGeometry === 'list'
-    && !isHappierPageRowNarrow(size?.width ?? null);
+    && !narrowRowWidth;
   // Admitted by their total at the reader's text size, through the table's column owner: the lowest priority gives
   // way first and the title keeps its list minimum, so a page never caps a column's width for large text itself.
   const rowWidth = size?.width ?? null;
@@ -3242,11 +3243,12 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     });
     return shown.length === 0 ? NO_FIELDS : shown;
   }, [anatomy.fields, anatomy.titleMinWidth, columnsShown, hiddenColumns, rowAccessoryWidth, rowWidth, textScale]);
+  const bylineHiddenColumnKeys = narrowRowWidth ? undefined : hiddenColumnKeys;
   const bylineLayout = useMemo<CollectionBylineLayout>(() => ({
     fieldColumns: listColumns.length > 0,
     shownColumnKeys: new Set(listColumns.map((field) => field.key)),
-    hiddenColumnKeys,
-  }), [hiddenColumnKeys, listColumns]);
+    ...(bylineHiddenColumnKeys === undefined ? {} : { hiddenColumnKeys: bylineHiddenColumnKeys }),
+  }), [bylineHiddenColumnKeys, listColumns]);
   const catalogList = rowRole === 'catalogRow' && rowGeometry === 'list' && !pageSections;
   const catalogSideList = catalogList && !wrapTitles;
   // Peeks exist in the resting table; while the table fades out (reduced motion) they stay and fade with it.

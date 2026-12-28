@@ -93,7 +93,7 @@ it('draws Services Apps columns in the saved order', async () => {
   expect(columns.map(node => node.props.testID.slice(prefix.length))).toEqual(['state', 'lastDeploy', 'runsOn']);
 });
 
-it('folds a contributed byline only while its column is allowed and does not fit', async () => {
+it('keeps a contributed phone byline while its desktop column is hidden', async () => {
   const serverId = await homes.addHome({ name: 'Services', serverUrl: 'https://services-byline.test', accountId: 'viewer' });
   storage.setState({ profileScope: { serverId, accountId: 'viewer' } });
   homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
@@ -158,9 +158,9 @@ it('folds a contributed byline only while its column is allowed and does not fit
   const preference = storage.getState().settings.collectionColumnPreferencesV1;
   expect(column()).toBeNull();
   await resize(390);
-  expect(byline()).toHaveLength(0);
+  expect(byline()).toHaveLength(1);
   await act(async () => storage.getState().applyLocalSettings({ uiFontScale: 1.5 }, { persist: false }));
-  expect(byline()).toHaveLength(0);
+  expect(byline()).toHaveLength(1);
   await resize(1440);
   expect(column()).toBeNull();
   expect(byline()).toHaveLength(0);
@@ -182,7 +182,7 @@ it('folds a contributed byline only while its column is allowed and does not fit
   expect(byline()).toHaveLength(0);
 });
 
-it.each([true, false])('keeps built-in column choices across width and text size changes (hide all: %s)', async hideAll => {
+it.each([true, false])('keeps the built-in phone summary and restores desktop column choices (hide all: %s)', async hideAll => {
   const machineName = 'Studio';
   storage.getState().applyMachines([createMachineFixture({
     id: 'machine-a', installationId: 'installation-a', metadata: createMachineMetadataFixture({ displayName: machineName }),
@@ -215,25 +215,32 @@ it.each([true, false])('keeps built-in column choices across width and text size
   const cause = screen.getTextContent().match(/Couldn.t deploy/u)?.[0];
   expect(cause).toBeTruthy();
   expect(screen.getTextContent()).toContain(machineName);
+  await resize(390);
+  const phoneRowText = () => byline()?.findAll(node => typeof node.type === 'string'
+    && typeof node.props.children === 'string').map(node => node.props.children).join(' ');
+  const defaultPhoneByline = phoneRowText();
+  expect(defaultPhoneByline).toContain(machineName);
+  expect(state()).not.toBeNull();
+
+  await resize(1440);
   await act(async () => placeColumns());
   const preference = storage.getState().settings.collectionColumnPreferencesV1;
   await resize(390);
   expect(lastDeploy()).toBeNull();
-  expect(byline() !== null).toBe(!hideAll);
-  expect(state()).toBeNull();
-  expect(screen.getTextContent()).not.toContain(machineName);
+  expect(phoneRowText()).toBe(defaultPhoneByline);
+  expect(state()).not.toBeNull();
   await act(async () => storage.getState().applyLocalSettings({ uiFontScale: 1.5 }, { persist: false }));
   expect(lastDeploy()).toBeNull();
-  expect(byline() !== null).toBe(!hideAll);
-  expect(state()).toBeNull();
-  expect(screen.getTextContent()).not.toContain(machineName);
+  expect(phoneRowText()).toBe(defaultPhoneByline);
+  expect(state()).not.toBeNull();
   await resize(1440);
   expect(lastDeploy() !== null).toBe(!hideAll);
   expect(state()).toBeNull();
   expect(screen.getTextContent()).toContain(cause);
+  expect(screen.getTextContent()).not.toContain(machineName);
   await resize(390);
   expect(screen.getTextContent()).toContain(cause);
-  expect(state()).toBeNull();
+  expect(state()).not.toBeNull();
   expect(storage.getState().settings.collectionColumnPreferencesV1).toEqual(preference);
 });
 
