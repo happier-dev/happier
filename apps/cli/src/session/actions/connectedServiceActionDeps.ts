@@ -666,7 +666,9 @@ export function createCliConnectedServiceAction(params: Readonly<{
       } finally {
         // A supplied journey/Session host keeps its own lifetime. Only this
         // one-shot Account composition belongs to the current Action.
-        await authenticationRuntime?.then(runtime => runtime.registry.dispose(), () => undefined);
+        await authenticationRuntime?.then(runtime => runtime.registry.dispose(), () => undefined).catch(() => {
+          logger.warnLocalFile('[ConnectedServices] Failed to dispose one-shot Account runtime');
+        });
       }
     };
     return runWithServerHttpBaseUrl(serverHttpBaseUrl, run);

@@ -14,6 +14,8 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createPortableConnectedAccountAuthenticationHttpFixture } from '@/testkit/connectedAccountAuthentication';
+import * as accountExecutionRuntime from '@/plugins/runtime/accountExecutionRuntime';
+import { logger } from '@/ui/logger';
 import { createCliConnectedServiceAction } from './connectedServiceActionDeps';
 
 vi.mock('undici', async importOriginal => {
@@ -110,6 +112,20 @@ it.each([
       }
       return { Authorization: `Bearer ${credentials.token}`, 'X-Action-Requester': expectedHeader };
     } });
+  const dispose = vi.fn(async () => { throw new Error('test registry disposal failed'); });
+  const injectDisposalFailure = surface === 'cli' && mode === 'plain' && want !== 'unsupported_action';
+  const realResolveRuntime = accountExecutionRuntime.resolveAccountExecutionRuntime;
+  const resolveRuntime = injectDisposalFailure ? vi.spyOn(accountExecutionRuntime, 'resolveAccountExecutionRuntime')
+    .mockImplementation(async input => {
+      const runtime = await realResolveRuntime(input);
+      const realDispose = runtime.registry.dispose.bind(runtime.registry);
+      vi.spyOn(runtime.registry, 'dispose').mockImplementation(async options => {
+        await realDispose(options);
+        await dispose();
+      });
+      return runtime;
+    }) : undefined;
+  const warn = vi.spyOn(logger, 'warnLocalFile');
   try {
     if (mode === 'e2ee') await fixture.publishArtifacts(credentials);
     const ref = want === 'unsupported_action' ? { ...account, service: fixture.service } : account;
@@ -129,9 +145,15 @@ it.each([
       expect(writes).toEqual([]);
       expect(admittedWrites).toEqual([]);
     }
+    if (injectDisposalFailure) {
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(warn.mock.calls.some(([message]) => /dispos/i.test(message))).toBe(true);
+    }
     expect(fixture.machineRequests).toBe(0);
     expect(machine).not.toHaveBeenCalled();
   } finally {
+    resolveRuntime?.mockRestore();
+    warn.mockRestore();
     provider.mockReset();
     fetchHome.mockRestore();
     await fixture.close();

@@ -6397,6 +6397,9 @@ not daemon or server update engines.
 
 ### Connected Account configuration (development)
 
+A direct CLI quota refresh returns its result or typed refusal even if its
+one-shot Account runtime fails to close. The CLI logs the cleanup failure locally.
+
 `connectedServices.quota.reset` spends a reset credit for the admitted Account
 after approval. To use a shared Machine, pass the id of your Session on that
 Machine and the exact `providerCreditId` reported for your Connected Account.
