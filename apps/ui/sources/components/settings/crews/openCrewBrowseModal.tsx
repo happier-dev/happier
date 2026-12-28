@@ -76,7 +76,7 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
     const sourceTitle = React.useCallback((sourceId: string) => registry.sources.find(source => source.id === sourceId)?.title
         ?? t('capabilities.store.unnamedCatalog'), [registry.sources]);
     const machineId = useCrewCatalogMachineId(scope.serverId);
-    const { starters, plugins, listings, store } = useCrewBrowse({
+    const { starters, plugins, pluginPhase, pluginFailureReason, listings, store } = useCrewBrowse({
         scope, machineId, enabled: true, query: needle || undefined, sourceIds: slot.sourceIds, saved,
     });
 
@@ -148,6 +148,14 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
             <PortableCrewContents copy={row.copy} scope={scope} testID={`${TEST_ID}.contents`} />
         </>, [binding, scope, sourceTitle]);
 
+    const pluginNotice = !machineId ? { kind: 'empty', title: t('crews.pluginCrewsChooseMachine') } as const
+        : pluginPhase === 'unsupported' ? { kind: 'empty', title: t('crews.pluginCrewsUnsupported') } as const
+        : pluginPhase === 'error' ? { kind: 'error', title: t('crews.pluginCrewsLoadFailed'),
+            reason: pluginFailureReason === 'machine_offline' ? t('pluginSurfaces.state.offline.titleNothingLoaded')
+                : pluginFailureReason === 'transport-unavailable' ? t('pluginSurfaces.state.unreachable.title') : undefined } as const
+        : pluginPhase === 'loading' || pluginPhase === 'idle' ? { kind: 'loading', title: t('common.loading') } as const
+        : null;
+
     const config: CapabilityAddModalConfig<Row> = {
         title: t('crews.addACrew'), subtitle: t('crews.addACrewHint'), testID: TEST_ID,
         modes: [{ key: 'catalog', label: t('crews.browse'), icon: 'magnifying-glass', kind: 'catalog' }],
@@ -156,6 +164,8 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
             query, onQueryChange: setQuery, searchPlaceholder: t('crews.searchPlaceholder'),
             items, groups, itemKey: row => row.key, anatomy,
             loading: store.loading && items.length === 0,
+            footer: slot.selection === 'all' && pluginNotice
+                ? <SurfaceStateCard testID={`${TEST_ID}.plugins.state`} size="line" lineLayout="notice" {...pluginNotice} /> : undefined,
             ...(store.hasNextPage ? { loadMore: { label: t('common.more'), loading: false, onPress: store.nextPage } } : {}),
             sourceFailures: [
                 // The whole read failed: Happier's own crews stay, and the Store says so with its own Retry.

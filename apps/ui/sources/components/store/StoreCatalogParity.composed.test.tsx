@@ -3269,8 +3269,31 @@ it('browses the Store from the Crews home, opens a listing as a draft and opens 
     const before = writes();
 
     const first = await browse([published]);
+    expect(first.dialog.getTextContent()).toContain('crews.pluginCrewsChooseMachine');
     const starterRows = () => browseRows(first.dialog).keys.filter((key: string) => key.startsWith('starter:')).length;
     expect(starterRows()).toBeGreaterThan(0);
+    // The person's remembered Agents computer is offline. The other sources still answer.
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, persistMachineAdministrationTargetSelection } =
+        await import('@/sync/domains/machines/administration/selectionPreferences');
+    const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
+    const { storage } = await import('@/sync/domains/state/storage');
+    await fixture.hydrateAccountSettings();
+    const settingsScope = storage.getState().settingsScope!;
+    const selectMachine = (target: Parameters<typeof persistMachineAdministrationTargetSelection>[0]['target']) =>
+        persistMachineAdministrationTargetSelection({ target, selectionKey: MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents,
+            expectedSettingsScope: settingsScope });
+    const machineId = 'offline-crews-computer';
+    await act(async () => {
+        await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({ id: machineId, accountId: scope.accountId,
+            machine: { active: false, activeAt: 1 } })]);
+        expect(selectMachine({ serverIdentityId: resolvePortableServerIdentityForRoutingId(scope.serverId)!, machineId })).toBe(true);
+    });
+    await waitForHomeGovernance(() => expect(first.dialog.getTextContent()).toContain('crews.pluginCrewsLoadFailed'));
+    expect(rowKey(first.dialog)).toBeDefined();
+    expect(starterRows()).toBeGreaterThan(0);
+    await act(async () => { selectMachine(null); });
     // A search narrows Happier's own crews and the Store together, and says when nothing matches.
     await act(async () => first.dialog.changeTextByTestId('crews.browse:search', 'kubernetes'));
     await waitForHomeGovernance(() => expect(first.dialog.findByTestId('crews.browse.empty')).not.toBeNull());
