@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { logger } from '@/ui/logger';
 import { AGY_APP_DATA_DIR } from './agyAcpLaunch';
 
 export type AgyExecutionRunToolRestriction = 'read_only' | 'no_tools';
@@ -15,6 +16,9 @@ const NO_TOOLS_DENY_RULES = [
   'read_url(*)',
   'execute_url(*)',
 ] as const;
+// Keep `mcp(*)` in `ask` under `toolPermission: 'strict'` so external MCP tools are routed
+// through `session/request_permission` and denied by `executionRunPermissionDecision.ts`,
+// while trusted meta-tools like `session_title_set` (`shouldAlwaysApproveExecutionRunTool`) remain allowed.
 const NO_TOOLS_ASK_RULES = ['mcp(*)'] as const;
 
 function asPlainObject(value: unknown): Record<string, unknown> | null {
@@ -72,7 +76,13 @@ async function readUserSettingsBestEffort(settingsPath: string): Promise<Record<
   try {
     const raw = await readFile(settingsPath, 'utf8');
     return asPlainObject(JSON.parse(raw)) ?? {};
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      logger.debug('[agy] Could not read user settings.json for restricted overlay; using empty base', {
+        settingsPath,
+        error,
+      });
+    }
     return {};
   }
 }

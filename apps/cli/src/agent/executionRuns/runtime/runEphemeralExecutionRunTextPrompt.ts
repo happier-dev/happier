@@ -101,6 +101,7 @@ export async function runOneShotAgentTextPrompt(params: Readonly<{
   const handler: AgentMessageHandler = (msg) => {
     if (isModelOutputSegmentBoundary(msg, modelOutputState)) {
       resetModelOutputSegment(modelOutputState);
+      lastModelOutputText = '';
     }
     if (msg.type !== 'model-output') return;
     lastModelOutputText = msg.textDelta ?? msg.fullText ?? '';

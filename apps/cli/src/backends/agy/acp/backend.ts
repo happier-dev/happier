@@ -32,10 +32,13 @@ export async function createAgyAcpBackend(options: AgyAcpBackendOptions): Promis
       const launch = resolveAgyAcpLaunch(env);
       const profileDir = launch.profileDir ?? resolveAgyMachineProfileDir(env);
       if (loadSessionId) await importLegacyAgyConversation(profileDir, loadSessionId);
-      const sandboxArgs = options.sandbox === true && !command.args.includes('--sandbox') && !launch.args.includes('--sandbox')
+      const hasCliFlag = (args: readonly string[], flag: string): boolean =>
+        args.some((arg) => arg === flag || arg.startsWith(`${flag}=`));
+      const sandboxArgs = options.sandbox === true && !hasCliFlag(command.args, '--sandbox') && !hasCliFlag(launch.args, '--sandbox')
         ? ['--sandbox']
         : [];
-      const hasCliDirArg = command.args.includes('--cli_dir_name') || launch.args.includes('--cli_dir_name');
+      const hasCliDirArg = hasCliFlag(command.args, '--cli_dir_name') || hasCliFlag(launch.args, '--cli_dir_name');
+      const providerTurnSource = createAgyBackgroundContinuationSource({}, { profileDir, subagents });
       const restrictedOverlay = options.executionRunRestriction && !hasCliDirArg
         ? await createAgyRestrictedSettingsOverlay({
             profileDir,
@@ -57,7 +60,7 @@ export async function createAgyAcpBackend(options: AgyAcpBackendOptions): Promis
         requireListedSessionOnLoad: true,
         // Live-verified on agy 1.5.25: session/load replays the whole conversation, session/resume does not.
         preferSessionResume: true,
-        providerTurnSource: createAgyBackgroundContinuationSource({}, { profileDir, subagents }),
+        providerTurnSource,
       };
     },
   }));

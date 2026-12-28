@@ -2674,6 +2674,10 @@ export function createAcpRuntime(params: {
   };
 
   const rebindHostTurn = (): RuntimeTurnState => {
+    const adoptingTurn = !turnState.turnInFlight && turnState.currentTurnId !== null && !turnState.turnAborted;
+    if (adoptingTurn) {
+      turnState.adoptedProviderTurn = true;
+    }
     turnState.turnInFlight = true;
     hostCallerTurn = turnState;
     publishInFlightSteerCapabilities(true);
@@ -2681,6 +2685,22 @@ export function createAcpRuntime(params: {
     startPendingPumpIfNeeded();
     setThinking(true);
     return turnState;
+  };
+
+  const settlePriorProviderTurnAndRebind = async (priorTurn: RuntimeTurnState): Promise<RuntimeTurnState> => {
+    await pendingTurnSettlement;
+    if (priorTurn.settlement) await priorTurn.settlement;
+    if (priorTurn === turnState) {
+      // The prior provider turn ended without rotating turnState (for example, status:error while
+      // adopted by the host already queued transcript flush and error surfacing onto
+      // pendingTurnSettlement, or a plain status:idle arrived without turnFinished:true).
+      if (priorTurn.turnAborted) {
+        retireCurrentTurn();
+      } else {
+        await flushCapturedTurn(priorTurn);
+      }
+    }
+    return rebindHostTurn();
   };
 
   const sendPromptToProvider = async (
@@ -2706,47 +2726,51 @@ export function createAcpRuntime(params: {
       turn = rebindHostTurn();
     }
     let submissionEvidence: AcpPromptSubmissionEvidence | null = null;
-    try {
-      let handledAsSteer = false;
-      if (b.hasActiveProviderTurn?.() === true) {
-        if (inFlightSteerEnabled && (b.sendSteerPromptWithEvidence || b.sendSteerPrompt)) {
-          scheduleSteerRowCut(turn);
-          const steerOptions: InFlightSteerPromptOptions | undefined = (metadata || hostInputLocalId)
-            ? {
-                ...(metadata ? { metadata } : {}),
-                ...(hostInputLocalId ? { localId: hostInputLocalId } : {}),
-              }
-            : undefined;
-          try {
-            if (b.sendSteerPromptWithEvidence) {
-              submissionEvidence = await b.sendSteerPromptWithEvidence(sessionId, prompt, steerOptions);
-            } else if (steerOptions === undefined) {
-              await b.sendSteerPrompt!(sessionId, prompt);
-            } else {
-              await b.sendSteerPrompt!(sessionId, prompt, steerOptions);
-            }
-            handledAsSteer = true;
-          } catch (steerError) {
-            if (
-              steerError instanceof AcpPromptSubmissionPhaseError
-              && steerError.phase === 'rejected_before_effect'
-              && b.hasActiveProviderTurn?.() !== true
-            ) {
-              await pendingTurnSettlement;
-              if (turn.settlement) await turn.settlement;
-              if (turn !== turnState) turn = rebindHostTurn();
-            } else {
-              throw steerError;
-            }
+    const canSteerProviderTurn = inFlightSteerEnabled && Boolean(b.sendSteerPromptWithEvidence || b.sendSteerPrompt);
+    if (b.hasActiveProviderTurn?.() === true && !canSteerProviderTurn) {
+      try {
+        await waitForTurnResponse(b, turn);
+      } catch (priorError) {
+        logger.debug(`[${params.provider}] Prior provider turn ended with an error before host prompt submission`, priorError);
+      }
+      turn = await settlePriorProviderTurnAndRebind(turn);
+    }
+    let handledAsSteer = false;
+    let shouldRebindAfterPriorTurn = false;
+    if (b.hasActiveProviderTurn?.() === true && canSteerProviderTurn) {
+      scheduleSteerRowCut(turn);
+      const steerOptions: InFlightSteerPromptOptions | undefined = (metadata || hostInputLocalId)
+        ? {
+            ...(metadata ? { metadata } : {}),
+            ...(hostInputLocalId ? { localId: hostInputLocalId } : {}),
           }
+        : undefined;
+      try {
+        if (b.sendSteerPromptWithEvidence) {
+          submissionEvidence = await b.sendSteerPromptWithEvidence(sessionId, prompt, steerOptions);
+        } else if (steerOptions === undefined) {
+          await b.sendSteerPrompt!(sessionId, prompt);
         } else {
-          await waitForTurnResponse(b, turn);
-          await pendingTurnSettlement;
-          if (turn.settlement) await turn.settlement;
-          if (turn !== turnState) turn = rebindHostTurn();
+          await b.sendSteerPrompt!(sessionId, prompt, steerOptions);
+        }
+        handledAsSteer = true;
+      } catch (steerError) {
+        if (
+          steerError instanceof AcpPromptSubmissionPhaseError
+          && steerError.phase === 'rejected_before_effect'
+          && b.hasActiveProviderTurn?.() !== true
+        ) {
+          shouldRebindAfterPriorTurn = true;
+        } else {
+          rethrowAcpPromptSubmissionError(steerError, turn);
         }
       }
-      if (!handledAsSteer) {
+    }
+    if (shouldRebindAfterPriorTurn) {
+      turn = await settlePriorProviderTurnAndRebind(turn);
+    }
+    if (!handledAsSteer) {
+      try {
         if (metadata && b.sendPromptPayloadWithEvidence) {
           submissionEvidence = await b.sendPromptPayloadWithEvidence(sessionId, { text: prompt, meta: metadata });
         } else if (metadata && b.sendPromptPayload) {
@@ -2758,9 +2782,9 @@ export function createAcpRuntime(params: {
         } else {
           await b.sendPrompt(sessionId, prompt);
         }
+      } catch (error) {
+        rethrowAcpPromptSubmissionError(error, turn);
       }
-    } catch (error) {
-      rethrowAcpPromptSubmissionError(error, turn);
     }
     await callbacks.onProviderPromptSubmitted?.();
     if (submissionEvidence?.kind === 'terminal_handoff') {

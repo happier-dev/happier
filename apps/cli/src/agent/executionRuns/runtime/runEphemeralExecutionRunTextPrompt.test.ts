@@ -221,4 +221,38 @@ describe('runEphemeralExecutionRunTextPrompt', () => {
       ),
     })).resolves.toBe('Summary text.\n⚠ The docs plugin needs you to sign in. Open /plugin to sign in.');
   });
+
+  it('clears lastModelOutputText across a segment boundary so a prior warning does not fail an empty final segment', async () => {
+    const { runEphemeralExecutionRunTextPrompt } = await import('./runEphemeralExecutionRunTextPrompt');
+    const { classifyAgyAssistantTurnFailure } = await import('@/backends/agy/connectedServices/classifyAgyRuntimeFailure');
+    const handlers = new Set<AgentMessageHandler>();
+    const backend: AgentBackend = {
+      async startSession(): Promise<{ sessionId: SessionId }> { return { sessionId: 'vendor-sess-seg' }; },
+      async sendPrompt(): Promise<void> {
+        for (const handler of handlers) {
+          handler({ type: 'model-output', textDelta: '\n⚠ Verification required\n' });
+          handler({ type: 'tool-call', toolName: 'read', args: {}, callId: 'tool_seg_1' });
+        }
+      },
+      async cancel(): Promise<void> {},
+      onMessage(handler: AgentMessageHandler): void { handlers.add(handler); },
+      async waitForResponseComplete() { return { kind: 'completed', stopReason: 'end_turn' }; },
+      classifyAssistantTurnFailure: (input) => classifyAgyAssistantTurnFailure({
+        ...input,
+        stopReason: (input.stopReason ?? null) as any,
+        processEnv: {},
+      }),
+      async dispose(): Promise<void> {},
+    };
+
+    await expect(runEphemeralExecutionRunTextPrompt({
+      cwd: '/tmp',
+      sessionId: 'sess-seg-boundary',
+      backendId: 'agy',
+      permissionMode: 'no_tools',
+      intent: 'replay_summary',
+      prompt: 'Summarize',
+      createBackend: () => backend,
+    })).resolves.toBe('⚠ Verification required');
+  });
 });

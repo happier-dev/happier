@@ -106,6 +106,7 @@ export function createBackendControllerMessageHandler(args: Readonly<{
     if (segmentBoundary) {
       resetModelOutputSegment(state);
       args.ctrl.modelOutputSegmentSnapshot = state.segmentText;
+      args.ctrl.lastModelOutputText = undefined;
     }
 
     if (args.ctrl.streamWriter && segmentBoundary) {

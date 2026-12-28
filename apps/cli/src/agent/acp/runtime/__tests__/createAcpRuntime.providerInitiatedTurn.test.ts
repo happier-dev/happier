@@ -11,6 +11,7 @@ import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecyc
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { SessionTurnMutationV1 } from '@/api/session/mutations/sessionMutationTypes';
 import type { AcpTurnOutcome } from '@/agent/acp/backend/turn/_types';
+import { AcpPromptSubmissionPhaseError } from '@/agent/acp/AcpBackend';
 import { SessionMutationJournalAdmissionBlockedError } from '@/api/session/mutations/createSessionMutationOutbox';
 
 /**
@@ -1465,6 +1466,149 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
     expect(runtime.isTurnInFlight()).toBe(true);
     providerTurnActive = false;
     backend.emit({ type: 'status', status: 'idle' });
+    await expect.poll(() => runtime.isTurnInFlight()).toBe(false);
+  });
+
+  it('retires and rebinds a fresh turn when a steer is rejected after an adopted provider turn fails with status:error', async () => {
+    let providerTurnActive = false;
+    let waitCalls = 0;
+    const base = createFakeAcpRuntimeBackend();
+    const sendPromptWithEvidence = vi.fn(async () => ({ kind: 'accepted_without_exact_final_response' as const }));
+    const sendSteerPromptWithEvidence = vi.fn(async () => {
+      providerTurnActive = false;
+      base.emit({ type: 'status', status: 'error', detail: 'provider continuation crashed' });
+      throw new AcpPromptSubmissionPhaseError('rejected_before_effect', new Error('no active turn'));
+    });
+    const backend = {
+      ...base,
+      hasActiveProviderTurn: () => providerTurnActive,
+      sendSteerPromptWithEvidence,
+      sendPromptWithEvidence,
+      waitForResponseComplete: vi.fn(async () => {
+        waitCalls += 1;
+        return { kind: 'completed' as const, stopReason: 'end_turn' as const };
+      }),
+    };
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
+      session: createBasicSessionClientWithOverrides({}),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+    providerTurnActive = true;
+    backend.emit({ type: 'status', status: 'running' });
+    runtime.beginTurn();
+
+    await runtime.sendPromptWithMeta({ text: 'after failed provider turn' });
+    expect(sendSteerPromptWithEvidence).toHaveBeenCalledTimes(1);
+    expect(sendPromptWithEvidence).toHaveBeenCalledWith('sess_main', 'after failed provider turn');
+    expect(waitCalls).toBe(1);
+    await runtime.flushTurn();
+    expect(runtime.isTurnInFlight()).toBe(false);
+  });
+
+  it('rebinds a fresh turn when a steer-disabled wait sees an adopted provider turn fail or emit plain idle', async () => {
+    let providerTurnActive = false;
+    let waitCalls = 0;
+    const base = createFakeAcpRuntimeBackend();
+    const sendPromptWithEvidence = vi.fn(async () => ({ kind: 'accepted_without_exact_final_response' as const }));
+    const backend = {
+      ...base,
+      hasActiveProviderTurn: () => providerTurnActive,
+      sendPromptWithEvidence,
+      waitForResponseComplete: vi.fn(async () => {
+        waitCalls += 1;
+        if (waitCalls === 1) {
+          providerTurnActive = false;
+          throw new Error('prior provider turn failed');
+        }
+        if (waitCalls === 3) {
+          providerTurnActive = false;
+          base.emit({ type: 'status', status: 'idle' });
+        }
+        return { kind: 'completed' as const, stopReason: 'end_turn' as const };
+      }),
+    };
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      inFlightSteer: { enabled: false, replyBoundary: 'usage_report' },
+      session: createBasicSessionClientWithOverrides({}),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+    providerTurnActive = true;
+    backend.emit({ type: 'status', status: 'running' });
+    runtime.beginTurn();
+
+    await runtime.sendPromptWithMeta({ text: 'after failed prior turn' });
+    expect(sendPromptWithEvidence).toHaveBeenCalledWith('sess_main', 'after failed prior turn');
+    expect(waitCalls).toBe(2);
+    await runtime.flushTurn();
+
+    // Also cover plain status:idle without turnFinished:true.
+    providerTurnActive = true;
+    backend.emit({ type: 'status', status: 'running' });
+    runtime.beginTurn();
+    await runtime.sendPromptWithMeta({ text: 'after plain idle' });
+    expect(sendPromptWithEvidence).toHaveBeenCalledWith('sess_main', 'after plain idle');
+    expect(waitCalls).toBe(4);
+    await runtime.flushTurn();
+  });
+
+  it('marks a successor provider turn as adopted when rebindHostTurn runs', async () => {
+    let providerTurnActive = false;
+    const base = createFakeAcpRuntimeBackend();
+    const sendSteerPromptWithEvidence = vi.fn(async () => {
+      throw new AcpPromptSubmissionPhaseError('rejected_before_effect', new Error('steer refused'));
+    });
+    const backend = {
+      ...base,
+      hasActiveProviderTurn: () => providerTurnActive,
+      sendSteerPromptWithEvidence,
+    };
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
+      session: createBasicSessionClientWithOverrides({}),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+    providerTurnActive = true;
+    backend.emit({ type: 'status', status: 'running' });
+    runtime.beginTurn();
+
+    // T1 finishes and successor provider turn T2 begins while hostCallerTurn still references T1.
+    providerTurnActive = false;
+    backend.emit({ type: 'status', status: 'idle', turnFinished: true });
+    await expect.poll(() => runtime.isTurnInFlight()).toBe(false);
+    providerTurnActive = true;
+    backend.emit({ type: 'status', status: 'running' });
+
+    await expect(runtime.sendPromptWithMeta({ text: 'steered into T2' })).rejects.toThrow('steer refused');
+    await runtime.flushTurn();
+
+    expect(runtime.isTurnInFlight()).toBe(true);
+    providerTurnActive = false;
+    backend.emit({ type: 'status', status: 'idle', turnFinished: true });
     await expect.poll(() => runtime.isTurnInFlight()).toBe(false);
   });
 });
