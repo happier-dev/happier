@@ -29,7 +29,8 @@ export const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
   mcp: Object.freeze({ policy: 'pass_through' }),
   sessionUpdates: Object.freeze({
     project: () => null,
-    projectOutputFailureNotice: text => projectCursorAccountOutputFailure(text) ?? projectCursorUsageLimitNotice(text),
+    projectOutputFailureNotice: (text, chunk) => chunk?.startsAssistantSegment === false ? null
+      : projectCursorAccountOutputFailure(text) ?? projectCursorUsageLimitNotice(text),
     projectTerminalEvidence: projectCursorWorkspaceTrustEvidence,
     projectOutputDiagnostic: (text, turn) => {
       if (turn?.turnText !== '') {

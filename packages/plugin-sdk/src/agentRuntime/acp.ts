@@ -467,10 +467,12 @@ export type AgentAcpRuntimeDefinition = Readonly<{
      * The host keeps it out of the answer and shows it as a separate message in a Session.
      */
     isOutputNotice?(text: string): boolean;
-    /** Recognize one native error chunk that the host consumes as a failure when it is the entire final assistant segment of an end_turn answer. */
+    /** Recognize one native error chunk that the host consumes as a failure when it is the final chunk of an end_turn answer. */
     projectOutputFailureNotice?(text: string, chunk?: Readonly<{
       providerSessionId: string | null;
       hasNativeMessageId: boolean;
+      /** The host has accumulated no assistant text in the current segment before this chunk. */
+      startsAssistantSegment?: boolean;
     }>): PluginDiagnosticData | null;
     /**
      * Interpret native terminal evidence (request error data, a prompt response's stop reason and

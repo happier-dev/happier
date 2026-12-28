@@ -163,6 +163,61 @@ describe('Copilot terminal provider notices', () => {
       }));
   });
 
+  describe('after a truncated model stream', () => {
+    // Copilot 1.0.129 tags each partial reply and leaves its terminal EOF notice untagged.
+    const partial = 'SAYHALF an ans';
+    const interrupted = 'Info: Response was interrupted due to a server error. Retrying...';
+    const reason = 'unexpected EOF during chunk size line';
+    const eof = 'Error: Failed to get response from the AI model; retried 5 times (total retry wait time: 5.00 seconds) Last error: Failed native model HTTP request: error decoding response body: error reading a body from connection: unexpected EOF during chunk size line';
+    const attempts = Array.from({ length: 5 }, (_, i) => [chunk(partial, `attempt-${i}`), chunk(interrupted)]).flat();
+
+    it.each([
+      { surface: 'Session', open: openSession, workflow: false },
+      { surface: 'kept Run', open: (engine: Parameters<typeof startRun>[0], text: string) => startRun(engine, text), workflow: false },
+      { surface: 'Workflow step', open: (engine: Parameters<typeof startRun>[0], text: string) =>
+        startRun(engine, text, { bounded: true, workflowRunId: 'workflow-copilot-eof' }), workflow: true },
+    ])('keeps the partial answer and reports the EOF in a $surface', ({ open, workflow }) =>
+      withRecordedCopilotEngine(() => [...attempts, chunk(partial, 'attempt-5'), chunk(eof), { stopReason: 'end_turn' }])(async engine => {
+        const conversation = await open(engine, 'Report what happened.');
+        try {
+          expect(await conversation.outcome()).toMatchObject({ status: 'failed' });
+          if ('readAppRun' in conversation) {
+            const response = await conversation.readAppRun();
+            expect(response).toMatchObject({ run: { inputTurns: { last: {
+              state: 'failed', error: { code: 'acp_turn_failed', message: expect.stringContaining(reason) },
+              result: { kind: 'text', value: expect.stringContaining(partial) },
+            } } } });
+            expect(response).not.toHaveProperty('run.inputTurns.last.result.value', expect.stringContaining(reason));
+            if (workflow) {
+              const run = conversation.readRun()!;
+              const observation = await observeWorkflowDetachedExecutionRunInput({
+                runId: run.runId, localInputId: run.inputTurns!.last!.inputIds[0]!, get: conversation.readRunResponse,
+              });
+              expect(observation).toMatchObject({ kind: 'failed', code: 'acp_turn_failed', message: expect.stringContaining(reason) });
+              expect(observation).not.toHaveProperty('result');
+            }
+          } else {
+            const rows = conversation.readAppTranscriptSources().rows;
+            const text = (includeIssue: boolean) => rows.flatMap(row =>
+              row.role === 'agent' && Boolean(readRuntimeIssueMessageMeta(row.meta)) === includeIssue
+                ? row.content.flatMap(item => item.type === 'text' ? [item.text] : []) : []);
+            expect(text(false).join('')).toContain(partial);
+            expect(text(false).join('')).not.toContain(reason);
+            expect(text(true).filter(line => line.includes(reason))).toHaveLength(1);
+          }
+        } finally { await conversation.dispose(); }
+      }));
+
+    it('keeps a recovered retry successful', () =>
+      withRecordedCopilotEngine(() => [...attempts.slice(0, 2), chunk('SAYBACK.', 'recovered'), { stopReason: 'end_turn' }])(async engine => {
+        const conversation = await openSession(engine, 'Report what happened.');
+        try {
+          expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+          expect(conversation.shown()).toContain('SAYBACK.');
+        } finally { await conversation.dispose(); }
+      }));
+  });
+
   const estimate = 'Warning: No token count multiplier is known for Anthropic model "example-model". Token estimates will use the 1.0 fallback.';
   const quoted = `${estimate} That is what it printed.`;
 
