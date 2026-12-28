@@ -170,7 +170,7 @@ import { SessionCompanionHost } from "@/components/sessions/companion/SessionCom
 import { SessionCompanionRevealOwner } from "@/components/sessions/companion/presentation/SessionCompanionRevealPort";
 import { SessionViewerSourceAccountScopeProvider } from "@/components/sessions/viewer/SessionViewerSourceAccountScope";
 import { useSessionCompanionPreference } from "@/components/sessions/companion/state/useSessionCompanionPreference";
-import { useResolveSessionCompanionPlacementForDensity, useSessionCompanionPlacement } from "@/components/sessions/companion/layout/useSessionCompanionPlacement";
+import { useSessionCompanionPlacement } from "@/components/sessions/companion/layout/useSessionCompanionPlacement";
 import type { SessionCompanionEdge } from "@/components/sessions/companion/state/sessionCompanionPreference";
 import { createSessionSummaryDestinations } from "@/components/sessions/companion/summary/sessionSummaryDestinations";
 import { SessionCompanionPresentationBridge } from "@/components/sessions/companion/presentation/SessionCompanionPresentationBridge";
@@ -197,7 +197,7 @@ import { SessionViewerStickySlot } from "@/components/sessions/viewer/SessionVie
 import { WarningActionBanner } from "./view/WarningActionBanner";
 import { ComposerBannerCollapseProvider } from "@/components/sessions/composerBanners/ComposerBannerCollapseProvider";
 import { readExternalSessionLink } from "@/sync/domains/session/external/readExternalSessionLink";
-import { resolveSessionViewHeaderProps } from "./view/resolveSessionViewHeaderProps";
+import { resolveSessionViewHeaderProps, SessionCompanionHeaderPlacementProvider } from "./view/resolveSessionViewHeaderProps";
 import { useVoiceConversationHeaderSubtitle } from '@/voice/presence/useVoiceConversationHeaderSubtitle';
 import { useWorkspaceSyncRelationshipSummaries } from "@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries";
 import { resolveWorkspaceSyncSetAttention } from "@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel";
@@ -1762,19 +1762,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         sessionId,
         serverId: currentSessionRouteServerId,
     });
-    const resolveCompanionHeaderPlacement = useResolveSessionCompanionPlacementForDensity(
-        {
-            sessionId,
-            serverId: currentSessionRouteServerId,
-            paneScopeId,
-        },
-        companionPreference.preference.density,
-    );
-    const companionHeaderPlacement = React.useMemo(
-        () => resolveCompanionHeaderPlacement(companionPreference.preference),
-        [companionPreference.preference, resolveCompanionHeaderPlacement],
-    );
-
     const localizeHeaderPluginText = usePluginLocalizedTextResolver({ projection: headerPluginProjection.pluginUiProjection });
     const voiceConversationSubtitle = useVoiceConversationHeaderSubtitle(ownerMetadata, sessionRouteAddress);
     const taskSessionScope = stableSessionForHeader && !blockedSurfaceState ? sessionAccountBinding?.scope : undefined;
@@ -1839,7 +1826,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             preferenceExists: companionPreference.preferenceExists,
             visible: companionPreference.preference.visible,
             itemCount: companionPreference.preference.items.length,
-            placement: companionHeaderPlacement,
             isPhone: deviceType === 'phone',
         } : undefined,
     }), [
@@ -1873,7 +1859,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         companionPreference.preference.items.length,
         companionPreference.preference.visible,
         companionPreference.preferenceExists,
-        companionHeaderPlacement,
         deviceType,
         externalSessionRuntimePresentation,
         headerBlockedSurface,
@@ -2333,7 +2318,13 @@ function SessionHeaderBesideCompanionRail(props: React.PropsWithChildren<Readonl
     // One View in every placement, so a rail appearing never remounts the header.
     const railPx = placement.kind === 'reserved_rail' ? placement.widthPx : 0;
     const edge = placement.kind === 'reserved_rail' ? placement.edge : 'trailing';
-    return <View style={edge === 'leading' ? { paddingStart: railPx } : { paddingEnd: railPx }}>{props.children}</View>;
+    return (
+        <View style={edge === 'leading' ? { paddingStart: railPx } : { paddingEnd: railPx }}>
+            <SessionCompanionHeaderPlacementProvider value={placement}>
+                {props.children}
+            </SessionCompanionHeaderPlacementProvider>
+        </View>
+    );
 }
 
 const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({

@@ -191,10 +191,34 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
         preferenceExists: boolean;
         visible: boolean;
         itemCount: number;
-        placement: SessionCompanionPlacement;
+        placement?: SessionCompanionPlacement;
         isPhone: boolean;
     }>;
 }>;
+
+const CompanionHeaderPlacementContext = React.createContext<SessionCompanionPlacement>({ kind: 'mobile_control' });
+export const SessionCompanionHeaderPlacementProvider = CompanionHeaderPlacementContext.Provider;
+
+type CompanionHeaderAction = NonNullable<ResolveSessionViewHeaderPropsInput['companionHeaderAction']>;
+
+function resolveCompanionMenuProps(action: CompanionHeaderAction | undefined, placement?: SessionCompanionPlacement) {
+    return {
+        companionHeaderActionPlacement: action
+            ? resolveSessionCompanionHeaderPlacement({ ...action, headerActionsFolded: true })
+            : null,
+        companionHeaderIntent: action && placement
+            ? resolveSessionCompanionHeaderIntent({ ...action, placement })
+            : null,
+    };
+}
+
+function SessionHeaderMenuBesideCompanion(props: React.ComponentProps<typeof SessionHeaderActionMenu> & Readonly<{
+    companion: CompanionHeaderAction;
+}>) {
+    const { companion, ...menuProps } = props;
+    const placement = React.useContext(CompanionHeaderPlacementContext);
+    return <SessionHeaderActionMenu {...menuProps} {...resolveCompanionMenuProps(companion, placement)} />;
+}
 
 const executeHeaderAction = createFrontDoorActionExecute();
 
@@ -369,19 +393,6 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
             channel: 'internal',
         }),
     });
-    const preferredCompanionPlacement = input.companionHeaderAction
-        ? resolveSessionCompanionHeaderPlacement({
-            ...input.companionHeaderAction,
-            // Companion always lives in ⋯ here (below); the header's own measured fit folds the rest.
-            headerActionsFolded: true,
-        })
-        : null;
-    // Board, Companion and plugin actions keep their scope and invocation but live in ⋯: the header
-    // carries only what is about this Session's state (calm-shell `cshead.H1`).
-    const companionHeaderActionPlacement = preferredCompanionPlacement === null ? null : 'overflow';
-    const companionHeaderIntent = input.companionHeaderAction
-        ? resolveSessionCompanionHeaderIntent(input.companionHeaderAction)
-        : null;
     if (input.boardHeaderAction) {
         resolvedHeaderMenuExtraItems.push({
             id: SESSION_BOARD_HEADER_MENU_ACTION_ID,
@@ -413,6 +424,23 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         executeHeaderAction(actionId, params, {
             ...headerActionScope, surface: 'ui', actionCaller: { kind: 'host' },
         }));
+    const companion = input.companionHeaderAction;
+    const menuProps: React.ComponentProps<typeof SessionHeaderActionMenu> = {
+        sessionId: input.sessionId,
+        session: session,
+        extraItems: resolvedHeaderMenuExtraItems.length > 0 ? resolvedHeaderMenuExtraItems : undefined,
+        onSelectExtraItem: input.handleHeaderExtraItemSelect,
+        pluginUiProjection: input.pluginUiProjection,
+        pluginUiScopedLaunchFacts: input.pluginUiScopedLaunchFacts,
+        pluginUiScopeIsCurrent: input.pluginUiScopeIsCurrent,
+        actionAccountLifetime: input.actionAccountLifetime,
+        onOpenPluginSurface: input.onOpenPluginSurface,
+        pluginHeaderActions: pluginHeaderActions,
+        pluginHeaderActionPlacement: pluginHeaderActionPlacement,
+        collaborationHeader: input.collaborationHeader,
+        destinationsInMenu: destinationsInMenu,
+        beforeMenu: destinationsInMenu ? <SessionHeaderInfoButton onPress={openSessionInfo} /> : null,
+    };
     const next: SessionViewHeaderProps = {
         title,
         titleAccessory: roleId ? <SessionHeaderRoleChip
@@ -468,25 +496,9 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
                     </SessionHeaderActionButton>
                 ) : null}
                 {/* Follow (a quiet chip) and the one ⋯ with every rare entry. */}
-                <SessionHeaderActionMenu
-                    sessionId={input.sessionId}
-                    session={session}
-                    extraItems={resolvedHeaderMenuExtraItems.length > 0 ? resolvedHeaderMenuExtraItems : undefined}
-                    onSelectExtraItem={input.handleHeaderExtraItemSelect}
-                    pluginUiProjection={input.pluginUiProjection}
-                    pluginUiScopedLaunchFacts={input.pluginUiScopedLaunchFacts}
-                    pluginUiScopeIsCurrent={input.pluginUiScopeIsCurrent}
-                    actionAccountLifetime={input.actionAccountLifetime}
-                    onOpenPluginSurface={input.onOpenPluginSurface}
-                    pluginHeaderActions={pluginHeaderActions}
-                    pluginHeaderActionPlacement={pluginHeaderActionPlacement}
-                    companionHeaderActionPlacement={companionHeaderActionPlacement}
-                    companionHeaderIntent={companionHeaderIntent}
-                    collaborationHeader={input.collaborationHeader}
-                    destinationsInMenu={destinationsInMenu}
-                    // Session details live in the rail's Info tab; without a visible rail the header keeps (i), before ⋯.
-                    beforeMenu={destinationsInMenu ? <SessionHeaderInfoButton onPress={openSessionInfo} /> : null}
-                />
+                {companion && !companion.placement
+                    ? <SessionHeaderMenuBesideCompanion {...menuProps} companion={companion} />
+                    : <SessionHeaderActionMenu {...menuProps} {...resolveCompanionMenuProps(companion, companion?.placement)} />}
             </SessionHeaderActionsRow>
         ),
         badges: resolvedBadges,

@@ -37,6 +37,9 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { buildRealmQualifiedSessionCompanionPreferenceKey } from '@/components/sessions/companion/state/sessionCompanionPreferenceKey';
 import type { SessionCompanionPreferenceV1 } from '@/components/sessions/companion/state/sessionCompanionPreference';
+import { AppPaneScopeLayoutProvider, type AppPaneScopeLayoutState } from '@/components/appShell/panes/hooks/useAppPaneScopeLayout';
+import { publishSessionCompanionCardBounds } from '@/components/sessions/companion/layout/sessionCompanionCardMeasurement';
+import { markSessionSurfaceHidden, markSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { createSessionBoardDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
@@ -202,6 +205,7 @@ vi.mock('@/components/sessions/transcript/AgentContentView', () => ({
     <>{mountedComposer.enabled ? input : null}{corner}</>
   ),
 }));
+const paneGeometry = vi.hoisted(() => ({ layout: null as AppPaneScopeLayoutState | null }));
 vi.mock('@/components/appShell/panes/AppPaneScopeHost', () => ({
   AppPaneScopeHost: (props: any) => {
     const projection = scopedPluginProjectionState.projection;
@@ -241,7 +245,10 @@ vi.mock('@/components/appShell/panes/AppPaneScopeHost', () => ({
       props.onPluginSurfaceNavigationBindingChange?.(binding);
       return () => props.onPluginSurfaceNavigationBindingChange?.(undefined);
     }, [binding, props.onPluginSurfaceNavigationBindingChange]);
-    return React.createElement('AppPaneScopeHost', props, props.main ?? null);
+    const main = paneGeometry.layout
+      ? <AppPaneScopeLayoutProvider value={paneGeometry.layout}>{props.main}</AppPaneScopeLayoutProvider>
+      : props.main ?? null;
+    return React.createElement('AppPaneScopeHost', props, main);
   },
 }));
 // Leaf Companion surfaces are stubbed so the shell's admission decision — mount
@@ -1880,6 +1887,44 @@ describe('SessionView header action menu visibility', () => {
       companionPreferenceState.stored = VISIBLE_COMPANION_PREFERENCE;
       responsiveState.deviceType = 'tablet';
       windowDimensionsState.width = 1200;
+    });
+
+    it('offers Hide for a Companion rail that is visible beside Chat', async () => {
+      platformState.os = 'web';
+      const sessionId = 's1';
+      const serverId = account.home.id;
+      const paneScopeId = createSessionPaneScopeId(sessionId, serverId);
+      paneGeometry.layout = {
+        arrangement: 'session', mainHidden: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
+        containerWidthPx: 1440, containerHeightPx: 900, mainRegionHeightPx: 900, mainRegionWidthPx: 1200,
+        multiPaneEnabled: true, deviceType: 'tablet', bottomPresentation: 'docked',
+        layout: { main: 'docked', kind: 'single', right: 'hidden', details: 'hidden' },
+      };
+      const { useMutateSessionCompanionPreference } = await import('@/sync/store/sessionCompanion');
+      function ShowCompanion() {
+        const mutate = useMutateSessionCompanionPreference();
+        React.useEffect(() => {
+          expect(mutate(sessionId, () => VISIBLE_COMPANION_PREFERENCE, serverId)).toBe(true);
+        }, [mutate]);
+        return null;
+      }
+      const setup = await renderScreen(<ShowCompanion />, { wrapper: AppPaneProviderWrapper });
+      await setup.unmount();
+      markSessionSurfaceVisible(sessionId, serverId);
+      try {
+        const screen = await renderSessionView();
+        try {
+          await act(async () => {
+            publishSessionCompanionCardBounds({ sessionId, serverId, paneScopeId, density: 'compact', fontScale: 1 },
+              { widthPx: 320, heightPx: 210 });
+          });
+          expect(headerActionMenuSpy.mock.calls.at(-1)?.[0]?.companionHeaderIntent)
+            .toMatchObject({ operation: 'hide', expanded: true });
+        } finally { await screen.unmount(); }
+      } finally {
+        markSessionSurfaceHidden(sessionId, serverId);
+        paneGeometry.layout = null;
+      }
     });
 
     it('keeps every Companion entry point when the exact Home does not enable sessions.board', async () => {
