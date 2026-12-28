@@ -1,4 +1,4 @@
-import { isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
+import { MACHINE_VITALS_GET_ACTION_ID_V1, isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveCapabilityInvocationExternalActionEffectV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -57,9 +57,11 @@ export function requiresWorkflowMachineActionAdmission(actionId: string, context
     && (!origin || origin.runId !== caller.runId || origin.requestId !== context?.actionRequestId);
 }
 
-/** An admitted options read may ask its own Machine for the Agent choices those options list. */
+/** An admitted options read may ask its own Machine for the Agent choices and volumes those options list. */
 function isOptionsInventoryProbe(rootActionId: string | undefined, method: string, request: unknown, effectActionId: string | undefined): boolean {
-  if (rootActionId !== 'action.options.resolve' || method !== RPC_METHODS.CAPABILITIES_INVOKE
+  if (rootActionId !== 'action.options.resolve') return false;
+  if (method === RPC_METHODS.MACHINES_VITALS_GET) return effectActionId === MACHINE_VITALS_GET_ACTION_ID_V1;
+  if (method !== RPC_METHODS.CAPABILITIES_INVOKE
     || !request || typeof request !== 'object' || !('method' in request)) return false;
   const probe = Object.entries(NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1).find(([name]) => name === request.method);
   return probe !== undefined && probe[1] === effectActionId;
@@ -567,7 +569,7 @@ export function createCliMachineActionTransport(
         || admittedLocalRequesterAction || admittedProcessRead || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction
         || admittedLocalWorkflowAction)
       && (!getAuthenticatedMachineIngressMethods(Boolean(params.credentials)).has(input.method) || admittedProcessRead || admittedLocalCommand
-        || admittedLocalDirectoryPreflight || admittedLocalAction || admittedLocalWorkflowAction);
+        || admittedLocalDirectoryPreflight || admittedLocalDiscovery || admittedLocalAction || admittedLocalWorkflowAction);
     const needsOwnAccountAdmission = canInvokeDirect && !externalRequest
       && (ownAccountAutomation || signedCustodianPreview)
       && resolveMachineRpcRoutePolicy(input.method).requesterExecutionIsolationRequired === true

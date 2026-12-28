@@ -9,7 +9,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import { Server } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { API_TOKEN_FULL_GRANT_V1, AutomationStoredWorkflowDefinitionRecipeV2Schema, WorkflowDefinitionV1Schema, createActionExecutor, signAccountContentKeyBindingV1, type ApiTokenGrantV1 } from '@happier-dev/protocol';
 import { connect as connectSdk } from '@happier-dev/sdk';
@@ -115,6 +115,12 @@ import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionC
 import { registerSessionCreationTargetPreparationRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
+import { registerDaemonMachineVitalsRpcHandlers } from '@/rpc/handlers/daemonMachineVitals';
+import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
+import { createMinuteHistoryStore } from '@/daemon/vitals/history/minuteHistoryStore';
+import { createLinuxMachineVitalsReader } from '@/daemon/vitals/readers/linux';
+import { createLinuxVitalsFixture } from '@/daemon/vitals/readers/linux.testkit';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { getOrCreateSessionByTag } from '@/session/transport/http/sessionsHttp';
 import { sealSessionMessageContent } from '@/session/transport/encryption/sessionStoredContentCodec';
@@ -243,6 +249,8 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   mountSessionRunner: (options?: { acceptInput: true }) => Promise<void>;
   /** Records the background Runs this computer is asked to start. Only the process that runs them is replaced. */
   recordBackgroundRuns: () => unknown[];
+  /** This computer measures itself. Only the operating system's own files are replaced. */
+  measureComputer: () => Promise<void>;
   /** `expected` is what this computer answers when Home asks it to start the Session for this message. */
   activateWaitingInput: (localId: string, expected?: object) => Promise<void>;
   /** The Session's process ends. With `byPerson`, its person stopped it and expects it to stay stopped. */
@@ -752,6 +760,16 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
           });
         return runs;
       },
+      measureComputer: async () => {
+        const native = await createLinuxVitalsFixture();
+        const sampler = createMachineVitalsSampler({ readers: createLinuxMachineVitalsReader({ root: native.root }),
+          historyStore: await createMinuteHistoryStore({ directory: native.root }),
+          readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'always' } }) });
+        onTestFinished(async () => { await sampler.stop(); await native.cleanup(); });
+        registerDaemonMachineVitalsRpcHandlers(Reflect.get(machineClient, 'rpcHandlerManager') as RpcHandlerManager, { machineId, sampler,
+          target: () => ({ serverId: serverIdentityId, machineId, installationId, custodianAccountId: account.id }) });
+        await sampler.start();
+      },
       readSessionActive: async () => (await db.session.findUnique({ where: { id: session.id }, select: { active: true } }))?.active,
       endSession: async byPerson => {
         const stopped = createSessionOwnerMetadataV1({ metadata: { ...metadata, ...(byPerson ? {
@@ -1139,6 +1157,22 @@ it('offers form choices to a remote assistant that was given its Actions by name
     const limited = await choices({ ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [machineId] } }, 'workflows.references.available');
     expect.soft(limited).toContain('credential_scope_denied');
     expect.soft(limited).toContain('This connection is not allowed to use that Action.');
+  });
+}, 90_000);
+
+it("offers a remote assistant the volumes of its person's computer", async () => {
+  await withRemoteAssistantHome(async ({ serverId, token, machineId, sessionId, connect, measureComputer }) => {
+    await measureComputer();
+    const volumes = (computer: string) => ({ optionsSourceId: 'machines.volumes.available', draftInput: { machine: { serverId, machineId: computer } } });
+    const limited = (sessions: string[], machines: string[]): ApiTokenGrantV1 => ({ ...API_TOKEN_FULL_GRANT_V1, targets: { sessions, machines } });
+    for (const grant of [API_TOKEN_FULL_GRANT_V1, limited([], [machineId])]) {
+      const offered = await (await connect(token, true, grant))('action.options.resolve', volumes(machineId));
+      expect(JSON.parse(offered).result.isError, offered).toBeFalsy();
+      expect(JSON.parse(JSON.parse(offered).result.content[0].text)).toMatchObject({ options: [{ value: '8:1', description: '/' }] });
+    }
+    // Neither another computer nor the computer of a chosen Session was given.
+    expect(await (await connect(token, true, limited([], [machineId])))('action.options.resolve', volumes(randomUUID()))).toContain('credential_scope_denied');
+    expect(await (await connect(token, true, limited([sessionId], [])))('action.options.resolve', volumes(machineId))).toContain('credential_scope_denied');
   });
 }, 90_000);
 
