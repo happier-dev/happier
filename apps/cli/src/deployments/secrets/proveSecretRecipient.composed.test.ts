@@ -229,7 +229,7 @@ it.each([
     f.state.rows.set(unbound.wire.machineId, publishedMachineInstallationRow({ installation: unbound.wire, owner: me }));
     const refused = await f.save(present ? undefined : workflowStep);
     expect(shown(refused)).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', effectAttempted: false,
-        details: remedy('Update or restart Happier on unbound-computer') });
+        details: remedy('update or restart Happier on unbound-computer') });
     expect(refused).not.toHaveProperty('grants');
     expect(f.state.artifactWrites).toBe(0);
 });
