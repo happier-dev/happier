@@ -415,14 +415,19 @@ Promise<ManagedAcquireAdmissionResult> {
                 // The reviewed Machine policy owns the lifetime of its shared-kept Session guest.
                 const sharedKeptRetention = params.machinePolicySandbox && (request.reuseIdle || params.workflowRunControllerId)
                     && review.retention?.kind === 'until-delete' ? review.retention : undefined;
-                const configuredRetention = sharedKeptRetention ?? selected.preset.retention
+                // New Session can review a different policy for this computer. Scheduled starts
+                // use the preset, and an admitted delegate cannot replace its custodian's rule.
+                const reviewedSessionPolicy = request.continuationPresent && !params.workflowRoot && !params.workflowRunControllerId
+                    && !crossAccount && !selected.delegated && selected.preset.owner.kind === 'account'
+                    && selected.preset.owner.accountId === params.requesterAccountId ? review : undefined;
+                const configuredRetention = sharedKeptRetention ?? reviewedSessionPolicy?.retention ?? selected.preset.retention
                     ?? (selected.delegated ? request.presetPolicy?.retention : review.retention ?? request.presetPolicy?.retention);
                 // The hosted sweep consumes the retention admitted on the Machine.
                 // What a person chose for this computer comes before the Preset's own quiet stop.
                 const retention = params.hostedPreset || homeCreation
                     ? resolveHomeMadeMachineRetentionV1(configuredRetention, params.hostedPreset || reuse || !configuredRetention ? selected.preset.stopWhenQuiet : undefined)
                     : configuredRetention;
-                const wakeOnAcceptedMessage = selected.preset.wakeOnAcceptedMessage
+                const wakeOnAcceptedMessage = reviewedSessionPolicy?.wakeOnAcceptedMessage ?? selected.preset.wakeOnAcceptedMessage
                     ?? (selected.delegated ? request.presetPolicy?.wakeOnAcceptedMessage : review.wakeOnAcceptedMessage ?? request.presetPolicy?.wakeOnAcceptedMessage)
                     ?? ((params.hostedPreset || homeCreation) && retention !== undefined ? isMachineRetainedWakeEligibleV1(retention) : undefined);
                 if (retention === undefined || wakeOnAcceptedMessage === undefined) {

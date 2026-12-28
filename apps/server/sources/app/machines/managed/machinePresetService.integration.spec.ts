@@ -2232,14 +2232,14 @@ describe("Machine preset relational owner", () => {
             .toEqual({ kind: 'count', count: 1 });
     });
 
-    it('keeps an Account-hosted E2EE preset acquirable without a controller declaration', async () => {
+    it.each(['preset', 'session'] as const)('admits an Account-hosted E2EE preset without a controller declaration (%s)', async start => {
         const homeId = await getOrCreateServerIdentityId();
-        const owner = 'preset-account-hosted-owner';
+        const owner = 'preset-account-hosted-owner-' + start;
         const keys = tweetnacl.box.keyPair();
         await db.account.create({ data: {
             id: owner, encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey),
         } });
-        const id = 'preset-account-hosted';
+        const id = 'preset-account-hosted-' + start;
         const recipientKeys = await enrollPresetAccounts(owner);
         const census = await readReadyPresetRecipientCensus(owner, {
             homeId, owner: { kind: 'account', accountId: owner },
@@ -2253,9 +2253,12 @@ describe("Machine preset relational owner", () => {
             content: { v: 1, name: 'Account-hosted private preset', launch: accountHostedLaunch },
             recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes,
         });
+        const presetRetention = { kind: 'unused' as const, afterMs: 3_600_000, effect: 'stop' as const };
+        const reviewedRetention = { ...presetRetention, afterMs: 1_800_000 };
         const saved = await requestPreset(owner, 'create', {
             id, homeId, owner: { kind: 'account', accountId: owner }, contentEncryptionMode: 'e2ee',
             content: sealed.content, recipients: sealed.recipients,
+            retention: presetRetention, wakeOnAcceptedMessage: true,
         });
         expect(saved.statusCode, saved.body).toBe(200);
         const selected = await inTx(tx => resolveMachinePresetForAcquireInTx(tx, {
@@ -2274,17 +2277,21 @@ describe("Machine preset relational owner", () => {
         });
         if (!presetContentOverride) throw new Error('Expected Account-hosted override');
         const admitted = await admitManagedAcquire({
-            custodianAccountId: owner, requesterAccountId: owner, requestEnvelopeDigest: 'account-hosted-opaque',
-            input: { requestId: 'account-hosted-opaque', continuationPresent: false, input: {
+            custodianAccountId: owner, requesterAccountId: owner, requestEnvelopeDigest: id,
+            input: { requestId: id, continuationPresent: start === 'session', input: {
                 selection: { kind: 'preset' as const, homeId, id, revision: 0 },
-                retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false,
+                retention: reviewedRetention, wakeOnAcceptedMessage: false,
                 presetContentOverride,
             } },
         });
-        expect(admitted).toMatchObject({ machine: { preset: { id, revision: 0 } },
+        expect(admitted).toMatchObject({ machine: { preset: { id, revision: 0 },
+            retention: start === 'session' ? reviewedRetention : presetRetention, wakeOnAcceptedMessage: start === 'preset' },
             presetContent: { content: sealed.content, recipients: sealed.recipients } });
         expect(admitted.machine).not.toHaveProperty('controller');
         expect(admitted.machine).not.toHaveProperty('launch');
+        expect((await requestPreset(owner, 'get', { homeId, id })).json()).toMatchObject({
+            kind: 'found', preset: { revision: 0, retention: presetRetention, wakeOnAcceptedMessage: true },
+        });
     });
 
     it('resolves exact delegated acquire custody without a controller grant and withdraws it at the next admission', async () => {
