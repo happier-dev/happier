@@ -9,6 +9,7 @@ export type ChangedFilesReviewDiffStateSource = Readonly<{
     getDiffState: (path: string) => ReviewDiffState;
     subscribe: (path: string, listener: Listener) => () => void;
     reset: () => void;
+    clearFindContext: () => void;
     prune: (allowedPaths: ReadonlySet<string>, inFlightPaths: ReadonlySet<string>) => void;
     setDiffState: (path: string, next: ReviewDiffState) => void;
     updateDiffState: (path: string, updater: (prev: ReviewDiffState) => ReviewDiffState) => void;
@@ -20,11 +21,9 @@ export function createChangedFilesReviewDiffStateSource(initialStates?: Iterable
     const stateByPath = new Map<string, ReviewDiffState>(initialStates);
     const listenersByPath = new Map<string, Set<Listener>>();
     const allListeners = new Set<Listener>();
-    let snapshot: ReadonlyMap<string, ReviewDiffState> = new Map(stateByPath);
+    let snapshot: ReadonlyMap<string, ReviewDiffState> | undefined;
 
-    const emit = (path: string) => {
-        snapshot = new Map(stateByPath);
-        for (const listener of allListeners) listener();
+    const emitPath = (path: string) => {
         const listeners = listenersByPath.get(path);
         if (!listeners || listeners.size === 0) return;
         for (const listener of Array.from(listeners)) {
@@ -36,6 +35,12 @@ export function createChangedFilesReviewDiffStateSource(initialStates?: Iterable
         }
     };
 
+    const emit = (paths: readonly string[]) => {
+        snapshot = undefined;
+        for (const listener of allListeners) listener();
+        for (const path of paths) emitPath(path);
+    };
+
     const getDiffState = (path: string): ReviewDiffState => stateByPath.get(path) ?? INITIAL_DIFF_STATE;
 
     const setDiffState = (path: string, next: ReviewDiffState) => {
@@ -43,7 +48,7 @@ export function createChangedFilesReviewDiffStateSource(initialStates?: Iterable
         // A refetch that returns the same patch must not republish: every row and the whole-snapshot reader re-render on it.
         if (retainIfEqual(prev, next) === prev) return;
         stateByPath.set(path, next);
-        emit(path);
+        emit([path]);
     };
 
     const updateDiffState = (path: string, updater: (prev: ReviewDiffState) => ReviewDiffState) => {
@@ -68,7 +73,18 @@ export function createChangedFilesReviewDiffStateSource(initialStates?: Iterable
         if (stateByPath.size === 0) return;
         const paths = Array.from(stateByPath.keys());
         stateByPath.clear();
-        for (const path of paths) emit(path);
+        emit(paths);
+    };
+
+    const clearFindContext = () => {
+        const paths: string[] = [];
+        for (const [path, state] of stateByPath) {
+            if (!state.context) continue;
+            const { context: _context, ...withoutContext } = state;
+            stateByPath.set(path, withoutContext);
+            paths.push(path);
+        }
+        if (paths.length > 0) emit(paths);
     };
 
     const prune = (allowedPaths: ReadonlySet<string>, inFlightPaths: ReadonlySet<string>) => {
@@ -83,10 +99,10 @@ export function createChangedFilesReviewDiffStateSource(initialStates?: Iterable
         for (const path of removed) {
             stateByPath.delete(path);
         }
-        for (const path of removed) emit(path);
+        emit(removed);
     };
 
-    return { getDiffState, subscribe, reset, prune, setDiffState, updateDiffState,
-        getSnapshot: () => snapshot,
+    return { getDiffState, subscribe, reset, clearFindContext, prune, setDiffState, updateDiffState,
+        getSnapshot: () => snapshot ??= new Map(stateByPath),
         subscribeAll: listener => { allListeners.add(listener); return () => { allListeners.delete(listener); }; } };
 }

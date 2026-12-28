@@ -603,6 +603,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     const tooLarge = reviewFiles.length > maxFiles || totalsChangedLines(snapshot, diffArea) > maxChangedLines;
 
     const capturedComparison = props.hunkReview?.source.kind === 'captured' ? props.hunkReview.source.comparison : null;
+    const capturedFileByPath = useCapturedFileByPath(capturedComparison, undefined, props.comparisonFiles);
     const reviewEnabled = Boolean(props.hunkReview);
     const fileViewedActive = props.hunkReview?.active !== false && props.activeReviewFile?.presented !== false;
     const suppliedFileViewed = props.fileViewed === undefined ? props.hunkReview?.fileViewed : props.fileViewed;
@@ -1042,7 +1043,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         fallbackError,
         findContext: findOpen,
         workspaceScope,
-        comparisonFiles: props.comparisonFiles,
+        capturedFileByPath,
     });
 
     const scrollToPath = React.useCallback((path: string) => {
@@ -1185,7 +1186,6 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     const publishedControllerFiles = React.useRef<readonly LiveReviewFile[] | undefined>(undefined);
     const reviewControllerFiles = React.useMemo(() => publishedControllerFiles.current = buildLiveReviewFiles(
         publishedControllerFiles.current, navigationPaths, reviewDiffs), [navigationPaths, reviewDiffs]);
-    const capturedFileByPath = useCapturedFileByPath(capturedComparison);
     const activeDiff = activeReviewPath ? capturedComparison
         ? capturedFileByPath?.get(activeReviewPath)?.evidence
         : reviewDiffs?.get(activeReviewPath)?.diff ?? activeReadOnlyDiff?.diff : null;

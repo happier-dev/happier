@@ -5,6 +5,7 @@ import { act } from 'react-test-renderer';
 import { createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import type { ScmFileStatus } from '@/scm/scmStatusFiles';
 import { useChangedFilesReviewDiffLoading } from './useChangedFilesReviewDiffLoading';
+import { useCapturedFileByPath } from '@/components/sessions/files/comparison/useCapturedFileByPath';
 import { createChangedFilesReviewFind } from './useChangedFilesReviewFind';
 import { fetchWorkspaceUnifiedDiffForPath } from '@/scm/diff/fetchWorkspaceUnifiedDiffForPath';
 import { ScmComparisonFileSchema } from '@happier-dev/protocol/scm';
@@ -31,6 +32,7 @@ const fetchDiff: NonNullable<Parameters<typeof useChangedFilesReviewDiffLoading>
 const capturedFile = ScmComparisonFileSchema.parse({ path: 'coast.ts', previousPath: 'old-coast.ts', changeKind: 'renamed',
     beforeBlobId: 'fixed-before-blob', binary: false, generated: false, lockfile: false,
     evidence: { state: 'available', unifiedDiff: diff }, occurrences: [] });
+const capturedFiles = [capturedFile];
 const capturedDiffs = new Map([['coast.ts', diff]]);
 
 describe('review Find context loading', () => {
@@ -91,12 +93,13 @@ describe('review Find context loading', () => {
         scm.read.mockReturnValue(reading.promise);
         let open = false;
         const hook = await renderHook(() => {
+            const capturedFileByPath = useCapturedFileByPath(null, undefined, kind === 'captured' ? capturedFiles : undefined);
             const loading = useChangedFilesReviewDiffLoading({ sessionId: '', isRepo: true,
                 reviewFiles: kind === 'workspace-rename' || kind === 'workspace-pending-rename' ? renamedFiles : files,
                 diffArea: kind === 'workspace-rename' ? 'both' : 'pending', selectedPath: 'coast.ts', tooLarge: false, normalizeError: String, fallbackError: 'unavailable',
                 fetchUnifiedDiffForPath: fetchDiff,
                 workspaceScope, findContext: open,
-                ...(kind === 'captured' ? { comparisonFiles: [capturedFile], providerDiffByPath: capturedDiffs } : {}) });
+                ...(kind === 'captured' ? { capturedFileByPath, providerDiffByPath: capturedDiffs } : {}) });
             const [find] = React.useState(createChangedFilesReviewFind);
             React.useEffect(() => find.connect({ paths: ['coast.ts'], diffStateSource: loading.diffStateSource, reveal() {} }), [find, loading.diffStateSource]);
             return { ...loading, find };
@@ -125,6 +128,42 @@ describe('review Find context loading', () => {
         open = false;
         await hook.rerender();
         expect(hook.getCurrent().diffStateSource.getDiffState('coast.ts')).not.toHaveProperty('context');
+    });
+
+    it.each([2, 20])('indexes %s captured paths once across Find close and reopen', async (count) => {
+        let pathReads = 0;
+        const paths = Array.from({ length: count }, (_, index) => `file-${index}.ts`);
+        const patchByPath = new Map(paths.map(path => [path, diff]));
+        const reviewFiles = paths.map(fullPath => ({ ...files[0]!, fullPath }));
+        const comparisonFiles = paths.map(path => ({ ...capturedFile, get path() { pathReads++; return path; } }));
+        const bytes = Buffer.from(baseText);
+        scm.read.mockResolvedValue({ success: true, contentBase64: bytes.toString('base64'), sizeBytes: bytes.length,
+            sha256: createHash('sha256').update(bytes).digest('hex') });
+        const hook = await renderHook((open: boolean) => useChangedFilesReviewDiffLoading({
+            sessionId: '', isRepo: true, reviewFiles, diffArea: 'pending', selectedPath: '', requestedPaths: paths,
+            tooLarge: false, normalizeError: String, fallbackError: 'unavailable', workspaceScope, findContext: open,
+            capturedFileByPath: useCapturedFileByPath(null, undefined, comparisonFiles), providerDiffByPath: patchByPath,
+        }), { initialProps: true });
+        try {
+            const expectLoaded = () => vi.waitFor(() => {
+                const state = hook.getCurrent().diffStateSource;
+                for (const path of paths) expect(state.getDiffState(path)).toMatchObject({
+                    diff, context: { status: 'loaded', baseText },
+                });
+            });
+            await expectLoaded();
+            const firstPathReads = pathReads;
+            const onSnapshot = vi.fn();
+            const unsubscribe = hook.getCurrent().diffStateSource.subscribeAll(onSnapshot);
+            await hook.rerender(false);
+            unsubscribe();
+            await hook.rerender(true);
+            await expectLoaded();
+            expect(scm.read).toHaveBeenCalledTimes(2 * count);
+            expect(scm.diff).not.toHaveBeenCalled();
+            expect({ firstPathReads, pathReads, closePublications: onSnapshot.mock.calls.length })
+                .toEqual({ firstPathReads: count, pathReads: count, closePublications: 1 });
+        } finally { await hook.unmount(); }
     });
 
     it('keeps an admitted patch read alive when Find closes', async () => {

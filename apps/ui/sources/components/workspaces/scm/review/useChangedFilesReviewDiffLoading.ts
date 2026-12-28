@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import type { ScmComparisonFile} from '@happier-dev/protocol/scm/comparison';
+import type { CapturedFileByPath } from '@/components/sessions/files/comparison/useCapturedFileByPath';
 import type { ScmDiffArea } from '@happier-dev/protocol/scm/workingSnapshot';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
@@ -60,7 +60,7 @@ export function useChangedFilesReviewDiffLoading(input: {
     fetchUnifiedDiffForPath?: ScmReviewUnifiedDiffFetcher;
     findContext?: boolean;
     workspaceScope?: WorkspaceScopeBase | null;
-    comparisonFiles?: readonly ScmComparisonFile[];
+    capturedFileByPath?: CapturedFileByPath | null;
     normalizeError: (input: unknown) => string;
     fallbackError: string;
 }) {
@@ -126,15 +126,10 @@ export function useChangedFilesReviewDiffLoading(input: {
         return () => read.abort();
     }, [findContext]);
     const { serverId, machineId, rootPath } = input.workspaceScope ?? {};
-    const comparisonFiles = input.comparisonFiles;
+    const capturedFileByPath = input.capturedFileByPath;
 
     React.useEffect(() => {
-        if (findContext) return;
-        for (const [path, state] of diffStateSource.getSnapshot()) {
-            if (!state.context) continue;
-            const { context: _context, ...withoutContext } = state;
-            diffStateSource.setDiffState(path, withoutContext);
-        }
+        if (!findContext) diffStateSource.clearFindContext();
     }, [diffStateSource, findContext]);
 
     const lastFetchAtMsByPathRef = React.useRef<Record<string, number>>({});
@@ -211,7 +206,6 @@ export function useChangedFilesReviewDiffLoading(input: {
         const ensureFindContext = async (path: string, next?: Readonly<{ diff: string; emptyFile?: true }>) => {
             const { input, fileStatusByPath } = latestRef.current;
             const findContext = input.findContext === true;
-            const comparisonFiles = input.comparisonFiles;
             const { machineId, rootPath } = input.workspaceScope ?? {};
             const previous = diffStateSource.getDiffState(path);
             const state = next ? { status: 'loaded' as const, error: null, ...next } : previous;
@@ -224,7 +218,7 @@ export function useChangedFilesReviewDiffLoading(input: {
                 if (next) setLoadedDiff(path, next.diff, next.emptyFile);
                 return;
             }
-            const captured = comparisonFiles?.find(file => file.path === path);
+            const captured = input.capturedFileByPath?.get(path);
             const scope = machineId && rootPath ? input.workspaceScope : resolveWorkspaceTargetForSession(sessionId);
             const retainCorpus = previous.status === 'loaded' && previous.context?.status === 'loaded';
             if (!retainCorpus) diffStateSource.setDiffState(path, { ...state, context: { status: 'loading' } });
@@ -413,7 +407,7 @@ export function useChangedFilesReviewDiffLoading(input: {
         snapshotSignature,
         tooLarge,
         providerDiffByPath,
-        findContext, serverId, machineId, rootPath, comparisonFiles,
+        findContext, serverId, machineId, rootPath, capturedFileByPath,
     ]);
 
     return {
