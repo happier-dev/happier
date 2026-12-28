@@ -30,14 +30,14 @@ export function useWaitingMachine(serverId: string | null, machineId: string | n
 
     if (!off) return null;
     const name = presence.sentenceName ?? presence.name ?? t('common.machine');
-    if (start?.pending) return { machineName: name, title: t('managedMachines.creation.starting', { name }), tone: 'neutral' };
     const open = (href: string) => () => { router.push(href as never); };
+    const review = start?.reviewApproval ?? (approvalId ? open(buildApprovalHref(approvalId, serverId)) : null);
+    if (start?.pending && !review) return { machineName: name, title: t('managedMachines.creation.starting', { name }), tone: 'neutral' };
     const failure = start?.failure ?? null;
     const state = managed ? describeManagedCreation(managed, { startWaiting: approvalId !== null }) : null;
     const reason = failure
         ? resolveActionExecutionFailureMessage({ ...failure, ok: false, errorCode: failure.code }, t('common.requestFailed'))
         : state && (state.tone === 'warning' || state.tone === 'danger' || approvalId !== null) ? state.line : undefined;
-    const review = start?.reviewApproval ?? (approvalId ? open(buildApprovalHref(approvalId, serverId)) : null);
     return {
         machineName: name,
         title: t('managedMachines.controller.waiting', { controller: name }),

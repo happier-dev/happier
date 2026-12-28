@@ -67,6 +67,7 @@ function StartableWorkspaceStoppedState(
   const start = power?.start;
   const offeredBeside = React.useContext(StartOfferedBeside);
   const pending = power?.starting === true;
+  const review = start?.reviewApproval;
   const failure = start?.failure ?? null;
   const wasPending = React.useRef(pending);
   const onStarted = React.useRef(props.onStarted);
@@ -76,7 +77,7 @@ function StartableWorkspaceStoppedState(
     if (wasPending.current && !pending && !failure) onStarted.current?.();
     wasPending.current = pending;
   }, [pending, failure]);
-  if (pending && props.workspaceName) {
+  if (pending && !review && props.workspaceName) {
     return (
       <SurfaceStateCard
         testID={props.testID}
@@ -99,12 +100,11 @@ function StartableWorkspaceStoppedState(
       action={
         offeredBeside
           ? null
-          : start && !pending
-            ? {
-                label: t(failure ? 'common.retry' : 'managedMachines.actions.start'),
-                onPress: start.start,
-              }
-            : props.recoveryAction ?? null
+          : review
+            ? { label: t('approvals.details'), onPress: review }
+            : start && !pending
+              ? { label: t(failure ? 'common.retry' : 'managedMachines.actions.start'), onPress: start.start }
+              : props.recoveryAction ?? null
       }
     />
   );
