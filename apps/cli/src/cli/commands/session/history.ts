@@ -358,9 +358,12 @@ export async function cmdSessionHistory(
     : undefined;
   const fixedServer = selectedHome?.fixedServer;
   const readCredentials = fixedServer ? () => readCredentialsForServerIdFn(fixedServer.serverId) : deps.readCredentialsFn;
+  // Named on its own: spread inline among this many options, TypeScript forgets that both parts come together.
+  const homeTarget: Readonly<{ serverId?: undefined; serverApiUrl?: undefined } | { serverId: string; serverApiUrl: string }> = fixedServer
+    ? { serverId: fixedServer.serverId, serverApiUrl: fixedServer.serverApiUrl } : {};
   const actionExecutor = createCliActionExecutorFromCredentials({
     credentials,
-    ...(fixedServer ? { serverId: fixedServer.serverId, serverApiUrl: fixedServer.serverApiUrl } : {}),
+    ...homeTarget,
     ...(selectedHome?.serverIdentityId ? { serverIdentityId: selectedHome.serverIdentityId } : {}),
     ...(!follow ? { includeInheritedHistory: true as const } : {}),
     ...(follow && deps.initialFollowCursor === undefined ? { readCredentials } : {}),
