@@ -2076,6 +2076,40 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.events.indexOf('apply:next')).toBeLessThan(harness.events.indexOf('send'));
     await harness.coordinator.dispose();
   });
+  it('restores the opened Team credential when a different credential is taken back before sending', async () => {
+    const selection = native('shared-model');
+    const opened: TeamCredentialProviderModelSelectionV1 = {
+      kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'credential-a',
+      expectedResourceRevision: 3, deliveryMode: 'brokered',
+      agentTargetKey: selection.agentTargetKey, modelId: selection.modelId,
+    };
+    const { kind: _kind, ...identity } = opened;
+    const activeRef = { source: 'team_resource' as const, ...identity };
+    let metadata = createModelIntentV2MetadataCasCandidate({
+      selection: { v: 2, updatedAt: 0, ref: { ...activeRef, resourceId: 'credential-b' } },
+    }).update({});
+    const initialTarget = { ...authorized(selection, 'restart_session'), readAppliedTeamCredentialModel: () => opened };
+    const harness = createHarness({
+      initialTarget,
+      authorize: async next => authorized(next, 'restart_session'),
+      readModelSelectionIntent: () => readSessionModelSelectionV2FromMetadata(metadata),
+      publishIntent: async ref => {
+        const candidate = 'source' in ref
+          ? createModelIntentV2MetadataCasCandidate({ selection: { v: 2, updatedAt: 0, ref } })
+          : createModelIntentMetadataCasCandidate({ selection: ref });
+        metadata = candidate.update(metadata);
+        const { accepted, updatedAt } = candidate.readState();
+        return { accepted, updatedAt: updatedAt ?? 0 };
+      },
+    });
+    try {
+      expect(await harness.coordinator.unarm()).toMatchObject({ ok: true, status: 'already_active' });
+      expect(readSessionModelSelectionV2FromMetadata(metadata)?.ref).toEqual(activeRef);
+      expect(harness.coordinator.readArmedSelection()).toBeNull();
+      expect(harness.applyRuntime).not.toHaveBeenCalled();
+    } finally { await harness.coordinator.dispose(); }
+  });
+
   it('un-arms a deferred live model without applying it or sending', async () => {
     const harness = createNativeHarness();
     await harness.coordinator.submit(native('next'), { source: 'command', applyTiming: 'next_prompt' });

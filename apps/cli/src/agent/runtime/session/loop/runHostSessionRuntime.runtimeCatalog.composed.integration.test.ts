@@ -112,6 +112,8 @@ import {
   type BackendTargetRefV2Input,
 } from '@happier-dev/protocol';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { SessionModelMutationReversalV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { emptyMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -630,6 +632,7 @@ function createSessionFixture(sessionId: string, managedMcpSelection: HarnessMan
     checkCurrentPublisherAuthority: vi.fn(async () => true),
     hasOwnerMetadataAuthority: vi.fn(() => true),
     canWriteOwnerMetadata: vi.fn(() => true),
+    recordAcceptedTeamCredentialBinding: ApiSessionClient.prototype.recordAcceptedTeamCredentialBinding,
     on: vi.fn(sessionBoundary.on.bind(sessionBoundary)),
     off: vi.fn(sessionBoundary.off.bind(sessionBoundary)),
     onUserMessage: vi.fn(),
@@ -13137,6 +13140,105 @@ describe('runHostSessionRuntime', () => {
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
     expect(publishOwnerRuntimeFacts).toHaveBeenCalledWith({ modelIntent: { selection, notBefore: expect.any(Number) } });
     expect(ownerMetadata.modelSelectionIntentV1).toMatchObject({ selection });
+  });
+
+  it.each(['another model', 'Agent process exit'] as const)('reopens on the accepted brokered Team credential after %s', async reason => {
+    const harness = createHarness();
+    const agentId = 'acme-team-model-reopen';
+    const target = { kind: 'backend', backendId: agentId } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(target);
+    const teamModel = (resourceId: string, modelId: string) => ({
+      source: 'team_resource' as const, resourceId, teamId: 'team', expectedResourceRevision: 3,
+      deliveryMode: 'brokered' as const, agentTargetKey, modelId,
+    });
+    const first = teamModel('credential-a', 'shared-model');
+    const chosen = teamModel('credential-b', first.modelId);
+    const next = reason === 'another model' ? teamModel(chosen.resourceId, 'another-model') : chosen;
+    const selection = { v: 2 as const, ref: first, updatedAt: 1 };
+    const acceptedAtLaunch = sessionModelSelectionV2TeamBindingIntent(selection);
+    harness.config.flavor = agentId;
+    harness.config.policyAgentId = agentId;
+    harness.opts.backendTarget = target;
+    harness.opts.modelSelection = selection;
+    harness.session.canWriteOwnerMetadata.mockReturnValue(false);
+    // Session metadata transport is the existing offline fixture. The accepted
+    // binding is held and read by the real client, initially from its Home tuple.
+    const client = createTestApiSessionClient(ApiSessionClient, harness.opts.credentials!.token,
+      createPlainSessionFixture({ id: harness.session.sessionId, acceptedTeamCredentialBinding: acceptedAtLaunch }));
+    harness.session.getAcceptedTeamCredentialBinding = client.getAcceptedTeamCredentialBinding.bind(client);
+    harness.session.recordAcceptedTeamCredentialBinding = client.recordAcceptedTeamCredentialBinding.bind(client);
+    onTestFinished(() => client.close());
+
+    let ownerMetadata = { modelSelectionIntentV2: selection };
+    let homeBinding = acceptedAtLaunch;
+    const publishOwnerRuntimeFacts: PublishSessionOwnerRuntimeFacts = async facts => {
+      if (!facts.modelIntent) return;
+      const write = createSessionModelIntentCandidate(facts.modelIntent, undefined);
+      ownerMetadata = write.update(ownerMetadata);
+      const modelIntent = write.readState();
+      if (modelIntent.accepted) homeBinding = sessionModelSelectionV2TeamBindingIntent(ownerMetadata.modelSelectionIntentV2);
+      return { modelIntent };
+    };
+
+    const contributions = createExternalContributionFixtures(agentId);
+    const opened: Array<{ resourceId: string; modelId: string }> = [];
+    const plan = await createNativeAgentRuntimeSessionPlanFixture({
+      backend: contributions.backend, agent: contributions.agent, lease: createReplacementLease(agentId),
+      createSessionHostServiceOwners: createReplacementHostOwners,
+      sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false, configuration: true },
+      sessionInput: buildPluginSessionBindingInput({
+        credentials: harness.opts.credentials, directory: harness.opts.directory, backendTarget: target,
+        modelSelection: selection, teamCredentialBindings: [acceptedAtLaunch],
+      }),
+      // Materialization is a daemon RPC. This boundary serves only the source
+      // currently accepted by Home; brokered selection can open a different model.
+      prepareTeamCredentialProviderBinding: async request => {
+        if (request.resourceId !== homeBinding.resourceId) throw new SessionTeamCredentialLaunchUnavailableError();
+        return {
+          providerBinding: {
+            source: { kind: 'team_resource', resourceId: request.resourceId, resourceRevision: request.expectedResourceRevision },
+            upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8741/v1', credential: 'apiKey' },
+            model: { id: request.modelId, name: request.modelId }, materialization: { v: 1, kind: 'spawnEnv' },
+          },
+          environmentOverlay: [], additionalRedactionValues: [], cleanup() {},
+        };
+      },
+      runtime: { sessions: { async open(request, context) {
+        const binding = request.providerBinding;
+        if (binding?.source?.kind !== 'team_resource') throw new Error('Expected the brokered Team binding');
+        opened.push({ resourceId: binding.source.resourceId, modelId: binding.model.id });
+        const models = context.session.services.models.bind({
+          read: () => ({ models: null, currentModelId: binding.model.id }), subscribe: () => ({ dispose() {} }),
+        });
+        return {
+          async updateConfiguration() { return { status: 'applied', changed: ['model'] }; },
+          async send() { return { status: 'admitted' }; },
+          watch() { return { dispose() {} }; },
+          async dispose() { models.dispose(); },
+        };
+      } } },
+    });
+    setSessionRuntimeFactory(harness.config, async params => ({
+      ...await plan.config.createSessionRuntime(params),
+      publishOwnerRuntimeFacts,
+    }));
+    harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
+    harness.deps.createProviderEnforcedPermissionHandlerFn = () => new ProviderEnforcedPermissionHandler(
+      harness.session, { logPrefix: '[TeamModelReopen]' });
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      const reopen = () => params.runtime.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
+      const choose = (ref: typeof chosen) => params.transitionModelSelectionBeforePrompt!(ref, async transfer => {
+        await transfer({ abortSignal: new AbortController().signal, dispatch: async () => {} });
+      }, { run: reopen });
+      await expect(choose(chosen)).resolves.toMatchObject({ ok: true, status: 'applied' });
+      if (reason === 'another model') {
+        await expect(choose(next)).resolves.toMatchObject({ ok: true, status: 'applied' });
+      } else {
+        await reopen();
+      }
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    expect(opened).toEqual([first, chosen, next].map(({ resourceId, modelId }) => ({ resourceId, modelId })));
   });
 
   it('applies a model choice where nobody can write the owner record, and hands it back to be saved', async () => {

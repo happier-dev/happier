@@ -4,7 +4,7 @@ import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { unavailableWidgetMentions } from '@/agent/runtime/turns/resolveWidgetMentionReferences';
 import { resolvePermissionModeForQueueingUserMessage } from '@/agent/runtime/permissions/modeFromUserMessage';
-import { areConnectedAccountSessionModelRefsEqual, createPersonalSessionModelSelection, isSessionModelRefSourceBound, SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { areConnectedAccountSessionModelRefsEqual, createPersonalSessionModelSelection, isSessionModelRefSourceBound, SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId, sessionModelSelectionV2TeamBindingIntent, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { resolveSessionMcpNativeLaunchMaterial } from '@/mcp/runtime/sessionMcpNativeLaunchMaterial';
 import { resolveAgentLaunchNativeHomeDirectory } from '@/daemon/agentIsolation/agentLaunchNativeHome';
@@ -216,7 +216,7 @@ import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge
 import { observeCanonicalSessionStateMetadata } from '@/agent/runtime/state/observeCanonicalSessionStateMetadata';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
 import type { runSessionLoopLifecycle, SessionLoopLifecycleDeps } from '@/agent/runtime/session/loop/lifecycle';
-import { createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
+import { applyModelIntentSessionMetadata, clearModelIntentSessionMetadata, createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import {
   registerSessionRollbackRpcHandler,
   resolveSessionRollbackRuntimeFacet,
@@ -2432,6 +2432,7 @@ async function runHostedSessionRuntime(
     | 'hasOwnerMetadataAuthority'
     | 'checkCurrentPublisherAuthority'
     | 'getMetadataSnapshot'
+    | 'recordAcceptedTeamCredentialBinding'
     | 'updateMetadataAsCurrentPublisher'
   > = currentLifecycleSession;
   const checkCurrentModelPublisherAuthority = async (): Promise<boolean> => {
@@ -3609,6 +3610,8 @@ async function runHostedSessionRuntime(
     ...(admittedSessionAgent ? { catalogEntry: agentToolCapabilities } : {}), sessionRunning: true });
   // A failure reaches the start where it awaits these facts, after the Agent opened.
   void capabilityApplyAgentFacts.then(read => { readCapabilityApplyAgentFacts = read; }, () => undefined);
+  // The runner holds model choices whose owner envelope it cannot write.
+  let heldModelIntent: Metadata | null = null;
   const sessionRuntimeParams: HostSessionRuntimeFactoryParams = {
     readCapabilityApplyAgentFacts: metadata => readCapabilityApplyAgentFacts?.(metadata),
     deferNativeForkOpenAttestation: commit => { commitNativeForkOpen = commit; },
@@ -3688,7 +3691,18 @@ async function runHostedSessionRuntime(
     pendingQueueDeliveryTiming,
     permissionHandler,
     getPermissionMode: () => permissionHandler.getPermissionMode(),
-    readConfigurationMetadata: () => permissionModeState.readConfigurationMetadata(session),
+    readConfigurationMetadata: () => {
+      const metadata = permissionModeState.readConfigurationMetadata(session);
+      if (!heldModelIntent) return metadata;
+      const { modelSelectionIntentV2: _previous, ...rest } = clearModelIntentSessionMetadata(metadata ?? runtimeMetadata);
+      const { modelSelectionIntentV2, modelSelectionIntentV1, modelOverrideV1 } = heldModelIntent;
+      return {
+        ...rest,
+        ...(modelSelectionIntentV2 === undefined ? {} : { modelSelectionIntentV2 }),
+        ...(modelSelectionIntentV1 === undefined ? {} : { modelSelectionIntentV1 }),
+        ...(modelOverrideV1 === undefined ? {} : { modelOverrideV1 }),
+      };
+    },
     getWorkspaceWrites: sessionRoleContext.readWorkspaceWrites,
     resolveFreshSessionSystemPrompt,
     memoryRecallGuidanceEnabled,
@@ -4040,8 +4054,6 @@ async function runHostedSessionRuntime(
     snapshot?.currentModelEvidence === 'request_ack'
       ? null
       : readNonBlankOpaqueIdentifier(snapshot?.currentModelId);
-  // Where nobody on this computer can write the owner's record, this process keeps the Session's model choice.
-  let heldModelIntent: Metadata | null = null;
   modelTransitionCoordinator = createSessionModelTransitionCoordinator({
     runId: sessionTag,
     agentTargetKey: modelTargetKey,
@@ -4083,7 +4095,21 @@ async function runHostedSessionRuntime(
         },
         publishToDaemon: publishOwnerRuntimeFacts && (async facts => {
           const receipt = await publishOwnerRuntimeFacts(facts);
-          if (receipt?.modelIntent) state = receipt.modelIntent;
+          if (!receipt?.modelIntent) return;
+          state = receipt.modelIntent;
+          if (!state.accepted || state.updatedAt === null) return;
+          // The protected runner cannot read the accepted intent from the owner's envelope.
+          // Keep the exact choice and the matching sidecar for the next native open.
+          const metadata = clearModelIntentSessionMetadata(modelTransitionMetadataSession.getMetadataSnapshot() ?? runtimeMetadata);
+          if ('source' in selection) {
+            const intent = { v: 2 as const, ref: selection, updatedAt: state.updatedAt };
+            modelTransitionMetadataSession.recordAcceptedTeamCredentialBinding(sessionModelSelectionV2TeamBindingIntent(intent));
+            heldModelIntent = { ...metadata, modelSelectionIntentV2: intent };
+          } else {
+            const { modelSelectionIntentV2: _previous, ...rest } = metadata;
+            modelTransitionMetadataSession.recordAcceptedTeamCredentialBinding({ v: 1, slot: { kind: 'provider_model' }, resourceId: null });
+            heldModelIntent = applyModelIntentSessionMetadata(rest, { v: 1, selection, updatedAt: state.updatedAt });
+          }
         }),
       });
       if (written === 'not_kept') {

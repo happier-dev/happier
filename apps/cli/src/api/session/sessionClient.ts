@@ -5926,6 +5926,10 @@ export class ApiSessionClient extends EventEmitter {
         return this.acceptedTeamCredentialBindingSnapshot;
     }
 
+    recordAcceptedTeamCredentialBinding(binding: NonNullable<ReturnType<ApiSessionClient['getAcceptedTeamCredentialBinding']>>): void {
+        this.acceptedTeamCredentialBindingSnapshot = binding;
+    }
+
     getPendingMessageEditHoldIds(): readonly string[] | null {
         return this.interactionApi.getPendingMessageEditHoldIds();
     }

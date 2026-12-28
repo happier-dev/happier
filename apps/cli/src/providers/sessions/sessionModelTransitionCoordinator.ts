@@ -1449,6 +1449,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       } else {
         target = promptEchoesActiveTarget || carriesSharedGateway
           || (proposal.source !== 'prompt' && carriesActiveConnectedAccountSelection)
+          || (explicitModel?.ref.source === 'team_resource'
+            && sameTeamResourceBinding(explicitModel.ref, activeTeam)
+            && sameSelection(activeTarget.selection, proposal.selection))
           || carriesOpenedSelection ? activeTarget
           : await params.authorize(proposal.selection, proposal.callerInputConstraints);
       }
@@ -2661,10 +2664,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         awaitingRuntimeConfirmation = { basis: activeTarget };
       }
       const applied = takesBackArmedChoice ? activeTarget : awaitingRuntimeConfirmation?.basis ?? activeTarget;
+      const appliedRef = readTransitionModelRef(applied);
       return await submit(
-        applied.connectedAccountSelection
-          ?? (running === null || running === applied.selection.modelId ? applied.selection
-            : { ...readTransitionModelRef(applied), modelId: running }),
+        running === null || applied.connectedAccountSelection ? appliedRef : { ...appliedRef, modelId: running },
         { source: 'command', ...(callerInputConstraints ? { callerInputConstraints } : {}) },
       );
     },
