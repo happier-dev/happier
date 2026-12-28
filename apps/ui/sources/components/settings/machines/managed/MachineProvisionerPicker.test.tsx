@@ -146,7 +146,7 @@ async function installBundledMachinePlugins(cold = false) {
 
 // Controller-only empty/loading states require a settled Account catalog with
 // no offers; a missing Account answer is an availability failure instead.
-async function publishNoAccountProvisioners(serverId: string, accountId = 'owner') {
+async function publishNoAccountProvisioners(serverId: string, accountId = 'owner', availabilityCursor = 1) {
   const { vercel, lima, e2b, freestyle, maritime } = await installBundledMachinePlugins();
   const { PluginAccountAvailabilityIntentReadResponseV1Schema } = await import('@happier-dev/protocol/plugins/availability');
   const { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
@@ -156,11 +156,11 @@ async function publishNoAccountProvisioners(serverId: string, accountId = 'owner
     scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId },
     snapshot: {
       // This fixture settles Account offers, not the selected daemon's plugin census.
-      availabilityCursor: 1, inventoryComplete: false, materializations: [], snapshots: [],
+      availabilityCursor, inventoryComplete: false, materializations: [], snapshots: [],
       intentReads: [vercel, lima, e2b, freestyle, maritime].map(({ id: pluginId }) => ({
         pluginId,
         response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
-          availabilityCursor: 1, hostingCapability: { enabled: false },
+          availabilityCursor, hostingCapability: { enabled: false },
           intent: { pluginId, desiredVersion: null, enabled: false, offlineUiHosting: 'disabled', writableCollections: [], revision: 'disabled' },
           release: null, packageAssets: [], uiArtifacts: [],
         }),
@@ -2083,6 +2083,41 @@ describe('provisioner picker demand', () => {
       }));
       await flushHookEffects();
       expect(reads.list).toBe(selectedReads);
+    } finally { await hook.unmount(); }
+  });
+
+  it.each([false, true])('updates settled Account offers while open (controller=%s)', async (withController) => {
+    const { serverId, reads } = await arrangeCatalog({ home: 'live-account-offers' });
+    const otherHome = await harness.addHome({ name: 'Other', serverUrl: 'https://other-live-offers.example',
+      serverIdentityId: 'srv_other_live_offers', accountId: 'owner', currentAccount: true, active: false });
+    const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const publishOffers = (home: string) => replacePluginAccountAvailabilityProjection({
+      scope: { serverId: resolveServerProfileScopeIdForIdentifier(home), accountId: 'owner' },
+      snapshot: { availabilityCursor: 2, inventoryComplete: false, intentReads: [], materializations: [], snapshots: [] },
+    });
+    const controller = withController ? { machineId: 'controller', installationId: 'controller-installation' } : undefined;
+    const { useManagedProvisioners } = await import('./useManagedProvisioners');
+    const hook = await renderHook(() => useManagedProvisioners(serverId, undefined, controller));
+    const hasVercel = () => hook.getCurrent().provisioners.some(row => row.contribution.pluginId === 'happier.machine.vercel');
+    try {
+      await waitForHomeGovernance(() => {
+        expect(hook.getCurrent().current).toBe(true);
+        expect(hasVercel()).toBe(false);
+      });
+      await act(async () => publishOffers(otherHome));
+      await flushHookEffects();
+      expect(hasVercel()).toBe(false);
+      expect(reads.list).toBe(withController ? 1 : 0);
+
+      await act(async () => publishOffers(serverId));
+      await waitForHomeGovernance(() => expect(hasVercel()).toBe(true));
+      await act(async () => publishNoAccountProvisioners(serverId, 'owner', 3));
+      await waitForHomeGovernance(() => {
+        expect(hook.getCurrent().current).toBe(true);
+        expect(hasVercel()).toBe(false);
+      });
+      expect(reads.list).toBe(withController ? 1 : 0);
     } finally { await hook.unmount(); }
   });
 
