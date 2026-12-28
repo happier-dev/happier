@@ -126,7 +126,8 @@ function LegacyProfileEditFormReady({
     const initialProfile = React.useRef(profile).current;
     const { theme, rt } = useUnistyles();
     const router = useRouter();
-    const editorRouteKey = React.useContext(NavigationRouteContext)?.key;
+    const editorRoute = React.useContext(NavigationRouteContext);
+    const appStackEditorRouteKey = editorRoute?.name === 'new/pick/profile-edit' ? editorRoute.key : undefined;
     const { previewMachineId: previewMachineParam } = useLocalSearchParams<{ previewMachineId?: string | string[] }>();
     const previewMachineIdParam = Array.isArray(previewMachineParam) ? previewMachineParam[0] : previewMachineParam;
     const selectedIndicatorColor = rt.themeName === 'dark' ? theme.colors.text.primary : theme.colors.button.primary.background;
@@ -228,9 +229,10 @@ function LegacyProfileEditFormReady({
     }, [favoriteMachines, machines, previewMachineId, toggleFavoriteMachineId]);
 
     const showMachinePreviewPicker = React.useCallback(() => {
-        if (Platform.OS !== 'web') {
+        // A route picker can set params only on an editor in its own stack.
+        if (Platform.OS !== 'web' && appStackEditorRouteKey) {
             const params = {
-                ...(editorRouteKey ? { editorRouteKey } : {}),
+                editorRouteKey: appStackEditorRouteKey,
                 ...(previewMachineId ? { selectedId: previewMachineId } : {}),
             };
             router.push({ pathname: '/new/pick/preview-machine', params } as any);
@@ -245,7 +247,7 @@ function LegacyProfileEditFormReady({
                 dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.85, size: 'md' as const },
             },
         });
-    }, [MachinePreviewModalWrapper, editorRouteKey, previewMachineId, router]);
+    }, [MachinePreviewModalWrapper, appStackEditorRouteKey, previewMachineId, router]);
 
     const profileDocs = React.useMemo(() => {
         if (!profile.isBuiltIn) return null;

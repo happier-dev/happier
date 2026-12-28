@@ -124,22 +124,16 @@ describe('PreviewMachinePickerScreen', () => {
         await screen.unmount();
     });
 
-    it.each([
-        { entry: 'Settings', editorName: 'settings/profiles/detail', olderDraft: [] },
-        {
-            entry: 'New Session',
-            editorName: 'new/pick/profile-edit',
-            olderDraft: [{
-                key: 'older-draft',
-                name: 'new',
-                path: '/new',
-                params: { dataId: 'draft-1', machineId: 'launch-machine' },
-            }],
-        },
-    ])('returns the preview Machine to the editor opened from $entry', async ({ editorName, olderDraft }) => {
-        const editor = { key: 'profile-editor', name: editorName, params: { profileId: 'my-profile' } };
+    it('sends the preview selection to the New Session editor above the draft', async () => {
+        const olderDraft = {
+            key: 'older-draft',
+            name: 'new',
+            path: '/new',
+            params: { dataId: 'draft-1', machineId: 'launch-machine' },
+        };
+        const editor = { key: 'profile-editor', name: 'new/pick/profile-edit', params: { profileId: 'my-profile' } };
         const preview = { key: 'preview-machine-route', name: 'new/pick/preview-machine' };
-        const routes = [...olderDraft, editor, preview];
+        const routes = [olderDraft, editor, preview];
         routeParamsState.value = { editorRouteKey: editor.key };
         navigationMock.getState = () => ({ index: routes.length - 1, routes });
         const PreviewMachinePickerScreen = (await import('@/app/(app)/new/pick/preview-machine')).default;

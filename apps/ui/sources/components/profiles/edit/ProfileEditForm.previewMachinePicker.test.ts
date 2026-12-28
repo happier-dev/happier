@@ -135,14 +135,14 @@ function buildProfile(): AIBackendProfile {
 }
 
 describe('ProfileEditForm (native preview machine picker)', () => {
-    it('opens a picker screen instead of a modal overlay on native', async () => {
+    it('opens the picker screen for a native New Session editor', async () => {
         capture.reset();
         boundarySpies.push.mockClear();
         boundarySpies.show.mockClear();
         boundarySpies.alert.mockClear();
 
 
-        await renderScreen(React.createElement(NavigationRouteContext.Provider, { value: { key: 'profile-editor', name: 'settings/profiles/detail' } }, React.createElement(ProfileEditForm, {
+        await renderScreen(React.createElement(NavigationRouteContext.Provider, { value: { key: 'profile-editor', name: 'new/pick/profile-edit' } }, React.createElement(ProfileEditForm, {
             profile: buildProfile(),
             machineId: null,
             onSave: () => true,
