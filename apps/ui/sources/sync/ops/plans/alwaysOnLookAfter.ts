@@ -302,7 +302,6 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
     const { lifetime, offer, seed } = params;
     const { scope } = lifetime;
     if (offer.kind === 'unavailable') return refused(null);
-    if (offer.kind === 'hosted' && offer.status === 'available') return await openAlwaysOnPlanCheckout(scope, offer);
     const { automationId, triggerId, check } = seed;
     const input = buildHealthCheckMonitorPlacementInputV1({ automationId, triggerId, check,
         ...(seed.placement === 'edited' ? { expectedRevision: seed.expectedRevision, preserveEnabled: true } : { expectedRevision: null,
@@ -311,6 +310,7 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
             ...(seed.startsNothing && { startsNothing: seed.startsNothing }),
             ...(seed.subject && { subject: seed.subject }) }) });
     if (!input) return HOME_UNSUPPORTED;
+    if (offer.kind === 'hosted' && offer.status === 'available') return await openAlwaysOnPlanCheckout(scope, offer);
     try {
         // Every cloud check in use: one more pack first, as the press named it.
         if (seed.placement === 'new' && needsHomeCheckPack(offer, seed.subject)) {

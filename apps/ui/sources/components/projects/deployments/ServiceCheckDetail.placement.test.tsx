@@ -856,6 +856,27 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
     }
   });
 
+  it('Free: a saved Telemetry Key flow stays on its Machine without opening checkout', async () => {
+    Platform.OS = 'web';
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    const keyFlow = { ...check, kind: { pluginId: 'happier.telemetry', localId: 'key-flow' },
+      config: { environmentId: 'staging', windowMs: 60_000,
+        measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' },
+        threshold: { operator: 'above', value: 50 } } };
+    const view = await mount('free', { source: { subject: staging, checks: [keyFlow] } });
+    try {
+      await view.choose('alwaysOn');
+      await vi.waitFor(() => expect(view.notice()).toBe(t('alwaysOnLookAfter.monitorHomeUnsupported', { home: HOME })));
+      expect(view.apply()).toBeFalsy();
+      expect(open).not.toHaveBeenCalled();
+      expect(view.placements).toEqual([]);
+      expect(view.source()?.checks).toEqual([keyFlow]);
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
   it('Free: choosing the Home prices Always-On and its press opens the plan checkout, placing nothing', async () => {
     Platform.OS = 'web';
     const open = vi.fn();

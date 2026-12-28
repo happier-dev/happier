@@ -5,6 +5,7 @@ import {
   AlwaysOnPlacementChoice,
   type AlwaysOnPlacement,
 } from '@happier-dev/plugin-ui/components';
+import { buildHealthCheckMonitorPlacementInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
@@ -89,8 +90,11 @@ export function ServiceCheckPlacement(props: Readonly<{
   const value = choice?.key === key ? choice.value : saved;
   const home = offer.homeName;
   const subject = seed.placement === 'machine' ? seed.source.config.subject : seed.subject;
-  const room = value === 'alwaysOn' ? describeHomeCheckRoom(offer, subject) : null;
   const check = seed.placement === 'machine' ? seed.source.config.checks.find(candidate => candidate.checkId === checkId) : undefined;
+  const homeNotice = seed.placement === 'machine' && value === 'alwaysOn' && (!check || !buildHealthCheckMonitorPlacementInputV1({
+    automationId: seed.automationId, triggerId: seed.source.triggerId, expectedRevision: null, check, subject,
+  })) ? t('alwaysOnLookAfter.monitorHomeUnsupported', { home }) : null;
+  const room = value === 'alwaysOn' && !homeNotice ? describeHomeCheckRoom(offer, subject) : null;
   const halfMoved = seed.placement === 'machine' && findHomeCopy(seed, checkId) !== undefined;
   // Only a check that moves to the Home needs room there; one already on it keeps its place.
   const moving = value !== saved && !halfMoved ? room : null;
@@ -99,8 +103,8 @@ export function ServiceCheckPlacement(props: Readonly<{
   // A check no machine made has none to go back to (moveHealthCheckToMachine refuses it): said at the choice, before Save.
   const machineNotice = seed.placement === 'home' && value === 'machine' && (!seed.machineSource || seed.definition.kind === 'daemon_offline')
     ? t('alwaysOnLookAfter.monitorNeedsMachine', { home }) : null;
-  const canApply = value !== saved && !moving?.blocked && offNotice === null && machineNotice === null;
-  const notice = machineNotice ?? offNotice ?? (outcome?.key === key ? outcome.value : halfMoved ? null : room?.notice ?? null);
+  const canApply = value !== saved && !moving?.blocked && offNotice === null && machineNotice === null && homeNotice === null;
+  const notice = machineNotice ?? homeNotice ?? offNotice ?? (outcome?.key === key ? outcome.value : halfMoved ? null : room?.notice ?? null);
   const apply = async () => {
     if (applying || !lifetime?.isCurrent()) return;
     setApplying(true);
