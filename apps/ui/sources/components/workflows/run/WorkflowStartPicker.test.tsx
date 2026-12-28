@@ -158,6 +158,7 @@ type StartRequest = Parameters<
 };
 const startRequests: StartRequest[] = [];
 let executeStart: ((request: StartRequest) => Promise<unknown>) | null = null;
+let repositoryDefinitionAction: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
 let delayedRead: Promise<Response> | null = null;
 let artifactReadStatus: number | null = null;
 let startRefusal: Readonly<{ errorCode: string; error: string }> | null = null;
@@ -325,6 +326,7 @@ beforeEach(async () => {
   artifacts.clear();
   startRequests.length = 0;
   executeStart = null;
+  repositoryDefinitionAction = null;
   delayedRead = null;
   artifactReadStatus = null;
   startRefusal = null;
@@ -412,14 +414,16 @@ beforeEach(async () => {
           return Response.json(payload, { status: statusCode });
         }
       }
-      const actionResponse = await runAction.handle(request.url, {
+      const actionInit = {
         method: request.method,
         headers: request.headers,
         ...(request.body === undefined
           ? {}
           : { body: JSON.stringify(request.body) }),
         signal: request.signal,
-      });
+      };
+      const actionResponse = await runAction.handle(request.url, actionInit)
+        ?? await repositoryDefinitionAction?.handle(request.url, actionInit);
       if (actionResponse) return actionResponse;
       if (
         request.path === '/v1/features' ||
@@ -1796,6 +1800,93 @@ describe('WorkflowStartPicker plugin workflows', () => {
       });
     },
   );
+  it('reopens a pinned repository Start in its original checkout and Account', async () => {
+    const { Dimensions } = await import('react-native');
+    const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1400, height: 900, fontScale: 1, scale: 1 });
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { AppPaneScopeHost } = await import('@/components/appShell/panes/AppPaneScopeHost');
+    const { SessionRightSidebarProvider } = await import('@/components/sessions/panes/SessionRightPanel');
+    const { SessionWorkflowStartDetails } = await import('@/components/sessions/agents/launch/SessionWorkflowStartDetails');
+    const { useRegisterSessionPaneDriver } = await import('@/components/sessions/panes/useRegisterSessionPaneDriver');
+    const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the Session Account');
+    const { serverId, accountId } = lifetime.scope;
+    const session = createSessionFixture({ serverId });
+    storage.setState({ sessions: { [session.id]: session } });
+    storage.getState().applyLocalSettings({ paneArrangement: 'session', uiMultiPanePanelsEnabled: true }, { source: 'ui' });
+    const path = '.happier/workflows/pinned.yaml';
+    const workflow = `repo:${path}`;
+    const project = { machineId: 'machine-1', directory: '/original-checkout' };
+    const definition = BUILTIN_WORKFLOW_CATALOG_V1.find(entry => entry.id === 'builtin:plan-with-a-panel')!.definition;
+    const reads: unknown[] = [];
+    repositoryDefinitionAction = await createExternalActionAccountHttpBoundary({
+      serverUrl: 'http://workflow-picker.test', serverIdentityId: 'srv_workflow-picker-home',
+      accountId, machineId: project.machineId, actionId: 'workflow.definition.get', tokenEpoch: 0,
+      execute: (input, { target }) => {
+        reads.push({ input, target });
+        return { workflow, path, digest: 'a'.repeat(64), consent: 'review_required',
+          document: { kind: 'happier.workflow', version: 1, title: 'Pinned checkout workflow', definition }, yaml: 'version: 1\n' };
+      },
+    });
+    let pane!: ReturnType<typeof useAppPaneScope>;
+    let openStart!: ReturnType<typeof useSessionBuiltinWorkflowStart>;
+    function SessionPane() {
+      const scopeId = useRegisterSessionPaneDriver(session.id, serverId);
+      pane = useAppPaneScope(scopeId);
+      openStart = useSessionBuiltinWorkflowStart({ sessionId: session.id, serverId, scopeId });
+      return <AppPaneScopeHost scopeId={scopeId} arrangement="session" main={<>{'Session chat'}</>}
+        wrapScopeContent={content => <SessionRightSidebarProvider sessionId={session.id} scopeId={scopeId}>
+          {content}
+        </SessionRightSidebarProvider>} />;
+    }
+    const render = (binding: typeof lifetime) => <ModalProvider><AppPaneProvider>
+      <SessionViewerSourceAccountScopeProvider accountLifetime={binding}>
+        <SessionPane />
+      </SessionViewerSourceAccountScopeProvider>
+    </AppPaneProvider></ModalProvider>;
+    const screen = await renderScreen(render(lifetime));
+    try {
+      await act(async () => openStart({ name: 'Pinned checkout workflow', source: { kind: 'repo', workflow }, repositoryProject: project }));
+      const { DetailsSurfaceFallback } = await import('@/components/appShell/panes/details/surfaces/DetailsSurfaceFallback');
+      await vi.waitFor(() => expect({
+        composers: screen.root.findAllByType(WorkflowRunComposer).length,
+        fallbacks: screen.root.findAllByType(DetailsSurfaceFallback).map(node => [node.props.status, node.props.reason]),
+        checkoutReads: reads.length,
+      }).toEqual({ composers: 1, fallbacks: [], checkoutReads: 1 }));
+      const firstTab = pane.scopeState?.details.tabs.find(tab => tab.kind === 'workflowStart');
+      if (!firstTab) throw new Error('Expected the repository Start tab');
+      await act(async () => { pane.pinDetailsTab(firstTab.key, { persist: false }); });
+      await act(async () => pane.closeDetails());
+      await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));
+      const pinned = pane.scopeState?.details.tabs.find(tab => tab.key === firstTab.key);
+      expect(pinned?.isPinned).toBe(true);
+      if (!pinned) throw new Error('Expected the pinned repository Start tab');
+      await act(async () => storage.setState({ sessions: { [session.id]: {
+        ...session, metadata: { ...session.metadata!, path: '/different-session-checkout' },
+      } } }));
+      await act(async () => pane.openDetailsTab(pinned, { intent: 'pinned' }));
+      await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(1));
+      const expectedRead = { input: { workflow }, target: { kind: 'machine', machineId: project.machineId, project } };
+      expect(reads).toMatchObject([expectedRead, expectedRead]);
+      const retainedDetails = screen.findByType(SessionWorkflowStartDetails).props;
+      await act(async () => home.switchAccount('picker', 'second-account'));
+      const next = captureActiveServerAccountScopeLifetime();
+      expect(next?.scope).toEqual({ serverId, accountId: 'second-account' });
+      if (!next) throw new Error('Expected the second Account');
+      // Exercise the held tab at the real surface boundary after the old pane's Account is retired.
+      await screen.update(<SessionViewerSourceAccountScopeProvider accountLifetime={next}>
+        <SessionWorkflowStartDetails {...retainedDetails} />
+      </SessionViewerSourceAccountScopeProvider>);
+      expect(screen.findByType(DetailsSurfaceFallback).props.status).toBe('missing');
+      expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0);
+      expect(reads).toHaveLength(2);
+    } finally {
+      await screen.unmount();
+      viewport.mockRestore();
+    }
+  });
   async function openWorkChooser(screen: Awaited<ReturnType<typeof renderScreen>>) {
     await act(async () => { screen.findByType(DropdownMenu).props.onOpenChange(true); });
     await act(async () => { screen.findByType(DropdownMenu).props.onSelect('run-workflow'); });

@@ -38,7 +38,7 @@ export function useSessionBuiltinWorkflowStart(params: Readonly<{ sessionId: str
         }
         if (source.kind === 'repo') {
             const project = workflow && typeof workflow === 'object' && 'repositoryProject' in workflow ? workflow.repositoryProject : undefined;
-            if (project && lifetime?.isCurrent()) openStart(scopeId, createRepositoryWorkflowStartDetailsTab(source, project, lifetime), placement);
+            if (project && lifetime?.isCurrent()) openStart(scopeId, createRepositoryWorkflowStartDetailsTab(source, project, lifetime.scope), placement);
         } else openStart(scopeId, createWorkflowStartDetailsTab(source, title), placement);
     }, [lifetime, openStart, scopeId]);
 }

@@ -8,15 +8,13 @@ import { getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessio
 import { WorkflowStartDetailsBody } from '@/components/workflows/run/WorkflowStartDetails';
 import { isWorkflowStartResource } from '@/components/workflows/run/workflowStartDetailsModel';
 import { createWorkflowRunPeekDetailsTab } from '@/components/sessions/work/createWorkflowRunPeekDetailsTab';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useExecutionRunMachineName } from '@/components/sessions/runs/details/useExecutionRunMachineName';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
 import { DetailsSurfaceFallback } from '@/components/appShell/panes/details/surfaces/DetailsSurfaceFallback';
-import { readRepositoryWorkflowEditorSeed } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
-import { useWorkflowEditorDraftSeed } from '@/sync/domains/workflows/workflowEditorDraftSeed';
 
 const readMachineHomeDir = (machine: Machine | null) => machine?.metadata?.homeDir ?? null;
 
@@ -39,12 +37,10 @@ function SessionWorkflowStartDetailsForAccount(props: Readonly<{
     const { input, sessionId, serverId } = props;
     const { lifetime } = props;
     const resource = isWorkflowStartResource(input.tab.resource) ? input.tab.resource : null;
-    const { seed } = useWorkflowEditorDraftSeed(resource?.repositorySeedId ?? null, readRepositoryWorkflowEditorSeed, lifetime);
-    const target = useSessionMachineTarget(sessionId, serverId);
-    const project = React.useMemo(() => seed?.project ?? (target ? { machineId: target.machineId, directory: target.basePath } : null),
-        [seed?.project, target?.machineId, target?.basePath]);
-    const source = React.useMemo(() => seed ? { kind: 'repo' as const, workflow: seed.workflow } : resource?.source,
-        [resource?.source, seed]);
+    const repository = resource?.repository;
+    const target = useSessionMachineTarget(repository ? null : sessionId, serverId);
+    const project = React.useMemo(() => repository?.project ?? (target ? { machineId: target.machineId, directory: target.basePath } : null),
+        [repository?.project, target?.machineId, target?.basePath]);
     const originSession = React.useMemo(() => ({ sessionId, ...(serverId ? { serverId } : {}) }), [serverId, sessionId]);
     const homeId = serverId ?? lifetime?.scope.serverId ?? null;
     // The Session's Machine is named by the same owner as the Run form's, so both Starts say it the same way.
@@ -57,8 +53,8 @@ function SessionWorkflowStartDetailsForAccount(props: Readonly<{
     const [retainedDraft] = React.useState(() => lifetime
         ? getSessionComposerDraftSnapshot(lifetime.scope, { kind: 'session', sessionId })?.composer.text.value ?? '' : '');
     if (!resource) return null;
-    if (!source) return <DetailsSurfaceFallback status="missing" />;
-    return <WorkflowStartDetailsBody source={source} accountLifetime={lifetime}
+    if (repository && !areServerAccountScopesEqual(repository.scope, lifetime?.scope)) return <DetailsSurfaceFallback status="missing" />;
+    return <WorkflowStartDetailsBody source={resource.source} accountLifetime={lifetime}
         project={project} originSession={originSession} retainedDraft={retainedDraft}
         onStarted={(result, homeId) => input.callbacks.replaceTab?.(input.tab.key,
             createWorkflowRunPeekDetailsTab({ runId: result.run.id, serverId: homeId, title: input.tab.title }),
