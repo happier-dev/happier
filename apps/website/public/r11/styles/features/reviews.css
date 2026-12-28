@@ -773,7 +773,7 @@
 
 /* Every problem is a lamp over its name. It goes out when nobody finds the problem any more. */
 .ed--reviews #after-the-fix { overflow: clip; }
-.ed--reviews .lm ul { list-style: none; display: flex; height: clamp(440px, 39vw, 580px); margin: 0; padding: 0 12px; }
+.ed--reviews .lm ul { pointer-events: none; list-style: none; display: flex; height: clamp(440px, 39vw, 580px); margin: 0; padding: 0 12px; }
 .ed--reviews .lm li { --lamp: var(--warn); --shade: #33312c; --cord: calc(var(--drop) * 3.4px); position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; padding-top: var(--cord); text-align: center; transition: transform 1s cubic-bezier(.2, .9, .25, 1.1), opacity .6s; }
 :root[data-theme="light"] .ed--reviews .lm li { --shade: #cbc7be; }
 .ed--reviews .lm li[data-after="new"] { --lamp: #ff7a5c; }
