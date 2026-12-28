@@ -6,32 +6,48 @@ import { expect, it } from 'vitest';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { writeStoredCredentialsForServerId } from '@/persistence';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { readOrCreateInstallationIdentity } from '../identity/store';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 
 it('moves retained installed Account Follow discovery and Run routes to a replacement Home listener', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'daemon-follow-home-origin-'));
+  const channel = await createRequesterCurrentnessSocketHarness();
   const accountId = 'follow-origin-account';
   const serverId = 'follow-origin-home';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.fixture`;
   const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
   const paths: string[][] = [[], []];
-  // Only HTTP and the local control listener are external boundaries. Machine,
-  // installed Account resolution, startup, discovery and route reads stay real.
+  const discoveryPath = '/v2/account/session-follows';
+  const destinationSessionId = 'c222222222222222222222222';
+  const rule = { ruleId: 'session-rule', version: 0, receiver: { kind: 'session', sessionId: destinationSessionId },
+    content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'important' },
+      filter: normalizeSessionListFilterV1({ homeServerIds: [serverId], scope: 'all_accessible' }) } } };
+  let failDiscovery = true;
+  // Use loopback Home endpoints for HTTP and live Account observation.
   const servers = paths.map(requests => createServer((request, response) => {
     const path = new URL(request.url ?? '/', 'http://localhost').pathname;
     requests.push(path);
     response.setHeader('Content-Type', 'application/json');
+    if (path === discoveryPath && failDiscovery) {
+      // The credential HTTP adapter rejects this response even with validateStatus.
+      response.statusCode = 431;
+      response.end('{}');
+      return;
+    }
     const body = path.endsWith('/profile') ? { id: accountId }
       : path.endsWith('/currentness') ? { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }
-      : path === '/v2/account/session-follows' ? { follows: [{ source: { kind: 'workflow_run', runId: 'followed-run' },
+      : path === '/v2/changes' ? { changes: [], nextCursor: 0 }
+      : path === discoveryPath ? { follows: [{ source: { kind: 'workflow_run', runId: 'followed-run' },
         following: true, persistent: true, policy: { preset: 'important' } }] }
-      : path === '/v2/account/session-follow-rules' ? { rules: [] }
+      : path === '/v2/account/session-follow-rules' ? { rules: [rule] }
+      : path === '/v2/account/session-follow-preferences' ? { assigned: false, direct: false, team: false, group: false }
       : path === '/v2/follows/sources/run-occurrence-routes' ? { ok: false, v: 1, error: 'source_unavailable' }
       : {};
     response.end(JSON.stringify(body));
@@ -67,8 +83,17 @@ it('moves retained installed Account Follow discovery and Run routes to a replac
       } });
     expect(await machine!.resolveInstalledAccountObservationRuntime(new AbortController().signal), JSON.stringify(paths)).toMatchObject({ accountId, serverId });
     const discover = () => host!.runtime.dispatchSessionFollowOccurrence({ accountFollowSourcesChanged: { configurationChanged: true } });
+    for (const sourceSessionIdChanged of ['c111111111111111111111111', 'c333333333333333333333333']) {
+      await expect(host.runtime.dispatchSessionFollowOccurrence({ sourceSessionIdChanged }))
+        .resolves.toEqual({ receiverSessionIds: [destinationSessionId] });
+    }
+    const listReads = () => paths[0]!.filter(path => path === discoveryPath).length;
+    expect(listReads()).toBe(1);
+    expect(paths[0]).not.toContain('/v2/follows/sources/run-occurrence-routes');
+
+    failDiscovery = false;
     await discover();
-    expect(paths[0], JSON.stringify(paths)).toContain('/v2/account/session-follows');
+    expect(listReads()).toBe(2);
     expect(paths[0]).toContain('/v2/follows/sources/run-occurrence-routes');
     releases.push(publishServerHttpRuntimeOrigin(next, 'iroh', undefined, serverId));
     releases[0]!();
@@ -83,6 +108,7 @@ it('moves retained installed Account Follow discovery and Run routes to a replac
   } finally {
     await host?.dispose();
     await machine?.shutdown();
+    await channel.close();
     for (const release of releases) release();
     resetActiveAccountSettingsSnapshotForTests();
     await Promise.all(servers.map(close));

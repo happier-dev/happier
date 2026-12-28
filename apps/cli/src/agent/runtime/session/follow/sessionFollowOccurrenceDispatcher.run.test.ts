@@ -171,12 +171,14 @@ it('loads Run interests on reconnect and uses that projection for Session arriva
   } finally { dispatcher.dispose(); }
 });
 
-it('holds unavailable Account discovery without per-arrival retries and repairs it on the next Follow change', async () => {
+it.each(['http', 'transport'] as const)('holds unavailable Account discovery without per-arrival retries and repairs it on the next Follow change (%s)', async failure => {
   let available = false;
   const source = { kind: 'execution_run' as const, sessionId: 'watched-session', runId: 'watched-run' };
-  const reads = vi.spyOn(axios, 'get').mockImplementation(async () => available
-    ? { status: 200, data: { follows: [{ source, following: true, persistent: true, policy: { preset: 'important' } }] } }
-    : { status: 503, data: {} });
+  const reads = vi.spyOn(axios, 'get').mockImplementation(async () => {
+    if (available) return { status: 200, data: { follows: [{ source, following: true, persistent: true, policy: { preset: 'important' } }] } };
+    if (failure === 'transport') throw new Error('Connection interrupted');
+    return { status: 503, data: {} };
+  });
   const posts = vi.spyOn(axios, 'post').mockResolvedValue({ status: 409, data: { ok: false, v: 1, error: 'source_unavailable' } });
   const lifetime = new AbortController();
   const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId: 'account-1', credentials: {

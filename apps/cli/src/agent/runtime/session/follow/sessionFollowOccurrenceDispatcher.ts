@@ -285,8 +285,8 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
       const response = await axios.get(`${input.serverHttpBaseUrl}${request.path}`, {
         headers: { Authorization: `Bearer ${input.credentials.token}` },
         signal: input.signal, validateStatus: () => true,
-      });
-      const page = response.status === 200 ? ListAccountSessionFollowsResponseV1Schema.safeParse(response.data) : null;
+      }).catch(() => null);
+      const page = response?.status === 200 ? ListAccountSessionFollowsResponseV1Schema.safeParse(response.data) : null;
       if (!page?.success || !await current()) return null;
       relations.push(...page.data.follows.filter((relation): relation is OtherAccountFollowV1 => 'source' in relation));
       cursor = page.data.continuation;
