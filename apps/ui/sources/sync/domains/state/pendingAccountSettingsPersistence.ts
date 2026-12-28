@@ -115,7 +115,9 @@ export function loadPendingAccountSettings(scope: AccountSettingsScope): Partial
 }
 
 /** Preference writes preserve released migration input without authoring it. */
-export function savePendingAccountSettings(scope: AccountSettingsScope, settings: Partial<Settings>): void {
+export function savePendingAccountSettings(
+    scope: AccountSettingsScope, settings: Partial<Settings>, options?: { tolerateStorageRefusal: true },
+): boolean {
     assertNoUnsealedSettingsSecretValues(settings);
     const previous = readPendingRecord(scope);
     const intent = readIntent(previous);
@@ -125,10 +127,18 @@ export function savePendingAccountSettings(scope: AccountSettingsScope, settings
     if (intent) {
         next[THEME_PROFILE_MIGRATION_PENDING_KEY] = intent;
     }
+    const key = pendingAccountSettingsKey(scope);
+    const serialized = Object.keys(next).length ? JSON.stringify(next) : undefined;
     const storage = getPersistenceStorage();
-    if (Object.keys(next).length) storage.set(pendingAccountSettingsKey(scope), JSON.stringify(next));
-    else storage.delete(pendingAccountSettingsKey(scope));
+    try {
+        if (serialized === undefined) storage.delete(key);
+        else storage.set(key, serialized);
+    } catch (error) {
+        if (options?.tolerateStorageRefusal) return false;
+        throw error;
+    }
     publishPendingAccountSettingsPersistenceMutation(scope, previous, next);
+    return true;
 }
 
 export function readPendingAccountSettingsPersistenceMutationToken(scope: AccountSettingsScope,

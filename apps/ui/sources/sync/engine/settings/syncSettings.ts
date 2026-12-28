@@ -1302,9 +1302,10 @@ export function applySettingsLocalDelta(params: {
     settingsSecretsKey: Uint8Array | null;
     getPendingSettings: () => Partial<Settings>;
     setPendingSettings: (next: Partial<Settings>) => void;
+    trySavePendingSettings?: (next: Partial<Settings>) => boolean;
     schedulePendingSettingsFlush: () => void;
     source?: SettingsAnalyticsSource;
-}): void {
+}): boolean {
     const { settingsSecretsKey, getPendingSettings, setPendingSettings, schedulePendingSettingsFlush } = params;
     let { delta } = params;
 
@@ -1316,7 +1317,7 @@ export function applySettingsLocalDelta(params: {
             expectedSettingsScope: params.expectedSettingsScope,
             currentSettingsScope: currentScope,
         });
-        return;
+        return false;
     }
 
     // Generic writes cannot name runtime-derived keys in TypeScript, and this
@@ -1330,7 +1331,7 @@ export function applySettingsLocalDelta(params: {
         dbgSettings('applySettings skipped (account settings not hydrated)', {
             delta: summarizeSettingsDelta(delta),
         });
-        return;
+        return false;
     }
 
     // Seal secret settings fields before any persistence.
@@ -1352,6 +1353,14 @@ export function applySettingsLocalDelta(params: {
         });
     };
 
+    const confirmNoOp = (): boolean => {
+        const pending = getPendingSettings();
+        if (!params.trySavePendingSettings || !Object.keys(delta).some(key => Object.hasOwn(pending, key))) return true;
+        if (!params.trySavePendingSettings(pending)) return false;
+        schedulePendingSettingsFlush();
+        return true;
+    };
+
     // Preserve the no-op contract before compatibility projection. A rebuilt
     // equal voice object must not become a write merely because an older local
     // snapshot has not yet acquired the canonical diagnostics root field.
@@ -1360,7 +1369,7 @@ export function applySettingsLocalDelta(params: {
             delta: summarizeSettingsDelta(delta),
             base: summarizeSettings(currentSettings, { version: storage.getState().settingsVersion }),
         });
-        return;
+        return confirmNoOp();
     }
 
     delta = normalizeVoiceSettingsLocalDelta(delta, currentSettings) as Partial<Settings>;
@@ -1377,7 +1386,7 @@ export function applySettingsLocalDelta(params: {
             delta: summarizeSettingsDelta(delta),
             base: summarizeSettings(currentSettings, { version: storage.getState().settingsVersion }),
         });
-        return;
+        return confirmNoOp();
     }
 
     if (isSettingsSyncDebugEnabled()) {
@@ -1402,7 +1411,10 @@ export function applySettingsLocalDelta(params: {
     const deltaForServer = stripLocalOnlyAccountSettings(
         normalizeVoiceSettingsServerDelta(delta, currentSettings, readAdmittedVoiceProviderSettings(currentScope)) as Partial<Settings>,
     );
-    storage.getState().applySettingsLocal(delta);
+    const nextPending = Object.keys(deltaForServer).length > 0 ? { ...getPendingSettings(), ...deltaForServer } : null;
+    const trySave = params.trySavePendingSettings;
+    if (nextPending && trySave && !trySave(nextPending)) return false;
+    storage.getState().applySettingsLocal(delta, Boolean(nextPending && trySave));
     // A settings change is reportable only if analytics was allowed before and after the edit.
     if (!currentSettings.analyticsOptOut) {
         emitAccountSettingChangedEvents({
@@ -1412,19 +1424,17 @@ export function applySettingsLocalDelta(params: {
         });
     }
 
-    if (Object.keys(deltaForServer).length === 0) {
+    if (!nextPending) {
         dbgSettings('applySettings: local-only delta (no pending sync)', {
             delta: summarizeSettingsDelta(delta),
         });
-        return;
+        return true;
     }
-
-    // Save pending settings
-    const nextPending = { ...getPendingSettings(), ...deltaForServer };
     setPendingSettings(nextPending);
     dbgSettings('applySettings: pendingSettings updated', {
         pendingKeys: Object.keys(nextPending).sort(),
     });
 
     schedulePendingSettingsFlush();
+    return true;
 }

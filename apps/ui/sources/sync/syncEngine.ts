@@ -3002,14 +3002,20 @@ class Sync {
         }
     }
 
-    private flushPendingSettingsForCurrentScopeNow(): void {
+    private persistPendingSettings(scope: AccountSettingsScope, settings: Partial<Settings>): boolean {
+        return savePendingAccountSettings(scope, settings, { tolerateStorageRefusal: true });
+    }
+
+    private flushPendingSettingsForCurrentScopeNow(candidate?: Partial<Settings>): boolean {
+        const scope = this.pendingSettingsScope;
+        // A refused candidate leaves the existing queue and its scheduled flush in place.
+        if (candidate && (!scope || !this.persistPendingSettings(scope, candidate))) return false;
         if (this.pendingSettingsFlushTimer) {
             clearTimeout(this.pendingSettingsFlushTimer);
             this.pendingSettingsFlushTimer = null;
         }
         this.pendingSettingsDirty = false;
-        if (!this.pendingSettingsScope) return;
-        savePendingAccountSettings(this.pendingSettingsScope, this.pendingSettings);
+        return candidate !== undefined || !scope || this.persistPendingSettings(scope, this.pendingSettings);
     }
 
     private schedulePendingSettingsFlush = () => {
@@ -3030,9 +3036,7 @@ class Sync {
             },
             flush: () => {
                 // Persist pending settings for crash/restart safety.
-                if (this.pendingSettingsScope) {
-                    savePendingAccountSettings(this.pendingSettingsScope, this.pendingSettings);
-                }
+                this.flushPendingSettingsForCurrentScopeNow();
                 // Trigger server sync (can be retried later).
                 this.settingsSync.invalidate();
             },
@@ -8155,23 +8159,38 @@ class Sync {
     applySettings = (delta: AccountSettingsWriteDelta, options: {
         expectedSettingsScope: AccountSettingsScope | null;
         source?: SettingsAnalyticsSource;
-    }) => {
-        applySettingsLocalDelta({
-            expectedSettingsScope: options.expectedSettingsScope,
+    }): void => {
+        this.applySettingsDelta(delta, options.expectedSettingsScope, options.source);
+    }
+
+    private applySettingsDelta(
+        delta: AccountSettingsWriteDelta,
+        expectedSettingsScope: AccountSettingsScope | null,
+        source?: SettingsAnalyticsSource,
+        saveBeforePublishing = false,
+    ): boolean {
+        return applySettingsLocalDelta({
+            expectedSettingsScope,
             delta,
             settingsSecretsKey: this.settingsSecretsKey,
             getPendingSettings: () => this.pendingSettings,
             setPendingSettings: (next) => {
                 this.pendingSettings = next;
             },
-            schedulePendingSettingsFlush: () => this.schedulePendingSettingsFlush(),
-            source: options.source,
+            ...(saveBeforePublishing ? {
+                trySavePendingSettings: (next: Partial<Settings>) => this.flushPendingSettingsForCurrentScopeNow(next),
+            } : {}),
+            schedulePendingSettingsFlush: () => {
+                if (saveBeforePublishing) this.settingsSync.invalidate();
+                else this.schedulePendingSettingsFlush();
+            },
+            source,
         });
     }
 
     /**
      * A person's own change of an ordinary setting: it is on this device before the Home has it, so a reload,
-     * a closed page or a lost connection cannot drop it. False when this Account's settings are not held here.
+     * a closed page or a lost connection cannot drop it. Returns false if this device cannot hold the edit, so the Action waits for the Home.
      */
     applyOwnAccountSetting = (scope: AccountSettingsScope,
         change: (settings: Settings, raw: Readonly<Record<string, unknown>>) => AccountSettingsWriteDelta): boolean => {
@@ -8179,11 +8198,7 @@ class Sync {
         const raw = readRetainedAccountSettingsRaw(scope);
         if (!raw || settingsVersion === null || !areAccountSettingsScopesEqual(settingsScope, scope)
             || !areAccountSettingsScopesEqual(this.pendingSettingsScope, scope)) return false;
-        this.applySettings(change(settings, { ...raw, ...this.pendingSettings }), { expectedSettingsScope: scope, source: 'ui' });
-        if (!this.pendingSettingsDirty) return true;
-        this.flushPendingSettingsForCurrentScopeNow();
-        this.settingsSync.invalidate();
-        return true;
+        return this.applySettingsDelta(change(settings, { ...raw, ...this.pendingSettings }), scope, 'ui', true);
     }
 
     /** Edits keep their entry order: what waits here goes first, or it would follow and undo a later direct write. */
@@ -12566,7 +12581,7 @@ class Sync {
             settingsSecretsReadKeys: this.settingsSecretsReadKeys,
             clearPendingSettings: (nextPendingSettings) => {
                 if (settingsScope) {
-                    savePendingAccountSettings(settingsScope, nextPendingSettings);
+                    this.persistPendingSettings(settingsScope, nextPendingSettings);
                     if (areAccountSettingsScopesEqual(this.pendingSettingsScope, settingsScope)) {
                         this.pendingSettings = nextPendingSettings;
                     }
@@ -12610,7 +12625,7 @@ class Sync {
                 const settingsScope = this.pendingSettingsScope;
                 const nextPendingSettings = removeCommittedPendingSettings(this.pendingSettings, submittedPendingSettings);
                 if (settingsScope) {
-                    savePendingAccountSettings(settingsScope, nextPendingSettings);
+                    this.persistPendingSettings(settingsScope, nextPendingSettings);
                 }
                 this.pendingSettings = nextPendingSettings;
             },

@@ -10,7 +10,7 @@ import {
     loadAccountSettings,
     prepareAccountSettingsScopeForActivation,
     saveAccountSettings,
-    cacheAcceptedAccountSettings,
+    cacheAccountSettings,
     saveActiveAccountSettingsScope,
 } from '../../domains/state/accountSettingsPersistence';
 import {
@@ -94,7 +94,7 @@ export type SettingsDomain = {
     /** Server-produced status for the accepted Settings version; never persisted as a preference. */
     settingsRemoteAlertPolicyStatus: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status'] | null;
     localSettings: LocalSettings;
-    applySettingsLocal: (delta: Partial<Settings>) => void;
+    applySettingsLocal: (delta: Partial<Settings>, pendingOnDevice?: boolean) => void;
     applySettings: (settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']) => void;
     activateSettingsScope: (scope: AccountSettingsScope, legacyScopes?: readonly AccountSettingsScope[]) => Promise<void>;
     clearSettingsScope: () => void;
@@ -324,7 +324,7 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
         settingsScope: null,
         settingsRemoteAlertPolicyStatus: null,
         localSettings,
-        applySettingsLocal: (delta) =>
+        applySettingsLocal: (delta, pendingOnDevice) =>
             set((state) => {
                 const newSettings = applySettings(state.settings, delta);
                 const reconciledSettings = reconcileSettingsReferences(state.settings, newSettings);
@@ -332,7 +332,8 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                     return state;
                 }
                 if (state.settingsScope) {
-                    saveAccountSettings(state.settingsScope, reconciledSettings, state.settingsVersion ?? 0);
+                    const persist = pendingOnDevice ? cacheAccountSettings : saveAccountSettings;
+                    persist(state.settingsScope, reconciledSettings, state.settingsVersion ?? 0);
                 } else {
                     saveSettings(reconciledSettings, state.settingsVersion ?? 0);
                 }
@@ -345,7 +346,7 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                 }
                 if (state.settingsScope) {
                     if (state.settingsVersion == null || state.settingsVersion < nextVersion) {
-                        cacheAcceptedAccountSettings(state.settingsScope, nextSettings, nextVersion);
+                        cacheAccountSettings(state.settingsScope, nextSettings, nextVersion);
                         return projectSettings(state, nextSettings, nextVersion, state.settingsScope, remoteAlertPolicyStatus);
                     }
                     return state;
@@ -377,7 +378,7 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
             set((state) => {
                 const isActiveScope = areAccountSettingsScopesEqual(state.settingsScope, scope);
                 if (shouldAcceptScopedSettings(scope, nextVersion)) {
-                    cacheAcceptedAccountSettings(scope, nextSettings, nextVersion);
+                    cacheAccountSettings(scope, nextSettings, nextVersion);
                 } else if (!isActiveScope || (state.settingsVersion !== null && state.settingsVersion >= nextVersion)) {
                     if (isActiveScope && state.settingsVersion === nextVersion && remoteAlertPolicyStatus !== undefined) {
                         return projectSettings(state, state.settings, nextVersion, scope, remoteAlertPolicyStatus);

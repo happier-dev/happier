@@ -227,20 +227,17 @@ function saveAccountSettingsEnvelope(
     scope: AccountSettingsScope,
     settings: Settings,
     version: number | null,
-    acceptedByHome = false,
+    durableElsewhere = false,
 ): void {
     assertNoUnsealedSettingsSecretValues(settings);
-    try {
-        persistAccountSettingsEnvelope(scope, settings, version);
-    } catch (cause) {
-        if (!acceptedByHome) throw new Error('Settings could not be saved on this device.', { cause });
-    }
+    persistAccountSettingsEnvelope(scope, settings, version, durableElsewhere);
 }
 
 function persistAccountSettingsEnvelope(
     scope: AccountSettingsScope,
     settings: Settings,
     version: number | null,
+    durableElsewhere: boolean,
 ): void {
     const storage = getPersistenceStorage();
     const key = accountSettingsKey(scope);
@@ -295,7 +292,12 @@ function persistAccountSettingsEnvelope(
         }
         if (!migratedLegacyDevicePreferences && previousEnvelope !== undefined && areSnapshotProjectionsEquivalent(previousEnvelope, envelope)) return;
     }
-    storage.set(key, serialized);
+    try {
+        storage.set(key, serialized);
+    } catch (cause) {
+        if (durableElsewhere) return;
+        throw new Error('Settings could not be saved on this device.', { cause });
+    }
     // Exact-Home consumers also observe admission of synchronized policy, even
     // when its consumed preferences equal the unsynchronized envelope's values.
     const previousSettings = isPlainRecord(previousEnvelope) && isPlainRecord(previousEnvelope.settings)
@@ -374,8 +376,8 @@ export function saveAccountSettings(scope: AccountSettingsScope, settings: Setti
     saveAccountSettingsEnvelope(scope, settings, version);
 }
 
-/** The Home accepted this version. Device storage is a copy of that snapshot. */
-export function cacheAcceptedAccountSettings(scope: AccountSettingsScope, settings: Settings, version: number): void {
+/** The edit is durable in the pending journal or the Home has accepted the snapshot. */
+export function cacheAccountSettings(scope: AccountSettingsScope, settings: Settings, version: number): void {
     saveAccountSettingsEnvelope(scope, settings, version, true);
 }
 

@@ -51,7 +51,7 @@ export interface SettingsDomainSlice {
     activateSettingsScope: (scope: AccountSettingsScope, legacyScopes?: readonly AccountSettingsScope[]) => Promise<void>;
     clearSettingsScope: () => void;
     applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']) => void;
-    applySettingsLocal: (settings: Partial<Settings>) => void;
+    applySettingsLocal: (settings: Partial<Settings>, pendingOnDevice?: boolean) => void;
     applyLocalSettings: (settings: Partial<LocalSettings>, options?: { source?: SettingsAnalyticsSource; persist?: boolean }) => void;
 }
 
