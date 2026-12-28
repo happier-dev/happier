@@ -222,7 +222,7 @@ private func callRustJsonWithPrompts(
       )
       let decision = promptResponse["decision"] as? String
       if decision == "cancel" || decision == "reject" {
-        throw nativeSshError(code: "auth-prompt-cancelled", message: "SSH authentication prompt was cancelled.")
+        throw nativeSshError(code: "cancellation", message: "SSH authentication prompt was cancelled.")
       }
       currentRequest = retryRequestWithAuthPromptResponse(currentRequest, promptResponse)
       continue
