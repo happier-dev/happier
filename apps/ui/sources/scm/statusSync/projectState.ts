@@ -279,9 +279,10 @@ export function getRepoScopeSessionIds(
     const inScope = new Set<string>();
     for (const sessionId of sessionIds) {
         const context = readScmSessionContextFromState(state, sessionId, serverId, serverRows, machineHomeDirById);
-        if (!context.workspacePath || !context.machineId || !machineIds.has(context.machineId)) continue;
-        if (!isSessionPathWithinRepoRoot(context.workspacePath, repoRoot, context.homeDir)) continue;
-        if (nestedRepoRoots.some(root => isSessionPathWithinRepoRoot(context.workspacePath, root, context.homeDir))) continue;
+        const { workspacePath, machineId, homeDir } = context;
+        if (!workspacePath || !machineId || !machineIds.has(machineId)) continue;
+        if (!isSessionPathWithinRepoRoot(workspacePath, repoRoot, homeDir)) continue;
+        if (nestedRepoRoots.some(root => isSessionPathWithinRepoRoot(workspacePath, root, homeDir))) continue;
         inScope.add(sessionId);
     }
     for (const id of referenceSessionIds) inScope.add(id);
