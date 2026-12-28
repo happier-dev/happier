@@ -392,11 +392,22 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
 
     const language = usePreferredLanguage();
     const firstSegmentKey = invitationSegments[0]?.key ?? null;
+    const rowRenderData = React.useMemo(() => ({
+        firstSegmentKey, notice, now, language, busy, act, invitePeople,
+        viewerAccountId: context.scope.accountId,
+        canMutate: context.canMutate,
+        emailDelivery: invitations.emailDelivery,
+        linkDelivery: invitations.linkDelivery,
+    }), [
+        firstSegmentKey, notice, now, language, busy, act, invitePeople,
+        context.scope.accountId, context.canMutate, invitations.emailDelivery, invitations.linkDelivery,
+    ]);
 
     return (
         <VirtualizedItemList
             testID="team-invitations-virtualized-list"
             data={canManage ? invitationSegments : []}
+            extraData={rowRenderData}
             keyExtractor={invitationSegmentKey}
             ListHeaderComponent={(
                 <>
