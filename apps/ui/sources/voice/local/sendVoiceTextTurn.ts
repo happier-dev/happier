@@ -422,7 +422,15 @@ async function dispatchVoiceTextTurn(
       const ensureQueueStarted = () => {
         if (speakHandle) return;
         speakHandle = playbackQueue.speak();
-        clearStreamingStopper = registerPlaybackStopper(stopStreamingSpeech);
+        clearStreamingStopper = registerPlaybackStopper.registerTarget?.({
+          stop: stopStreamingSpeech,
+          // The first chunk is the one that sounds; its prepared successor waits for it.
+          beginCandidate: () => speechChunks.values().next().value?.prepared?.beginInterruptionCandidate() ?? 'unsupported',
+          resolveCandidate: resolution => {
+            if (resolution !== 'false_alarm') return;
+            for (const chunk of speechChunks) chunk.prepared?.resolveInterruptionCandidate(resolution);
+          },
+        }) ?? registerPlaybackStopper(stopStreamingSpeech);
       };
 
       // When the assistant text ends we mark the latest enqueued chunk as the

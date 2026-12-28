@@ -12,7 +12,7 @@ import { resolveDaemonVoiceInferenceExecution } from '@/voice/runtime/daemonInfe
 import { createVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
 import { normalizeVoiceFailureCode } from '@happier-dev/protocol/voice/providerOperations';
 import type { VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
-import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
+import type { VoicePlaybackController, VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import { readVoiceProviderSettingsConfig, voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
@@ -112,6 +112,9 @@ export type PreparedLocalVoiceSpeech = Readonly<{
     play: () => Promise<void>;
     /** Stops synthesis and playback; the caller owns interruption registration. */
     cancel: () => void;
+    /** Holds this speech while the person may be talking, and lets it go on after a false alarm. */
+    beginInterruptionCandidate: VoicePlaybackController['beginInterruptionCandidate'];
+    resolveInterruptionCandidate: VoicePlaybackController['resolveInterruptionCandidate'];
     /** Cancellation/cleanup settlement, including synthesis that was never played. */
     done: Promise<void>;
 }>;

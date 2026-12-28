@@ -583,6 +583,42 @@ describe.each([
   });
 });
 
+describe('streamed speech while the person may be talking', () => {
+  registerStreamingPlaybackHooks('web', 'local_neural');
+
+  it('holds the sentence at the first sound of the person and goes on where it was after a false alarm', async () => {
+    await establishProductionBinding();
+    streamDeltas.current = ['First sentence. ', 'Second sentence.'];
+    const contexts: TestVoiceAudioContext[] = [];
+    vi.stubGlobal('AudioContext', class extends TestVoiceAudioContext {
+      readonly decodeAudioData = vi.fn(async (_bytes: ArrayBuffer) => ({ duration: 4.8 }));
+      constructor() { super(); contexts.push(this); }
+    });
+    const playback = makePlaybackController();
+    const send = sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, settings: buildAccountSettings('local_neural'),
+      userText: 'go', playbackController: playback, voiceAgentSessions,
+    });
+    try {
+      await vi.waitFor(() => expect(contexts[0]?.sources[0]?.start).toHaveBeenCalledTimes(1));
+      const context = contexts[0]!;
+      context.currentTime = 1.5;
+      expect(playback.beginInterruptionCandidate()).toBe('retained');
+      expect(context.sources[0]!.stop).toHaveBeenCalledTimes(1);
+      expect(context.sources).toHaveLength(1);
+
+      playback.resolveInterruptionCandidate('false_alarm');
+      expect(context.sources).toHaveLength(2);
+      expect(context.sources[1]!.start).toHaveBeenCalledWith(0, 1.5);
+
+      context.sources[1]!.onended?.();
+      await vi.waitFor(() => expect(context.sources[2]?.start).toHaveBeenCalledWith(0, 0));
+      context.sources[2]!.onended?.();
+      await send;
+    } finally { playback.interrupt(); await send.catch(() => {}); }
+  });
+});
+
 describe('sendVoiceTextTurn playback cancellation', () => {
   registerStreamingPlaybackHooks();
 
