@@ -181,6 +181,15 @@ export const FileDownloadDestinationV1Schema = lazyZodSchema(() => z.strictObjec
 export const FileDownloadDestinationV1ProtocolSchema = projectZodProtocolSchema(FileDownloadDestinationV1Schema);
 export type FileDownloadDestinationV1 = z.infer<typeof FileDownloadDestinationV1Schema>;
 
+/** In-process acquisition input; streaming sources are opened once with the staging lifetime. */
+export type AcquiredFileDownloadInput = Readonly<{
+  name: string;
+  destination: FileDownloadDestinationV1;
+}> & (
+  | Readonly<{ bytes: Uint8Array }>
+  | Readonly<{ bytes: (signal: AbortSignal) => AsyncIterable<Uint8Array>; expectedSizeBytes?: number }>
+);
+
 export const FilesystemDownloadInputSchema = lazyZodSchema(() => z.strictObject({
   ...filesystemRoot(),
   path: z.string().check(z.minLength(1)),

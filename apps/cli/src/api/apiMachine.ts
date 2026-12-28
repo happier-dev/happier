@@ -3716,6 +3716,7 @@ export class ApiMachineClient {
             // options.signal still carries the actual operation cancellation.
             const retainedContext = { ...context, signal: undefined };
             const sourceId = context.actionRequestId ?? acceptance.operationId;
+            if (typeof input.bytes === 'function') ownerUpdate.update({ cancellation: 'supported' });
             const receipt = await prepareAcquiredFileDownload({ lifecycle, input, requesterAccountId,
                 sourceId, operationId: acceptance.operationId,
                 retirementSignal: options.retirementSignal, ...(options.signal ? { signal: options.signal } : {}),

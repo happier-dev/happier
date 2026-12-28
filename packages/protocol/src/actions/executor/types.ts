@@ -935,8 +935,7 @@ export type ActionExecutorContext = Readonly<{
   verifyMachineAdmissionCurrent?: () => Promise<boolean>;
 
   /** Native acquired-file publisher of the admitting host; never JSON, RPC or delegated authority. */
-  prepareFileDownload?: (input: Readonly<{ name: string; bytes: Uint8Array;
-    destination: import('../filesystemActionFamily.js').FileDownloadDestinationV1 }>, options: Readonly<{
+  prepareFileDownload?: (input: import('../filesystemActionFamily.js').AcquiredFileDownloadInput, options: Readonly<{
       retirementSignal: AbortSignal; signal?: AbortSignal; isOccurrenceCurrent: () => boolean;
       operationAcceptance?: ActionExecutorContext['operationAcceptance'];
       operationOwnerUpdate?: ActionExecutorContext['operationOwnerUpdate'];

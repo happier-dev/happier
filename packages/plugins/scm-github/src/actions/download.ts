@@ -4,7 +4,8 @@ import type { ForgeCiActionInputByOperationV1 } from '@happier-dev/triage-protoc
 import { createGithubNativeApiClient } from '../observations/githubApiClient.js';
 import { selectGithubRepositoryAccount } from '../observations/githubHttpInvocation.js';
 import { readGithubPositiveDecimal } from '../observations/githubProviderContracts.js';
-import { classifyGithubResponseFailure, classifyGithubTransportFailure, describeGithubDownloadFailure } from '../observations/githubResponseFailure.js';
+import { classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
+import { acquireGithubDownloadBytes } from '../observations/githubDownload.js';
 import { githubRecord } from './mapping.js';
 import { GithubCiReadError, githubCiRepositoryUrl, readExactGithubRun, readSelectedGithubJob, requestGithubCiJson } from './reads.js';
 
@@ -14,7 +15,7 @@ type DownloadOperation = 'downloadArtifact' | 'downloadJobLog';
  * publication and receiver settlement; no nested download Action or local sink. */
 export async function downloadGithubCiFile<K extends DownloadOperation>(operation: K,
   input: ForgeCiActionInputByOperationV1[K], context: PluginInvocationContext): Promise<FileDownloadResultV1> {
-  let acquired: Readonly<{ name: string; bytes: Uint8Array; destination: typeof input.destination }>;
+  let acquired: Parameters<PluginInvocationContext['services']['fs']['prepareDownload']>[0];
   try {
     const client = await createGithubNativeApiClient({ ...context, ...await selectGithubRepositoryAccount(context) });
     let url: string;
@@ -37,14 +38,13 @@ export async function downloadGithubCiFile<K extends DownloadOperation>(operatio
       url = githubCiRepositoryUrl(input.repository, 'actions', 'jobs', job.ref.jobId, 'logs');
       name = `job-${job.ref.jobId}.log`;
     }
-    const response = await client.requestMedia({ url, media: 'binary' });
-    if (response.status !== 200) throw new GithubCiReadError(classifyGithubResponseFailure(response, Date.now()));
-    acquired = { name, bytes: response.body, destination: input.destination };
+    acquired = { name, destination: input.destination,
+      bytes: acquireGithubDownloadBytes(client, url, context, 'GitHub file acquisition failed.') };
   } catch (error) {
     if (context.signal.aborted) return { success: false, status: 'cancelled', error: 'Download acquisition cancelled.', errorCode: 'cancelled' };
     const failure = error instanceof GithubCiReadError ? error.failure : error instanceof RangeError
       ? { code: 'github_download_target_invalid' } : classifyGithubTransportFailure(error);
-    return { success: false, status: 'failed', error: describeGithubDownloadFailure(failure.code, 'GitHub file acquisition failed.'), errorCode: failure.code };
+    return { success: false, status: 'failed', error: 'GitHub file acquisition failed.', errorCode: failure.code };
   }
   // Do not turn a publication exception into a claim that nothing was accepted.
   // The host preserves its own cancellation/uncertain outcome and retained life.

@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { open, rm, writeFile } from 'node:fs/promises';
+import { open, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import type { FileDownloadDestinationV1, FileDownloadResultV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import type { AcquiredFileDownloadInput, FileDownloadResultV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { WorkspaceSyncEntryExpectationV1 } from '@happier-dev/protocol';
 import { writeFileHandleFully } from '@happier-dev/transfers/node';
 import { FileDownloadDestinationV1Schema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { readPortablePathSegmentViolation } from '@happier-dev/protocol/filesystem/portablePathSegment';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { logger } from '@/ui/logger';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { currentWorkspaceSource, runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -27,12 +29,13 @@ import type { NativeFilesystemPayloadSource } from '@/rpc/handlers/fileSystem/fi
 /** The existing publication record owns these acquired bytes until ACK, refusal, retirement or expiry. */
 export async function prepareAcquiredFileDownload(params: Readonly<{
   lifecycle: Pick<DirectTransferServerLifecycle, 'publishTransferWhenReady' | 'clearPublishedTransfer'>;
-  input: Readonly<{ name: string; bytes: Uint8Array; destination: FileDownloadDestinationV1 }>;
+  input: AcquiredFileDownloadInput;
   sourceId: string; operationId: string; requesterAccountId: string; retirementSignal: AbortSignal; signal?: AbortSignal;
   assertCurrentAuthority: () => Promise<void>;
   onDispose?: () => Promise<void>;
 }>): Promise<FileDownloadResultV1> {
   const transferId = `file-download:${randomUUID()}`;
+  const signal = params.signal ? AbortSignal.any([params.signal, params.retirementSignal]) : params.retirementSignal;
   let directory: string | undefined;
   let disposed = false;
   const scope: PreparedFilesystemTransferScope = { kind: 'acquired', sourceId: params.sourceId,
@@ -54,33 +57,52 @@ export async function prepareAcquiredFileDownload(params: Readonly<{
   };
   try {
     FileDownloadDestinationV1Schema.parse(params.input.destination);
-    if (!params.input.name || readPortablePathSegmentViolation(params.input.name) !== null || !(params.input.bytes instanceof Uint8Array)) {
+    if (!params.input.name || readPortablePathSegmentViolation(params.input.name) !== null) {
       throw new Error('Invalid acquired file');
     }
-    params.signal?.throwIfAborted();
+    signal.throwIfAborted();
     await assertCurrent();
-    // Snapshot before source-file I/O so the published manifest and bytes agree.
-    const bytes = params.input.bytes.slice();
-    const manifestHash = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+    // Snapshot finite byte inputs before opening the staging file.
+    const source = params.input.bytes;
+    const chunks = source instanceof Uint8Array ? [source.slice()] : source(signal);
     directory = createHappierTempDir({ purpose: 'file-download-source' });
     const filePath = resolve(directory, 'payload');
-    await writeFile(filePath, bytes, { flag: 'wx', mode: 0o600 });
-    params.signal?.throwIfAborted();
+    const file = await open(filePath, 'wx', 0o600);
+    const hash = createHash('sha256');
+    let sizeBytes = 0;
+    try {
+      for await (const chunk of chunks) {
+        signal.throwIfAborted();
+        await writeFileHandleFully({ fileHandle: file, buffer: chunk, position: sizeBytes });
+        hash.update(chunk);
+        sizeBytes += chunk.byteLength;
+      }
+    } catch (error) {
+      await file.close().catch(() => logger.warnLocalFile('Could not close the acquired download staging file'));
+      throw error;
+    }
+    await file.close();
+    if ('expectedSizeBytes' in params.input && params.input.expectedSizeBytes !== undefined
+        && sizeBytes !== params.input.expectedSizeBytes) {
+      throw new PluginError({ code: 'file_download_size_mismatch', message: 'File download unavailable' });
+    }
+    const manifestHash = `sha256:${hash.digest('hex')}`;
+    signal.throwIfAborted();
     await assertCurrent();
     const payloadSource = { ...createFileTransferPayloadSource({ filePath, name: params.input.name,
-      sizeBytes: bytes.byteLength, manifestHash, dispose }), assertCurrentAuthority: assertCurrent };
+      sizeBytes, manifestHash, dispose }), assertCurrentAuthority: assertCurrent };
     const published = await params.lifecycle.publishTransferWhenReady({ transferId, payloadSource, filesystemScope: scope });
     params.signal?.throwIfAborted();
     params.retirementSignal.addEventListener('abort', retire, { once: true });
     if (params.retirementSignal.aborted) { retire(); throw params.retirementSignal.reason; }
     return { success: true, status: 'accepted', operationId: params.operationId, destinationId: params.input.destination.destinationId,
-      prepared: { transferId, name: params.input.name, sizeBytes: bytes.byteLength, manifestHash,
+      prepared: { transferId, name: params.input.name, sizeBytes, manifestHash,
         expiresAt: published.expiresAt, endpointCandidates: [...published.endpointCandidates] } };
   } catch (error) {
     retire();
-    await dispose();
-    return { success: false, status: params.signal?.aborted || params.retirementSignal.aborted ? 'cancelled' : 'failed',
-      errorCode: params.signal?.aborted || params.retirementSignal.aborted ? 'cancelled' : 'file_download_unavailable',
+    await dispose().catch(() => logger.warnLocalFile('Could not remove the acquired download staging directory'));
+    return { success: false, status: signal.aborted ? 'cancelled' : 'failed',
+      errorCode: signal.aborted ? 'cancelled' : isPluginError(error) ? error.code : 'file_download_unavailable',
       error: error instanceof Error ? error.message : 'File download unavailable' };
   }
 }

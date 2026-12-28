@@ -1945,6 +1945,9 @@ export async function prepareRunnerDaemonPluginServices(
         observeMachinePath: PLUGIN_SERVICE_DESCRIPTORS.fs.createUnavailable().observeMachinePath,
         async prepareDownload(input, options) {
             assertAvailable('fs');
+            if (!(input.bytes instanceof Uint8Array)) throwUnavailable('fs', {
+                status: 'unavailable', code: 'plugin_service_unavailable',
+            });
             return await dispatch<Awaited<ReturnType<PluginServices['fs']['prepareDownload']>>>({
                 kind: 'plugin_fs.prepare_download_v1',
                 ...requestBase(),

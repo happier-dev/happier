@@ -4,7 +4,7 @@ import { GITHUB_CI_ACTION_REFS_V1 } from '../ui/actions/model.js';
 import { GITHUB_CI_ACTION_IDS_V1 } from './actionIds.js';
 import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { activate, activateAccount } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { createStubGithubTransport, readRecordedJsonBody, type StubHttpResponse } from '../triage/testkit/githubTriage.test-support.js';
@@ -336,7 +336,11 @@ describe('GitHub Actions through generated activation', () => {
         expiresAt: 1000, endpointCandidates: [] } } satisfies Awaited<ReturnType<typeof transport.context.services.fs.prepareDownload>>;
       const result = await executeGithubCiAction('downloadArtifact', { repository, runId: '81', artifactId: '51', destination }, { ...transport.context,
         services: { ...transport.context.services, fs: { ...transport.context.services.fs, prepareDownload: async input => {
-          publications.push(input); return accepted;
+          const chunks = typeof input.bytes === 'function' ? input.bytes(transport.context.signal) : [input.bytes];
+          const data: Uint8Array[] = [];
+          for await (const chunk of chunks) data.push(chunk);
+          publications.push({ ...input, bytes: Uint8Array.from(Buffer.concat(data)) });
+          return accepted;
         } } } });
       expect(result).toEqual(accepted);
       expect(publications).toEqual([{ name: 'artifact-51.zip', bytes, destination }]);
@@ -376,7 +380,11 @@ describe('GitHub Actions through generated activation', () => {
     const cancelled = { success: false, status: 'cancelled', error: 'cancelled', errorCode: 'cancelled' } as const;
     const result = await executeGithubCiAction('downloadJobLog', { repository, runId: '81', attempt: '2', jobId: '91', destination }, {
       ...transport.context, services: { ...transport.context.services, fs: { ...transport.context.services.fs, prepareDownload: async input => {
-        publications.push(input); return cancelled;
+        const chunks = typeof input.bytes === 'function' ? input.bytes(transport.context.signal) : [input.bytes];
+          const data: Uint8Array[] = [];
+          for await (const chunk of chunks) data.push(chunk);
+          publications.push({ ...input, bytes: Uint8Array.from(Buffer.concat(data)) });
+          return cancelled;
       } } },
     });
     if (status === 'completed') {
@@ -404,24 +412,6 @@ describe('GitHub Actions through generated activation', () => {
     expect(result).toMatchObject({ success: false, status: 'failed' });
     expect(publications).toBe(0);
     expect(transport.requests.some(request => request.url.endsWith('/zip'))).toBe(false);
-  });
-
-  it('says that an artifact is too large instead of only that it could not be acquired', async () => {
-    const transport = createStubGithubTransport({ nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer synthetic' } }, respond: request => {
-      if (request.url.endsWith('/actions/runs/81')) return { status: 200, body: nativeRun };
-      if (request.url.endsWith('/actions/artifacts/51')) return { status: 200, body: { id: 51, name: 'build', expired: false, workflow_run: { id: 81 } } };
-      if (request.url.endsWith('/actions/artifacts/51/zip')) return { status: 302, headers: { location: 'https://native-media.example.net/artifact' } };
-      return undefined;
-    } });
-    const request = transport.context.services.http.request;
-    const result = await executeGithubCiAction('downloadArtifact', { repository, runId: '81', artifactId: '51', destination: { destinationId: 'receiver-issued' } }, {
-      ...transport.context, services: { ...transport.context.services, http: { ...transport.context.services.http,
-        request: ((input, options) => input.url.startsWith('https://native-media.example.net/')
-          ? Promise.reject(new PluginError({ code: 'plugin_fetch_response_too_large', message: 'too large' }))
-          : request(input, options)) as typeof request } },
-    });
-    expect(result).toMatchObject({ success: false, status: 'failed', errorCode: 'plugin_fetch_response_too_large',
-      error: expect.stringContaining('too large to download') });
   });
 
   it('reads an exact attempt conditionally without YAML, jobs or evidence fanout', async () => {

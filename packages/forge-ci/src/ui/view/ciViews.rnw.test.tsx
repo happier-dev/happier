@@ -473,16 +473,6 @@ describe('ForgeCiRunDetailView', () => {
     },
   );
 
-  it('does not offer to try again when an artifact is too large to download', async () => {
-    const b = boundary({ paged: true });
-    try {
-      const fixture = await mount(<ForgeCiRunDetailView ci={b.ci} selection={b.job.ref.selection} presentation="pane" onOpenJob={() => undefined} />,
-        undefined, b.controls, { downloadFile: () => ({ success: false, status: 'failed', error: 'refused', errorCode: 'plugin_fetch_response_too_large' }) });
-      const download = (await fixture.getAllByRole('button', { name: 'Download' })).at(-1)!;
-      await act(async () => { await fixture.press(download); });
-      await fixture.getByText('This file is too large to download here. Download it from the run’s own page instead.');
-    } finally { await act(async () => { b.reads.retire(); }); }
-  });
   it.each([
     { running: true, operation: 'cancelRun', title: 'Cancel run' },
     { running: false, operation: 'rerunFailed', title: 'Re-run failed jobs' },

@@ -225,12 +225,6 @@ export function correlateGithubTransportError(error: unknown, requestId: string 
   return new GithubCorrelatedTransportError(classifyGithubTransportFailure(error, requestId), requestId, error);
 }
 
-/** What a person reads when a file could not be fetched; trying a file above the response limit again never helps. */
-export function describeGithubDownloadFailure(code: string, otherwise: string): string {
-  return code === 'plugin_fetch_response_too_large'
-    ? 'This file is too large to download through Happier. Download it on GitHub instead.' : otherwise;
-}
-
 /** A thrown transport/cancellation outcome, classified without inspecting a credential. */
 export function classifyGithubTransportFailure(error: unknown, requestId?: string): GithubResponseFailureV1 {
   if (error instanceof GithubCorrelatedTransportError) return error.failure;
