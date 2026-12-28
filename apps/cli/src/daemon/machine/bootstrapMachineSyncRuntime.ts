@@ -2230,11 +2230,11 @@ export async function bootstrapMachineSyncRuntime(
         hint?: PendingSessionActivationInput,
         retryAfterEndpointPublication?: Promise<boolean>,
         pendingBootstrap?: RequesterPendingSessionBootstrapRecovery,
-      ): Promise<void> => {
+      ) => {
         if (!params.resolveRequesterSessionRuntimeContext || !params.releaseRequesterSessionRuntimeContext
           || !params.resolveCurrentMachineExecutionOriginContext
-          || binding.attribution.machineId !== params.machineId) return;
-        await activateRequesterPendingSession({ ...params, binding, hint, waitForStartupAgentIsolation, retryAfterEndpointPublication, pendingBootstrap, awaitSourceHandoff,
+          || binding.attribution.machineId !== params.machineId) return { status: 'not-needed', reason: 'authorization-stale' } as const;
+        return await activateRequesterPendingSession({ ...params, binding, hint, waitForStartupAgentIsolation, retryAfterEndpointPublication, pendingBootstrap, awaitSourceHandoff,
           resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
           releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext,
           resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext });
@@ -2262,7 +2262,11 @@ export async function bootstrapMachineSyncRuntime(
       const pendingBootstrapOf = (descriptor: SessionPendingRequesterBootstrapV1): RequesterPendingSessionBootstrapRecovery => ({ descriptor,
         consume: () => connectedApiMachine.consumePendingRequesterSessionBootstrap({ sessionId: descriptor.target.sessionId,
           requestId: descriptor.requestId }) });
-      const activatePendingSession = async (hint: PendingSessionActivationInput, retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {
+      const activatePendingSession = async (
+        hint: PendingSessionActivationInput,
+        retryAfterEndpointPublication?: Promise<boolean>,
+        knownHandover?: SessionPendingRequesterBootstrapV1,
+      ): Promise<void> => {
         const target = hint.target;
         let ownBootstrap: SessionPendingRequesterBootstrapV1 | undefined;
         if (target) {
@@ -2293,7 +2297,24 @@ export async function bootstrapMachineSyncRuntime(
           sessionId: hint.sessionId,
           requestId: hint.requestId,
           pendingVersion: hint.pendingVersion,
-          ...(target ? { expectedTarget: target } : {}),
+          ...(target ? { expectedTarget: target } : { activateWithRequesterCustody: async authorization => {
+            const admitted = authorization.admittedTarget;
+            const serverId = params.requesterServerId;
+            if (!admitted || !serverId) return null;
+            // Compact rows and durable hints omit the private handover. Check the
+            // exact waiting input before committing to the installed sign-in.
+            const matchesReceipt = (item: SessionPendingRequesterBootstrapV1) =>
+              item.target.sessionId === hint.sessionId && item.requestId === authorization.requestId;
+            const descriptor = knownHandover && matchesReceipt(knownHandover) ? knownHandover
+              : (await connectedApiMachine.listPendingRequesterSessionBootstraps(hint.sessionId)).find(matchesReceipt);
+            if (descriptor?.requesterBootstrap.kind !== 'installation_sealed_v1') return null;
+            const result = await activateRequesterSession({ sessionId: admitted.sessionId, attribution: {
+              serverId, accountId: admitted.accountId, machineId: admitted.machineId, installationId: admitted.installationId,
+            } }, { ...hint, requestedAt: authorization.requestedAt }, retryAfterEndpointPublication, pendingBootstrapOf(descriptor));
+            if (result.status !== 'requester-sign-in-unavailable') return result;
+            if (admitted.accountId === followAccountId) return null;
+            return { status: 'not-needed', reason: 'authorization-stale' };
+          } }),
           resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext,
           waitForStartupAgentIsolation,
           awaitSourceHandoff,
@@ -2388,6 +2409,10 @@ export async function bootstrapMachineSyncRuntime(
                   .catch(error => logger.warn('[DAEMON RUN] Requester usage-limit wait remains pending', serializeAxiosErrorForLog(error)));
                 // A Session with a kept start is reopened from it below, and only there.
                 if (kept.has(binding.sessionId)) return;
+                // The owned Pending scan opens this handover. Retained custody
+                // without a handover still uses its existing reconnect path.
+                if (pendingBootstraps.has(binding.sessionId) && binding.attribution.serverId === followHome.serverId
+                  && binding.attribution.accountId === followAccountId) return;
                 await activateRequesterSession(binding, undefined, retryAfterEndpointPublication, pendingBootstraps.get(binding.sessionId)).catch(error => logger.warn('[DAEMON RUN] Requester pending recovery item failed; custody retained', {
                   sessionId: binding.sessionId, error: serializeAxiosErrorForLog(error),
                 }));
@@ -2422,13 +2447,18 @@ export async function bootstrapMachineSyncRuntime(
         const attribution = custody?.status === 'bound' ? custody.binding.attribution
           : descriptor && params.requesterServerId ? { serverId: params.requesterServerId, accountId: descriptor.target.accountId,
             machineId: descriptor.target.machineId, installationId: descriptor.target.installationId } : null;
-        if (attribution) await activateRequesterSession({ sessionId, attribution }, undefined, undefined, descriptor && pendingBootstrapOf(descriptor));
-        // Another person's Session never starts as this computer's owner.
-        if (attribution && (attribution.serverId !== followHome.serverId || attribution.accountId !== followAccountId)) return;
+        if (attribution) {
+          const ownAccount = attribution.serverId === followHome.serverId && attribution.accountId === followAccountId;
+          // The exact owned Pending path handles a sealed handover once, including any installed sign-in fallback.
+          if (!ownAccount || !descriptor) {
+            const result = await activateRequesterSession({ sessionId, attribution }, undefined, undefined, descriptor && pendingBootstrapOf(descriptor));
+            if (!ownAccount || result.status !== 'requester-sign-in-unavailable') return;
+          }
+        }
         const session = await runWithServerHttpBaseUrl(followHome.serverUrl, () => fetchSessionById({
           reason: 'session-control', token: credentials.token, sessionId, serverUrl: followHome.serverUrl }));
         const own = session && readOwnedWaitingActivation(session);
-        if (own) return await activatePendingSession(own);
+        if (own) return await activatePendingSession(own, undefined, descriptor);
         if (attribution) return;
         const guest = await readWaitingGuestStart(sessionId);
         if (guest) await refuseGuestStart(guest);

@@ -40,7 +40,7 @@ import type { ExternalSessionOperationExclusionOwner } from '@/session/external/
 
 export type AwaitSourceHandoff = (sessionId: string) => ReturnType<ExternalSessionOperationExclusionOwner['waitForSourceHandoff']>;
 
-type PendingInactiveSessionActivationResult =
+export type PendingInactiveSessionActivationResult =
   | Readonly<{ status: 'activated' }>
   | Readonly<{
       status: 'not-needed';
@@ -104,6 +104,7 @@ type PendingInactiveSessionActivationParams = Readonly<{
   /** Supplied only by the canonical requester runtime resolver, never a pending hint. */
   requester?: Pick<AdmittedRequesterSessionBootstrap, 'attribution' | 'serverHttpBaseUrl' | 'isCurrent'>;
   expectedTarget?: SessionInputMachineTargetV1;
+  activateWithRequesterCustody?: (authorization: PendingActivationAuthorizationV1) => Promise<PendingInactiveSessionActivationResult | null>;
   resolveCurrentMachineExecutionOriginContext?: () => Promise<CurrentMachineExecutionOriginContext | null>;
   onActivationRejected?: (event: PendingInactiveSessionActivationRejected) => Promise<void>;
 }>;
@@ -173,6 +174,8 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   ) {
     return { status: 'not-needed', reason: 'authorization-stale' };
   }
+  const requesterActivation = await params.activateWithRequesterCustody?.(authorization);
+  if (requesterActivation) return requesterActivation;
   // `active` is a relay projection, not runner liveness. After a daemon restart it can remain
   // true while this machine tracks no consumer. The spawn owner below is the single authority:
   // it adopts a serviceable runner and spawns only after proving one absent.

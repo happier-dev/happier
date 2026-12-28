@@ -1145,7 +1145,17 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
     if (!credentials) return null;
     const machineAdmission = await readRequesterSessionMachineAdmissionCurrent({ credentials, sessionId: input.sessionId,
       attribution, serverHttpBaseUrl: input.serverHttpBaseUrl, boundary, signal: input.signal });
-    if (!machineAdmission) return null;
+    if (!machineAdmission) {
+      const signal = input.signal && boundary.signal
+        ? AbortSignal.any([input.signal, boundary.signal]) : input.signal ?? boundary.signal;
+      if (machineAdmission === null && !signal?.aborted) {
+        try {
+          await input.onRecoveryRefused?.({ sessionId: input.sessionId, attribution, credentials,
+            serverHttpBaseUrl: input.serverHttpBaseUrl, ...(signal ? { signal } : {}) });
+        } catch (error) { rethrowRequesterHomeReadFailure(error); }
+      }
+      return null;
+    }
     const prepared = await prepareRequesterSessionBootstrap({ credentials, attribution, machineAdmission,
       ownRequestEvidence: { kind: 'request', proven: readProvenSessionRequesterRequestV1(opened) },
       homeServerIdentityId: target.homeId, readInstalledAccountCredentials: input.readInstalledAccountCredentials,

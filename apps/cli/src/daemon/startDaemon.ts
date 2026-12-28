@@ -2824,8 +2824,10 @@ export async function startDaemon(
       trackedSessions: trackedSessionsByKey,
       getCreateRuntime: () => createRequesterRuntime,
       whenRuntimeCreatable: whenRequesterRuntimeCreatable,
-      onRecoveryRefused: refusal => settleRequesterPendingSessionPreparationRefusal({ refusal,
-        onActivationRejected: async event => { await guardSessionRestoration?.onActivationRejected(event); } }),
+      onRecoveryRefused: async refusal => {
+        await settleRequesterPendingSessionPreparationRefusal({ refusal,
+          onActivationRejected: async event => { await guardSessionRestoration?.onActivationRejected(event); } });
+      },
       recoverBootstrap: ({ sessionId, attribution: stamp, tracked, signal, onRecoveryRefused, pendingBootstrap, observeAuthorizedSessionSnapshot }) => resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: configuration.happyHomeDir,
         serverId: requesterRuntimeServerId, sessionId, serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
         signal,
