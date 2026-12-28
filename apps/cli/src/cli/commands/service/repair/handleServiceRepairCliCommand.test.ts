@@ -134,6 +134,7 @@ const {
       },
     },
     installations: {
+      pathInstallations: [],
       activeInvocation: null,
       installations: [],
     },

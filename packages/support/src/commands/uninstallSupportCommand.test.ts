@@ -41,6 +41,7 @@ describe('runUninstallSupportCommand', () => {
                     preferredCliCommand: 'hdev',
                     currentReleaseChannel: 'publicdev',
                     installations: {
+                        pathInstallations: [],
                         activeInvocation: {
                             path: '/Users/tester/.happier/bin/hdev',
                             realPath: '/Users/tester/.happier/cli-dev/current/happier',
@@ -105,6 +106,7 @@ describe('runUninstallSupportCommand', () => {
                     preferredCliCommand: 'happier',
                     currentReleaseChannel: 'stable',
                     installations: {
+                        pathInstallations: [],
                         activeInvocation: {
                             path: '/Users/tester/.happier/bin/happier',
                             realPath: '/Users/tester/.happier/cli/current/happier',
@@ -256,6 +258,7 @@ describe('runUninstallSupportCommand', () => {
                         preferredCliCommand: 'happier',
                         currentReleaseChannel: 'stable',
                         installations: {
+                            pathInstallations: [],
                             activeInvocation: {
                                 path: '/Users/tester/.happier/bin/happier',
                                 realPath: '/Users/tester/.happier/cli/current/happier',

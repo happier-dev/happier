@@ -25,9 +25,8 @@ function normalizeComparableUrl(value: string | null | undefined): string | null
 }
 
 function buildPathConflictWarnings(installations: HappierInstallationInventory): HappierRuntimeWarning[] {
-    const onPathCliInstallations = installations.installations.filter((entry) => (
-        entry.onPath
-        && entry.components.includes('happier-cli')
+    const onPathCliInstallations = installations.pathInstallations.filter((entry) => (
+        entry.components.includes('happier-cli')
         && (entry.shimName === 'happier' || entry.shimName === 'hprev' || entry.shimName === 'hdev')
     ));
     const installsByShim = new Map<string, number>();

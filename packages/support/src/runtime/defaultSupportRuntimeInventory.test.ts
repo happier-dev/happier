@@ -30,6 +30,7 @@ vi.mock('@happier-dev/cli-common/happierRuntime', () => ({
 describe('defaultSupportRuntimeInventory', () => {
     it('collects shared Happier runtime inventory through the canonical cli-common discovery APIs', async () => {
         happierRuntimeMocks.discoverHappierInstallationsMock.mockResolvedValue({
+            get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
             activeInvocation: {
                 path: '/Users/tester/.happier/bin/hprev',
                 realPath: '/Users/tester/.happier/cli-preview/current/happier',
@@ -179,6 +180,7 @@ describe('defaultSupportRuntimeInventory', () => {
 
     it('falls back to the nearest package.json version for the invoked support binary', async () => {
         happierRuntimeMocks.discoverHappierInstallationsMock.mockResolvedValue({
+            get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
             activeInvocation: null,
             installations: [],
         });
@@ -217,6 +219,7 @@ describe('defaultSupportRuntimeInventory', () => {
 
     it('resolves the invoked support version through the real binary path when launched from an npm .bin shim', async () => {
         happierRuntimeMocks.discoverHappierInstallationsMock.mockResolvedValue({
+            get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
             activeInvocation: null,
             installations: [],
         });
@@ -258,6 +261,7 @@ describe('defaultSupportRuntimeInventory', () => {
 
     it('surfaces non-canonical runtime targets separately from managed installations and links unmatched services to them', async () => {
         happierRuntimeMocks.discoverHappierInstallationsMock.mockResolvedValue({
+            get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
             activeInvocation: null,
             installations: [
                 {

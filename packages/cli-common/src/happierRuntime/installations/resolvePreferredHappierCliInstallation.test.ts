@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import type { HappierInstallationInventory } from '../types.js';
 import { resolvePreferredHappierCliInstallation } from './resolvePreferredHappierCliInstallation.js';
 
 describe('resolvePreferredHappierCliInstallation', () => {
@@ -7,6 +8,7 @@ describe('resolvePreferredHappierCliInstallation', () => {
         const installation = resolvePreferredHappierCliInstallation({
             preferredCliCommand: 'happier',
             inventory: {
+                get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
                 activeInvocation: null,
                 installations: [
                     {
@@ -41,7 +43,7 @@ describe('resolvePreferredHappierCliInstallation', () => {
                             packageName: '@happier-dev/cli',
                         },
                     },
-                ],
+                ] satisfies HappierInstallationInventory['installations'],
             },
         });
 

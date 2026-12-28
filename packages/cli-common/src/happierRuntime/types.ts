@@ -52,6 +52,8 @@ export type HappierActiveInvocation = Readonly<{
 export type HappierInstallationInventory = Readonly<{
   activeInvocation: HappierActiveInvocation | null;
   installations: HappierInstallation[];
+  /** One observation per command name and installation, in PATH order for that command. */
+  pathInstallations: readonly HappierInstallation[];
 }>;
 
 export type HappierService = Readonly<{

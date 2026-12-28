@@ -71,10 +71,9 @@ function buildActionsForShim(params: Readonly<{
     services: readonly HappierService[];
     keepService: boolean;
 }>): PathInstallationCleanupPlan {
-    const onPathCandidates = params.inventory.installations
+    const onPathCandidates = params.inventory.pathInstallations
         .filter((entry) => (
-            entry.onPath
-            && entry.components.includes('happier-cli')
+            entry.components.includes('happier-cli')
             && entry.shimName === params.shimName
         ));
     if (onPathCandidates.length <= 1) {

@@ -425,6 +425,7 @@ describe('runCleanupSupportCommand', () => {
                     preferredCliCommand: 'happier',
                     currentReleaseChannel: 'stable',
                     installations: {
+                        get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
                         activeInvocation: null,
                         installations: [
                             {
@@ -507,6 +508,7 @@ describe('runCleanupSupportCommand', () => {
                     preferredCliCommand: 'happier',
                     currentReleaseChannel: 'stable',
                     installations: {
+                        get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
                         activeInvocation: null,
                         installations: [
                             {
@@ -666,6 +668,7 @@ describe('runCleanupSupportCommand', () => {
                     preferredCliCommand: 'happier',
                     currentReleaseChannel: 'stable',
                     installations: {
+                        get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
                         activeInvocation: null,
                         installations: [
                             {

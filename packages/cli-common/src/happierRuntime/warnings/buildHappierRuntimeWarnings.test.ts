@@ -6,6 +6,7 @@ import type { HappierInstallationInventory, HappierServiceInventory } from '../t
 describe('buildHappierRuntimeWarnings', () => {
   it('emits service-side warnings for pinned conflicts and orphan daemon services', () => {
     const installations: HappierInstallationInventory = {
+      get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
       activeInvocation: {
         path: '/opt/happier/bin/happier',
         realPath: '/opt/happier/bin/happier',
@@ -100,6 +101,7 @@ describe('buildHappierRuntimeWarnings', () => {
 
   it('does not treat pinned and default-following services as the same tuple', () => {
     const installations: HappierInstallationInventory = {
+      get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
       activeInvocation: null,
       installations: [],
     };
@@ -147,6 +149,7 @@ describe('buildHappierRuntimeWarnings', () => {
 
   it('emits duplicate-default and legacy-pinned warnings separately', () => {
     const installations: HappierInstallationInventory = {
+      get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
       activeInvocation: null,
       installations: [],
     };
@@ -213,6 +216,7 @@ describe('buildHappierRuntimeWarnings', () => {
 
   it('only warns about PATH conflicts when the same Happier shim resolves to multiple installs', () => {
     const installations: HappierInstallationInventory = {
+      get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
       activeInvocation: null,
       installations: [
         {
@@ -246,7 +250,8 @@ describe('buildHappierRuntimeWarnings', () => {
     expect(buildHappierRuntimeWarnings({ installations, services })).toEqual([]);
     expect(buildHappierRuntimeWarnings({
       installations: {
-        ...installations,
+        activeInvocation: installations.activeInvocation,
+        get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
         installations: [
           ...installations.installations,
           {
@@ -266,7 +271,7 @@ describe('buildHappierRuntimeWarnings', () => {
               packageName: '@happier-dev/cli',
             },
           },
-        ],
+        ] satisfies HappierInstallationInventory['installations'],
       },
       services,
     })).toEqual(expect.arrayContaining([
@@ -276,6 +281,7 @@ describe('buildHappierRuntimeWarnings', () => {
 
   it('describes service-managed owner drift when the current CLI differs from the running owner', () => {
     const installations: HappierInstallationInventory = {
+      get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
       activeInvocation: {
         path: '/opt/happier/bin/hprev',
         realPath: '/opt/happier/bin/hprev',
@@ -327,6 +333,7 @@ describe('buildHappierRuntimeWarnings', () => {
     { targetPath: '/b', conflict: false },
   ])('reports pinned services on equivalent loopback aliases with path "$targetPath" as conflicting=$conflict', ({ targetPath, conflict }) => {
     const installations: HappierInstallationInventory = {
+      get pathInstallations() { return this.installations.filter((entry) => entry.onPath); },
       activeInvocation: null,
       installations: [],
     };

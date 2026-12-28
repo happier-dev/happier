@@ -55,6 +55,7 @@ describe('happier uninstall', () => {
 
   it('previews managed CLI uninstall by default and includes matching daemon services', async () => {
     discoverHappierInstallationsMock.mockResolvedValue({
+      pathInstallations: [],
       activeInvocation: {
         path: '/Users/tester/.happier/bin/happier',
         realPath: '/Users/tester/.happier/cli/current/happier',
@@ -138,6 +139,7 @@ describe('happier uninstall', () => {
 
   it('executes managed CLI uninstall and removes matching daemon services when --yes is provided', async () => {
     discoverHappierInstallationsMock.mockResolvedValue({
+      pathInstallations: [],
       activeInvocation: {
         path: '/Users/tester/.happier/bin/happier',
         realPath: '/Users/tester/.happier/cli/current/happier',
@@ -203,6 +205,7 @@ describe('happier uninstall', () => {
 
   it('returns unsupported source guidance when the active invocation is from a source checkout', async () => {
     discoverHappierInstallationsMock.mockResolvedValue({
+      pathInstallations: [],
       activeInvocation: {
         path: '/repo/apps/cli/bin/happier.mjs',
         realPath: '/repo/apps/cli/bin/happier.mjs',
@@ -240,7 +243,7 @@ describe('happier uninstall', () => {
   });
 
   it('fails with one JSON document when the active installation is missing', async () => {
-    discoverHappierInstallationsMock.mockResolvedValue({ activeInvocation: null, installations: [] });
+    discoverHappierInstallationsMock.mockResolvedValue({ activeInvocation: null, installations: [], pathInstallations: [] });
     discoverHappierServicesMock.mockResolvedValue({ services: [] });
 
     const output = captureStdoutJsonOutput();
@@ -267,6 +270,7 @@ describe('happier uninstall', () => {
     const installationPath = join(directory, ...(process.platform === 'win32' ? [] : ['lib']), 'node_modules', '@happier-dev', 'cli');
     const id = `npmGlobal:${installationPath}`;
     discoverHappierInstallationsMock.mockResolvedValue({
+      pathInstallations: [],
       activeInvocation: { installationId: id },
       installations: [{
         id,
@@ -297,6 +301,7 @@ describe('happier uninstall', () => {
 
   it('executes npm-global uninstall directly when the active invocation resolves to a canonical npm install', async () => {
     discoverHappierInstallationsMock.mockResolvedValue({
+      pathInstallations: [],
       activeInvocation: {
         path: '/opt/homebrew/bin/happier',
         realPath: '/opt/homebrew/lib/node_modules/@happier-dev/cli/bin/happier.mjs',
@@ -375,6 +380,7 @@ describe('happier uninstall', () => {
         process.env.PATH = directory;
         process.env.HOME = directory;
         discoverHappierInstallationsMock.mockResolvedValue({
+          pathInstallations: [],
           activeInvocation: { installationId: id },
           installations: [{
             id,
@@ -446,6 +452,7 @@ describe('happier uninstall', () => {
       processWithGetuid.getuid = () => 501;
     }
     discoverHappierInstallationsMock.mockResolvedValue({
+      pathInstallations: [],
       activeInvocation: {
         path: '/Users/tester/.happier/bin/happier',
         realPath: '/Users/tester/.happier/cli/current/happier',
