@@ -1953,7 +1953,7 @@ function withoutAgentCliPathOverrides(): () => void {
     });
   });
 
-  it('reuses an exact default background service instead of reinstalling it during setup', async () => {
+  it('moves a running background service to the Home that was just created without reinstalling it', async () => {
     await withTempDir('happier-setup-reuse-default-background-service-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://relay.example.test', HAPPIER_ACTIVE_SERVER_ID: undefined });
       const { handleSetupCommand } = await importHandleSetupCommand();
@@ -1996,6 +1996,7 @@ function withoutAgentCliPathOverrides(): () => void {
       );
 
       expect(calls).toEqual([
+        ['service', 'restart'],
         ['agents', 'setup', '--yes'],
       ]);
     });

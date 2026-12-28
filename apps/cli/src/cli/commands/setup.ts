@@ -489,7 +489,9 @@ async function continueSetupForSelectedHome(input: Readonly<{
 
         daemonSteps = resolveBackgroundServiceSetupReconciliationDisposition({
             guidance,
-            targetChanged: input.relaySelectionChanged,
+            // Creating a Home selects it before setup compares; a service that already runs still follows the Home before it.
+            targetChanged: input.relaySelectionChanged
+                || (input.authenticatedHomeCreateContinuation && guidance.exactDefaultServiceRunning),
             tookOverManualRelayRuntime: guidanceDecision.shouldTakeOverManualRelayRuntime,
             replacedExistingServices: guidanceDecision.shouldReplaceExistingServices,
         }).map((action) => {
