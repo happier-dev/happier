@@ -1,4 +1,5 @@
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
+import { logger } from '@/ui/logger';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { parseConnectedAccountRequestAuthCapabilityDocument } from '@happier-dev/agents/request-auth';
@@ -694,7 +695,8 @@ export async function materializeMcpServerConfigRecord(params: Readonly<{
       ...(params.agentLaunchTarget ? { selectedMaterials: Object.freeze([...selectedMaterialsOut]) } : {}),
       createDiagnosticStreamingSanitizer: diagnosticRedaction.createStreamingSanitizer };
   } catch (error) {
-    cleanup();
+    try { cleanup(); }
+    catch { logger.debug('[mcp] Refused MCP material cleanup failed'); }
     throw error;
   }
 }

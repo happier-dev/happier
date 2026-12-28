@@ -56,6 +56,18 @@ import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 
 const packageDownloadNetwork = vi.hoisted(() => ({ origin: '', requests: [] as string[] }));
 const endpointRetirementFailure = vi.hoisted(() => ({ path: undefined as string | undefined, armed: false }));
+const configRemovalFailure = vi.hoisted(() => ({ path: undefined as string | undefined, armed: false }));
+
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, unlinkSync(path: Parameters<typeof fs.unlinkSync>[0]) {
+    if (configRemovalFailure.armed && typeof path === 'string' && basename(path).startsWith('happier-mcp-stdio-launcher.')) {
+      configRemovalFailure.path = path;
+      throw Object.assign(new Error('Private config removal failed'), { code: 'EACCES' });
+    }
+    fs.unlinkSync(path);
+  } };
+});
 
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
@@ -1016,9 +1028,10 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     machineId: 'machine-1', directory: '/repo', includeHappierMcpServer: false })).rejects.toThrow(/^mcp_request_auth_unavailable$/);
     expect(notices).toEqual([]);
   });
-  it.each(['materialization', 'notice publication'] as const)('preserves %s failure when endpoint cleanup fails', async phase => {
+  it.each(['materialization', 'materialization with a stuck config', 'notice publication'] as const)('preserves %s failure when endpoint cleanup fails', async phase => {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
-    const strict = phase === 'materialization';
+    const strict = phase !== 'notice publication';
+    const diagnostics = vi.spyOn(logger, 'debug');
     const oauth = (id: string): McpServerCatalogEntryV1 => ({ id, name: id, transport: 'http',
       remote: { url: 'https://mcp.example.test/path', headers: {}, auth: { kind: 'oauth' } },
       env: {}, createdAt: 1, updatedAt: 1 });
@@ -1040,6 +1053,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       async close(input) { retired.push(input.materializationId); },
     };
     endpointRetirementFailure.armed = true;
+    configRemovalFailure.armed = phase === 'materialization with a stuck config';
     try {
       const outcome = await resolveRunnerMcpServers({ session: { ...session(),
         getMcpRequestAuthPort: () => port,
@@ -1066,8 +1080,13 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       expect.soft(issued.size).toBe(1);
       expect.soft(retired).toEqual([...issued]);
       expect.soft(dispose).toHaveBeenCalledOnce();
-      expect.soft(await readdir(root)).toEqual([]);
+      expect.soft(configRemovalFailure.path !== undefined).toBe(configRemovalFailure.armed);
+      expect.soft(await readdir(root)).toEqual(configRemovalFailure.path ? [basename(configRemovalFailure.path)] : []);
+      if (configRemovalFailure.armed) expect.soft(diagnostics.mock.calls).toContainEqual(['[mcp] Refused MCP material cleanup failed']);
     } finally {
+      diagnostics.mockRestore();
+      configRemovalFailure.armed = false;
+      configRemovalFailure.path = undefined;
       endpointRetirementFailure.armed = false;
       const failedDirectory = endpointRetirementFailure.path;
       endpointRetirementFailure.path = undefined;
