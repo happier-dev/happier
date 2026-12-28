@@ -4126,6 +4126,14 @@ export async function updatePendingMessage(params: {
 
             const retainedReceipt = readStoredSessionInputAdmissionReceipt(existing.inputAdmissionReceipt);
             if (existing.inputAdmissionReceipt != null && !retainedReceipt) return { ok: false, error: "invalid-params" } as const;
+            const inputAdmissionReceipt = buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: accessDecision.access,
+                verifiedPresentUser: readVerifiedPendingSender({
+                    authentication: params.authentication, localId, replacementLocalId,
+                    followDeliveryV1: retainedReceipt?.followDeliveryV1,
+                })?.verifiedPresentUser,
+                admittedTarget: retainedReceipt?.admittedTarget,
+                callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant,
+                sentByEmbedVisitor: params.authentication.sentByEmbedVisitor });
 
             await tx.sessionPendingMessage.update({
                 where: { sessionId_localId: { sessionId, localId } },
@@ -4137,14 +4145,8 @@ export async function updatePendingMessage(params: {
                             : { usageTimingV1: getActivePrismaRuntime().DbNull }),
                     messageRole,
                     requestEqualityEvidenceV1: getActivePrismaRuntime().DbNull,
-                    inputAdmissionReceipt: buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: accessDecision.access,
-                        verifiedPresentUser: readVerifiedPendingSender({
-                            authentication: params.authentication, localId, replacementLocalId,
-                            followDeliveryV1: retainedReceipt?.followDeliveryV1,
-                        })?.verifiedPresentUser,
-                        admittedTarget: retainedReceipt?.admittedTarget,
-                        callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant,
-                        sentByEmbedVisitor: params.authentication.sentByEmbedVisitor }),
+                    authorAccountId: deriveSessionMessageAuthorAccountIdV1({ messageRole, inputAdmissionReceipt }),
+                    inputAdmissionReceipt,
                     ...(replacementLocalId
                         ? {
                             localId: replacementLocalId,

@@ -1,3 +1,4 @@
+import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
 import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
 import { materializeNextPendingQueueV2Message } from '../../../../../cli/src/api/session/pendingQueueV2Transport';
@@ -1330,6 +1331,24 @@ describe("pendingMessageService (shared sessions)", () => {
         // The owner's own computer also writes what the Agent said.
         expect(await direct(owner.id, "owner-agent", "agent")).toMatchObject({ ok: true, message: { messageRole: "agent" } });
         expect(await pending(owner.id, "owner-pending-agent", "agent")).toMatchObject({ ok: true, pending: { messageRole: "agent" } });
+    });
+
+    it("names the person who edited a waiting message as its author and sender", async () => {
+        const owner = await createAccount("edit-author-owner");
+        const editor = await createAccount("edit-author-editor");
+        const session = await createSession(owner.id);
+        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: editor.id, accessLevel: "edit" });
+        expect(await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: "waiting", ciphertext: "owner-words",
+            messageRole: "user" })).toMatchObject({ ok: true, pending: { accountActor: { accountId: owner.id } } });
+        expect(await updatePendingMessage({ actorUserId: editor.id, sessionId: session.id, localId: "waiting", ciphertext: "editor-words",
+            messageRole: "user" })).toMatchObject({ ok: true });
+        expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id })).toMatchObject({
+            ok: true, pending: [{ localId: "waiting", accountActor: { accountId: editor.id } }],
+        });
+        const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: "waiting" } } });
+        // The wake of a stopped Session takes only input whose sender is certain.
+        expect(readPendingSessionInputAdmission({ sessionId: session.id, accountId: owner.id, pending: row }))
+            .toMatchObject({ actorAccountId: editor.id });
     });
 
     it("projects Pending authors from immutable receipts after access loss and Account deletion", async () => {
