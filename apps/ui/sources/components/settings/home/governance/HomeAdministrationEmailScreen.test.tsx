@@ -240,6 +240,50 @@ describe('HomeAdministrationEmailScreen', () => {
         expect(Modal.alert).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { edit: 'explicit default', portText: '587', savedPort: 587 },
+        { edit: 'untouched', portText: undefined, savedPort: undefined },
+        { edit: 'cleared', portText: '', savedPort: undefined },
+    ])('changes to TLS with the port $edit', async ({ portText, savedPort }) => {
+        const home = await addHome();
+        const port = 'HAPPIER_AUTH_EMAIL_SMTP_PORT';
+        const secure = 'HAPPIER_AUTH_EMAIL_SMTP_SECURE';
+        harness.answer(home, SETTINGS_GET, {
+            body: homeSettingsProjectionFixture({
+                entries: homeEmailSettingEntriesFixture({
+                    [port]: { value: 587, source: 'default' },
+                    [secure]: { value: false },
+                }),
+            }),
+        });
+        harness.answer(home, MAIL_GET, { body: homeMailDeliveryReadinessFixture() });
+        harness.answer(home, SETTINGS_SET, {
+            body: homeSettingsProjectionFixture({
+                revision: 4,
+                entries: homeEmailSettingEntriesFixture({
+                    [port]: { value: savedPort ?? 465, source: savedPort === undefined ? 'default' : 'home' },
+                    [secure]: { value: true },
+                }),
+            }),
+        });
+
+        const screen = await renderEmail(home);
+        expect(screen.findHostByTestId('home-email-port-input')?.props.value).toBe('587');
+        await act(async () => {
+            if (portText !== undefined) screen.changeTextByTestId('home-email-port-input', portText);
+            screen.pressByTestId('home-email-security:tls');
+        });
+        await screen.pressByTestIdAsync('home-email-save');
+
+        const expectedValues = savedPort === undefined ? { [secure]: true } : { [port]: savedPort, [secure]: true };
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(SETTINGS_SET).map((request) => request.input)).toEqual([
+                { expectedRevision: 3, values: expectedValues },
+            ]);
+            expect(screen.findHostByTestId('home-email-port-input')?.props.value).toBe(String(savedPort ?? 465));
+        });
+    });
+
     it('refuses a port outside the registry bounds before asking the Home', async () => {
         const home = await addHome();
         harness.answer(home, SETTINGS_GET, { body: homeSettingsProjectionFixture() });

@@ -124,7 +124,8 @@ export function buildHomeEmailWrite(entries: HomeEmailEntries, draft: HomeEmailD
             if (entry.source === 'home') values[entry.key] = null;
             continue;
         }
-        if (next !== entry.value) values[entry.key] = next;
+        // Keep an explicit port even when it matches the current mode’s default.
+        if (next !== entry.value || (field === 'port' && entry.source === 'default')) values[entry.key] = next;
     }
 
     const secure = entries.secure;
