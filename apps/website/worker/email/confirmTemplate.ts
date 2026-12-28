@@ -18,7 +18,7 @@ export function confirmTemplate({ origin, email, confirmUrl }: { origin: string;
 <p class="note" style="margin:0">Didn’t ask for this? Ignore this email and you won’t hear from us.</p>`,
             text: `Confirm your email for Happier 0.3 Alpha.
 
-We’ll send Happier 0.3 Alpha emails to ${email}. Open this link to confirm. It works for 7 days:
+We’ll send Happier 0.3 Alpha emails to ${email}. Open this link and press Confirm email. The link works for 7 days:
 
 ${confirmUrl}
 

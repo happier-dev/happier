@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type Ref } from 'react';
 import { useTheme } from '../../islands/themeStore';
 
 export type R11WorldProps = {
@@ -20,10 +20,6 @@ export function R11World({ mood = 'daybreak', pattern = 'horizon' }: R11WorldPro
     }>({});
 
     useEffect(() => {
-        // Home page's home.js owns #sky and #field directly for scroll/intro choreography.
-        if (typeof window !== 'undefined' && (window.location.pathname === '/' || window.location.pathname === '/index.html')) {
-            return;
-        }
         let cancelled = false;
         const skyEl = skyRef.current;
         const fieldEl = fieldRef.current;
@@ -76,6 +72,16 @@ export function R11World({ mood = 'daybreak', pattern = 'horizon' }: R11WorldPro
         handlesRef.current.field?.setTheme?.(theme);
     }, [theme]);
 
+    return <R11WorldCanvases skyRef={skyRef} fieldRef={fieldRef} />;
+}
+
+export function R11WorldCanvases({
+    skyRef,
+    fieldRef,
+}: {
+    skyRef?: Ref<HTMLCanvasElement>;
+    fieldRef?: Ref<HTMLCanvasElement>;
+}) {
     return (
         <>
             <canvas ref={skyRef} id="sky" data-sky-canvas="" className="sky" aria-hidden="true" />

@@ -5,7 +5,7 @@ import { STORE_KINDS, storeKindHint, storeKindHref } from '../storeKinds';
 import { USE_CASES } from '../useCases';
 import { R11Nav } from './R11Nav';
 import { R11Footer } from './R11Footer';
-import { R11World } from './R11World';
+import { R11World, R11WorldCanvases } from './R11World';
 
 // The nav hydrates from these links without importing the article or registry catalogs.
 const useCaseLinks = USE_CASES.map(({ slug, icon, label, hint, featured }) => ({
@@ -39,7 +39,9 @@ export type R11LayoutProps = {
 export function R11Layout({ activeSlug = '', mood = 'daybreak', pattern = 'horizon', className = '', children }: R11LayoutProps) {
     return (
         <div className={`r11-shell${className ? ` ${className}` : ''}`}>
-            <Island name="r11-world" component={R11World} props={{ mood, pattern }} />
+            {activeSlug === 'home' || activeSlug === 'store' || activeSlug === 'changelog'
+                ? <R11WorldCanvases />
+                : <Island name="r11-world" component={R11World} props={{ mood, pattern }} />}
             <Island name="r11-nav" component={R11Nav} props={{ activeSlug, plusPrice: PLUS_PRICE, useCases: useCaseLinks, storeLinks }} />
             <main>{children}</main>
             <Island name="r11-footer" component={R11Footer} />

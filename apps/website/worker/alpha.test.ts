@@ -73,7 +73,7 @@ function mailLinks(init: RequestInit | undefined) {
 }
 
 function follow(link: string, env: ReturnType<typeof listEnv>, method = 'GET') {
-    return worker.fetch(new Request(link, method === 'POST'
+    return worker.fetch(new Request(link, method === 'POST' && new URL(link).pathname.endsWith('/unsubscribe')
         ? { method, body: new URLSearchParams({ 'List-Unsubscribe': 'One-Click' }) }
         : { method }), env);
 }
@@ -192,9 +192,15 @@ describe('alpha email', () => {
         expect(contact()?.id).toBe(initial?.id);
         expect(outbound).toHaveBeenCalledTimes(2);
         const { confirm } = mailLinks(outbound.mock.calls[1][1]);
-        const result = await follow(confirm, env);
-        expect(result.status).toBe(302);
-        expect(result.headers.get('Location')).toBe('/?alpha=email-confirmed#alpha');
+        const preview = await follow(confirm, env);
+        expect(contact()?.status).toBe('pending');
+        const step = new URL(preview.headers.get('Location')!, origin);
+        expect(step.searchParams.get('alpha')).toBe('email-confirm');
+        expect(step.searchParams.has('t')).toBe(true);
+        const submit = new URL(confirm);
+        submit.search = new URLSearchParams({ t: step.searchParams.get('t')! }).toString();
+        const result = await follow(submit.href, env, 'POST');
+        expect(result.status).toBe(200);
         expect(contact()).toMatchObject({ status: 'confirmed', confirmed_at: expect.any(String) });
         const after = await postEmail({ email: 'ALPHA@example.test' }, env);
         expect(after.status).toBe(first.status);
@@ -217,6 +223,7 @@ describe('alpha email', () => {
         }
         vi.setSystemTime(new Date(now.getTime() + 7 * 86400_000));
         expect((await follow(confirm, env)).headers.get('Location')).toBe('/?alpha=email-expired#alpha');
+        expect((await follow(confirm, env, 'POST')).status).toBe(410);
         expect(contact()?.status).toBe('pending');
     });
 
@@ -225,7 +232,7 @@ describe('alpha email', () => {
         const outbound = mockUpstream(new Response());
         await postEmail({ email: 'alpha@example.test' }, env);
         const { confirm, unsubscribe } = mailLinks(outbound.mock.calls[0][1]);
-        await follow(confirm, env);
+        await follow(confirm, env, 'POST');
         const opened = await follow(unsubscribe, env);
         expect(opened.status).toBe(302);
         expect(opened.headers.get('Referrer-Policy')).toBe('no-referrer');
@@ -247,7 +254,7 @@ describe('alpha email', () => {
         const outbound = mockUpstream(new Response(), new Response());
         await postEmail({ email: 'alpha@example.test' }, env);
         const { confirm, unsubscribe } = mailLinks(outbound.mock.calls[0][1]);
-        await follow(confirm, env);
+        await follow(confirm, env, 'POST');
         vi.setSystemTime(Date.now() + 365 * 86400_000);
         const result = await follow(unsubscribe, env, 'POST');
         expect(result.status).toBe(200);
@@ -257,7 +264,7 @@ describe('alpha email', () => {
         expect(contact()?.status).toBe('pending');
         expect(outbound).toHaveBeenCalledTimes(2);
         const next = mailLinks(outbound.mock.calls[1][1]);
-        await follow(next.confirm, env);
+        await follow(next.confirm, env, 'POST');
         expect(contact()?.status).toBe('confirmed');
     });
 
@@ -274,9 +281,9 @@ describe('alpha email', () => {
         await follow(first.unsubscribe, env, 'POST');
         vi.setSystemTime(Date.now() + 1000);
         await postEmail({ email: 'alpha@example.test' }, env);
-        expect((await follow(first.confirm, env)).headers.get('Location')).toBe('/?alpha=email-invalid#alpha');
+        expect((await follow(first.confirm, env, 'POST')).status).toBe(400);
         expect(contact()?.status).toBe('pending');
-        await follow(mailLinks(outbound.mock.calls[1][1]).confirm, env);
+        await follow(mailLinks(outbound.mock.calls[1][1]).confirm, env, 'POST');
         expect(contact()?.status).toBe('confirmed');
     });
 
@@ -515,7 +522,7 @@ describe('alpha GitHub join', () => {
         const outbound = mockUpstream(new Response(), githubToken(), Response.json([githubEmail('alpha@example.test', true)]));
         await postEmail({ email: 'alpha@example.test' }, env);
         const links = mailLinks(outbound.mock.calls[0][1]);
-        if (status === 'confirmed') await follow(links.confirm, env);
+        if (status === 'confirmed') await follow(links.confirm, env, 'POST');
         if (status === 'unsubscribed') await follow(links.unsubscribe, env, 'POST');
         const before = contact();
         const { cookie, state } = await startGithub(env);

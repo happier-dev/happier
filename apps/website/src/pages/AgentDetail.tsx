@@ -161,41 +161,6 @@ function InstallReality({ agent }: { agent: AgentRecord }) {
     }
 }
 
-/**
- * The hand-off sentence, per agent, from `runtime.localControl`.
- *
- * The old page rendered one template on all thirteen: "Typing happier {id}
- * gives you {vendor}'s own interface … and the same session is simultaneously
- * in the app." Both halves were wrong nearly everywhere.
- *
- *   • `happier <id>` draws HAPPIER's display, not the vendor's TUI. The shipped
- *     backends ship their own renderers — apps/cli/src/backends/claude/ui/
- *     RemoteModeDisplay.tsx, backends/codex/ui/CodexTerminalDisplay.tsx and the
- *     equivalents for the rest — and the ACP providers launch a stdio process
- *     with no TUI at all.
- *   • The vendor TUI is reached through local control, and the shipped manifest
- *     (remote-dev/packages/agents/src/manifest.ts) declares a usable strategy
- *     for exactly three: claude (:56, tmux), codex (:140, tmux) and opencode
- *     (:196, provider_attach). Kiro, Cursor and Grok declare
- *     `attachStrategy: 'unsupported'`; the other seven declare nothing.
- *   • "Simultaneously in the app" is wrong for the tmux pair as well: their
- *     topology is `exclusive`, so app messages queue while the TUI holds the
- *     session — "If you send a message from the app while Claude is locally
- *     controlled, Happier stores it in the pending queue first"
- *     (apps/docs/content/docs/providers/claude.mdx:32).
- *   • OpenCode is not exclusive, and the shipped docs say so outright: "the
- *     session stays writable from the app even when a terminal is attached"
- *     (apps/docs/content/docs/providers/opencode.mdx:120-127). It used to be
- *     introduced as the ONLY agent that behaves that way, which stopped being
- *     true: Claude Code's unified terminal runtime publishes `topology: 'shared'`
- *     with `remoteWritable: true` (remote-dev/apps/cli/src/backends/claude/
- *     localControl/buildClaudeAgentState.ts:31-48). What is still only true of
- *     OpenCode is that it needs no multiplexer and no setting turned on, so that
- *     is what the sentence says now.
- *   • For the ten with no strategy, `happier attach` still runs — it lists what
- *     is on that computer and leaves what it cannot reattach disabled, with the
- *     reason (apps/docs/content/docs/features/attach-to-session.mdx:47-52).
- */
 function TerminalHandoff({ agent }: { agent: AgentRecord }) {
     const { pageProse: { PAGE_PROSE } } = useSiteData();
 

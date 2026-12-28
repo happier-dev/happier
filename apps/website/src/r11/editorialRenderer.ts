@@ -604,7 +604,7 @@ function ledgerHTML(s: AnyRec, F: AnyRec) {
       <h3 class="ed-lg__h"><button type="button" id="${esc(s.id)}-r${i}" aria-expanded="${i === 0}" aria-controls="${esc(s.id)}-b${i}"><span class="ed-lg__t">${esc(r.title)}</span><span class="ed-lg__c">${esc(
                 r.claim,
             )}</span><span class="ed-lg__x" aria-hidden="true">${PLUS}</span></button></h3>
-      <div class="ed-lg__body" id="${esc(s.id)}-b${i}" role="region" aria-labelledby="${esc(s.id)}-r${i}"><div class="ed-lg__in">
+      <div class="ed-lg__body"${i === 0 ? '' : ' inert'} id="${esc(s.id)}-b${i}" role="region" aria-labelledby="${esc(s.id)}-r${i}"><div class="ed-lg__in">
         <p class="ed-lg__p">${r.body}</p>
         ${r.specs ? `<dl class="ed-specs">${r.specs.map(([k, v]: [string, string]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join('')}</dl>` : ''}
         <figure class="ed-lg__fig"><div class="ed-frame" ${plateAttrs(F.palette, '0.5,0.2,1')}>${art}<div class="ed-layer" data-on>${fitted(r.pic || { code: r.code })}</div></div><figcaption class="ed-cap"><span>${esc(
@@ -614,7 +614,7 @@ function ledgerHTML(s: AnyRec, F: AnyRec) {
     </li>`,
         )
         .join('');
-    const proof = `<div class="ed-lg__proof" aria-hidden="true"><div class="ed-frame" ${plateAttrs(F.palette, '0.62,0.18,1.05')}>${art}${s.rows
+    const proof = `<div class="ed-lg__proof"><div class="ed-frame" ${plateAttrs(F.palette, '0.62,0.18,1.05')}>${art}${s.rows
         .map((r: AnyRec, i: number) => `<div class="ed-layer"${i === 0 ? ' data-on' : ''} data-lp="${i}">${fitted(r.pic || { code: r.code })}</div>`)
         .join('')}</div>
       <p class="ed-cap"><span data-lp-cap>${esc(s.rows[0].cap)}</span><span data-lp-tag>${labTag(s.rows[0].pic)}</span></p></div>`;

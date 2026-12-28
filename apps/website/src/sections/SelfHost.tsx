@@ -98,15 +98,6 @@ export function SelfHost() {
     );
 }
 
-/**
- * The stack, drawn: device → relay → machine, with live traffic on the links.
- * No frames of any kind — the three bare glyphs and the repeated "Your" are the
- * whole argument, and a box around them would only compete with the terminal
- * block underneath.
- */
-const STACK_PLAIN_SAMPLE = 'push the hotfix branch';
-const STACK_CIPHER_SAMPLE = 'hQx2Vb9k4Tn1Rm7c\u2026';
-
 function OwnedStack() {
     // Through the hook, not the re-export above: that binding is the English one.
     const { pageProse: { SELF_HOST_STACK_NODES } } = useSiteData();
@@ -119,11 +110,6 @@ function OwnedStack() {
                 detail: node.detail,
             }))}
             renderIcon={(id) => <StackIcon id={id as StackNode['id']} />}
-            // The chip is here for the same reason it is on the security page:
-            // it is the one part of the picture that shows the content sealed
-            // in transit, which is a claim the self-host argument depends on
-            // rather than a decoration borrowed from another page.
-            packet={{ plain: STACK_PLAIN_SAMPLE, cipher: STACK_CIPHER_SAMPLE }}
         />
     );
 }

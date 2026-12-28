@@ -45,6 +45,14 @@ describe('buildMetaTags', () => {
         expect(tags).toContain('<meta name="twitter:card" content="summary_large_image" />');
     });
 
+    it('exports absolute canonical and Open Graph URLs for the scheme-less preview', () => {
+        const url = ' example.com/docs ';
+        const tags = buildMetaTags({ title: '', description: '', url, siteName: '', image: '' });
+        expect(displayUrl(url)).toEqual({ host: 'example.com', crumbs: ['docs'] });
+        expect(tags).toContain('<link rel="canonical" href="https://example.com/docs" />');
+        expect(tags).toContain('<meta property="og:url" content="https://example.com/docs" />');
+    });
+
     it('omits tags for empty fields and uses a small X card without an image', () => {
         const tags = buildMetaTags({ title: 'T', description: '', url: '', siteName: '', image: '' });
         expect(tags).not.toContain('og:image');

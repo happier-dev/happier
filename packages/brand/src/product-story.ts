@@ -177,7 +177,7 @@ export const PRODUCT_STORY_WEBSITE_COPY_ENGLISH: Readonly<Partial<Record<Product
         body: 'Modes, models, and permissions per session. Tool-timeline detail levels. Notification routing. Custom themes you can build, import, and share. Tune Happier to exactly how you work.',
     },
     privacy: {
-        title: 'Open-source. End-to-end encrypted.',
-        body: 'Your code, prompts, and session content are encrypted on your device before they ever reach a server. Private by design. Open by default. Self-host in one command.',
+        title: 'Open source. Private by design.',
+        body: 'On encrypted accounts, Happier encrypts supported session content end to end. A Home in plaintext mode can read the content it stores.',
     },
 };

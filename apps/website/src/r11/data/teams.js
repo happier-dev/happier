@@ -1367,18 +1367,16 @@ export default {
     },
 
     {
-      type: 'bars',
+      type: 'contrast',
       id: 'limits',
       eyebrow: 'Spend & request limits',
       title: 'Set limits per credential, per member, per Group, or per person',
-      lede: 'Checked on every brokered request. Changes apply at the next request or admission while in-flight calls finish.',
-      status: 'Checked on every brokered request.',
-      items: [
-        { name: 'Whole credential · reported cost · monthly', pct: 72, state: 'active' },
-        { name: 'Each member · requests · daily', pct: 48 },
-        { name: 'Mobile Group · tokens · weekly', pct: 61 },
+      lede: 'These limits can apply at the same time. When a limit is reached, the next brokered or external API request is blocked. Calls already in progress finish. Direct delivery bypasses limits. A cost limit requires a price for every allowed model, and unknown spend is marked incomplete.',
+      columns: [
+        { label: 'Monthly', items: ['Reported cost for the whole credential'] },
+        { label: 'Daily', items: ['Requests for each member'] },
+        { label: 'Weekly', items: ['Tokens for the Mobile Group'] },
       ],
-      note: 'Limits cover brokered and external-API use only. Direct delivery bypasses limits; a cost limit requires a price for every allowed model, and unknown spend is marked incomplete, never $0.',
     },
 
     {

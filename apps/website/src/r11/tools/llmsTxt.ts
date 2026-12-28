@@ -64,7 +64,7 @@ export function buildRobotsTxt({ bots, privatePaths, sitemapUrl }: RobotsInput):
         .filter(Boolean)
         .map((path) => `Disallow: ${path.startsWith('/') ? path : `/${path}`}`);
     // A crawler obeys only the most specific group naming it, so each allowed bot repeats the private paths.
-    const allowGroup = (agent: string) => [`User-agent: ${agent}`, 'Allow: /', ...disallows].join('\n');
+    const allowGroup = (agent: string) => [`User-agent: ${agent}`, ...(disallows.length ? disallows : ['Allow: /'])].join('\n');
     const groups = AI_BOTS.map(({ token }) =>
         (bots[token] ?? 'allow') === 'block' ? `User-agent: ${token}\nDisallow: /` : allowGroup(token),
     );

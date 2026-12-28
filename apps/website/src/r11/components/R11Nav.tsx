@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { keepDialogFocus } from './keepDialogFocus';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n, useLocalePath } from '../../i18n';
 import { useTheme } from '../../islands/themeStore';
 import { trackCtaClicked } from '../../analytics/events';
@@ -109,6 +110,7 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
     const agentsRef = useRef<HTMLDivElement>(null);
     const storeRef = useRef<HTMLDivElement>(null);
     const sheetRef = useRef<HTMLDivElement>(null);
+    const burgerRef = useRef<HTMLButtonElement>(null);
     const closeTimer = useRef<number | null>(null);
     const floatingRef = useRef(false);
 
@@ -156,6 +158,11 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
             document.removeEventListener('keydown', onKey);
         };
     }, []);
+
+    useLayoutEffect(() => {
+        const sheet = sheetRef.current;
+        if (sheetOpen && sheet) return keepDialogFocus(sheet, '.navsheet__close');
+    }, [sheetOpen]);
 
     // Paint the open dropdown's dot icons and Agent marks when it opens or the theme changes
     useEffect(() => {
@@ -324,6 +331,7 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                     <button
                         type="button"
                         className="nav__burger"
+                        ref={burgerRef}
                         aria-label="Open menu"
                         aria-expanded={sheetOpen}
                         onClick={() => setSheetOpen(true)}
@@ -548,13 +556,13 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                             return (
                                 <section key={group.id} className={`navsheet__g${isOpen ? ' is-open' : ''}`}>
                                     <h2>
-                                        <button type="button" onClick={() => setOpenGroup(isOpen ? '' : group.id)}>
+                                        <button type="button" aria-expanded={isOpen} onClick={() => setOpenGroup(isOpen ? '' : group.id)}>
                                             <span>{group.label}</span>
                                             <small>{group.items.length}</small>
                                             {CHEV_SVG}
                                         </button>
                                     </h2>
-                                    <div className="navsheet__list">
+                                    <div className="navsheet__list" inert={!isOpen}>
                                         <ul>
                                             {group.items.map((item) => {
                                                 const resolved = linkProps(item.href);
@@ -625,13 +633,13 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                             return (
                                 <section key={group.id} className={`navsheet__g${isOpen ? ' is-open' : ''}`}>
                                     <h2>
-                                        <button type="button" onClick={() => setOpenGroup(isOpen ? '' : group.id)}>
+                                        <button type="button" aria-expanded={isOpen} onClick={() => setOpenGroup(isOpen ? '' : group.id)}>
                                             <span>{group.label}</span>
                                             <small>{group.count}</small>
                                             {CHEV_SVG}
                                         </button>
                                     </h2>
-                                    <div className="navsheet__list">
+                                    <div className="navsheet__list" inert={!isOpen}>
                                         <ul>
                                             {group.items.map((item) => (
                                                 <li key={item.key}>
@@ -683,6 +691,7 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                             href="#waitlist"
                             onClick={(e) => {
                                 e.preventDefault();
+                                burgerRef.current?.focus();
                                 setSheetOpen(false);
                                 setWaitlistOpen(true);
                             }}
