@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { summarizeSentryEvidenceDisclosure } from '../composer/candidate.js';
 import { SentryReadEventResultV1Schema } from '../detail/detailContracts.js';
 import {
   SENTRY_EVENT_BOUNDS_V1,
@@ -695,6 +696,52 @@ describe('Sentry event projection — what may leave this source', () => {
       { lineNo: 42, line: 'await charge(card, total);' },
       { lineNo: 43, line: 'return receipt;' },
     ]);
+  });
+
+  it.each([[true], [false], [true, false]])(
+    'reports each provider-scrubbed SDK source line once for frames %j',
+    (...inApp) => {
+      const projected = projectSentryEventForDisplay(exceptionEvent({
+        entries: [{
+          type: 'exception',
+          data: { values: [{ stacktrace: { frames: inApp.map(value => ({
+            inApp: value, lineNo: 42, context_line: '[Filtered]', pre_context: [''],
+          })) } }] },
+        }],
+        _meta: { entries: { 0: { data: { frames: Object.fromEntries(inApp.map((_value, index) => [
+          index, { context_line: { '': { rem: [['@secret', 's']] } } },
+        ])) } } } },
+      }));
+      expect(summarizeSentryEvidenceDisclosure(projected).providerScrubbed).toBe(inApp.length);
+      expect(projected.sections).toMatchObject([{
+        kind: 'exception',
+        frames: inApp.map(value => ({
+          contextLine: null,
+          ...(value ? { context: [{ lineNo: 41, line: '' }] } : {}),
+        })),
+      }]);
+    },
+  );
+
+  it('keeps the SDK fallback snippet, including a blank line, when REST context was scrubbed', () => {
+    const projected = projectSentryEventForDisplay(exceptionEvent({
+      entries: [{
+        type: 'exception',
+        data: { values: [{ stacktrace: { frames: [{
+          inApp: true, lineNo: 42, context: [[42, '[Filtered]']], context_line: '',
+          post_context: ['return receipt;'],
+        }] } }] },
+      }],
+      _meta: { entries: { 0: { data: { frames: { 0: { context: { '': { rem: [['@secret', 's']] } } } } } } } },
+    }));
+    expect(summarizeSentryEvidenceDisclosure(projected).providerScrubbed).toBe(1);
+    expect(projected.sections).toMatchObject([{
+      kind: 'exception',
+      frames: [{ contextLine: null, context: [
+        { lineNo: 42, line: '' },
+        { lineNo: 43, line: 'return receipt;' },
+      ] }],
+    }]);
   });
 
   it('withholds frame code-context lines when _meta marks them scrubbed and bounds oversized lines', () => {
