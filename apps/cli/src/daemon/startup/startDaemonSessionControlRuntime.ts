@@ -1756,6 +1756,9 @@ export async function startDaemonSessionControlRuntime(
     params.admissionDrain?.isPublicationQuiescing ??
     params.isShuttingDown ??
     (() => false);
+  const readDaemonProviderUnavailable = (): RunProviderAuthorizationRefusal | null =>
+    shutdownCancellationDomains.daemonWorkSignal.aborted ? 'daemon_work_aborted'
+      : isRuntimePublicationQuiescing() ? 'daemon_publication_quiescing' : null;
   const managedProviderAccountAuthorityFor = (context: RequesterSessionRuntimeContext | null) => context
     ? params.managedProviderOperationAuthority
       ? context.createManagedProviderAccountAuthority(params.managedProviderOperationAuthority) : null
@@ -14032,8 +14035,9 @@ export async function startDaemonSessionControlRuntime(
         return snapshot?.scopeKey === expectedScopeKey ? snapshot : null;
       };
       const readCustodyRefusal = (): RunProviderAuthorizationRefusal | null => {
+        const daemonRefusal = readDaemonProviderUnavailable();
+        if (daemonRefusal) return daemonRefusal;
         if (signal.aborted) return 'daemon_work_aborted';
-        if (isRuntimePublicationQuiescing()) return 'daemon_publication_quiescing';
         if (!isCurrentTrackedSession(params.trackedSessionsByKey, tracked)) return 'tracked_runner_replaced';
         if (tracked.reportMarkerCustody?.retiring === true) return 'tracked_runner_retiring';
         if (tracked.happySessionId !== sessionId) return 'tracked_session_mismatch';
@@ -14140,18 +14144,23 @@ export async function startDaemonSessionControlRuntime(
                 const response = SessionExecutionRunBrokerAuthorityResponseV1Schema.parse(await callSessionRpc(rpc));
                 return await account.isCurrent() ? response : null;
               } catch (error) {
-                if (error instanceof SessionRpcTransportUnavailableError) return null;
+                if (error instanceof SessionRpcTransportUnavailableError) {
+                  return { status: 'not_current', reason: 'runtime_unavailable' } as const;
+                }
                 throw error;
               }
             });
           })();
+          if (current?.status === 'not_current' && current.reason === 'runtime_unavailable') return 'unavailable' as const;
           return current?.status === 'current' && current.executionRunId === proof.executionRunId
             && current.occurrenceId === proof.executionRunOccurrenceId && current.parentSessionId === input.sessionId
             && await (() => account.isCurrent())();
         } catch { return false; }
       };
       input.signal.throwIfAborted();
-      if (!await trace('binding_run_authority', () => admitRun(preparationSignal))) return null;
+      const admission = await trace('binding_run_authority', () => admitRun(preparationSignal));
+      if (admission === 'unavailable') throw reportRunProviderAuthorizationRefusal('run_authority_unavailable', 'runner_snapshot');
+      if (!admission) return null;
       // The existing binding lifetime is released by End/close and PID cleanup.
       // Its original identity and selection are in proof, not a fresh Run RPC.
       const isRunCurrent = async (currentSignal: AbortSignal = signal) =>
@@ -14179,9 +14188,12 @@ export async function startDaemonSessionControlRuntime(
       let cleanup: (() => Promise<void>) | null = null;
       const consumer = await trace('consumer_application_start', () => startManagedProviderConsumerApplication({ signal, endpointUrl, credentialTransport: basis.runtimeCredentialTransport,
         request: async request => {
+          request.signal.throwIfAborted();
           if (await isRunCurrent(request.signal) && await opened.revalidate(request.signal)) {
             return { ok: true, response: await opened.access.request(request) };
           }
+          if (readDaemonProviderUnavailable()) return { ok: false, reasonCode: 'execution_run_authority_unavailable' };
+          request.signal.throwIfAborted();
           lifetime.abort();
           void cleanup?.().catch(() => undefined); // The existing PID cleanup retains failed release custody.
           return { ok: false, reasonCode: 'resource_forbidden' };
@@ -14229,6 +14241,8 @@ export async function startDaemonSessionControlRuntime(
   };
   const resolveRunnerProviderPreparation = async (request: ExecutionRunProviderLaunchRequest,
     context: Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1]): Promise<RunnerExecutionRunProviderPreparation | null> => {
+    const unavailable = readDaemonProviderUnavailable();
+    if (unavailable) throw reportRunProviderAuthorizationRefusal(unavailable, 'runner_snapshot');
     const tracked = context.trackedSession;
     if (!tracked) throw reportRunProviderAuthorizationRefusal('run_runner_missing', 'runner_snapshot');
     if (!await context.isCurrent()) throw reportRunProviderAuthorizationRefusal('runner_service_no_longer_current', 'runner_snapshot');
@@ -14240,9 +14254,9 @@ export async function startDaemonSessionControlRuntime(
       if (account.savedSecretOperationContext && request.selection && 'providerConnectionId' in request.selection) {
         assertLentProviderKey(account.savedSecretOperationContext, tracked, request.selection.providerConnectionId);
       }
-      const readCurrentnessRefusal = async () => await context.isCurrent()
+      const readCurrentnessRefusal = async () => readDaemonProviderUnavailable() ?? (await context.isCurrent()
         ? await account.readCurrentnessRefusal()
-        : 'runner_service_no_longer_current' as const;
+        : readDaemonProviderUnavailable() ?? 'runner_service_no_longer_current');
       const settings = await traceRunPreparationPhase(request.runId, 'request_settings', context.signal,
         () => account.readCheckedAccountSnapshot());
       if (settings.reason) throw account.refuse(settings.reason);

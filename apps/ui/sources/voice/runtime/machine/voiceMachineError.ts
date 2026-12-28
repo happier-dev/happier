@@ -170,7 +170,11 @@ export function createVoiceMachineError(params: Readonly<{
     uxDiagnostic?: ConnectedServiceUxDiagnosticV1;
     cause?: unknown;
 }>): VoiceMachineError {
-    const policy = POLICY_BY_KIND[params.kind];
+    const facts = readSafeVoiceRuntimeFailureFacts(params.cause);
+    const runAuthorityUnavailable = facts.failureCause && 'errorCode' in facts.failureCause
+        && facts.failureCause.errorCode === 'execution_run_authority_unavailable';
+    const kind = runAuthorityUnavailable ? 'service_temporarily_unavailable' : params.kind;
+    const policy = POLICY_BY_KIND[kind];
     const uxDiagnostic = params.uxDiagnostic;
     const cause = isVoiceTextTurnRejectedBeforeEffectError(params.cause) ? params.cause.cause : params.cause;
     const providerErrorResult = ProviderErrorV1Schema.safeParse(
@@ -179,7 +183,7 @@ export function createVoiceMachineError(params: Readonly<{
     // Voice itself found the computer offline: no model source refused anything.
     const providerCode = ProviderErrorCodeV1Schema.safeParse(cause instanceof VoiceMachineFailure && cause.code === 'machine_offline'
         ? null : readSafeVoiceRuntimeFailureCode(params.cause));
-    const providerError = providerErrorResult.success ? providerErrorResult.data
+    const providerError = runAuthorityUnavailable ? null : providerErrorResult.success ? providerErrorResult.data
         : providerCode.success ? createProviderErrorV1(providerCode.data) : null;
     const unsupportedBinding = params.reason === CONNECTED_SERVICE_BINDING_UNSUPPORTED;
     const providerMessage = unsupportedBinding && cause instanceof Error && cause.message !== params.reason
@@ -190,13 +194,12 @@ export function createVoiceMachineError(params: Readonly<{
             usageLimitRecovery: 'usageLimitRecovery' in cause ? cause.usageLimitRecovery : undefined,
             usageLimitResetAtMs: 'usageLimitResetAtMs' in cause ? cause.usageLimitResetAtMs : undefined,
         }) : null;
-    const facts = readSafeVoiceRuntimeFailureFacts(params.cause);
-    const reason = providerError?.code ?? uxDiagnostic?.code ?? params.reason;
-    const preserveDuringMachineOutage = retainsVoiceFailureDuringMachineOutage(
-        { kind: params.kind, reason, providerError: providerError ?? undefined, uxDiagnostic }, cause, facts.failureCause);
+    const reason = runAuthorityUnavailable ? 'machine_offline' : providerError?.code ?? uxDiagnostic?.code ?? params.reason;
+    const preserveDuringMachineOutage = runAuthorityUnavailable || retainsVoiceFailureDuringMachineOutage(
+        { kind, reason, providerError: providerError ?? undefined, uxDiagnostic }, cause, facts.failureCause);
     const hostedVoiceStopped = isHostedVoiceConversationStopCause(params.reason);
     return {
-        kind: params.kind,
+        kind,
         reason,
         ...facts,
         ...(preserveDuringMachineOutage ? { preserveDuringMachineOutage: true } : {}),

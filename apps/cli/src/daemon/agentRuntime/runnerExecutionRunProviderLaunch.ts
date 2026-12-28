@@ -40,18 +40,21 @@ export type RunProviderAuthorizationRefusal =
     | 'run_runner_missing' | 'run_snapshot_retired' | 'run_snapshot_replaced' | 'runner_service_no_longer_current'
     | 'retained_agent_missing' | 'retained_agent_mismatch' | 'retained_backend_mismatch' | 'run_backend_mismatch'
     | 'agent_registration_missing' | 'agent_factory_binding_mismatch' | 'agent_registration_retired'
-    | 'run_preparation_missing';
+    | 'run_preparation_missing' | 'run_authority_unavailable';
 
 export function reportRunProviderAuthorizationRefusal(
     reason: RunProviderAuthorizationRefusal,
     scopeKind: 'requester_account' | 'daemon_account' | 'runner_snapshot',
-    code: 'provider_authorization_changed' | 'provider_endpoint_unavailable' = 'provider_authorization_changed',
+    defaultCode: 'provider_authorization_changed' | 'provider_endpoint_unavailable' = 'provider_authorization_changed',
 ) {
+    const unavailable = reason === 'daemon_work_aborted' || reason === 'daemon_publication_quiescing' || reason === 'run_authority_unavailable';
+    const code = unavailable ? 'provider_endpoint_unavailable' : defaultCode;
     try {
         logger.infoFile('[PROVIDER] Run authorization refused', JSON.stringify({ code, reason, scopeKind }));
     } catch { /* A diagnostic sink cannot replace the refusal. */ }
     return createProviderErrorV1(code, { failureCause: {
-        phase: 'execution_run.provider_authorization', errorClass: 'Error', errorCode: code,
+        phase: 'execution_run.provider_authorization', errorClass: 'Error',
+        errorCode: unavailable ? 'execution_run_authority_unavailable' : code,
         httpStatus: null, nativeErrorReason: reason,
     } });
 }

@@ -240,7 +240,7 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
         }))),
     });
     /** What the provider does for the next requests; an unscripted request gets the plain answer. */
-    const script: Array<(signal: AbortSignal | null | undefined) => Promise<Readonly<{ callId: string; action: VoiceAssistantAction }> | void>> = [];
+    const script: Array<(signal: AbortSignal | null | undefined) => Promise<Readonly<{ callId: string; action: VoiceAssistantAction }> | Response | void>> = [];
     const generate = bindBackgroundTaskGeneration({
         route: { kind: 'openai_responses', path: '/v1/responses' },
         modelId: 'vision-model',
@@ -248,6 +248,7 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
         async request(_path, init) {
             bodies.push(JSON.parse(String(init.body)));
             const call = await script.shift()?.(init.signal);
+            if (call instanceof Response) return call;
             const text = 'Answer from the provider.';
             const events = call ? [{ type: 'response.completed', response: { output: [{ type: 'function_call', call_id: call.callId,
                 name: getVoiceActionFunctionTool().name, arguments: JSON.stringify(call.action) }] } }] : [
@@ -783,6 +784,37 @@ describe('Voice streaming through retained initialization, execution transport a
         } finally {
             await f.close();
         }
+    });
+
+    it('keeps admitted words in the conversation and retries after a Provider shutdown refusal', async () => {
+        const daemon = await createPictureTurnDaemon('unsupported');
+        const f = await createStreamingFixture({ daemon });
+        const { providerBrokerApplicationFailureBody, providerBrokerApplicationFailureHeaders } =
+            await import('../../../../../cli/src/providers/broker/providerBrokerApplicationFailure');
+        const unavailable = { ok: false, reasonCode: 'execution_run_authority_unavailable' } as const;
+        daemon.script.push(async () => Response.json(providerBrokerApplicationFailureBody(unavailable, undefined),
+            { status: 503, headers: providerBrokerApplicationFailureHeaders(unavailable) }));
+        const { sendLocalVoiceAgentTextTurn } = await import('@/voice/local/localVoiceEngine');
+        await expect(sendLocalVoiceAgentTextTurn(f.controlSessionId, 'Keep these words.')).rejects.toThrow();
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        expect(voiceConversationRuntimeMachine.getSnapshot().error).toMatchObject({
+            reason: 'machine_offline', recoveryAction: 'retry',
+            failureCause: { errorCode: 'execution_run_authority_unavailable' },
+        });
+        expect(daemon.transcriptWords).toEqual([expect.stringContaining('Keep these words.')]);
+        expect(daemon.bodies).toHaveLength(1);
+
+        await f.transport.ensureRunningAndMaybeWelcome(f.controlSessionId);
+        expect(daemon.bodies).toHaveLength(1);
+        await sendLocalVoiceAgentTextTurn(f.controlSessionId, 'The next words.');
+        expect(daemon.bodies).toHaveLength(2);
+        const nextModelRequest = JSON.stringify(daemon.bodies[1]);
+        expect(nextModelRequest.match(/The next words\./g)).toHaveLength(1);
+        expect(nextModelRequest).not.toContain('Keep these words.');
+        expect(daemon.transcriptWords).toEqual([
+            expect.stringContaining('Keep these words.'),
+            expect.stringContaining('The next words.'),
+        ]);
     });
 
     it('answers the first words after a silence so long that the computer ended the Run', async () => {
