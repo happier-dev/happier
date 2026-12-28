@@ -16773,6 +16773,7 @@ const rolesTranslations = { ca: {
             applyToReports: 'Aplica els rols a les sessions de sota',
             handsOffTitle: 'Sense editar',
             handsOffDescription: 'Planifica i delega; no edita fitxers.',
+            handsOffSessionRestriction: 'Aquesta sessió bloqueja l’edició de fitxers.',
             saveFailed: 'No s’ha pogut desar aquest canvi.',
             sectionTitle: 'Rols',
             allRoles: 'Tots els rols',

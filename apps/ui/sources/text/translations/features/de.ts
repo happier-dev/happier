@@ -16774,6 +16774,7 @@ const rolesTranslations = { de: {
             applyToReports: 'Rollen auf Sessions darunter anwenden',
             handsOffTitle: 'Nur delegieren',
             handsOffDescription: 'Plant und delegiert; bearbeitet keine Dateien.',
+            handsOffSessionRestriction: 'Diese Sitzung blockiert Dateiänderungen.',
             saveFailed: 'Diese Änderung konnte nicht gespeichert werden.',
             sectionTitle: 'Rollen',
             allRoles: 'Alle Rollen',

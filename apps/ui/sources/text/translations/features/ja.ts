@@ -16722,6 +16722,7 @@ const rolesTranslations = { ja: {
             applyToReports: 'ロールを下のセッションに適用',
             handsOffTitle: '委任のみ',
             handsOffDescription: '計画して委任し、ファイルは編集しません。',
+            handsOffSessionRestriction: 'このセッションではファイルを編集できません。',
             saveFailed: 'この変更を保存できませんでした。',
             sectionTitle: 'ロール',
             allRoles: 'すべてのロール',

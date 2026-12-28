@@ -16683,6 +16683,7 @@ const rolesTranslations = { 'zh-Hant': {
             applyToReports: '將角色套用到其下的工作階段',
             handsOffTitle: '只委派',
             handsOffDescription: '負責規劃和委派；不編輯檔案。',
+            handsOffSessionRestriction: '此工作階段禁止編輯檔案。',
             saveFailed: '無法儲存此變更。',
             sectionTitle: '角色',
             allRoles: '所有角色',

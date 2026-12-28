@@ -16662,6 +16662,7 @@ const rolesTranslations = { 'zh-Hans': {
             applyToReports: '将角色应用到其下的会话',
             handsOffTitle: '只委派',
             handsOffDescription: '负责规划和委派；不编辑文件。',
+            handsOffSessionRestriction: '此会话禁止编辑文件。',
             saveFailed: '无法保存此更改。',
             sectionTitle: '角色',
             allRoles: '所有角色',

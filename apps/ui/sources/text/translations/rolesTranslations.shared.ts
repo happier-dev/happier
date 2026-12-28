@@ -118,6 +118,7 @@ export type RolesTranslations = Readonly<{
         applyToReports: string;
         handsOffTitle: string;
         handsOffDescription: string;
+        handsOffSessionRestriction: string;
         saveFailed: string;
         sectionTitle: string;
         allRoles: string;
@@ -308,6 +309,7 @@ export const rolesTranslationsEnglish = { en: {
             applyToReports: 'Apply roles to sessions under it',
             handsOffTitle: 'Hands-off',
             handsOffDescription: 'Plans and delegates; doesn’t edit files.',
+            handsOffSessionRestriction: 'This Session blocks file edits.',
             saveFailed: 'Couldn’t save this change.',
             sectionTitle: 'Roles',
             allRoles: 'All roles',

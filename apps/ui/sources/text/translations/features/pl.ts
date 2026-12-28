@@ -16804,6 +16804,7 @@ const rolesTranslations = { pl: {
             applyToReports: 'Zastosuj role do sesji poniżej',
             handsOffTitle: 'Bez edycji',
             handsOffDescription: 'Planuje i deleguje; nie edytuje plików.',
+            handsOffSessionRestriction: 'Ta sesja blokuje edycję plików.',
             saveFailed: 'Nie udało się zapisać zmiany.',
             sectionTitle: 'Role',
             allRoles: 'Wszystkie role',

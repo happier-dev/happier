@@ -16814,6 +16814,7 @@ const rolesTranslations = { ru: {
             applyToReports: 'Применить роли к сессиям ниже',
             handsOffTitle: 'Без правок',
             handsOffDescription: 'Планирует и делегирует; файлы не правит.',
+            handsOffSessionRestriction: 'В этой сессии редактирование файлов заблокировано.',
             saveFailed: 'Не удалось сохранить изменение.',
             sectionTitle: 'Роли',
             allRoles: 'Все роли',

@@ -16767,6 +16767,7 @@ const rolesTranslations = { pt: {
             applyToReports: 'Aplicar as funções às sessões abaixo',
             handsOffTitle: 'Sem edição',
             handsOffDescription: 'Planeia e delega; não edita ficheiros.',
+            handsOffSessionRestriction: 'Esta sessão bloqueia a edição de ficheiros.',
             saveFailed: 'Não foi possível guardar esta alteração.',
             sectionTitle: 'Funções',
             allRoles: 'Todas as funções',
