@@ -2,9 +2,11 @@ import { mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
+import { catchUpTranscriptSourceWindow, readInitialTranscriptSourceWindow } from '@happier-dev/agents/runtime/facets/transcriptSource';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentExternalSessionsInvocation, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
+import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { activate } from '../../activate.js';
 import { createDevinNativeFixture } from './__fixtures__/nativeSession.test-support.js';
@@ -151,12 +153,48 @@ describe('activated Devin schema-16 native reader', () => {
     expect(value(await f.list('unknown field secret'))).toMatchObject({ candidates: [], contentCoverage: 'partial' });
     f.native.append('unknown secret', 'future-role');
     expect(value(await f.list('unknown secret'))).toMatchObject({ candidates: [], contentCoverage: 'partial' });
-    expect(value(await f.page()).truncated).toBe(true);
+    expect(value(await f.page()).truncated).toBe(false);
     f.native.db.prepare('UPDATE message_nodes SET parent_node_id=999 WHERE node_id=1').run();
     expect(value(await f.list('harbor'))).toMatchObject({ candidates: [], contentCoverage: 'partial' });
     f.native.db.prepare("INSERT INTO refinery_schema_history VALUES (17,'future','now','future')").run();
     expect(await f.page()).toMatchObject({ ok: false, code: 'unsupported' });
     expect(await f.list('harbor')).toMatchObject({ ok: false, code: 'unsupported' });
+  }));
+  it('opens and follows native history with an unsupported screenshot', async () => fixture(async f => {
+    f.native.append('screenshot caption', 'user', { images: ['synthetic'] });
+    const rendered: unknown[] = [];
+    const readAfter = async ({ cursor }: { cursor: string }) => {
+      const result = value(await f.after(cursor));
+      if (result.outcome === 'already_current') return { items: [], nextCursor: cursor, truncated: false };
+      if (result.outcome !== 'advanced') throw new Error(result.outcome);
+      return { items: result.items, nextCursor: result.nextCursor, truncated: false };
+    };
+    const initial = await readInitialTranscriptSourceWindow({
+      pageInitial: async ({ direction }) => value(await f.page({ direction })),
+      readAfter,
+      onPageItems: ({ items }) => { rendered.push(...items); },
+    });
+    expect(initial.truncated).toBe(false);
+    expect(rendered).toMatchObject([
+      { raw: { content: { text: expect.stringContaining('body-only harbor') } } },
+      { raw: { content: { text: 'screenshot caption' } } },
+      { raw: { content: { data: { message: AGENT_UNSUPPORTED_CONTENT_TEXT } } } },
+    ]);
+    expect(value(await f.list('screenshot caption'))).toMatchObject({ contentCoverage: 'partial' });
+
+    f.native.append('later text');
+    const follow = (cursor: string) => catchUpTranscriptSourceWindow({
+      cursor, readAfter, onItems: ({ items }) => { rendered.push(...items); },
+    });
+    const followed = await follow(initial.tailCursor!);
+    expect(followed.truncated).toBe(false);
+    await follow(followed.tailCursor!);
+    expect(rendered).toHaveLength(4);
+    expect(rendered.at(-1)).toMatchObject({ raw: { content: { text: 'later text' } } });
+
+    f.native.db.prepare('UPDATE message_nodes SET parent_node_id=999 WHERE node_id=1').run();
+    expect(await f.page()).toMatchObject({ ok: false, code: 'unsupported' });
+    expect(await f.after(followed.tailCursor!)).toMatchObject({ ok: false, code: 'unsupported' });
   }));
   it('reads long bodies within caller budgets and measures a 64 MiB native copy without a new limit', async () => fixture(async f => {
     f.native.append('x'.repeat(20_000) + ' long-tail needle');

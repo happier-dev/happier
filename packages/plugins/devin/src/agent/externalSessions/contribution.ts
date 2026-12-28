@@ -3,7 +3,7 @@ import type {
   AgentExternalSessionCandidate, AgentExternalSessionsContribution, AgentExternalSessionsFailureCode,
   AgentExternalSessionsInvocation, AgentExternalSessionsListCandidatesResult, AgentExternalSessionsResult, AgentExternalSessionsTranscriptPage,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { DEVIN_CLOUD_SOURCE_KIND, listDevinCloudCandidates, pageDevinCloudTranscript, readAfterDevinCloudTranscript, resolveDevinCloudLinkIdentity } from './cloud.js';
@@ -164,26 +164,40 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
         const snapshot = readDevinTranscript(db, session, request.signal);
         const parsed = request.cursor ? matchTranscriptCursor(readTranscriptCursor(request.cursor, source.path, session.id), snapshot) : null;
         if (request.cursor && parsed === null) return fail('source_invalid', 'Devin transcript changed or its cursor is invalid.');
-        const end = parsed ?? (request.direction === 'older' ? snapshot.rows.length : 0);
-        let start = request.direction === 'older' ? Math.max(0, end - request.maxItems) : end;
-        let finish = request.direction === 'older' ? end : Math.min(snapshot.rows.length, end + request.maxItems);
-        const truncated = snapshot.partial || (walPresent && snapshot.rows.length === 0);
-        const storeStamp = !truncated && before && finish === snapshot.rows.length
+        const older = request.direction === 'older';
+        const end = parsed ?? (older ? snapshot.rows.length : 0);
+        const first = older ? Math.max(0, end - request.maxItems) : end;
+        const last = older ? end : Math.min(snapshot.rows.length, end + request.maxItems);
+        if (first === last && snapshot.rows.length) return fail('agent_error', 'One Devin transcript item exceeds the caller byte allowance.');
+        // Unsupported content already has visible placeholders. A copied WAL
+        // with no readable rows still cannot prove complete-empty history.
+        const truncated = walPresent && snapshot.rows.length === 0;
+        const storeStamp = !truncated && before && last === snapshot.rows.length
           && before === await readDevinStoreStamp(source.path) ? before : undefined;
-        const build = (): AgentExternalSessionsTranscriptPage => ({
-          items: snapshot.rows.slice(start, finish).map(row => row.item),
-          nextCursor: request.direction === 'older'
-            ? start > 0 ? cursorFor(snapshot, source.path, session.id, start) : null
-            : finish < snapshot.rows.length ? cursorFor(snapshot, source.path, session.id, finish) : null,
-          tailCursor: cursorFor(snapshot, source.path, session.id, finish, finish === snapshot.rows.length ? storeStamp : undefined),
-          hasMore: request.direction === 'older' ? start > 0 : finish < snapshot.rows.length,
-          truncated,
+        const tailAt = (index: number) => cursorFor(snapshot, source.path, session.id, index,
+          index === snapshot.rows.length ? storeStamp : undefined);
+        const olderTail = older ? tailAt(last) : undefined;
+        const build = (start: number, finish: number): AgentExternalSessionsTranscriptPage => {
+          const tailCursor = olderTail ?? tailAt(finish);
+          const hasMore = older ? start > 0 : finish < snapshot.rows.length;
+          return {
+            items: snapshot.rows.slice(start, finish).map(row => row.item),
+            nextCursor: hasMore ? (older ? cursorFor(snapshot, source.path, session.id, start) : tailCursor) : null,
+            tailCursor,
+            hasMore,
+            truncated,
+          };
+        };
+        if (first === last) return ok(build(first, last));
+        const emptyEnvelopeBytes = Buffer.byteLength(JSON.stringify(ok({
+          items: [], nextCursor: null, tailCursor: olderTail ?? cursorFor(snapshot, source.path, session.id, 0),
+          hasMore: true, truncated,
+        })));
+        const page = await fitAgentExternalSessionsTranscriptPage({
+          start: first, end: last, direction: request.direction, maxSerializedBytes: request.maxSerializedBytes, build,
+          sizeHint: { emptyEnvelopeBytes, itemAt: index => snapshot.rows[index]!.item },
         });
-        while (finish > start && !isAgentExternalSessionsResultWithinByteBudget(ok(build()), request.maxSerializedBytes)) {
-          if (request.direction === 'older') start++; else finish--;
-        }
-        if (start === finish && snapshot.rows.length) return fail('agent_error', 'One Devin transcript item exceeds the caller byte allowance.');
-        return ok(build());
+        return page ? ok(page) : fail('agent_error', 'One Devin transcript item exceeds the caller byte allowance.');
       });
     }),
     readAfterTranscript: request => request.source.kind === DEVIN_CLOUD_SOURCE_KIND
@@ -198,19 +212,30 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
         // Only a successfully read native store can prove a session retired.
         if (!session) return ok({ outcome: 'source_unavailable' as const });
         const snapshot = readDevinTranscript(db, session, request.signal);
-        if (snapshot.partial || (walPresent && snapshot.rows.length === 0)) return fail('unsupported', 'Devin native transcript is incomplete.');
+        if (walPresent && snapshot.rows.length === 0) return fail('unsupported', 'Devin native transcript is incomplete.');
         const start = matchTranscriptCursor(cursor, snapshot);
         if (start === null) return ok({ outcome: 'source_replaced' as const });
         if (start === snapshot.rows.length) return ok({ outcome: 'already_current' as const });
-        let end = Math.min(start + request.maxItems, snapshot.rows.length);
+        const end = Math.min(start + request.maxItems, snapshot.rows.length);
         const storeStamp = before && end === snapshot.rows.length
           && before === await readDevinStoreStamp(source.path) ? before : undefined;
-        const build = () => ({ outcome: 'advanced' as const, items: snapshot.rows.slice(start, end).map(row => row.item),
-          nextCursor: cursorFor(snapshot, source.path, session.id, end, end === snapshot.rows.length ? storeStamp : undefined),
-          boundary: digest(source.path), hasMore: end < snapshot.rows.length });
-        while (end > start && !isAgentExternalSessionsResultWithinByteBudget(ok(build()), request.maxSerializedBytes)) end--;
-        if (end === start) return fail('agent_error', 'One Devin transcript item exceeds the caller byte allowance.');
-        return ok(build());
+        const boundary = digest(source.path);
+        const emptyEnvelopeBytes = Buffer.byteLength(JSON.stringify(ok({
+          outcome: 'advanced', items: [], nextCursor: cursorFor(snapshot, source.path, session.id, 0),
+          boundary, hasMore: true,
+        })));
+        const page = await fitAgentExternalSessionsTranscriptPage({
+          start, end, direction: 'newer', maxSerializedBytes: request.maxSerializedBytes,
+          build: (start, end) => ({
+            outcome: 'advanced' as const,
+            items: snapshot.rows.slice(start, end).map(row => row.item),
+            nextCursor: cursorFor(snapshot, source.path, session.id, end, end === snapshot.rows.length ? storeStamp : undefined),
+            boundary,
+            hasMore: end < snapshot.rows.length,
+          }),
+          sizeHint: { emptyEnvelopeBytes, itemAt: index => snapshot.rows[index]!.item },
+        });
+        return page ? ok(page) : fail('agent_error', 'One Devin transcript item exceeds the caller byte allowance.');
       });
     }),
   };
