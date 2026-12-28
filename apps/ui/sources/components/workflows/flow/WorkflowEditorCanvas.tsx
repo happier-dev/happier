@@ -44,6 +44,7 @@ import {
   readWindowBounds,
   toTreeDropMeasurableRef,
 } from '@/components/ui/treeDragDrop/registry/measureWindowBounds';
+import { useWheelZoom } from '@/components/ui/media/zoom/useWheelZoom';
 import { useZoomableViewport, type ZoomableViewportPlace } from '@/components/ui/media/zoom/useZoomableViewport';
 import type { ZoomSize } from '@/components/ui/media/zoom/zoomGeometry';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -667,6 +668,8 @@ function WorkflowCanvasTouchViewport({
     // Cards are laid out in logical points, independently of display density.
     devicePixelRatio: 1,
   });
+  // A plain wheel moves along the steps at every size; Ctrl or a trackpad pinch zooms.
+  useWheelZoom(camera.interactiveContentRef, { ...camera.wheelHandlers, plainWheel: () => 'pan' });
   return (
     <View style={style} testID={`${testIDPrefix}-canvas-surface`}>
       <GestureDetector gesture={camera.gesture}>

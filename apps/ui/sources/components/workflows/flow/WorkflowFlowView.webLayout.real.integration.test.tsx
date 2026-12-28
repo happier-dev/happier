@@ -59,6 +59,7 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock().module;
 });
+vi.mock('@/components/ui/media/zoom/useWheelZoom', async () => vi.importActual('@/components/ui/media/zoom/useWheelZoom.web'));
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
 
 installWebLayoutBridge();
@@ -136,7 +137,18 @@ describe('Phone Workflow Canvas', () => {
         await act(async () => control('flow-zoom-in').click());
         const zoomed = await measure();
         expect(drawing(zoomed).width).toBeGreaterThan(drawing(opened).width);
+        // A narrow window on a computer has a wheel: it moves along the steps, and zooms with Ctrl or a trackpad pinch.
+        const wheel = (init: WheelEventInit) => act(async () => {
+            control('flow-viewport').dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init }));
+        });
+        await wheel({ deltaY: 60 });
+        const moved = await measure();
+        expect(drawing(moved).width).toBeCloseTo(drawing(zoomed).width, 0);
+        expect(drawing(moved).top).toBeLessThan(drawing(zoomed).top);
+        await wheel({ deltaY: -100, ctrlKey: true });
+        expect(drawing(await measure()).width).toBeGreaterThan(drawing(zoomed).width);
         await act(async () => control('flow-zoom-fit').click());
+        await wheel({ deltaY: 60 });
         const layout = await measure();
         expect(drawing(layout).width).toBeLessThan(drawing(opened).width);
         const rect = (id: string) => layout.rect(`workflow-editor-${id}`);
