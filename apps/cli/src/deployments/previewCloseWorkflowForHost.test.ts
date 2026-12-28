@@ -135,7 +135,7 @@ it.each(['reviewed', 'omitted', 'approval-pending', 'approval-completed', 'pre-e
         : ['preview_logs', 'template_pg_data']);
 });
 
-it('closes a PR using its saved creation Run and exact native capture before removing its Environment', async () => {
+it.each(['branch-created', 'app-deploy-failed'] as const)('closes a PR using the exact branch capture from its saved creation Run (%s)', async scenario => {
     const child = createDeploymentEnvironmentDetailV1();
     child.environment.purpose = 'preview';
     child.content.previewCreationRunId = 'creation-run';
@@ -154,14 +154,26 @@ it('closes a PR using its saved creation Run and exact native capture before rem
     const index = { id: 'branch-invocation', runId: 'creation-run', sequence: '0', parentRecordId: null,
         memberOrdinal: '0', attempt: '0', contentRevision: '0', lifecycle: 'completed',
         createdAt: '2026-11-10T00:00:00.000Z', updatedAt: '2026-11-10T00:00:01.000Z' };
-    const page = WorkflowInvocationListResultV1Schema.parse({ invocations: [index], parentRevision: 1,
+    const deployIndex = { ...index, id: 'deploy-invocation', sequence: '1', lifecycle: 'failed' };
+    const failedDeploy = scenario === 'app-deploy-failed' ? [{
+        index: deployIndex, parentRevision: 1, progress: {
+            kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId: 'deploy', scope: [] }, attempt: '0', logicalInvocationRecordId: deployIndex.id,
+            execution: { kind: 'action', actionId: 'deployments.deploy', actionRequestId: 'deploy-request',
+                localInputId: 'deploy-local', input: { serverId: child.environment.serverId, environmentId: child.environment.id,
+                    targetLinkId: child.environment.runtimeTargetLinkId },
+                output: { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', effectAttempted: true } },
+        },
+    }] : [];
+    const page = WorkflowInvocationListResultV1Schema.parse({
+        invocations: [index, ...failedDeploy.map(detail => detail.index)], parentRevision: 1,
         invocationDetails: [{ index, parentRevision: 1, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action',
             invocationPath: { blockId: 'data', scope: [] }, attempt: '0', logicalInvocationRecordId: index.id,
             execution: { kind: 'action', actionId: `${source.pluginId}/actions/branches-create`, actionRequestId: 'request',
                 localInputId: 'local', input, output: { kind: 'deployment_data_created', v: 1, source,
                     deleteAction: { pluginId: source.pluginId, localId: 'branches-delete' }, operands: {},
                     providerIdentity: { ...input.providerIdentity, providerEnvironment: 'child' },
-                    providerEnvironment: { kind: 'native', selection: { branchId: 'child' } } } } } }] });
+                    providerEnvironment: { kind: 'native', selection: { branchId: 'child' } } } } } }, ...failedDeploy] });
     const reads: string[] = [];
     const definition = await readPreviewCloseWorkflowForHost({ readEnvironments: async () => [child.environment],
         readEnvironment: async () => child,

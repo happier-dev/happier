@@ -82,10 +82,8 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
                     // Settlement retains the approval request unless the Deploy captured preview cleanup.
                     if (invocation.index.lifecycle === 'waiting_for_approval'
                         || ActionApprovalRequestCreatedResultSchema.safeParse(output).success) continue;
-                    if (invocation.index.lifecycle === 'failed') {
-                        const refusal = ActionExecuteFailureSchema.safeParse(output);
-                        if (refusal.success && refusal.data.effectAttempted === false) continue;
-                    }
+                    // A failed Action provides no cleanup receipt. Independent data captures still need teardown.
+                    if (invocation.index.lifecycle === 'failed' && ActionExecuteFailureSchema.safeParse(output).success) continue;
                     const result = DeploymentReceiptResultV1Schema.parse(output);
                     if (result.ok && 'state' in result && result.state === 'succeeded'
                         && result.environmentId === header.id && result.previewCleanup) nativeCleanup = result.previewCleanup;

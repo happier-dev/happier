@@ -392,8 +392,9 @@ In unreleased 0.3, **Preview outcome not confirmed** means Happier has no result
 to publish to GitHub for that commit. An earlier live preview can still be open.
 An unavailable controller pauses new work until its Machine is reachable or you
 choose another controller. Closing a pull request starts cleanup for the
-preview's owned resources. If cleanup fails, open the child Environment to
-inspect the recorded result and retry the remaining cleanup.
+preview's owned resources, including a database branch created before an app
+deployment failed. If cleanup fails, open the child Environment to inspect
+the recorded result and retry the remaining cleanup.
 
 For a linked Vercel or Cloudflare Pages project, **PRs & Issues** can also show
 the provider’s preview link when it matches the pull request’s current commit.
