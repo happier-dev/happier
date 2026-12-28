@@ -8,7 +8,7 @@ import { createPackageAssetArchiveV1, readDeclaredPackageAssetsV1 } from '@happi
 import type { PluginCompatibilityProjectionV1 } from '@happier-dev/protocol';
 import type { PackageAssetArchiveV1 } from '@happier-dev/protocol/plugins/availability';
 import { discoverPluginUiArtifactDeclarations } from '@happier-dev/protocol/plugins/contributions/catalog';
-import { PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { comparePluginUiArtifactFileSetEntriesV1, PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { PluginUiArtifactsManifestV2Schema } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import type { PluginUiArtifactsManifestEntryV2, PluginUiArtifactsManifestV2 } from '@happier-dev/protocol/plugins/ui';
 
@@ -313,7 +313,7 @@ async function computeUiFileSetDigest(input: Readonly<{
 }>): Promise<`sha256:${string}`> {
   assertStagingNotAborted(input.signal);
   const hash = createHash('sha256').update('happier.pluginUi.fileSet.v1\n');
-  for (const file of [...input.files].sort((left, right) => left.relativePath.localeCompare(right.relativePath))) {
+  for (const file of [...input.files].sort(comparePluginUiArtifactFileSetEntriesV1)) {
     const pathBytes = Buffer.from(file.relativePath, 'utf8');
     hash.update(`path:${pathBytes.byteLength}\n`);
     hash.update(pathBytes);

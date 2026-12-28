@@ -78,6 +78,15 @@ export type PluginUiArtifactFileSetEntryV1 = Readonly<{
   bytes: Uint8Array;
 }>;
 
+export function comparePluginUiArtifactFileSetEntriesV1(
+  left: Pick<PluginUiArtifactFileSetEntryV1, 'relativePath'>,
+  right: Pick<PluginUiArtifactFileSetEntryV1, 'relativePath'>,
+): number {
+  const a = left.relativePath;
+  const b = right.relativePath;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
   const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
   const out = new Uint8Array(size);
@@ -93,11 +102,7 @@ function canonicalPluginUiArtifactFileSetBytesV1(
   files: readonly PluginUiArtifactFileSetEntryV1[],
 ): Uint8Array {
   const chunks: Uint8Array[] = [utf8ToBytes('happier.pluginUi.fileSet.v1\n')];
-  const sorted = [...files].sort((left, right) => {
-    const a = left.relativePath;
-    const b = right.relativePath;
-    return a < b ? -1 : a > b ? 1 : 0;
-  });
+  const sorted = [...files].sort(comparePluginUiArtifactFileSetEntriesV1);
   for (const file of sorted) {
     const relativePath = file.relativePath.trim();
     const pathBytes = utf8ToBytes(relativePath);
