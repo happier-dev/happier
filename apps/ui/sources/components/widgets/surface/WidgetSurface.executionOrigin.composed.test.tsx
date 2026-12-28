@@ -82,8 +82,17 @@ it.each([
     const artifactId = 'fa23cbbb-40a9-4c55-8189-3acdb9a03f4e';
     const viewManifest = analytics ? PluginPortableReleaseManifestV1Schema.parse(ANALYTICS_VIEWS_MANIFEST) : null;
     const excludedArtifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
-    const viewEntries = viewManifest ? projectPluginPortableUiDeclarationsV1(viewManifest) : undefined;
-    if (viewManifest && viewEntries) {
+    const sourceRun = target === 'workBoard' && availability === 'online' && !scenario.encrypted;
+    const projectedViewEntries = viewManifest ? projectPluginPortableUiDeclarationsV1(viewManifest) : undefined;
+    let viewEntries = projectedViewEntries;
+    if (sourceRun && projectedViewEntries) {
+        const id = `surfacePlacement:${pluginId}:${ANALYTICS_VIEW_WIDGET_ID}`;
+        const entry = projectedViewEntries[id]!;
+        // A source-run Home has the installed declaration and no bundled first paint.
+        const { model: _model, ...renderer } = entry.renderer as Record<string, unknown>;
+        viewEntries = { ...projectedViewEntries, [id]: { ...entry, renderer } };
+    }
+    if (viewManifest && viewEntries && !sourceRun) {
         const declaration = {
             pluginId, pluginVersion: viewManifest.version, displayName: 'Analytics Views',
             packageName: '@happier-dev/plugins-analytics-views', normalizedManifest: viewManifest,

@@ -1573,6 +1573,11 @@ function declarationContent(record: UnknownRecord): UnknownRecord {
     }
     const renderer = asRecord(content.renderer);
     if (renderer?.kind !== 'declarative' || renderer.model === undefined) return content;
+    if (renderer.documentSource !== undefined) {
+        // The Resource identifies the authored document. Its model carries hydrated host bindings.
+        const { model: _model, ...declaration } = renderer;
+        return { ...content, renderer: declaration };
+    }
     // Registry projection already owns model admission. Fleet agreement compares
     // authored semantics, excluding generated occurrence/availability facts.
     return { ...content, renderer: { ...renderer,
