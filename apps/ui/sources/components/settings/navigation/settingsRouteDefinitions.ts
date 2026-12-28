@@ -241,7 +241,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'device', navigator: 'server', titleKey: 'addFlows.thisDeviceTitle' },
     { name: 'add', navigator: 'server', titleKey: 'addFlows.addHome' },
     { name: '[homeId]', navigator: 'server', titleKey: 'settings.servers' },
-    { name: 'groups/new', navigator: 'server', titleKey: 'addFlows.newGroup' },
+    { name: 'groups/draft/new', navigator: 'server', titleKey: 'addFlows.newGroup' },
     { name: 'groups/[groupId]', navigator: 'server', titleKey: 'addFlows.groupsTitle' },
     { name: 'session', titleKey: 'settings.sessions' },
     { name: 'session/composer', titleKey: 'settingsSession.composer.title' },

@@ -115,7 +115,7 @@ describe('parseServerSettingsRouteParams', () => {
         expect(buildServerSettingsGroupEditorHref({
             initialGroupServerIds: [' home-a ', 'home-b', 'home-a'],
         })).toEqual({
-            pathname: '/settings/server/groups/new',
+            pathname: '/settings/server/groups/draft/new',
             params: {
                 groupServerIds: JSON.stringify(['home-a', 'home-b']),
             },

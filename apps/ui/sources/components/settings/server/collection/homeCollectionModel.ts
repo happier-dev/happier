@@ -17,7 +17,8 @@ import type { CollectionRowStatus } from '@/components/ui/lists/collection/Colle
 
 export const HOMES_COLLECTION_ROOT = SETTINGS_ROUTES.servers;
 export const HOMES_DEVICE_ROUTE = `${HOMES_COLLECTION_ROOT}/device` as const;
-export const HOMES_GROUP_NEW_ROUTE = `${HOMES_COLLECTION_ROOT}/groups/new` as const;
+/** Two segments below `groups`: a saved group's address has one, so no group id can take the draft's. */
+export const HOMES_GROUP_NEW_ROUTE = `${HOMES_COLLECTION_ROOT}/groups/draft/new` as const;
 
 export type HomeCollectionRow = Readonly<{
     /** The Home's scope id: its route segment and selection key. */
@@ -138,14 +139,12 @@ export function homeGroupCollectionHref(groupId: string): string {
 export function resolveSelectedHomeCollectionKey(pathname: string): string | null {
     const normalized = pathname.replace(/\/+$/, '');
     if (normalized === HOMES_COLLECTION_ROOT || normalized === HOMES_DEVICE_ROUTE) return 'device';
+    if (normalized === HOMES_GROUP_NEW_ROUTE) return 'groupDraft';
     if (!normalized.startsWith(`${HOMES_COLLECTION_ROOT}/`)) return null;
     const segments = normalized.slice(HOMES_COLLECTION_ROOT.length + 1).split('/').map(decodeSegment);
     if (segments[0] === 'add' && segments.length === 1) return 'homeDraft';
     if (segments[0] === 'device' && segments.length === 1) return 'device';
-    if (segments[0] === 'groups') {
-        if (segments[1] === 'new') return 'groupDraft';
-        return segments[1] ? `group:${segments[1]}` : null;
-    }
+    if (segments[0] === 'groups') return segments[1] ? `group:${segments[1]}` : null;
     return segments.length === 1 && segments[0] ? `home:${segments[0]}` : null;
 }
 

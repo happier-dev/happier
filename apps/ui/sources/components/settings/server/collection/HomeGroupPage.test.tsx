@@ -1,4 +1,10 @@
 import * as React from 'react';
+import { readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { getRoutes } from 'expo-router/build/getRoutes';
+import { getNavigationConfig } from 'expo-router/build/getLinkingConfig';
+import { getStateFromPath } from 'expo-router/build/react-navigation/core/index';
+import type { RequireContext } from 'expo-router/build/types';
 import { act } from 'react-test-renderer';
 import { MMKV } from 'react-native-mmkv';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,7 +84,7 @@ describe('Home group draft', () => {
         await screen.pressByTestIdAsync('settings.homes.addMenu.trigger');
         await vi.waitFor(() => expect(screen.findByTestId('dropdown-option-group')).not.toBeNull());
         await screen.pressByTestIdAsync('dropdown-option-group');
-        await vi.waitFor(() => expect(routes.spies.push).toHaveBeenLastCalledWith('/settings/server/groups/new'));
+        await vi.waitFor(() => expect(routes.spies.push).toHaveBeenLastCalledWith('/settings/server/groups/draft/new'));
 
         await screen.update(<HomesCollectionProvider><HomeGroupPage groupId={null} /></HomesCollectionProvider>);
         await act(async () => screen.changeTextByTestId('settings.homes.groupDraft.name', 'Workshop Homes'));
@@ -278,6 +284,57 @@ describe('Home group draft', () => {
         expect(screen.findByTestId('settings.homes.groupDraft.member.home-a')?.props['aria-checked']).toBe(true);
         expect(screen.findByTestId('settings.homes.groupDraft.member.home-b')?.props['aria-checked']).toBe(false);
         expect(screen.findByTestId('settings.homes.groupDraft.member.home-c')?.props['aria-checked']).toBe(false);
+    });
+
+    /** The page Expo opens for a Homes address, from the route files on disk. */
+    async function openHomesAddress(address: string) {
+        const directory = resolve(import.meta.dirname, '../../../../app/(app)/settings/server');
+        const files = readdirSync(directory, { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.tsx'));
+        const page = { default: () => null };
+        const context = Object.assign(() => page, {
+            keys: () => files.map((file) => `./settings/server/${file.replaceAll('\\', '/')}`),
+            resolve: (id: string) => id,
+            id: 'homes-addresses',
+        }) as unknown as RequireContext;
+        const inventory = getRoutes(context, { skipGenerated: true, importMode: 'sync' });
+        if (!inventory) throw new Error('Expo found no Homes routes');
+        type Route = { name: string; params?: object; state?: { routes: Route[] } };
+        let route = (getStateFromPath(address, getNavigationConfig(inventory, true, { sitemap: false, notFound: false })) as Route['state'])?.routes.at(-1);
+        const names: string[] = [];
+        for (; route; route = route.state?.routes.at(-1)) {
+            if (route.name !== '__root') names.push(route.name);
+            if (!route.state) routes.state.router.setParams({ ...route.params });
+        }
+        const file = names.join('/').replace(/^settings\/server\//, '');
+        const { WorkspaceRouteBody } = await import(/* @vite-ignore */ resolve(directory, `${file}.tsx`)) as { WorkspaceRouteBody: React.ComponentType };
+        const { HomesCollectionProvider } = await import('./HomesCollection');
+        return renderScreen(<HomesCollectionProvider><WorkspaceRouteBody /></HomesCollectionProvider>);
+    }
+
+    it.each(['new', 'draft'])('opens, renames and changes a saved group with the id "%s"', async (id) => {
+        const { homeGroupCollectionHref } = await import('./homeCollectionModel');
+        const profiles = new MMKV({ id: scopedStorageId('server-profiles', process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE!) });
+        const state = JSON.parse(profiles.getString('server-state-v1')!);
+        state.homeViewState.groups = [{ id, name: 'Kept', serverIds: ['home-a'], presentation: 'grouped' }];
+        profiles.set('server-state-v1', JSON.stringify(state));
+        const savedGroups = () => JSON.parse(profiles.getString('server-state-v1')!).homeViewState.groups;
+
+        const screen = await openHomesAddress(homeGroupCollectionHref(id));
+        expect(screen.findByTestId('settings.homes.group.header')).not.toBeNull();
+        const menu = screen.findAllByProps({ testID: 'settings.homes.group.menu' }).find((node) => typeof node.props.onSelect === 'function');
+        await act(async () => { await menu!.props.onSelect('rename'); });
+        await act(async () => { screen.findByTestId('settings.homes.group.name')!.props.onChangeText('Renamed'); });
+        await screen.pressByTestIdAsync('settings.homes.group.name.save');
+        await act(async () => { screen.findAllByProps({ testID: 'server-group-member-home-b' })
+            .find((node) => typeof node.props.onPress === 'function')!.props.onPress(); });
+        expect(savedGroups()).toEqual([expect.objectContaining({ id, name: 'Renamed', serverIds: ['home-a', 'home-b'] })]);
+    });
+
+    it('opens an empty draft at the address of a new group', async () => {
+        const { HOMES_GROUP_NEW_ROUTE } = await import('./homeCollectionModel');
+        const screen = await openHomesAddress(HOMES_GROUP_NEW_ROUTE);
+        expect(screen.findByTestId('settings.homes.groupDraft.name')?.props.value).toBe('');
+        expect(screen.findByTestId('settings.homes.group.header')).toBeNull();
     });
 
     it('keeps the group name associated with its persistent label', async () => {

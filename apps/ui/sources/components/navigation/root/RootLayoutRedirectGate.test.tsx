@@ -356,7 +356,7 @@ describe('RootLayoutRedirectGate', () => {
         ['settings', 'server', 'add'],
         ['settings', 'server', '[homeId]'],
         ['settings', 'server', 'device'],
-        ['settings', 'server', 'groups', 'new'],
+        ['settings', 'server', 'groups', 'draft', 'new'],
         ['settings', 'server', 'groups', '[groupId]'],
         ['terminal'],
         ['terminal', 'connect'],

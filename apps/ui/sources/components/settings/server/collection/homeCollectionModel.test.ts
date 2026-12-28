@@ -106,7 +106,9 @@ describe('resolveSelectedHomeCollectionKey', () => {
         expect(resolveSelectedHomeCollectionKey('/settings/server')).toBe('device');
         expect(resolveSelectedHomeCollectionKey('/settings/server/device')).toBe('device');
         expect(resolveSelectedHomeCollectionKey('/settings/server/add')).toBe('homeDraft');
-        expect(resolveSelectedHomeCollectionKey('/settings/server/groups/new')).toBe('groupDraft');
+        expect(resolveSelectedHomeCollectionKey('/settings/server/groups/draft/new')).toBe('groupDraft');
+        expect(resolveSelectedHomeCollectionKey('/settings/server/groups/new')).toBe('group:new');
+        expect(resolveSelectedHomeCollectionKey('/settings/server/groups/draft')).toBe('group:draft');
         expect(resolveSelectedHomeCollectionKey('/settings/server/groups/g1')).toBe('group:g1');
         expect(resolveSelectedHomeCollectionKey(homeCollectionHref('srv id/1'))).toBe('home:srv id/1');
         expect(resolveSelectedHomeCollectionKey('/settings/machines')).toBeNull();

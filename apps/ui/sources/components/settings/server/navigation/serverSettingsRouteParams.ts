@@ -105,11 +105,11 @@ export function buildHomeRecoveryHref(input: Readonly<{
 export function buildServerSettingsGroupEditorHref(input: Readonly<{
     initialGroupServerIds: readonly string[];
 }>): Readonly<{
-    pathname: '/settings/server/groups/new';
+    pathname: '/settings/server/groups/draft/new';
     params: Readonly<{ groupServerIds: string }>;
 }> {
     return {
-        pathname: '/settings/server/groups/new',
+        pathname: '/settings/server/groups/draft/new',
         params: {
             groupServerIds: JSON.stringify(normalizeServerIds(input.initialGroupServerIds)),
         },
