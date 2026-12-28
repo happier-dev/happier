@@ -176,11 +176,13 @@ describe('useProviderModelProjection', () => {
     it.each(['restricted', 'full'] as const)('opens the whole picker with %s access to a shared Machine', async accessClass => {
         await account.reset();
         const machine = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true, accessClass,
+            installationId: 'foreign-installation',
             access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready' },
             installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey) });
         const own = createMachineFixture({ id: 'own-machine', activeAt: Date.now() });
         rpc.state.machines.splice(0, rpc.state.machines.length, machine, own);
+        installBundledProviderDeclarationsRpcBoundary(rpc);
         const guest = await account.restore({ accountId: 'projection-guest', currentAccount: true,
             serverIdentityId: 'srv_provider_combined_guest', machines: [machine, own] });
         describeProviderModels.mockResolvedValue({
@@ -195,7 +197,14 @@ describe('useProviderModelProjection', () => {
 
         await flushHookEffects();
         if (accessClass === 'restricted') {
-            expect(result.getCurrent()).toMatchObject({ status: 'disabled', combinedProjectionRequested: false, data: null });
+            await waitForHomeGovernance(() => {
+                const state = result.getCurrent();
+                expect(state, JSON.stringify(state.error)).toMatchObject({
+                    status: 'success', combinedProjectionRequested: false, data: { groups: [] },
+                });
+            });
+            await act(async () => { await result.getCurrent().refresh(); });
+            expect(result.getCurrent()).toMatchObject({ error: null, data: { groups: [] } });
             expect(projectionRequests).toHaveLength(0);
         } else {
             await waitForHomeGovernance(() => {

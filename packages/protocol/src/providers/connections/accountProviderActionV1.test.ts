@@ -168,12 +168,25 @@ describe('shared Provider Account Action producer', () => {
       connectionId, rows: [{ ref: { agentTargetKey, providerConnectionId: connectionId, modelId }, sources: { probe: true },
         compatibility: { confirmed: true, result: { selectedProtocol: 'openai-chat' } } }],
     }] } });
+    const machineId = 'team-container';
+    const restricted = { machineId, cause: refuseActionOnSessionWithoutRequesterSignInV1().failureCause };
+    const sharedPicker = parseProviderActionRequestV1('providers.models.projection', { agentTargetKey, machineId });
+    await expect(row.execute(sharedPicker, person, restricted)).resolves.toMatchObject({
+      ok: true, result: { status: 'success', groups: [] },
+    });
+    expect(requests).toBe(2);
+    await expect(row.execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'machine', connectionId, machineId, enabled: true,
+    }), person, restricted)).resolves.toMatchObject({ ok: true });
+    await expect(row.execute(sharedPicker, person, restricted)).resolves.toMatchObject({ ok: true, result: { status: 'success', groups: [{
+      connectionId, rows: [{ ref: { agentTargetKey, providerConnectionId: connectionId, modelId }, sources: { probe: true } }],
+    }] } });
     refused = true;
     await expect(row.execute(picker(), person)).resolves.toMatchObject({ ok: true, result: { status: 'success', groups: [],
       refreshFailures: [{ connectionId, error: refusal }],
     } });
-    expect(requests).toBe(3);
-    expect(row.writes).toBe(2);
+    expect(requests).toBe(4);
+    expect(row.writes).toBe(3);
   });
 
   it('describes the selected saved external binding on Account only after enablement', async () => {

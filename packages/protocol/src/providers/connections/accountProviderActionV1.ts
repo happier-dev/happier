@@ -806,9 +806,23 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           mutation = false;
           const agent = await host.readAgentProviderRequirements?.(request.input.agentTargetKey) ?? null;
           const { sourceConnectionId } = request.input;
-          const observeSavedCatalogs = agent && readingInApp && request.input.observeSavedCatalogs;
+          const machineAccess = notAsked && settings.connections.map(connection => {
+            const source = sourceFor(connection, definitions);
+            const { error } = readMachineGrantState(settings, connection, source, notAsked);
+            const credential = source?.definition.credential;
+            return { connection, error: error ?? (credential?.required && resolveSavedSecretSlotBindingIdV1(
+              readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id), notAsked.machineId, credential.slotId) === null
+              ? createProviderErrorV1('provider_secret_missing', { connectionId: connection.id, machineId: notAsked.machineId }) : null) };
+          });
+          // Public observations use the Account's consent. A machine-only endpoint stays with that machine.
+          const observeSavedCatalogs = agent && readingInApp && (request.input.observeSavedCatalogs
+            || (notAsked && !sourceConnectionId && (request.input.mode === undefined || request.input.mode === 'picker')));
           const observations = observeSavedCatalogs
-            ? await Promise.all(settings.connections.filter(connection => !sourceConnectionId || connection.id === sourceConnectionId)
+            ? await Promise.all((notAsked && machineAccess ? machineAccess.flatMap(({ connection, error }) => {
+              const slots = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
+              return error || readOwnRecordValue(connection.endpointOverridesByMachineId, notAsked.machineId)?.length
+                || readOwnRecordValue(slots?.byMachineId, notAsked.machineId) ? [] : [connection];
+            }) : settings.connections).filter(connection => !sourceConnectionId || connection.id === sourceConnectionId)
               .flatMap(connection => {
                 const source = sourceFor(connection, definitions);
                 return source && 'probes' in source.definition.catalog
@@ -824,14 +838,8 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
             result.status === 'error' ? [{ connectionId, error: result.error }] : []);
           const projection = projectAccountProviderModelsV1({ catalog: captured.catalog, definitions, agent, request: request.input,
             ...(observeSavedCatalogs ? { observedCatalogs } : {}),
-            ...(notAsked ? { machine: { machineId: notAsked.machineId, readError: (connection: ProviderConnectionV1) => {
-              const source = sourceFor(connection, definitions);
-              const { error } = readMachineGrantState(settings, connection, source, notAsked);
-              const credential = source?.definition.credential;
-              return error ?? (credential?.required && resolveSavedSecretSlotBindingIdV1(readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id),
-                notAsked.machineId, credential.slotId) === null
-                ? createProviderErrorV1('provider_secret_missing', { connectionId: connection.id, machineId: notAsked.machineId }) : null);
-            } } } : {}) });
+            ...(notAsked && machineAccess ? { machine: { machineId: notAsked.machineId,
+              readError: connection => machineAccess.find(access => access.connection.id === connection.id)!.error } } : {}) });
           output = projection.status === 'success' && refreshFailures.length > 0 ? { ...projection, refreshFailures } : projection;
           break;
         }

@@ -478,21 +478,33 @@ describe('SessionModelPicker source browsing', () => {
     });
   });
 
-  it('offers the guest their own saved models for a Restricted computer without asking it, once they turned the Provider on there', async () => {
+  it('offers only the encrypted Team member’s enabled Provider models in New Session', async () => {
     await account.reset();
     const connectionId = ProviderConnectionIdSchema.parse('pc_guest_restricted');
     const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
       name: 'Guest models', baseUrl: 'https://models.example/v1', requiresApiKey: false });
+    const e2eeSecret = new Uint8Array(32).fill(17);
     const guestMachineKeys = nacl.sign.keyPair();
     const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(), installationId: 'restricted-installation',
-      ...somebodyElsesMachine(), installationPublicKey: encodeBase64(guestMachineKeys.publicKey) });
+      ...somebodyElsesMachine(), accessClass: 'restricted',
+      managedMachineRef: { homeId: 'srv_provider_restricted_picker', managedId: 'team-container' },
+      installationPublicKey: encodeBase64(guestMachineKeys.publicKey) });
+    const custodianConnection = ProviderConnectionIdSchema.parse('pc_custodian_models');
+    const otherMemberConnection = ProviderConnectionIdSchema.parse('pc_other_member_models');
+    describeProviderModels.mockResolvedValue(createProviderModelProjectionFixture({ agentTargetKey: AGENT, groups:
+      [custodianConnection, otherMemberConnection].map(id => createProviderModelProjectionGroupFixture({
+        connectionId: id, rows: [{ ...gatewayRow('private-model', 'Private model'),
+          ref: { agentTargetKey: AGENT, providerConnectionId: id, modelId: 'private-model' } }],
+      })),
+    }));
     rpc.state.machines.splice(0, rpc.state.machines.length, machine);
     const serverIdentityId = 'srv_provider_restricted_picker';
-    const guest = await account.restore({ accountId: 'picker-guest', currentAccount: true, serverIdentityId,
+    const guest = await account.restore({ accountId: 'picker-guest', currentAccount: true, serverIdentityId, e2eeSecret,
       machines: [machine], waivedActions: ['providers.connections.enabled.set'], catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{
         v: 1, id: connectionId, source: { kind: 'custom', template }, role: 'named',
         displayName: 'Guest models', displayNameMode: 'custom', deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1,
-      }], manualModelsByConnectionId: { [connectionId]: [{ id: 'guest-model', name: 'Guest model', addedAt: 1 }] } } });
+      }], modelPickerVisibilityByConnectionId: { [connectionId]: true },
+      manualModelsByConnectionId: { [connectionId]: [{ id: 'deepseek-guest', name: 'DeepSeek guest', addedAt: 1 }] } } });
     const actionIds = ['providers.models.projection', 'providers.connections.describe', 'providers.connections.enabled.set'] as const;
     for (const actionId of actionIds) {
       account.home.answer(guest.serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
@@ -501,7 +513,7 @@ describe('SessionModelPicker source browsing', () => {
           installationRecipient: installationRecipientAnswerFixture(guestMachineKeys, 'restricted-installation'), binding: {
           accountId: guest.accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
           machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'picker-owner', restrictedTarget: true,
-          accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId,
+          accountEncryptionMode: 'e2ee', actionId, requestId: envelope.requestId,
           target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         } }) };
       } });
@@ -515,22 +527,40 @@ describe('SessionModelPicker source browsing', () => {
       result: { groups: [{ authorization: { authorized: false, error: { code: 'provider_not_enabled_on_machine' } } }] } });
     expect(await run('providers.connections.describe', { connectionId })).toMatchObject({ ok: true,
       result: { connections: [{ scope: 'machine', authorized: false, grants: { machineState: 'absent' } }] } });
+    const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] })
+      .find(candidate => candidate.backendTargetKey === AGENT);
+    const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+    const profile = getServerProfileById(guest.serverId);
+    const token = profile && account.home.findByServerUrl(profile.serverUrl)?.token;
+    if (!entry || !token) throw new Error('Expected the Team member New Session fixture');
+    const { NewSessionEngineOptionDetail } = await import('../new/components/NewSessionEngineOptionDetail');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={{ token, secret: encodeBase64(e2eeSecret, 'base64url') }}>
+      <NewSessionEngineOptionDetail backendTarget={entry.backendTarget}
+        selectedMachineId={machine.id} capabilityServerId={guest.serverId} includeProviderConnectedAccounts />
+    </InjectedAuthProvider>);
+    const moreSourceId = `model-picker-hidden-source:${connectionId}`;
+    const model = { agentTargetKey: AGENT, providerConnectionId: connectionId, modelId: 'deepseek-guest' };
+    const row = `model-picker-overlay-option:${sessionModelSelectionKey(model)}`;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(moreSourceId)).not.toBeNull());
+    expect(screen.findByTestId(row)).toBeNull();
+    await screen.pressByTestIdAsync(moreSourceId);
+    await waitForHomeGovernance(() => {
+      expect(screen.getTextContent()).toContain(t('settingsProviders.errors.notEnabledOnMachineTitle'));
+      expect(screen.getTextContent()).toContain(t('settingsProviders.errors.actions.enableOnMachine'));
+    });
+    await screen.pressByTestIdAsync('model-picker-source-scope-back');
     expect(await run('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true, connectionId }))
       .toMatchObject({ ok: true, result: { connection: { authorized: true, grants: { machineState: 'valid', enabledMachineIds: [machine.id] } } } });
 
-    const choose = vi.fn();
-    const screen = await renderScreen(<SessionModelSourceBrowseHandoffContext.Provider value={{
-      request: { agentTargetKey: AGENT, scope: { connectionId, label: 'Guest models' }, key: 1 }, taken: () => {}, browse: () => {},
-    }}><SessionModelPicker agentTargetKey={AGENT} nativeModels={[]} providerGroups={[]}
-      providerProjectionAuthoritative selected={null} sourceBrowse={{ machineId: machine.id, serverId: guest.serverId }} onSelect={choose} />
-    </SessionModelSourceBrowseHandoffContext.Provider>);
-    const model = { agentTargetKey: AGENT, providerConnectionId: connectionId, modelId: 'guest-model' };
-    const row = `model-picker-overlay-option:${sessionModelSelectionKey(model)}`;
     await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
-    expect(screen.getTextContent()).toContain(t('agentInput.model.sourceNotChecked'));
-    expect(screen.findAllByType(SurfaceStateCard)).toHaveLength(0);
-    await screen.pressByTestIdAsync(row);
-    expect(choose.mock.calls[0]?.[0]).toEqual(model);
+    await act(async () => { await screen.findByType(SessionModelPicker).props.retryProjection(); });
+    expect(screen.findByType(SessionModelPicker).props.projectionError).toBeNull();
+    expect(screen.findByTestId(row)).not.toBeNull();
+    for (const id of [custodianConnection, otherMemberConnection]) {
+      const privateModel = { ...model, providerConnectionId: id, modelId: 'private-model' };
+      expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(privateModel)}`)).toBeNull();
+      expect(screen.findByTestId(`model-picker-hidden-source:${id}`)).toBeNull();
+    }
     // None of the three questions was sent on to that computer, so nothing of the person's went with them.
     for (const actionId of actionIds) expect(account.home.requestsFor(`/v1/actions/${actionId}`), actionId).toHaveLength(0);
     expect(projectionRequests).toHaveLength(0);
