@@ -89,20 +89,26 @@ describe('pending first input handoff', () => {
     }
   });
 
-  it('names a new session after the conversation it resumes, unless the launch names it', async () => {
+  it('names a new session after the conversation it resumes, reading that name only when nothing else names it', async () => {
     const metadata = { path: '/repo', host: 'runner' } as Metadata;
-    const resumedConversationTitle = 'Renovate grouping check';
     const readTitle = async (text: string, existingSession = false) => {
       const env: NodeJS.ProcessEnv = {
         [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv({ text, localId: 'spawn-first:resume' }),
       };
-      const committer = await createPendingFirstInputCommitter(env, { existingSession, resumedConversationTitle });
-      return committer.prepareNewSessionMetadata(metadata).summary?.text;
+      let read = false;
+      const committer = await createPendingFirstInputCommitter(env, {
+        existingSession,
+        readResumedConversationTitle: async () => {
+          read = true;
+          return 'Renovate grouping check';
+        },
+      });
+      return { title: committer.prepareNewSessionMetadata(metadata).summary?.text, read };
     };
 
-    expect(await readTitle('Continue')).toBe(resumedConversationTitle);
-    expect(await readTitle('TITLE: Chosen name\nContinue')).toBe('Chosen name');
-    expect(await readTitle('Continue', true)).toBeUndefined();
+    expect(await readTitle('Continue')).toEqual({ title: 'Renovate grouping check', read: true });
+    expect(await readTitle('TITLE: Chosen name\nContinue')).toEqual({ title: 'Chosen name', read: false });
+    expect(await readTitle('Continue', true)).toEqual({ title: undefined, read: false });
   });
 
   it('still commits the first prompt if its optional title file disappears', async () => {

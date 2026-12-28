@@ -342,9 +342,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
     const pendingFirstInputCommitter = await createPendingFirstInputCommitter(process.env, {
         existingSession: Boolean(existingSessionId),
-        resumedConversationTitle: existingSessionId
-            ? null
-            : await readResumedClaudeSessionTitle({ claudeArgs: options.claudeArgs, workingDirectory }),
+        readResumedConversationTitle: () => readResumedClaudeSessionTitle({ claudeArgs: options.claudeArgs, workingDirectory }),
     });
 
     logger.infoFile('[CLAUDE_STARTUP] stage=backend_api_context_started');
@@ -2081,9 +2079,7 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                     terminalHostOwner: unifiedTerminalRuntimeActive ? 'runtime' : 'startup',
                     runtimeActivityLifecycle: runtimeActivity.lifecycle,
                     deferPendingFirstInputCommitUntilRuntimeReady: true,
-                    resumedConversationTitle: existingSessionId
-                        ? null
-                        : await readResumedClaudeSessionTitle({ claudeArgs: options.claudeArgs, workingDirectory }),
+                    readResumedConversationTitle: () => readResumedClaudeSessionTitle({ claudeArgs: options.claudeArgs, workingDirectory }),
                     onSessionSwap: wireServerSession,
                 });
                 stopCreateSpan();

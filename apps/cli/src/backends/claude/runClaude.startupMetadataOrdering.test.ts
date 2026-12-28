@@ -780,16 +780,25 @@ describe('runClaude startup metadata ordering', () => {
     });
 
     it.each([
-        { name: 'names a new session after the Claude conversation it resumes', title: 'Renovate grouping check' },
-        { name: 'starts a resumed session without a name when the conversation has none', title: null },
-    ])('$name', async ({ title }) => {
+        {
+            name: 'names a new session after the Claude conversation it resumes',
+            record: { type: 'ai-title', aiTitle: 'Renovate grouping check' },
+            title: 'Renovate grouping check',
+        },
+        {
+            name: 'names a resumed session after its first message when Claude has not named it',
+            record: { type: 'user', message: { role: 'user', content: 'Check the renovate groups' } },
+            title: 'Check the renovate groups',
+        },
+        { name: 'starts a resumed session without a name when its conversation is missing', record: null, title: null },
+    ])('$name', async ({ record, title }) => {
         const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-resume-title-'));
         vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
         const resumeId = '0f55ba2b-7e07-4fcc-8b1a-1b65c5342ea5';
-        if (title) {
+        if (record) {
             const transcriptPath = resolveClaudeSessionTranscriptPath(resumeId, process.cwd(), null, configDir);
             await mkdir(dirname(transcriptPath), { recursive: true });
-            await writeFile(transcriptPath, `${JSON.stringify({ type: 'ai-title', aiTitle: title, sessionId: resumeId })}\n`);
+            await writeFile(transcriptPath, `${JSON.stringify({ ...record, sessionId: resumeId })}\n`);
         }
         const { runClaude } = await import('./runClaude');
 

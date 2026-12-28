@@ -71,14 +71,14 @@ export async function createPendingFirstInputCommitter(
   env: NodeJS.ProcessEnv = process.env,
   options?: Readonly<{
     existingSession?: boolean;
-    /** Name of the provider conversation a new Session resumes; an explicit launch title wins. */
-    resumedConversationTitle?: string | null;
+    /** Reads the name of the provider conversation a new Session resumes. Only called when the launch does not name it. */
+    readResumedConversationTitle?: () => Promise<string | null>;
   }>,
 ): Promise<PendingFirstInputCommitter> {
   const initialTitle = await readInitialSessionTitleFromEnv(env);
   const pendingFirstInput = readPendingFirstInputFromEnv(env);
   const directive = pendingFirstInput && !options?.existingSession ? readFirstMessageTitle(pendingFirstInput.text) : null;
-  const title = options?.existingSession ? null : initialTitle ?? directive?.title ?? options?.resumedConversationTitle;
+  const title = options?.existingSession ? null : initialTitle ?? directive?.title ?? await options?.readResumedConversationTitle?.();
   const applyInitialTitle = title ? createFirstMessageTitleMetadataUpdater(title) : null;
   let committed = pendingFirstInput === null;
   let inFlight: Promise<void> | null = null;
