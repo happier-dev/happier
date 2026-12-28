@@ -36,7 +36,7 @@ const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMe
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 afterEach(standardCleanup);
 
-it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', 'only parent removed', 'saved link removed'] as const)
+it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', 'only parent removed', 'saved link removed', 'switching from Own'] as const)
 ('keeps preview branch selections recoverable in %s', async mode => {
   const setup = mode === 'initial Setup';
   const checkRefusal = mode === 'enabled editor';
@@ -44,6 +44,7 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
   const alternateAvailable = mode === 'parent removed';
   const parentRemoved = alternateAvailable || mode === 'only parent removed';
   const linkRemoved = mode === 'saved link removed';
+  const fromOwn = mode === 'switching from Own';
   const pluginId = 'com.example.preview-database';
   const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } } as const;
   const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
@@ -110,7 +111,10 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
       parentBranchRef: { providerProjectId: 'project', branchId: 'old', displayName: 'Previous parent' },
       database: 'previous_database', role: 'previous_role',
     }] };
-  detail.content.previewTemplate = setup ? undefined : previous;
+  const own: Template = { ...previous, data: [{ kind: 'template',
+    templateRef: { sourceId: 'store', itemId: 'postgres', version: '17',
+      ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } }, dataExportNames: [] }] };
+  detail.content.previewTemplate = setup ? undefined : fromOwn ? own : previous;
   const saved: Template[] = [];
   const controller = createDeploymentReadControllerV1({
     scope: { serverId, accountId: 'owner', projectSourceId: detail.environment.projectSourceId },
@@ -167,6 +171,14 @@ it.each(['enabled editor', 'initial Setup', 'implicit role', 'parent removed', '
       if (!change) throw new Error('Expected the preview switch to accept changes');
       change(true);
     });
+    if (fromOwn) {
+      await screen.pressByTestIdAsync('preview.data:branch');
+      await assertPending();
+      await screen.pressByTestIdAsync('preview.data:own');
+      expect(picker()).toBeUndefined();
+      await assertPending();
+      await screen.pressByTestIdAsync('preview.data:branch');
+    }
     await waitForHomeGovernance(async () => { await act(async () => {});
       expect(picker().props.items).toHaveLength(alternateAvailable ? 2 : 1);
     });

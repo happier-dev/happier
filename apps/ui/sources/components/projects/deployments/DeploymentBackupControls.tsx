@@ -11,7 +11,7 @@ import type { DeploymentBackupHistoryResult } from '@happier-dev/protocol/deploy
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
-import type { DeploymentBackupFacts } from './useDeploymentBackupFacts';
+import { deploymentBackupHistoryStatus, type DeploymentBackupFacts } from './useDeploymentBackupFacts';
 
 import { Item } from '@/components/ui/lists/Item';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -227,6 +227,7 @@ export function DeploymentBackupControls(props: Readonly<{
   const { open: openSetup, change: setupChange } = useDeploymentBackupSetupOpener(props.setup?.props ?? null, projection, props.setup?.configuration);
   if (!operations.deployed) return <Item title={t('projects.deployments.backupNeedsDeployment')} mode="info" />;
   const ready = facts?.status === 'ready' ? facts : null;
+  const historyStatus = deploymentBackupHistoryStatus(facts);
   const backups = (ready?.entries ?? []).filter(entry => entry.action === 'backup')
     .sort((a, b) => b.completedAt - a.completedAt);
   const { banner } = operations.change;
@@ -242,7 +243,7 @@ export function DeploymentBackupControls(props: Readonly<{
         onRebindManagedDatabase={operations.change.outcomeAt === BACKUP_RUN_AT ? props.onRebindManagedDatabase : undefined} /> : null}
       {setupChange.outcome ? <DeployOutcomeBanner controller={setupChange.banner}
         machine={operations.machineId ? props.machineName(operations.machineId) : null} copy="setting" /> : null}
-      {facts === null || facts.status === 'unavailable' || (ready && !ready.history) ? (
+      {historyStatus === 'unconfigured' || historyStatus === 'unavailable' ? (
         <SurfaceStateCard testID={`${props.testID}.history.unavailable`} size="line" kind="unavailable" title={t('projects.deployments.databaseHistoryUnavailable')} />
       ) : !ready ? (
         <SurfaceStateCard testID={`${props.testID}.history.loading`} size="line" kind="loading" title={t('common.loading')} />
@@ -589,7 +590,7 @@ function readSavedBackupPlaceRevision(error: unknown, environmentId: string): nu
  * `open` is null while the sheet can't open: no permission, no controller Machine or no readable destinations.
  */
 function useDeploymentBackupSetupOpener(props: DeploymentBackupSetupProps | null, projection: BackupDestinationProjection,
-  current?: DeploymentBackupConfigurationV1, add?: readonly string[]) {
+  current?: DeploymentBackupConfigurationV1, add?: readonly string[], addVolumeSourceIds?: readonly string[]) {
   const environment = props?.detail.environment;
   const controllerMachineId = environment?.controllerMachineId;
   const mounted = React.useRef(true);
@@ -609,6 +610,7 @@ function useDeploymentBackupSetupOpener(props: DeploymentBackupSetupProps | null
       let { revision } = environment;
       showDeploymentSheet({ component: DeploymentBackupSetupSheet,
         props: { detail: props.detail, destinations, destination, defaults, ...(current ? { current } : {}), ...(add ? { add } : {}),
+          ...(addVolumeSourceIds ? { addVolumeSourceIds } : {}),
           sourceChoices: defaults.backupSourceChoices ?? [], projection: projection.pluginUiProjection,
           lifetime: props.lifetime, testID: id, review: props.review,
           configure: async (draft: BackupConfigureDraft) => {
@@ -626,7 +628,7 @@ function useDeploymentBackupSetupOpener(props: DeploymentBackupSetupProps | null
         title: t('projects.deployments.settingsSections.setupSheetTitle'), testID: `${id}.modal`, scrollHost: 'body' });
       return { ok: true };
     });
-  }, [add, change.press, controllerMachineId, current, destinations, environment, projection.interactionEnabled, projection.pluginUiProjection, props]);
+  }, [add, addVolumeSourceIds, change.press, controllerMachineId, current, destinations, environment, projection.interactionEnabled, projection.pluginUiProjection, props]);
   return { open, change, destinations };
 }
 
@@ -637,13 +639,14 @@ export function DeploymentBackupMissingDataRow(props: Readonly<{
   title: string; subtitle?: string;
   /** The databases the sheet opens with. */
   add: readonly string[];
+  addVolumeSourceIds?: readonly string[];
   /** Absent where this viewer cannot change settings. */
   setup: DeploymentBackupSetupProps | null;
   testID: string;
 }>) {
   const { controllerMachineId, serverId } = props.detail.environment;
   const projection = usePluginUiProjectionCurrentness({ serverId, machineId: controllerMachineId, sections: BACKUP_DESTINATION_SECTIONS });
-  const { open, change } = useDeploymentBackupSetupOpener(props.setup, projection, props.configuration, props.add);
+  const { open, change } = useDeploymentBackupSetupOpener(props.setup, projection, props.configuration, props.add, props.addVolumeSourceIds);
   return <>
     <Item testID={props.testID} title={props.title} subtitle={props.subtitle} subtitleLines={0} mode="info"
       rightElement={props.setup ? <SectionActionButton testID={`${props.testID}.add`} title={t('projects.deployments.databaseAddToBackups')}
@@ -717,6 +720,7 @@ type BackupSetupMode = Readonly<{
   current?: DeploymentBackupConfigurationV1;
   /** Services whose data the change is about: the sheet opens with their sources chosen beside the saved ones. */
   add?: readonly string[];
+  addVolumeSourceIds?: readonly string[];
   /** After the first Save: the schedule to add. One that exists uses what is saved now by itself. */
   onSchedule?: (schedule: BackupSchedule) => Promise<void>;
   onChanged: () => void;
@@ -759,8 +763,8 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       && !props.detail.content?.template?.data?.some(row => row.service === choice.service && row.engine === 'sqlite') ? [choice.service] : []));
     const proposed = props.sourceChoices.filter(choice => choice.kind === 'dump' || !dumped.has(choice.service));
     if (saved) {
-      const added = (props.mode === 'intent' ? [] : props.add ?? []).flatMap(service =>
-        proposed.filter(choice => choice.service === service));
+      const added = props.mode === 'intent' ? [] : proposed.filter(choice =>
+        props.add?.includes(choice.service) || (choice.kind === 'volume' && props.addVolumeSourceIds?.includes(choice.sourceId)));
       return [...saved.sources, ...added].map(choice => choice.sourceId);
     }
     const nativeChoices = proposed.filter(choice => !readDeploymentBackupManagedTargetLinkIdV1([choice]));

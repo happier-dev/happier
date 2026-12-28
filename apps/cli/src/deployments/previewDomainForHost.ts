@@ -2,7 +2,7 @@ import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { type DeploymentEnvironmentDetailV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
-import { readDeploymentDomainServingUrlV1, type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { readDeploymentDomainServingUrlV1, readDeploymentWildcardDomainSuffixV1, type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { isLiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { DeploymentDomainMutationResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentPreviewTemplateV1, DeploymentPreviewDomainFactV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
@@ -20,7 +20,7 @@ export function preparePreviewDomainForHost(input: Readonly<{
     selection: Selection; pullRequestNumber: number; domain: DeploymentDomainContentV1;
 }>): Readonly<{ content: DeploymentDomainContentV1 & { hostname: string }; url: string }> {
     const { hostname } = input.domain;
-    const suffix = hostname?.startsWith('*.') ? hostname.slice(1) : refuse('target_mismatch');
+    const suffix = readDeploymentWildcardDomainSuffixV1(hostname) ?? refuse('target_mismatch');
     const label = input.selection.hostnamePattern.replaceAll('{number}', String(input.pullRequestNumber))
         .replaceAll('{template-slug}', input.selection.templateSlug);
     // Captured provider observations and native custody belong to the template route.

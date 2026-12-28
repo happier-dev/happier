@@ -157,6 +157,8 @@ type InventoryRefusal = 'effect_in_progress' | 'repository_password_incorrect';
 
 type Answers = Readonly<{
   history?: unknown;
+  backupHistoryUnavailable?: boolean;
+  backupSchedulesUnavailable?: boolean;
   backupConfigRevision?: () => number;
   backupRunBusy?: boolean;
   restoreSafetyCopy?: () => boolean;
@@ -572,9 +574,9 @@ async function renderDatabase(
   const effects: Array<{ actionId: ActionId; input: Record<string, unknown>; confirmed?: boolean }> =
     [];
   if (input.readDatabaseAutomations) {
-    homes.answer(serverId, 'POST /v3/automations/query', {
-      body: { automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 },
-    });
+    homes.answer(serverId, 'POST /v3/automations/query', input.answers?.backupSchedulesUnavailable
+      ? { status: 500, body: { error: 'internal_error' } }
+      : { body: { automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 } });
     await answerExternalActionAccountForHome(homes, serverId, {
       machineId, installationId: 'installation-a', actionId: 'deployments.data.size', tokenEpoch: 0,
       failure: () => input.databaseSizeActionRefused
@@ -629,6 +631,7 @@ async function renderDatabase(
           actionId,
           input: DeploymentBackupActionInputSchemasV1[actionId].parse(operand),
         });
+        if (actionId === 'deployments.backups.history' && input.answers?.backupHistoryUnavailable) return 'repository_password_incorrect';
         if (actionId === 'deployments.backups.run') {
           if (input.answers?.backupRunBusy) return 'effect_in_progress';
           if (input.answers?.backupConfigRevision && operand.configRevision !== input.answers.backupConfigRevision()) return 'stale_input';
@@ -2811,6 +2814,23 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally {
       await view.dispose();
     }
+  });
+
+  it.each([
+    { backupHistoryUnavailable: true, backupSchedulesUnavailable: false },
+    { backupHistoryUnavailable: true, backupSchedulesUnavailable: true },
+    { backupHistoryUnavailable: false, backupSchedulesUnavailable: false },
+  ])('distinguishes unreadable backup history from empty history (%o)', async answers => {
+    const { t } = await import('@/text');
+    const { backupHistoryUnavailable } = answers;
+    const view = await renderDatabase({ readDatabaseAutomations: true, answers });
+    try {
+      expect(await view.settle(`${page}.history.${backupHistoryUnavailable ? 'unavailable' : 'empty'}`)).not.toBeNull();
+      const lastBackup = () => view.screen.findAllByProps({ testID: `${page}.facts.strip` })[0]?.props.facts
+        ?.find((fact: { key: string }) => fact.key === 'lastBackup');
+      await vi.waitFor(() => expect(lastBackup()?.value).toBe(t(backupHistoryUnavailable
+        ? 'common.unavailable' : 'projects.deployments.databaseNoBackupYet')));
+    } finally { await view.dispose(); }
   });
 
   it('reminds of the Vault recovery phrase as soon as the first backup made its key', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { loadDeploymentRestoreChoices, deploymentBackupCaptureChoices, deploymentLastBackupChoice, deploymentDatabaseMoveDestination, deploymentRestoreOperands, readDeploymentRestorePreparation, retainedBackupFromSummary } from './deploymentRestore';
+import { deploymentRestoreDatabaseUploadDestination, loadDeploymentRestoreChoices, deploymentBackupCaptureChoices, deploymentLastBackupChoice, deploymentDatabaseMoveDestination, deploymentRestoreOperands, readDeploymentRestorePreparation, retainedBackupFromSummary } from './deploymentRestore';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentBackupConfigurationV1Schema, DeploymentPreMigrationBackupV1Schema, DeploymentRestorePreparationV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBackupInventoryResultV1Schema, type DeploymentBackupInventoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -314,4 +314,11 @@ describe('database backup capture choices', () => {
     expect(safetyPoints.find(choice => choice.snapshotId === rollbackSnapshot)?.restore).toEqual(rollbackChoice.restore);
     expect(safetyPoints.find(choice => choice.snapshotId === rollbackSnapshot)?.copyFrom).toBeNull();
   });
+});
+
+
+it('offers a file target for PostgreSQL and SQLite without offering MongoDB file restore', () => {
+    expect(deploymentRestoreDatabaseUploadDestination('db', 'postgres', null)).toEqual({ kind: 'database', service: 'db' });
+    expect(deploymentRestoreDatabaseUploadDestination('db', 'sqlite', null)).toEqual({ kind: 'database', service: 'db' });
+    expect(deploymentRestoreDatabaseUploadDestination('db', 'mongo', null)).toBeNull();
 });

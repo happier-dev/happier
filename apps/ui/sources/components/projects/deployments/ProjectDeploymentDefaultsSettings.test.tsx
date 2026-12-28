@@ -59,7 +59,8 @@ describe('Project deployment defaults', () => {
         const { ProjectDeploymentDefaultsOutputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema } = await import('@happier-dev/protocol/projects/projectDeploymentDefaultsV1');
         let metadata = ProjectDeploymentDefaultsOutputV1Schema.parse({ ok: true, projectSourceId: 'source-app', sourceRevision: 1, revision: 0, content: null });
         const serverIdentityId = `srv_${'a'.repeat(32)}`;
-        const baseline = settingsParse({ deploymentDefaultsV1: { buildMachineId: 'account-builder', controllerMachineId: 'account-controller', retainPreviousDeployments: 7 },
+        const baseline = settingsParse({ deploymentDefaultsV1: { buildMachineId: 'account-builder', controllerMachineId: 'account-controller', retainPreviousDeployments: 7,
+            backupRetention: { kind: 'keep', daily: 7, weekly: 4 } },
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'artifact.create': ['ui'], 'projects.deploymentDefaults.set': ['ui'] } } });
         const account = await createSecretSettingsTestHarness({ mode, serverIdentityId, settings: baseline, handleRequest: async (path, init) => {
             if (path.startsWith('/v1/deployments/environments')) return Response.json({ ok: true, items: [], nextCursor: null, artifacts: [] });
@@ -97,14 +98,16 @@ describe('Project deployment defaults', () => {
             await screen.pressByTestIdAsync('project-deployments.empty.settings');
             const retention = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'deployment-defaults.retention')!;
             await vi.waitFor(() => expect(retention()?.props.placeholder).toBe('7'));
-            await act(async () => retention().props.onCommit('0'));
-            await vi.waitFor(() => expect(metadata.ok && metadata.content).toBeTruthy());
             const readPreferences = async () => {
                 if (!metadata.ok || !metadata.content) return {};
                 const artifact = await context.readArtifactContent(metadata.content.contentArtifactId);
                 return JSON.parse(String(artifact?.body)).deploymentDefaults;
             };
-            expect(await readPreferences()).toEqual({ retainPreviousDeployments: 0 });
+            await screen.pressByTestIdAsync(`deployment-defaults.retention.input.${mode === 'plain' ? 'increment' : 'decrement'}`);
+            await vi.waitFor(async () => expect(await readPreferences()).toEqual({ retainPreviousDeployments: mode === 'plain' ? 8 : 6 }));
+            await vi.waitFor(() => expect(retention().props.disabled).toBe(false));
+            await act(async () => retention().props.onCommit('0'));
+            await vi.waitFor(async () => expect(await readPreferences()).toEqual({ retainPreviousDeployments: 0 }));
             const controllerChoice = () => screen.findAllByType(SessionMachineField).find(row => row.props.testID === 'deployment-defaults.controller')!;
             await vi.waitFor(() => expect(controllerChoice().props.disabled).toBe(false));
             await act(async () => controllerChoice().props.onSelectMachine(createMachineFixture({ id: 'project-controller' })));
@@ -122,6 +125,20 @@ describe('Project deployment defaults', () => {
             await vi.waitFor(() => expect(controllerChoice().props.disabled).toBe(false));
             await act(async () => controllerChoice().props.defaultChoice!.onChoose());
             await vi.waitFor(() => expect(metadata.ok && metadata.content).toBeNull());
+            const dailyId = 'deployment-defaults.backupRetention.daily';
+            const weeklyId = 'deployment-defaults.backupRetention.weekly';
+            const field = (id: string) => screen.findAllByType(FieldValueItem).find(row => row.props.testID === id)!;
+            await vi.waitFor(() => expect(field(dailyId).props.placeholder).toBe('7'));
+            await screen.pressByTestIdAsync(`${dailyId}.input.${mode === 'plain' ? 'increment' : 'decrement'}`);
+            await vi.waitFor(async () => expect(await readPreferences()).toEqual({
+                backupRetention: { kind: 'keep', daily: mode === 'plain' ? 8 : 6, weekly: 4 },
+            }));
+            await vi.waitFor(() => expect(field(dailyId).props.disabled).toBe(false));
+            await act(async () => field(dailyId).props.onCommit('0'));
+            await vi.waitFor(async () => expect(await readPreferences()).toEqual({ backupRetention: { kind: 'keep', weekly: 4 } }));
+            await vi.waitFor(() => expect(field(weeklyId).props.disabled).toBe(false));
+            await act(async () => field(weeklyId).props.onCommit(''));
+            await vi.waitFor(async () => expect(await readPreferences()).toEqual({ backupRetention: { kind: 'keepEverything' } }));
             expect(account.persistedSettings.deploymentDefaultsV1).toEqual(baseline.deploymentDefaultsV1);
         } finally { standardCleanup(); controller.retire(); context.dispose(); await account.dispose(); }
     });

@@ -325,7 +325,7 @@ export function DeploymentDatabasePage(
   const facts = backup.facts;
   const ready = facts?.status === 'ready' ? facts : null;
   // This page is about one database: a run that left it out is not its backup.
-  const { missed, failed: failedBackup, incomplete, lastGood } = deploymentBackupAttention(facts, backupServiceId ?? undefined);
+  const { historyStatus, missed, failed: failedBackup, incomplete, lastGood } = deploymentBackupAttention(facts, backupServiceId ?? undefined);
   const failed = failedBackup !== null;
   const status = missed
     ? {
@@ -590,10 +590,11 @@ export function DeploymentDatabasePage(
   const restorePointReason = restorePointFailure ? presentActionFailureOutcome(restorePointFailure, 'deployment').reason : null;
   const headerFacts: FactStripFact[] = !redacted && canBackup ? [
     { key: 'lastBackup', label: t('projects.deployments.databaseLastBackup'),
-      value: facts?.status === 'loading' ? t('common.loading')
+      value: historyStatus === 'loading' ? t('common.loading')
+        : historyStatus === 'unavailable' ? t('common.unavailable')
         : lastGood ? formatAsOfTime(lastGood.completedAt) : t('projects.deployments.databaseNoBackupYet'),
       ...(lastVerified ? { detail: t('projects.deployments.databaseBackupVerified') } : {}),
-      ...(missed || (!lastGood && facts?.status !== 'loading') ? { tone: 'attention' as const } : {}) },
+      ...(missed || (!lastGood && historyStatus !== 'loading') ? { tone: 'attention' as const } : {}) },
     ...(backup.restorePoints ? [{ key: 'restorePoints', label: t('projects.deployments.databaseRestorePoints'),
       value: backup.restorePoints.status === 'ready' ? String(backup.restorePoints.count)
         : backup.restorePoints.status === 'loading' ? t('common.loading') : t('common.unavailable'),

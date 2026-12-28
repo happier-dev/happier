@@ -108,7 +108,7 @@ type Settled = Exclude<DeploymentBackupRestoreResultV1, { kind: 'prepared' }>;
 type Step =
   | Readonly<{ kind: 'choose' }>
   | Readonly<{ kind: 'check' }>
-  | Readonly<{ kind: 'prepared'; preparation: DeploymentRestorePreparation }>
+  | Readonly<{ kind: 'prepared'; preparation: DeploymentRestorePreparation; input: Extract<DeploymentUiRestoreInput, { mode: 'prepare' }> }>
   | Readonly<{ kind: 'settled'; result: Settled }>;
 type Refusal = Readonly<{ code: string; stale: boolean; failure?: ActionExecuteFailure }>;
 type RestoreStep = DeploymentRestoreStepV1;
@@ -184,7 +184,7 @@ function DeploymentRestoreSheet(
   props: DeploymentRestoreSheetInput & CustomModalInjectedProps,
 ) {
   const [step, setStep] = React.useState<Step>({ kind: props.loadChoices ? 'choose' : 'check' });
-  const [target, setTarget] = React.useState<Readonly<{ backup: DeploymentRetainedBackup | null; operands: DeploymentRestoreOperands;
+  const [target, setTarget] = React.useState<Readonly<{ backup: DeploymentRetainedBackup; operands: DeploymentRestoreOperands;
     source?: DeploymentBackupSourceV1 }> | null>(
     props.backup && props.operands ? { backup: props.backup, operands: props.operands } : null);
   const freshRestore = target?.operands.destination?.kind === 'freshDatabase';
@@ -192,7 +192,12 @@ function DeploymentRestoreSheet(
   const [uploadDestinationIndex, setUploadDestinationIndex] = React.useState(0);
   const uploadDestination = uploadTarget?.destinations[uploadDestinationIndex];
   const [uploadDatabase, setUploadDatabase] = React.useState(uploadDestination?.kind === 'database' ? uploadDestination.database ?? '' : '');
-  const [uploaded, setUploaded] = React.useState(false);
+  const [uploaded, setUploaded] = React.useState<Awaited<ReturnType<typeof uploadDeploymentRestoreSource>> | null>(null);
+  const database = uploadDatabase.trim();
+  const destinationForUpload = uploadDestination?.kind === 'volume' ? uploadDestination
+    : uploadDestination && database ? { kind: 'database' as const, service: uploadDestination.service, database } : null;
+  const checkOperands = target?.operands ?? (uploaded && uploadTarget && destinationForUpload
+    ? { ...uploadTarget.operands, source: uploaded, destination: destinationForUpload } : null);
   const [snapshotSelected, setSnapshotSelected] = React.useState(true);
   const lastConfirmation = React.useRef<Extract<DeploymentUiRestoreInput, { mode: 'confirm' }> | null>(null);
   const uploadController = React.useRef<AbortController | null>(null);
@@ -240,7 +245,7 @@ function DeploymentRestoreSheet(
       if (result.kind !== 'prepared' && result.steps) setSteps(result.steps.reduce(mergeRestoreStep, [] as readonly RestoreStep[]));
       if (result.kind === 'prepared') {
         const preparation = readDeploymentRestorePreparation(result);
-        if (preparation) { setSnapshotSelected(true); setStep({ kind: 'prepared', preparation }); }
+        if (preparation && input.mode === 'prepare') { setSnapshotSelected(true); setStep({ kind: 'prepared', preparation, input }); }
         else setRefusal({ code: 'restore_prepare_required', stale: true });
       } else setStep({ kind: 'settled', result });
     } catch (error) {
@@ -263,11 +268,11 @@ function DeploymentRestoreSheet(
       setBusy(false);
     }
   };
-  const check = () => target ? run({ ...target.operands, mode: 'prepare' }) : Promise.resolve();
+  const check = () => checkOperands ? run({ ...checkOperands, mode: 'prepare' }) : Promise.resolve();
   const replace = () =>
-    step.kind === 'prepared' && target
+    step.kind === 'prepared'
       ? run({
-          ...target.operands,
+          ...step.input,
           mode: 'confirm',
           prepareOperationId: step.preparation.prepareOperationId,
           ...(step.preparation.snapshot ? { snapshot: snapshotSelected, snapshotReview: step.preparation.snapshot } : {}),
@@ -280,10 +285,7 @@ function DeploymentRestoreSheet(
   const snapshotStopped = refusal?.code === 'restore_snapshot_not_confirmed'
     || lastConfirmation.current?.snapshot !== false && snapshotOutcome?.success && snapshotOutcome.data.kind !== 'confirmed';
   const pickUpload = async () => {
-    if (!uploadTarget || !uploadDestination || busy) return;
-    const destination = uploadDestination.kind === 'volume' ? uploadDestination
-      : { kind: 'database' as const, service: uploadDestination.service, database: uploadDatabase.trim() };
-    if (destination.kind === 'database' && !destination.database) return;
+    if (!uploadTarget || !destinationForUpload || busy) return;
     const controller = new AbortController();
     uploadController.current = controller;
     setBusy(true); setRefusal(null);
@@ -293,13 +295,12 @@ function DeploymentRestoreSheet(
       const file = selected.assets[0];
       const source = await uploadDeploymentRestoreSource({ ...uploadTarget.scope, ...uploadTarget.operands, signal: controller.signal,
         file: file.file ? { kind: 'web', file: file.file } : { kind: 'native', uri: file.uri, sizeBytes: file.size } });
-      setTarget({ backup: null, operands: { ...uploadTarget.operands, source, destination } });
-      setUploaded(true); setStep({ kind: 'check' });
+      setUploaded(source); setStep({ kind: 'check' });
     } catch { if (!controller.signal.aborted) setRefusal({ code: 'restore_upload_unavailable', stale: false }); }
     finally { uploadController.current = null; setBusy(false); }
   };
   // A file is the other way to choose a backup: once a saved one is chosen, its own facts say what it replaces.
-  const uploadForm = uploadTarget && (step.kind === 'choose' || step.kind === 'check' && !target?.backup) ? (
+  const uploadForm = uploadTarget && (step.kind === 'choose' || step.kind === 'check' && !target) ? (
     <ItemGroup title={t('projects.deployments.settingsSections.restoreExtended.uploadTitle')}>
       {uploadTarget.destinations.length > 1 ? uploadTarget.destinations.map((destination, index) => (
         // Each choice says what it replaces in the words Backups uses for what it copies ("postgres-data on database").
@@ -317,7 +318,7 @@ function DeploymentRestoreSheet(
           placeholder={t('projects.deployments.settingsSections.restoreExtended.uploadDatabasePlaceholder')}
           accessibilityLabel={t('projects.deployments.restoreDatabase')} autoCapitalize="none" />} /> : null}
       <Item testID="project-deployments.restore.upload" title={t('projects.deployments.settingsSections.restoreExtended.upload')}
-        subtitle={t('projects.deployments.settingsSections.restoreExtended.uploadBody')} disabled={busy || !uploadDestination || uploadDestination.kind === 'database' && !uploadDatabase.trim()}
+        subtitle={t('projects.deployments.settingsSections.restoreExtended.uploadBody')} disabled={busy || !destinationForUpload}
         onPress={() => { void pickUpload(); }} />
       {busy && uploadController.current ? <SurfaceStateCard testID="project-deployments.restore.uploading" kind="loading" size="line" title={t('projects.deployments.settingsSections.restoreExtended.uploading')} /> : null}
       {refusal?.code === 'restore_upload_unavailable' ? <SurfaceStateCard testID="project-deployments.restore.uploadFailed" kind="error" size="line"
@@ -340,7 +341,7 @@ function DeploymentRestoreSheet(
   });
   const cancelDisabled = busy && !uploadController.current;
   const showContinueWithoutSnapshot = Boolean(snapshotStopped && lastConfirmation.current);
-  const checkDisabled = busy || !target;
+  const checkDisabled = busy || !checkOperands;
   const preflightRecovery = refusal?.code === 'deployment_operation_not_started'
     ? readDeploymentRefusalRecovery(refusal.code) : null;
   const checkTitle = preflightRecovery?.nextAction.label ?? t('projects.deployments.restoreCheck');
@@ -558,8 +559,9 @@ function DeploymentRestoreSheet(
     const replacedCopy = restored && isRecord(evidence?.replacedCopy) ? evidence.replacedCopy.name : undefined;
     const earlierCopies = restored && isRecord(evidence?.earlierCopies) ? evidence.earlierCopies : null;
     const earlierFailure = ActionFailureCauseV1Schema.safeParse(earlierCopies?.failureCause);
+    const earlierFailureCode = earlierFailure.success ? earlierFailure.data.errorCode ?? earlierFailure.data.phase : undefined;
     const copyDetails = [replacedCopy, ...(Array.isArray(earlierCopies?.names) ? earlierCopies.names : []),
-      earlierFailure.success ? earlierFailure.data.errorCode : undefined].filter((line): line is string => typeof line === 'string');
+      earlierFailureCode].filter((line): line is string => typeof line === 'string');
     const failureCause = ActionFailureCauseV1Schema.safeParse(evidence?.failureCause);
     const failure = restored || superseded ? null : presentActionFailureOutcome({
       errorCode: code, error: code, details: result.evidence,
@@ -597,13 +599,14 @@ function DeploymentRestoreSheet(
               testID={testID}
               size="details"
               layout="inline"
-              kind={restored && !guidance.points ? 'success' : 'warning'}
+              kind={restored && !guidance.points && !earlierFailure.success ? 'success' : 'warning'}
               title={title}
               reason={[failure?.reason ?? fallbackReason, ...(guidance.points?.flat() ?? []),
                 replacedCopy ? t('projects.deployments.restoreReplacedKept') : '',
                 earlierCopies ? t('projects.deployments.restoreEarlierKept') : ''].filter(Boolean).join(' ')}
               // The card opens its details only beside a code.
-              diagnosticCode={guidance.details.length > 0 ? 'access_not_restored' : restored || superseded ? undefined : code}
+              diagnosticCode={guidance.details.length > 0 ? 'access_not_restored'
+                : earlierFailureCode ?? (restored || superseded ? undefined : code)}
               diagnosticDetail={technicalDetails?.join('\n') ?? ([...guidance.details, ...copyDetails].join('\n') || undefined)}
             />
           )}
@@ -631,7 +634,7 @@ function DeploymentRestoreSheet(
                   name: props.name,
                 })
             // Before an upload there is no backup yet: the sheet asks for one rather than naming "this backup".
-            : uploadTarget && !target ? t('projects.deployments.restoreChooseLead', { name: props.name })
+            : uploadTarget && !target && !uploaded ? t('projects.deployments.restoreChooseLead', { name: props.name })
             : t('projects.deployments.restoreLead', { name: props.name })}
         </Text>
         {preparation?.earlierCopies?.length ? <Text testID="project-deployments.restore.earlierCopies" style={deploymentSheetStyles.lead}>

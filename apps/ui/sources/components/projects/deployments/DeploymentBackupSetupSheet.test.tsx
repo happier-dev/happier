@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeploymentVolumeBackupSourceIdV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { HappyError } from '@/utils/errors/errors';
@@ -267,19 +268,22 @@ describe('Backup destination setup fields', () => {
             expect(onClose).toHaveBeenCalledOnce();
         });
 
-        it('opens with the data it was asked to add already chosen beside what is saved', async () => {
+        it.each(['database', 'volume'] as const)('selects only the requested missing %s alongside saved sources', async kind => {
             const detail = environmentDetail();
             const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));
             const saved = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1, destinationRef: { pluginId: destination.pluginId,
                 localId: destination.definition.id }, occurrenceId: destination.definition.id, config: { layout: 'legacy' }, credentialBindings: [],
-                ownership: { environmentId: detail.environment.id, prefix: '' }, sources: [uploads], retention: { kind: 'keepEverything' } });
+                ownership: { environmentId: detail.environment.id, prefix: '' }, sources: kind === 'database' ? [uploads] : [database], retention: { kind: 'keepEverything' } });
             const own = { kind: 'volume' as const, sourceId: 'database-data', service: database.service, volume: 'database-data', consistency: 'stopDuringCopy' as const };
+            const assets = { ...uploads, sourceId: createDeploymentVolumeBackupSourceIdV1(uploads.service, 'assets'), volume: 'assets' };
+            const cache = { ...uploads, sourceId: createDeploymentVolumeBackupSourceIdV1(uploads.service, 'cache'), volume: 'cache' };
             const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination} current={saved}
-                add={[database.service]} sourceChoices={[own, database, uploads]} machine="Controller"
+                add={kind === 'database' ? [database.service] : []} {...(kind === 'volume' ? { addVolumeSourceIds: [assets.sourceId] } : {})}
+                sourceChoices={[own, database, uploads, assets, cache]} machine="Controller"
                 review={{ pendingId: null, request() {}, open() {} }} configure={configure} onChanged={() => {}} onClose={() => {}} testID="setup" />);
             await screen.pressByTestIdAsync('setup.save');
             expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ intent: 'save',
-                configuration: expect.objectContaining({ sources: [uploads, database] }) }));
+                configuration: expect.objectContaining({ sources: kind === 'database' ? [uploads, database] : [database, assets] }) }));
         });
 
         it('says where earlier backups stay only while the place is another one', async () => {

@@ -46,14 +46,16 @@ export function serviceBackupCoverage(row: EnvironmentBackupCoverage, service: s
 
 /** Presentation of the canonical backup facts, independent of CI/health aggregate status.
  * The readiness owner omits backups exactly when it has admitted an Environment with no durable data. */
-export function projectBackupCoverage(visible: readonly Environment[], observations: readonly BackupReadinessObservation[]) {
+export function projectBackupCoverage<T extends BackupReadinessObservation>(visible: readonly Environment[], observations: readonly T[]) {
   const outcomes = new Map<string, Omit<EnvironmentBackupCoverage, 'environment'>>();
+  const retryable: T[] = [];
   let degraded = false;
   const visibleKeys = new Set(visible.map(selectionKey));
   for (const observation of observations) {
     const { input, result, pending, failureCode } = observation;
     const facts = new Map(result?.facts.filter(fact => fact.kind === 'backups').map(fact => [fact.environmentId, fact]));
     const admitted = new Set(result?.facts.filter(fact => fact.kind === 'health').map(fact => fact.environmentId));
+    let needsRetry = false;
     for (const selection of input.environments) {
       const key = selectionKey({ serverId: input.serverId, projectSourceId: input.projectId, controllerMachineId: input.machineId,
         id: selection.environmentId, revision: selection.expectedRevision });
@@ -63,11 +65,13 @@ export function projectBackupCoverage(visible: readonly Environment[], observati
       const status = fact ? fact.status === 'ready' ? fact.reason === 'notNeeded' ? 'notNeeded' : 'covered'
         : fact.status === 'actionNeeded' ? fact.reason === 'backup_verification_required' ? 'unverified' : 'uncovered' : 'unavailable'
         : admitted.has(selection.environmentId) ? 'notNeeded' : failureCode ? 'unavailable' : 'loading';
+      needsRetry ||= failureCode !== null || status === 'unavailable';
       outcomes.set(key,
       { status, reason: fact?.reason ?? failureCode, refreshing: pending,
         lastBackupAt: fact?.backups?.lastSuccessfulBackup?.completedAt ?? null,
         ...(fact?.backups?.lastSuccessfulBackup?.missingServices ? { missingServices: fact.backups.lastSuccessfulBackup.missingServices } : {}) });
     }
+    if (!pending && needsRetry) retryable.push(observation);
   }
   const rows: readonly EnvironmentBackupCoverage[] = visible.map(environment => ({ environment,
     ...(outcomes.get(selectionKey(environment)) ?? { status: environment.controllerMachineId === null ? 'hosted' : 'loading',
@@ -78,6 +82,6 @@ export function projectBackupCoverage(visible: readonly Environment[], observati
   const unresolved = count('loading') + count('unavailable');
   const status = rows.length === 0 ? 'empty' : rows.every(row => row.status === 'loading') ? 'loading'
     : rows.every(row => row.status === 'unavailable') ? 'unavailable' : unresolved > 0 || degraded ? 'partial' : 'ready';
-  return { status, rows, covered, unverified, uncovered, notNeeded, hosted, unresolved,
+  return { status, rows, covered, unverified, uncovered, notNeeded, hosted, unresolved, retryable,
     total: rows.length - notNeeded - hosted } as const;
 }

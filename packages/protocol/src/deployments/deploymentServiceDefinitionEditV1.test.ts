@@ -464,3 +464,17 @@ describe('DeploymentServiceDefinitionEditV1', () => {
     expect(DeploymentEnvironmentUpdateStorageInputV1Schema.safeParse(authoredInput).success).toBe(false);
   });
 });
+
+it.each([
+  ['      DATABASE_URL: &old postgres://db/items', 'postgres://db/items'],
+  ['      - &old DATABASE_URL=postgres://db/items', 'DATABASE_URL=postgres://db/items'],
+])('replaces an environment entry without changing its scalar aliases (%s)', async (line, previous) => {
+  const document = ['services:', '  app:', '    environment:', line, 'x-example: *old'].join('\n');
+  const result = await applyDeploymentServiceDefinitionEditV1(document,
+    { service: 'app', change: { kind: 'composeService', environment: { DATABASE_URL: 'postgres://dedicated/items' } } });
+  if (!result.ok) throw new Error(result.reason);
+  const updated = (await import('yaml')).parse(result.document);
+  expect(updated['x-example']).toBe(previous);
+  expect(updated.services.app.environment).toEqual(line.includes('- &old')
+    ? ['DATABASE_URL=postgres://dedicated/items'] : { DATABASE_URL: 'postgres://dedicated/items' });
+});

@@ -165,6 +165,12 @@ export function useDeploymentBackupFacts(
   };
 }
 
+export function deploymentBackupHistoryStatus(facts: DeploymentBackupFacts | null) {
+  if (facts === null) return 'unconfigured';
+  if (facts.status === 'loading') return 'loading';
+  return facts.status === 'ready' && facts.history ? 'ready' : 'unavailable';
+}
+
 /** What the facts say needs the person: an overdue unstarted run first, then a latest backup that failed or left a service out.
  * With `service`, only that service's data counts: a run that left it out is not its last backup. */
 export function deploymentBackupAttention(facts: DeploymentBackupFacts | null, service?: string) {
@@ -177,6 +183,7 @@ export function deploymentBackupAttention(facts: DeploymentBackupFacts | null, s
   const lastGood = !last || service === undefined || !leftOut(last) ? last : ready?.entries.find(entry => entry.action === 'backup'
     && entry.state === 'succeeded' && entry.configRevision === last.configRevision && !leftOut(entry)) ?? null;
   return {
+    historyStatus: deploymentBackupHistoryStatus(facts),
     missed,
     failed: latestBackup?.state === 'failed' ? latestBackup : null,
     incomplete: latestBackup?.state === 'succeeded' && leftOut(latestBackup) ? latestBackup : null,

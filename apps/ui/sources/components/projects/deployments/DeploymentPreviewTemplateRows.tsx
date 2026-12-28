@@ -255,7 +255,7 @@ export function PreviewTemplateRows(props: PreviewTemplateRowsProps) {
       ) : null}
       {onSave && props.lifetime && props.inspect && (choosingBranch || dataKind === 'branch') ? (
         <DeploymentPreviewBranchChoice detail={props.detail} lifetime={props.lifetime} inspect={props.inspect}
-          saving={props.saving} onSave={(data) => save({ data })}
+          saving={props.saving} onSave={data => save({ data: savedDataKind === 'branch' ? data : data.filter(row => row.kind === 'managed') })}
           onPendingChange={pending => props.onUnresolvedData?.(pending ? 'branch' : undefined)} testID={`${props.testID}.branch`} />
       ) : null}
       {onSave && props.prepareForkPolicy ? (

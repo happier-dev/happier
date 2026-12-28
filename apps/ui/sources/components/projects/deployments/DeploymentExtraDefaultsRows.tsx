@@ -192,7 +192,7 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
         kind="integer" allowEmpty disabled={props.disabled}
         value={preferences.retainPreviousDeployments?.toString() ?? ''}
         placeholder={String(resolved.values.retainPreviousDeployments)}
-        stepper={{ min: 0, max: Number.MAX_SAFE_INTEGER, step: 1 }}
+        stepper={{ min: 0, max: Number.MAX_SAFE_INTEGER, step: 1, emptyValue: resolved.values.retainPreviousDeployments }}
         compactStepper
         onCommit={draft => {
           if (props.disabled) return preferences.retainPreviousDeployments?.toString() ?? '';
@@ -284,12 +284,13 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
         detail={retention.kind === 'keepEverything' ? t('projects.deployments.backupKeepEverything') : undefined}
         mode="info" showChevron={false} />
       {deploymentBackupKeepFields.map(field => <FieldValueItem key={field} testID={`deployment-defaults.backupRetention.${field}`}
+        fieldTestID={`deployment-defaults.backupRetention.${field}.input`}
         title={t(`projects.deployments.settingsSections.${deploymentBackupKeepLabels[field]}`)}
         kind="integer" allowEmpty disabled={props.disabled}
         value={preferences.backupRetention ? retentionDraft[field] : ''}
         // A count that follows a default (or keeps every backup) shows what it holds, muted.
         placeholder={retentionDraft[field] === '' ? '0' : retentionDraft[field]}
-        stepper={{ min: 0, max: Number.MAX_SAFE_INTEGER, step: 1 }} compactStepper
+        stepper={{ min: 0, max: Number.MAX_SAFE_INTEGER, step: 1, emptyValue: Number(retentionDraft[field]) }} compactStepper
         onCommit={value => {
           const parsed = retentionFromDraft({ ...retentionDraft, [field]: value });
           if (parsed) change('backupRetention', parsed);

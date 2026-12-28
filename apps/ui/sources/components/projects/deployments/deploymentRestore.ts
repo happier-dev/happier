@@ -110,13 +110,13 @@ export type DeploymentRestoreOperands = Omit<
   'mode'
 >;
 
-/** File restore offers incumbent database targets. MySQL and MariaDB recover from a verified Run. */
+/** File restore offers incumbent database targets. MongoDB, MySQL and MariaDB recover from a verified Run. */
 export function deploymentRestoreDatabaseUploadDestination(
   service: string,
   engine: DeploymentTemplateDataV1['engine'] | undefined,
   retainedBackup: DeploymentRetainedBackup | null,
 ) {
-  if (engine === 'mysql' || engine === 'mariadb') return null;
+  if (engine === 'mysql' || engine === 'mariadb' || engine === 'mongo') return null;
   return { kind: 'database' as const, service,
     ...(retainedBackup?.service === service ? { database: retainedBackup.database } : {}) };
 }

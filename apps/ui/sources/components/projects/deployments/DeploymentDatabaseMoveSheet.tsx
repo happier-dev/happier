@@ -46,7 +46,7 @@ const BACKUP_DESTINATION_SECTIONS = Object.freeze(['familiesById.backupDestinati
 
 type MoveInput = Extract<Parameters<ReturnType<typeof useDeploymentMoveWorkflow>['run']>[0], { kind: 'stateful' }>;
 type Writers = Extract<ReturnType<typeof prepareDatabaseMoveWriters>, { kind: 'ready' }>;
-type Prepared = Extract<ReturnType<typeof authorDatabaseMoveCutoverPatch>, { kind: 'ready' }>;
+type Prepared = Extract<Awaited<ReturnType<typeof authorDatabaseMoveCutoverPatch>>, { kind: 'ready' }>;
 type Actions = ReturnType<typeof createDeploymentActions>;
 type Detail = DeploymentEnvironmentReadDetailV1;
 type Data = NonNullable<NonNullable<NonNullable<Detail['content']>['template']>['data']>[number];
@@ -145,7 +145,7 @@ function DeploymentDatabaseMoveSheet(props: Input & CustomModalInjectedProps) {
       const dump = configuration && 'configRevision' in configuration
         ? configuration.sources.find(source => source.kind === 'dump' && source.service === props.data.service) : undefined;
       if (!dump) { setRefusal({ code: 'backup_required' }); return; }
-      const prepared = authorDatabaseMoveCutoverPatch(props.source.content, { ...selection, sourceService: props.data.service });
+      const prepared = await authorDatabaseMoveCutoverPatch(props.source.content, { ...selection, sourceService: props.data.service });
       if (prepared.kind !== 'ready') { setRefusal({ code: prepared.reason, ...('variable' in prepared ? { variable: prepared.variable } : {}) }); return; }
       const inventory = await props.actions.readMoveServices({ machineId: sourceTarget.machineId,
         environmentId: props.source.environment.id });

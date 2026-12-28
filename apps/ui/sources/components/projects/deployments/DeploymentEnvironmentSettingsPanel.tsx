@@ -84,7 +84,7 @@ import {
   deploymentBackupsMadeEarlier,
   useDeploymentBackupFacts,
 } from './DeploymentBackupControls';
-import { createDeploymentDumpBackupSourceV1, deploymentBackupTargetOperands, isManagedPostgresqlDataLinkV1,
+import { createDeploymentDumpBackupSourceV1, createDeploymentVolumeBackupSourceIdV1, deploymentBackupTargetOperands, isManagedPostgresqlDataLinkV1,
   readDeploymentDataOutsideBackupV1, type DeploymentDataOutsideBackupV1 } from '@happier-dev/deployments';
 import { useDeploymentServiceInterruptions } from '@/sync/domains/actionOperations/useActionOperations';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
@@ -1060,7 +1060,9 @@ function BackupRows(props: SectionProps) {
         subtitle={[...outside.databases.map(createDeploymentDumpBackupSourceV1),
           ...outside.volumes.map(row => ({ kind: 'volume' as const, sourceId: row.volume, ...row, consistency: 'stopDuringCopy' as const }))]
           .map(source => backupSourceTitle(source)).join(', ')}
-        add={outside.databases} setup={setupProps} /> : null}
+        add={outside.databases}
+        addVolumeSourceIds={outside.volumes.map(({ service, volume }) => createDeploymentVolumeBackupSourceIdV1(service, volume))}
+        setup={setupProps} /> : null}
       <DeploymentBackupDestinationRow detail={props.detail} configuration={backup} actions={actions}
         lifetime={props.lifetime ?? undefined} testID={props.testID} machineName={props.machineName}
         onOpenRecovery={props.review?.openRecovery} setup={setupProps} />
@@ -1100,15 +1102,15 @@ function BackupRows(props: SectionProps) {
       {operationsHere ? <Item
         testID={`${props.testID}.status`}
         title={t('projects.deployments.databaseLastBackup')}
-        detail={backupFacts.facts?.status === 'ready'
+        detail={attention.historyStatus === 'ready'
           ? attention.lastGood ? formatAsOfTime(attention.lastGood.completedAt) : t('projects.deployments.databaseNoBackupYet')
-          : undefined}
+          : attention.historyStatus === 'loading' ? t('common.loading') : t('common.unavailable')}
         subtitle={attention.missed
           ? `${t('projects.deployments.databaseStatusMissed')} · ${t('projects.deployments.databaseMissedBody', { time: formatAsOfTime(attention.missed.dueAt) })}`
           : attention.failed
             ? `${t('projects.deployments.databaseStatusFailed')} · ${formatAsOfTime(attention.failed.completedAt)}`
             : attention.incomplete?.missingServices ? `${t('projects.deployments.notBackedUp')}: ${attention.incomplete.missingServices.join(', ')}`
-            : backupFacts.facts === null ? t('projects.deployments.backupStatusUnavailable') : undefined}
+            : undefined}
         subtitleLeading={attention.missed || attention.failed || attention.incomplete ? (
           <StatusDot size={6} color={attention.missed || !attention.failed ? theme.colors.state.warning.foreground : theme.colors.state.danger.foreground} />
         ) : undefined}

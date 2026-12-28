@@ -130,6 +130,11 @@ export const DeploymentDomainContentV1Schema = lazyZodSchema(() => z.strictObjec
     }, { message: 'A placement can hold only one settled private binding.' })));
 export type DeploymentDomainContentV1 = z.infer<typeof DeploymentDomainContentV1Schema>;
 
+/** Suffix for generating a child hostname from a configured wildcard Domain. */
+export function readDeploymentWildcardDomainSuffixV1(hostname: string | null): string | null {
+    return hostname?.startsWith('*.') ? hostname.slice(1) : null;
+}
+
 /** Syntax only: DNS resolution and native routing retain their own observations. */
 export function readDeploymentDomainHostnameV1(value: unknown): string | null {
     const parsed = text.safeParse(value);

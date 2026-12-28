@@ -113,6 +113,7 @@ async function mount(
   options: Readonly<{
     presented: boolean;
     commands?: boolean;
+    unavailable?: (input: ProjectReadinessReadInputV1) => boolean;
     fail?: (input: ProjectReadinessReadInputV1) => boolean;
     inventory?: readonly (typeof items)[number][];
   }>,
@@ -142,7 +143,10 @@ async function mount(
         serverId: identity,
         projectId: input.projectId,
         status: 'actionNeeded',
-        facts: backupFacts(input),
+        facts: options.unavailable?.(input) ? input.environments.map(selection => ({
+          kind: 'backups', owner: 'deploymentBackups', environmentId: selection.environmentId,
+          status: 'unavailable', reason: 'backup_history_unavailable',
+        })) : backupFacts(input),
       };
     },
   });
@@ -362,10 +366,12 @@ describe('All deployments → Not backed up', () => {
     }
   });
 
-  it('never counts an Environment it could not check as backed up', async () => {
+  it.each(['refused', 'unavailable'] as const)('retries unresolved backup facts (%s)', async outcome => {
+    let unresolved = true;
+    const matches = (input: ProjectReadinessReadInputV1) => unresolved && input.projectId === 'source-shop';
     const { screen, reads, dispose } = await mount({
       presented: true,
-      fail: (input) => input.projectId === 'source-shop',
+      ...(outcome === 'refused' ? { fail: matches } : { unavailable: matches }),
     });
     try {
       await act(async () => {
@@ -386,6 +392,7 @@ describe('All deployments → Not backed up', () => {
       ).not.toBeNull();
       expect(screen.findByTestId('all-deployments.allBackedUp')).toBeNull();
       const before = reads.length;
+      unresolved = false;
       await act(async () => {
         await screen.pressByTestIdAsync(
           'all-deployments.backupsUnresolved.retry',
@@ -393,6 +400,7 @@ describe('All deployments → Not backed up', () => {
       });
       await vi.waitFor(() => expect(reads.length).toBe(before + 1));
       expect(reads.at(-1)?.projectId).toBe('source-shop');
+      await vi.waitFor(() => expect(screen.findByTestId('all-deployments.backupsUnresolved')).toBeNull());
     } finally {
       dispose();
     }

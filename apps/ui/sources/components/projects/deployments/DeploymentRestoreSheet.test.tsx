@@ -527,7 +527,9 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       if (input.mode !== 'prepare') return { ok: true, result: { kind: 'restored', verified: true, nextAction: 'none', evidence: {} } };
       const result = prepared(String(input.environmentId), true);
       const { repository: _repository, ...native } = result.evidence.native.prepared;
+      if (input.destination?.kind !== 'database') throw new Error('Expected a database destination');
       return { ok: true, result: { ...result, evidence: { input: {}, native: { prepared: { ...native,
+        destination: { ...native.destination, database: input.destination.database },
         source: { kind: 'upload', transferId: 'retained-upload', sizeBytes: bytes.length, sha256: 'f'.repeat(64) },
       } } } } };
     });
@@ -537,10 +539,17 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       await view.until('project-deployments.restore.upload');
       await view.screen.pressByTestIdAsync('project-deployments.restore.upload');
       await view.until('project-deployments.restore.uploaded');
+      await view.until('project-deployments.restore.uploadDatabase');
+      const database = view.screen.findByTestId('project-deployments.restore.uploadDatabase')!;
+      await act(async () => database.props.onChangeText(''));
+      const check = view.screen.findByTestId('project-deployments.restore.check');
+      expect(check?.props.disabled ?? check?.props['aria-disabled']).toBe(true);
+      await act(async () => database.props.onChangeText(' edited_shop '));
       await view.screen.pressByTestIdAsync('project-deployments.restore.check');
       await view.until('project-deployments.restore.confirm');
       expect(view.observed[0]).toMatchObject({ source: { kind: 'upload', transferId: 'retained-upload' },
-        destination: { kind: 'database', service: 'postgres', database: 'shop' } });
+        destination: { kind: 'database', service: 'postgres', database: 'edited_shop' } });
+      expect(view.screen.getTextContent()).toContain('edited_shop');
       expect(uploaded).toEqual([...bytes]);
       expect(methods).not.toContain(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT);
       expect(JSON.stringify(view.observed)).not.toContain('backup.dump');
@@ -549,6 +558,58 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       expect(view.observed[1]).toMatchObject({ source: view.observed[0]!.source,
         destination: view.observed[0]!.destination, prepareOperationId: 'prepare-op-1' });
     } finally { view.dispose(); }
+  });
+
+  it('checks and confirms the new named volume after uploading once for another volume', async () => {
+    const { ModalProvider } = await import('@/modal');
+    const { t } = await import('@/text');
+    const { Item } = await import('@/components/ui/lists/Item');
+    const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
+    const file = Object.assign(new Blob(['volume backup']), { name: 'backup.tar' });
+    uploadBoundary.pick.mockResolvedValue({ canceled: false, assets: [{ file }] });
+    uploadBoundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
+      switch (method) {
+        case RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT: return { success: true, uploadId: 'upload-volume', chunkSizeBytes: 32 };
+        case RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK: return { success: true };
+        case RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE:
+          return { success: true, transferId: 'retained-volume', sizeBytes: file.size, sha256: 'f'.repeat(64) };
+        default: throw new Error(`Unexpected Machine upload method: ${method}`);
+      }
+    });
+    const restore = vi.fn<Parameters<typeof showDeploymentRestoreSheet>[0]['restore']>(async input => {
+      if (input.mode === 'confirm') return { kind: 'restored', verified: true, nextAction: 'none', evidence: {} };
+      if (input.destination?.kind !== 'volume') throw new Error('Expected named volume');
+      const { source: _source, repository: _repository, ...native } = prepared(input.environmentId, false).evidence.native.prepared;
+      return { kind: 'prepared', operationId: 'prepare-op-1', evidence: { native: { prepared: { ...native,
+        source: { kind: 'upload', transferId: 'retained-volume', sizeBytes: file.size, sha256: 'f'.repeat(64) }, sourceFormat: 'volumeTar',
+        destination: { adapter: 'volume-v1', service: input.destination.service, volume: input.destination.volume,
+          currentVolume: 'app_data', stagingVolume: 'app_data_restore', environmentId: input.environmentId, revision: 1,
+          hasMeaningfulData: false, writerServices: [], runningServices: [] },
+      } } } };
+    });
+    try {
+      await act(async () => showDeploymentRestoreSheet({
+        serverId: `srv_${'a'.repeat(32)}`, name: 'Shop', machine: 'Server',
+        uploadTarget: { scope: { serverId: 'server', accountId: 'account' },
+          operands: { environmentId: 'environment', targetLinkId: 'link', machineId: 'machine', installationId: 'installation', expectedRevision: 1 },
+          destinations: [{ kind: 'volume', service: 'web', volume: 'uploads' }, { kind: 'volume', service: 'web', volume: 'assets' }] },
+        onApproval() {}, restore,
+      }));
+      await screen.pressByTestIdAsync('project-deployments.restore.upload');
+      expect(screen.findByTestId('project-deployments.restore.uploaded')).not.toBeNull();
+      const assets = screen.findAllByType(Item).find(item =>
+        item.props.title === t('projects.deployments.backupSourceVolume', { service: 'web', volume: 'assets' }))!;
+      await act(async () => assets.props.onPress());
+      await screen.pressByTestIdAsync('project-deployments.restore.check');
+      expect(screen.getTextContent()).toContain('assets');
+      expect(screen.findByTestId('project-deployments.restore.confirm')).not.toBeNull();
+      await screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      const destination = { kind: 'volume', service: 'web', volume: 'assets' };
+      expect(restore.mock.calls.map(([input]) => ({ mode: input.mode, destination: input.destination, source: input.source })))
+        .toEqual(['prepare', 'confirm'].map(mode => ({ mode, destination,
+          source: { kind: 'upload', transferId: 'retained-volume' } })));
+      expect(uploadBoundary.pick).toHaveBeenCalledTimes(1);
+    } finally { await screen.unmount(); }
   });
 
   it('reviews the SQLite destination path through the shared restore preparation owner', async () => {
@@ -692,12 +753,14 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     } finally { view.dispose(); }
   });
 
-  it('shows restored data and that the optional extra check was skipped, without asking for an administrator', async () => {
+  it.each([false, true])('shows successful restore and earlier copy cleanup (failed: %s)', async cleanupFailed => {
     const view = await renderRestore(input => input.mode === 'prepare'
       ? { ok: true, result: preparedWithCopies(String(input.environmentId)) }
       : { ok: true, result: { kind: 'restored', verified: false, nextAction: 'installAmcheckAndRunIntegrityCheck',
         integrity: { kind: 'unavailable', reason: 'amcheck_extension_missing', nextAction: 'installAmcheckAndRunIntegrityCheck' }, evidence: {
-          replacedCopy: { name: 'happier_2_old' }, earlierCopies: { names: ['happier_1_old'] } } } });
+          replacedCopy: { name: 'happier_2_old' }, earlierCopies: { names: ['happier_1_old'], ...(cleanupFailed ? { failureCause: {
+            phase: 'dispatch', errorClass: 'Error', errorCode: 'restore_failed', httpStatus: null,
+          } } : {}) } } } });
     try {
       await view.until(restoreOpener);
       await view.screen.pressByTestIdAsync(restoreOpener);
@@ -717,21 +780,29 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
       const card = view.screen.findAllByType(SurfaceStateCard)
         .find(item => item.props.testID === 'project-deployments.restore.result.restored');
-      // Nothing went wrong and nothing is left to do: the sentence says the check was skipped.
-      expect(card?.props.kind).toBe('success');
+      expect(card?.props.kind).toBe(cleanupFailed ? 'warning' : 'success');
+      expect(card?.props.diagnosticCode).toBe(cleanupFailed ? 'restore_failed' : undefined);
       expect(card?.props.reason).toContain('amcheck');
       expect(card?.props.reason).not.toContain('administrator');
       expect(card?.props.reason).toContain('until the next restore');
       expect(card?.props.reason).toContain('earlier restores');
       expect(card?.props.reason).not.toContain('happier_');
-      expect(card?.props.diagnosticDetail).toBe('happier_2_old\nhappier_1_old');
+      const details = 'project-deployments.restore.result.restored-details-toggle';
+      if (cleanupFailed) {
+        await view.screen.pressByTestIdAsync(details);
+        expect(view.screen.getTextContent()).toContain('happier_1_old');
+        expect(view.screen.getTextContent()).toContain('restore_failed');
+      } else {
+        expect(view.screen.findByTestId(details)).toBeNull();
+      }
     } finally { view.dispose(); }
   });
 
-  it('says that logins may have other access after a restore, and names each one under Details', async () => {
+  it('discloses both the access warning and the earlier copy cleanup failure after a restore', async () => {
     const view = await renderRestore(input => input.mode === 'prepare'
       ? { ok: true, result: prepared(String(input.environmentId), true) }
-      : { ok: true, result: { kind: 'restored', verified: true, nextAction: 'none', evidence: { accessNotRestored: ['analyst: no longer owns its tables'] } } });
+      : { ok: true, result: { kind: 'restored', verified: true, nextAction: 'none', evidence: { accessNotRestored: ['analyst: no longer owns its tables'],
+        earlierCopies: { names: ['happier_1_old'], failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null } } } } });
     try {
       await view.until(restoreOpener);
       await view.screen.pressByTestIdAsync(restoreOpener);
@@ -750,6 +821,8 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       expect(view.screen.getTextContent()).not.toContain('analyst');
       await view.screen.pressByTestIdAsync('project-deployments.restore.result.restored-details-toggle');
       expect(view.screen.getTextContent()).toContain('analyst: no longer owns its tables');
+      expect(view.screen.getTextContent()).toContain('happier_1_old');
+      expect(view.screen.getTextContent()).toContain('dispatch');
     } finally { view.dispose(); }
   });
 

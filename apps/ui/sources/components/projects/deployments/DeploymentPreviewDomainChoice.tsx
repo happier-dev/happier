@@ -29,7 +29,7 @@ export function DeploymentPreviewDomainChoice(props: Readonly<{
   }, [props.environmentId, props.domain?.domainId, props.domain?.templateSlug, props.domain?.hostnamePattern]);
   return <>
     <DeploymentEnvironmentDomainSelect controller={props.controller} demand={props.demand} environmentId={props.environmentId}
-      selectedId={selected} allowNone disabled={props.saving} onSelect={id => setSelection({ id })}
+      selectedId={selected} allowNone wildcardOnly disabled={props.saving} onSelect={id => setSelection({ id })}
       title={t('projects.deployments.settingsSections.previewEditor.domain')}
       testID={`${props.testID}.domain`} stateTestID={`${props.testID}.domains`} />
     {selected !== null ? <>

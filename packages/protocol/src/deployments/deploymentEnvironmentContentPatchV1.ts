@@ -405,7 +405,10 @@ export async function applyDeploymentServiceDefinitionEditV1(
                 } else if (api.isMap(envNode)) {
                     for (const [key, value] of Object.entries(edit.change.environment)) {
                         if (envNode.get(key) !== value) {
-                            envNode.set(key, value);
+                            const previous = envNode.get(key, true);
+                            const anchor = api.isScalar(previous) ? previous.anchor : undefined;
+                            envNode.set(key, anchor ? doc.createNode(value) : value);
+                            if (anchor) relocateAnchorToRemainingAlias(anchor, previous);
                             changed = true;
                         }
                     }
@@ -418,7 +421,10 @@ export async function applyDeploymentServiceDefinitionEditV1(
                         const nextEntry = `${key}=${value}`;
                         if (existingIndex >= 0) {
                             if (envNode.get(existingIndex) !== nextEntry) {
-                                envNode.set(existingIndex, nextEntry);
+                                const previous = envNode.get(existingIndex, true);
+                                const anchor = api.isScalar(previous) ? previous.anchor : undefined;
+                                envNode.set(existingIndex, anchor ? doc.createNode(nextEntry) : nextEntry);
+                                if (anchor) relocateAnchorToRemainingAlias(anchor, previous);
                                 changed = true;
                             }
                         } else {

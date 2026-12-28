@@ -2675,7 +2675,8 @@ describe('Environment → Settings: checks, backups, previews', () => {
     const updateEnvironment = vi.fn(async (..._args: unknown[]) => ({ ok: true as const,
       environmentId: detail.environment.id, revision: detail.environment.revision + 1 }));
     const { screen, controller, settle } = await renderTab('settings', detail,
-      { listDomains: async () => ({ ok: true, value: { items: [domain('wildcard', '*.preview.example', 'active')], nextCursor: null } }) },
+      { listDomains: async () => ({ ok: true, value: { items: [domain('ordinary', 'shop.example', 'active'),
+        domain('wildcard', '*.preview.example', 'active')], nextCursor: null } }) },
       { environmentActions: { setController: vi.fn(), updateEnvironment } });
     const id = 'project-deployments.environment.settings.previews.template';
     try {
@@ -2688,6 +2689,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
       expect(updateEnvironment).toHaveBeenLastCalledWith(detail.environment, { previewTemplate: { ...template, runtimeTargetLinkId: 'runtime-4' } });
       await settle(`${id}.domain`);
       const chooseDomain = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${id}.domain`)!;
+      expect(chooseDomain.props.items.map((item: { id: string }) => item.id)).toEqual(['', 'wildcard']);
       await act(async () => chooseDomain.props.onSelect('wildcard'));
       const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
       const slug = screen.findAllByType(FieldValueItem).find(node => node.props.testID === `${id}.slug`)!;
@@ -2695,6 +2697,9 @@ describe('Environment → Settings: checks, backups, previews', () => {
       await screen.pressByTestIdAsync(`${id}.domain.save`);
       expect(updateEnvironment).toHaveBeenLastCalledWith(detail.environment, { previewTemplate: { ...template,
         domain: { domainId: 'wildcard', templateSlug: 'shop', hostnamePattern: 'pr-{number}-{template-slug}' } } });
+      await act(async () => chooseDomain.props.onSelect(''));
+      await screen.pressByTestIdAsync(`${id}.domain.save`);
+      expect(updateEnvironment).toHaveBeenLastCalledWith(detail.environment, { previewTemplate: { ...template, domain: null } });
     } finally { await screen.unmount(); controller.retire(); }
   });
 
