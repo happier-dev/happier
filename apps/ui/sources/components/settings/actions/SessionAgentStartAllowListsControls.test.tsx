@@ -37,7 +37,7 @@ beforeEach(async () => {
             if (url.pathname === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`) {
                 return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } });
             }
-            if (url.pathname !== '/v1/artifacts' || !url.searchParams.get('kinds')?.includes('role.v1')) return;
+            if (url.pathname !== '/v1/artifacts' || !url.searchParams.get('kinds')?.includes('role.v1')) return null;
             const response = createArtifactListHttpResponse(url, []);
             if (!skipRoleRow) return response;
             return Response.json({ ...await response.json(), items: [{ access: 'owner' }] });

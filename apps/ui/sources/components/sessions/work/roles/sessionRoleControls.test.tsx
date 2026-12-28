@@ -221,7 +221,8 @@ describe('Session Role and notes controls', () => {
         const screen = await renderScreen(<SessionRoleValueRow sessionId="lead" serverId={connection!.serverId} />);
         await screen.pressByTestIdAsync('session-role.value');
         await vi.waitFor(() => {
-            const builder = screen.findByType(RolesRailDetailView).props.roles.find(role => role.roleId === 'builder');
+            const { roles } = screen.root.findByType<typeof RolesRailDetailView>(RolesRailDetailView).props;
+            const builder = roles.find(role => role.roleId === 'builder');
             expect(builder?.unavailable).toBe('engine');
             expect(screen.findByTestId('roles-rail-option:builder')).not.toBeNull();
         });

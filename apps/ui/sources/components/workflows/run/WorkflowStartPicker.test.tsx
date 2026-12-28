@@ -1870,7 +1870,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
       await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(1));
       const expectedRead = { input: { workflow }, target: { kind: 'machine', machineId: project.machineId, project } };
       expect(reads).toMatchObject([expectedRead, expectedRead]);
-      const retainedDetails = screen.findByType(SessionWorkflowStartDetails).props;
+      const retainedDetails = screen.root.findByType<typeof SessionWorkflowStartDetails>(SessionWorkflowStartDetails).props;
       await act(async () => home.switchAccount('picker', 'second-account'));
       const next = captureActiveServerAccountScopeLifetime();
       expect(next?.scope).toEqual({ serverId, accountId: 'second-account' });
@@ -1946,7 +1946,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
         presentation: 'sheet', requestClose: () => menu.onOpenChange(false) })));
     } else {
       const renderContent = runChip.collapsedContentPopover?.renderContent;
-      if (!renderContent) throw new Error('Expected Workflow picker');
+      if (typeof renderContent !== 'function') throw new Error('Expected Workflow picker');
       await act(async () => placePicker(renderContent({ requestClose: () => {}, maxHeight: 480, presentation: 'sheet' })));
     }
     await screen.pressByTestIdAsync(`workflow-choice:${panel}`);

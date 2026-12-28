@@ -260,7 +260,9 @@ describe('PutUnderSessionModal captured scope', () => {
         const reopened = await renderChooser();
         const choice = await captureDisplayedChoice(reopened, PUT_UNDER_TOP_LEVEL_OPTION_ID);
         currentManagerSessionId = 'lead';
-        await act(async () => choice.onSelect(choice.option.id, choice.option));
+        await act(async () => {
+            choice.onSelect(choice.option.id, choice.option);
+        });
         await vi.waitFor(() => expect(reopened.getTextContent()).toContain('sessionWork.putUnder.errors.changed'));
         expect(relationRequests[1]).toMatchObject({ managerSessionId: null, expectedManagerSessionId: 'next-lead' });
         expect(onClose).toHaveBeenCalledOnce();

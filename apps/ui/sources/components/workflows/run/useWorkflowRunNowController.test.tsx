@@ -1954,7 +1954,7 @@ describe('useWorkflowRunNowController', () => {
           rawDetails: { origin: 'discussion' },
         });
       }
-      return { source, confirmed: true, project: { machineId: 'machine-1', directory: '/home/happier/happier-dev' } };
+      return { source, confirmed: true as const, project: { machineId: 'machine-1', directory: '/home/happier/happier-dev' } };
     };
     const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { access } = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' });

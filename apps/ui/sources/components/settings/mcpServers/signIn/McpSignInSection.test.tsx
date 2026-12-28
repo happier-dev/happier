@@ -192,7 +192,7 @@ describe('MCP signing display lifecycle', () => {
     function SessionSheet() {
       const { detail } = useSessionCapabilitiesDetail(harnessHomeId, true, () => {}, target, modelInput, 'This computer');
       return <SessionCapabilitiesContent model={buildSessionCapabilitiesModel({ ...modelInput, ...detail })}
-        testID="session-capabilities" onChange={() => {}} />;
+        testID="session-capabilities" onChange={async () => {}} />;
     }
     const tree = await renderScreen(<SessionSheet />);
     const row = 'session-capabilities:row:mcp_server:linear';

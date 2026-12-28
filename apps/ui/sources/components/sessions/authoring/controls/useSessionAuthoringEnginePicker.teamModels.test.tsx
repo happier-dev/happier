@@ -346,7 +346,8 @@ it('keeps a Setup’s Team model when editing effort and replaces it on an expli
     await hook.rerender(readSetupAuthoringSelection(saved));
     const reopened = await open();
     await reopened.pressByTestIdAsync('model-picker-native-source');
-    expect(saved.preferredModelSelection?.ref.source).not.toBe('team_resource');
+    const selection = saved.preferredModelSelection;
+    expect(selection?.v === 2 ? selection.ref.source : undefined).not.toBe('team_resource');
 });
 
 it.each(['native', 'team_resource'] as const)('keeps a %s model when reselected in a Workflow Run override', async source => {
