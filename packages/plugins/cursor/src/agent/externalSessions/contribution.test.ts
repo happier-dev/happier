@@ -132,6 +132,19 @@ describe('Cursor native role/content dialect', () => {
       type: 'acp', agentId: 'cursor', data: { type: 'message', message: body },
     } } }));
   });
+  it('finds a content query spanning two decoded blocks after a native miss', async () => {
+    const f = await fixture();
+    const query = 'first block\nsecond block';
+    await appendFile(f.transcriptPath, JSON.stringify({ role: 'assistant', message: { content: [
+      { type: 'text', text: 'first block' }, { type: 'text', text: 'second block' },
+    ] } }) + '\n');
+    const page = value(await contribution.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: query,
+      ripgrep: { run: async () => ({ exitCode: 1, stdout: '', stderr: '' }) },
+    }));
+    expect(page).toMatchObject({ candidates: [{ remoteSessionId: CURSOR_FIXTURE_ID,
+      match: { snippet: expect.stringContaining(query) } }], contentCoverage: 'complete' });
+  });
+
   it('does not match tool metadata and reports unknown versions/shapes as partial', async () => {
     const f = await fixture();
     await appendFile(f.transcriptPath, JSON.stringify({ role: 'assistant', message: { content: [{ type: 'tool_use', name: 'secret-tool-needle', input: { text: 'metadata-only' } }] } }) + '\n');

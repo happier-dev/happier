@@ -143,6 +143,19 @@ describe('CodeBuddy native conversation reader', () => {
     if (page.ok) for (const item of page.value.items) expect(AgentExternalSessionTranscriptRawRecordSchema.safeParse(item.raw).success).toBe(true);
   });
 
+  it('finds a content query spanning two decoded blocks after a native miss', async () => {
+    const t = await setup();
+    const query = 'first block\nsecond block';
+    await appendFile(t.file, JSON.stringify({
+      id: 'joined', parentId: 'result1', type: 'message', role: 'assistant',
+      content: [{ type: 'output_text', text: 'first block' }, { type: 'output_text', text: 'second block' }],
+    }) + '\n');
+    t.invocation.ripgrep.run = async () => ({ exitCode: 1, stdout: '', stderr: '' });
+    expect(await t.list(query)).toMatchObject({ ok: true, value: {
+      candidates: [{ match: { sourceItemId: 'joined', snippet: expect.stringContaining(query) } }], contentCoverage: 'complete',
+    } });
+  });
+
   it('retains text beyond previews and marks unknown records/version as partial without disclosing payload', async () => {
     const t = await setup();
     await appendFile(t.file, `${JSON.stringify({ id: 'long', parentId: 'result1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `${'x'.repeat(25_000)} long-body-needle` }], timestamp: 1788851510000 })}\n`);

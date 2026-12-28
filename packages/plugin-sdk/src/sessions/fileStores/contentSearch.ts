@@ -121,6 +121,8 @@ export async function prefilterExternalSessionContentPaths(params: ContentPrefil
   const unavailable = (reason: string) => { report(reason); return null; };
   if (!params.query || /[^\x01-\x7F]/.test(params.query.toLowerCase())) return unavailable('query_not_process_safe');
   if (params.paths.length === 0) return params.lineOffsets ? new Map() : new Set();
+  // Decoders can join adjacent native text blocks across a line break.
+  if (!params.lineOffsets && params.query.includes('\n')) return unavailable('multiline_requires_decode');
   // A mixed JSON spelling either contains the literal/named-escaped query or
   // at least one Unicode escape for a character in it. Bound the alternatives
   // by the ASCII alphabet, not query length: expanding every query character

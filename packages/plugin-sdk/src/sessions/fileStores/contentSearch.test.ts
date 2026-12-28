@@ -56,7 +56,7 @@ describe('decoded external conversation content search', () => {
       // The candidate request schema permits 2,000 UTF-16 units.
       const longQuery = 'a'.repeat(2000);
       await writeFile(miss, '{"text":"unrelated \\u001b escape"}\n');
-      await writeFile(mixed, JSON.stringify({ text: 'Need"le\nC:\\work/x' }).replace('Need', 'N\\u0065ed').replace('/x', '\\/x') + '\n');
+      await writeFile(mixed, JSON.stringify({ text: 'Need"le\tC:\\work/x' }).replace('Need', 'N\\u0065ed').replace('/x', '\\/x') + '\n');
       await writeFile(kelvin, '{"text":"\\u212a sign"}\n');
       await writeFile(dotted, '{"text":"\\u0130"}\n');
       await writeFile(long, JSON.stringify({ text: longQuery }) + '\n');
@@ -73,7 +73,7 @@ describe('decoded external conversation content search', () => {
           throw error;
         }
       } };
-      for (const [query, path] of [['need"le\nc:\\work/x', mixed], ['k sign', kelvin], ['i', dotted], [longQuery, long], ['test-r101 traced all 23', nul]]) {
+      for (const [query, path] of [['need"le\tc:\\work/x', mixed], ['k sign', kelvin], ['i', dotted], [longQuery, long], ['test-r101 traced all 23', nul]]) {
         const paths = await prefilterExternalSessionContentPaths({ query: query!, paths: [root], ripgrep });
         expect(paths?.has(path!)).toBe(true);
         expect(paths?.has(miss)).toBe(false);

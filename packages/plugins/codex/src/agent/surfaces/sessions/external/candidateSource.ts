@@ -601,7 +601,7 @@ async function listRolloutCandidateOrdering(params: Readonly<{
       searchMode: params.searchMode,
     })),
     after,
-    includeTitles: params.searchTarget !== 'content',
+    includeTitles: false,
     signal: params.signal,
     deadlineAtMs: params.deadlineAtMs,
     onProgress: params.onProgress,

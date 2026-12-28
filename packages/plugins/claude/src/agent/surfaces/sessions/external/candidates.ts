@@ -81,6 +81,7 @@ type ClaudeCandidateContentCursor = Readonly<{
   scanPosition: ClaudeJsonlSessionScanPosition | null;
   unfinished?: ClaudeJsonlSessionScanPosition;
   contentProgress?: ClaudeContentSearchProgress;
+  contentPartial?: true;
 }>;
 
 type ClaudeCandidateCursor = ClaudeCandidateMetadataCursor | ClaudeCandidateBrowseCursor | ClaudeCandidateContentCursor;
@@ -124,6 +125,7 @@ function encodeCandidateCursor(cursor: ClaudeCandidateCursor): string {
     return Buffer.from(JSON.stringify([7, cursor.search.searchTerm, searchMode, cursor.startedAtMs,
       cursor.changedBeforeMs ?? null, encodeRecentPosition(cursor.scanPosition),
       ...(cursor.unfinished && cursor.contentProgress ? [encodeRecentPosition(cursor.unfinished), cursor.contentProgress] : []),
+      ...(cursor.contentPartial ? [true] : []),
     ]), 'utf8').toString('base64url');
   }
   const value =
@@ -157,18 +159,22 @@ function decodeCandidateCursor(raw: string | null | undefined): ClaudeCandidateC
     const parsed = JSON.parse(
       Buffer.from(raw, 'base64url').toString('utf8'),
     ) as unknown;
-    if (Array.isArray(parsed) && parsed[0] === 7 && (parsed.length === 6 || parsed.length === 8)) {
+    if (Array.isArray(parsed) && parsed[0] === 7 && parsed.length >= 6 && parsed.length <= 9) {
+      const hasProgress = parsed.length >= 8;
+      const contentPartial = parsed.length % 2 !== 0;
+      if (contentPartial && parsed.at(-1) !== true) return null;
       const searchMode = parsed[2] === 'f' ? 'fast' : parsed[2] === 'l' ? 'full' : null;
       const scanPosition = decodeRecentPosition(parsed[5]);
-      const unfinished = parsed.length === 8 ? decodeRecentPosition(parsed[6]) : undefined;
-      const contentProgress = parsed.length === 8 ? parseClaudeContentSearchProgress(parsed[7]) : undefined;
+      const unfinished = hasProgress ? decodeRecentPosition(parsed[6]) : undefined;
+      const contentProgress = hasProgress ? parseClaudeContentSearchProgress(parsed[7]) : undefined;
       if (typeof parsed[1] !== 'string' || !searchMode || !Number.isSafeInteger(parsed[3]) || parsed[3] < 0
         || (parsed[4] !== null && (!Number.isSafeInteger(parsed[4]) || parsed[4] < parsed[3]))
-        || (parsed[5] !== null && !scanPosition) || (parsed.length === 8 && (!unfinished || !contentProgress))) return null;
+        || (parsed[5] !== null && !scanPosition) || (hasProgress && (!unfinished || !contentProgress))) return null;
       return { v: 7, kind: 'claudeCandidateContentScan', startedAtMs: parsed[3],
         ...(parsed[4] === null ? {} : { changedBeforeMs: parsed[4] }), scanPosition,
         search: { searchTerm: parsed[1], searchMode, searchTarget: 'content' },
         ...(unfinished && contentProgress ? { unfinished, contentProgress } : {}),
+        ...(contentPartial ? { contentPartial: true } : {}),
       };
     }
     if (Array.isArray(parsed) && parsed[0] === 8 && parsed.length === 2) {
@@ -634,6 +640,7 @@ export async function listClaudeExternalSessionCandidates(
     } : {}),
     signal: params.signal,
   });
+  let contentPartial = contentCursor?.contentPartial ?? false;
   const encodeScanCursor = (
     scanPosition: ClaudeJsonlSessionScanPosition,
     sourceGeneration: string,
@@ -647,6 +654,7 @@ export async function listClaudeExternalSessionCandidates(
       return encodeCandidateCursor({ v: 7, kind: 'claudeCandidateContentScan', search, startedAtMs,
           changedBeforeMs: contentCursor?.changedBeforeMs,
           scanPosition: scanPosition.recent ? scanPosition : null,
+          ...(contentPartial ? { contentPartial: true } : {}),
           ...(pending?.contentProgress && pending.unfinished ? { contentProgress: pending.contentProgress, unfinished: pending.unfinished } : {}),
       });
     }
@@ -661,9 +669,8 @@ export async function listClaudeExternalSessionCandidates(
     const changed = await pageClaudeJsonlSessionFiles({ source: params.source, env: params.env, limit: 1,
       order: 'recent', recentWindow: { startedAtMs, changedBeforeMs }, signal: params.signal });
     return changed.entries.length ? encodeCandidateCursor({ v: 7, kind: 'claudeCandidateContentScan',
-      search, startedAtMs, changedBeforeMs, scanPosition: null }) : null;
+      search, startedAtMs, changedBeforeMs, scanPosition: null, ...(contentPartial ? { contentPartial: true } : {}) }) : null;
   })();
-  let contentPartial = false;
   if (
     decodedCursor?.kind === 'claudeCandidateMetadataScan' &&
     decodedCursor.sourceGeneration !== traversed.sourceGeneration

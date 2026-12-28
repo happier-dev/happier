@@ -1313,6 +1313,34 @@ describe('Oh My Pi public External Sessions contribution', () => {
     });
   });
 
+  it.each([
+    { type: 'message', message: { role: 'assistant', content: [], stopReason: 'aborted' } },
+    { type: 'branch_summary', fromId: 'root', summary: 'selected branch' },
+  ])('advances past a complete zero-row $type and follows its child', async entry => {
+    const agentDir = await createAgentDir();
+    const remoteSessionId = 'skip-complete-entry';
+    const transcriptPath = await writeTranscript({ agentDir, remoteSessionId, records: [
+      { type: 'session', id: remoteSessionId },
+      { type: 'message', id: 'root', parentId: null, message: { role: 'user', content: 'before' } },
+    ] });
+    const contribution = createOhMyPiExternalSessionsContribution({ env: { PI_CODING_AGENT_DIR: agentDir } });
+    const request = { ...invocation(), source: { kind: 'ohMyPiAgentDir' as const, agentDir, sessionFilePath: transcriptPath },
+      remoteSessionId, direction: 'older' as const, maxItems: 10 };
+    const initial = await contribution.pageTranscript(request);
+    if (!initial.ok || !initial.value.tailCursor) throw new Error('Missing initial tail');
+    await appendFile(transcriptPath, jsonlLine({ ...entry, id: 'skipped', parentId: 'root' }));
+    const skip = await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
+    expect(skip).toMatchObject({ ok: true, value: { outcome: 'advanced', items: [], diagnostics: [{
+      code: 'non_transcript_record_skipped', severity: 'benign', count: 1,
+    }] } });
+    if (!skip.ok || skip.value.outcome !== 'advanced') throw new Error('Missing skip continuation');
+    await appendFile(transcriptPath, jsonlLine({ type: 'message', id: 'next', parentId: 'skipped',
+      message: { role: 'user', content: 'after' } }));
+    expect(await contribution.readAfterTranscript({ ...request, cursor: skip.value.nextCursor })).toMatchObject({
+      ok: true, value: { outcome: 'advanced', items: [{ raw: { role: 'user', content: { text: 'after' } } }] },
+    });
+  });
+
   it.each(['unknown', 'malformed', 'unaddressable', 'invalid-json', 'missing-type'])('keeps Oh My Pi messages pageable around an %s record', async (shape) => {
     const agentDir = await createAgentDir();
     const remoteSessionId = `tolerant-${shape}`;
