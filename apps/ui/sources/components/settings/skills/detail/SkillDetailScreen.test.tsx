@@ -423,7 +423,7 @@ describe('SkillDetailScreen instructions autosave', () => {
         onSave={text => detail.update({ files: [{ kind: 'upsert', file: skillTextFile('SKILL.md', text) }] })}
         onDirtyChange={detail.setHold} readTheirs={async () => {
           const latest = await detail.readLatest();
-          return latest ? { text: latest.skillMd, adopt: () => detail.adopt(latest) } : null;
+          return latest ? { text: latest.skillMd, read: latest, adopt: () => detail.adopt(latest) } : null;
         }} testID="instructions" /></ItemList>;
     }
     const screen = await renderScreen(<Instructions />);
@@ -602,8 +602,13 @@ describe('SkillDetailScreen over the real skills Actions', () => {
     } finally { await screen.unmount(); await home.dispose(); }
   });
 
-  it.each(['instructions', 'file'] as const)('keeps the %s conflict open for Review both and Keep mine', async target => {
-    const home = await seededHome(`https://skill-close-conflict-${target}.test`, undefined, { files });
+  it.each([
+    ['instructions', 'keepMine', false],
+    ['file', 'keepMine', false],
+    ['instructions', 'keepMine', true],
+    ['file', 'takeTheirs', true],
+  ] as const)('resolves the %s conflict with %s and a newer revision present: %s', async (target, choice, newer) => {
+    const home = await seededHome(`https://skill-close-conflict-${target}-${choice}-${newer}.test`, undefined, { files });
     const screen = await renderSavedSkill();
     const isFile = target === 'file';
     const path = isFile ? firstFile : 'SKILL.md';
@@ -627,9 +632,59 @@ describe('SkillDetailScreen over the real skills Actions', () => {
       await screen.pressByTestIdAsync(`${id}:reviewBoth`);
       const { DiffViewer } = await import('@/components/ui/code/diff/DiffViewer');
       await vi.waitFor(() => expect(screen.findByType(DiffViewer).props).toMatchObject({ oldText: theirs, newText: mine }));
-      await screen.pressByTestIdAsync(`${id}:keepMine`);
-      await vi.waitFor(() => expect(readStoredText(home, path)).toBe(mine));
+      if (newer) {
+        const unseen = `${theirs} Saved again.`;
+        await act(async () => {
+          expect(await otherDevice.getCurrent().update({ files: [{ kind: 'upsert', file: skillTextFile(path, unseen) }] }))
+            .toMatchObject({ ok: true });
+        });
+        expect(screen.findByType(DiffViewer).props.oldText).toBe(theirs);
+        await screen.pressByTestIdAsync(`${id}:${choice}`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${id}:conflict`)).not.toBeNull());
+        expect(readStoredText(home, path)).toBe(unseen);
+        expect(editor().props.value).toBe(mine);
+        await screen.pressByTestIdAsync(`${id}:reviewBoth`);
+        await vi.waitFor(() => expect(screen.findByType(DiffViewer).props).toMatchObject({ oldText: unseen, newText: mine }));
+        await screen.pressByTestIdAsync(`${id}:${choice}`);
+        const resolved = choice === 'keepMine' ? mine : unseen;
+        await vi.waitFor(() => expect(screen.findByTestId(`${id}:conflict`)).toBeNull());
+        expect(readStoredText(home, path)).toBe(resolved);
+        expect(editor().props.value).toBe(resolved);
+      } else {
+        await screen.pressByTestIdAsync(`${id}:${choice}`);
+        await vi.waitFor(() => expect(readStoredText(home, path)).toBe(mine));
+      }
     } finally { await otherDevice.unmount(); await screen.unmount(); await home.dispose(); }
+  });
+
+  it('offers to open an existing folded script instead of replacing its bytes or mode on Add', async () => {
+    const path = 'scripts/run.sh';
+    const script = skillTextFile(path, '#!/bin/sh\necho ready\n', 0o755);
+    const folded = Array.from({ length: 40 }, (_, index) => skillTextFile(`notes/${index}.md`, 'Notes'));
+    const home = await seededHome('https://skill-add-existing.test', undefined, { files: [...folded, script] });
+    const screen = await renderSavedSkill();
+    const { Modal } = await import('@/modal');
+    const readScript = () => PromptBundleBodyV1Schema.parse(JSON.parse(home.boundary.readPlainBody('release-notes')!))
+      .entries.find(entry => entry.path === path);
+    try {
+      expect(screen.findByTestId('skill.detail.files:more')).not.toBeNull();
+      expect(screen.findByTestId(fileRow(path))).toBeNull();
+      const offer = createDeferred<boolean>();
+      modalSpies.confirm.mockReturnValueOnce(offer.promise);
+      vi.mocked(Modal.prompt).mockResolvedValueOnce(`  ${path}  `);
+      await screen.pressByTestIdAsync('skill.detail.files:add');
+      expect(readScript()).toEqual(script);
+      await vi.waitFor(() => expect(modalSpies.confirm).toHaveBeenCalledWith(
+        expect.stringContaining('exists'), expect.stringContaining(path), expect.objectContaining({ confirmText: t('common.open') }),
+      ));
+      await act(async () => offer.resolve(true));
+      const editor = () => screen.findHostByTestId('skill.test.editor')!;
+      await vi.waitFor(() => expect(editor()?.props.value).toBe(readSkillText(script.contentBase64)));
+      const edited = '#!/bin/sh\necho edited\n';
+      await act(async () => editor().props.onChangeText(edited));
+      await screen.pressByTestIdAsync(fileRow(path));
+      await vi.waitFor(() => expect(readScript()).toEqual(skillTextFile(path, edited, 0o755)));
+    } finally { await screen.unmount(); await home.dispose(); }
   });
 
   it.each(['collapse', 'switch', 'add', 'remove'] as const)('settles the active file before %s changes the disclosure', async action => {

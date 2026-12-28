@@ -48,6 +48,7 @@ describe('SkillFilesSection', () => {
         read={read}
         readOnly={false}
         update={async () => ({ ok: true as const, revision: 'r2' })}
+        openInstructions={() => {}}
         readFile={async () => ({ text: '' })}
         testID="files"
       />,

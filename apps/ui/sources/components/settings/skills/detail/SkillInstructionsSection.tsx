@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import type { SkillReadResultV1 } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -72,14 +73,17 @@ export type SkillTextEditorHandle = Readonly<{
 
 export type SkillTextConflict = Readonly<{
   text: string;
+  read: SkillReadResultV1;
   adopt: () => void;
 }>;
+
+type SaveSkillText = (text: string, reviewed?: SkillReadResultV1) => Promise<SkillChangeResult>;
 
 /** Pause saves changed text once. Explicit settlement also takes text still held by the editor. */
 export function useSkillTextAutosave(
   input: Readonly<{
     saved: string;
-    onSave: (text: string) => Promise<SkillChangeResult>;
+    onSave: SaveSkillText;
     onDirtyChange?: (dirty: boolean) => void;
     editorRef?: React.RefObject<TextEditorHandle | null>;
   }>,
@@ -117,12 +121,14 @@ export function useSkillTextAutosave(
     timer.current = null;
   }, []);
 
-  const save = React.useCallback((next: string) => {
+  const save = React.useCallback((next: string, reviewed?: SkillReadResultV1) => {
     setSaveState({ kind: 'saving' });
     const run = Promise.resolve().then(async () => {
       let result: SkillChangeResult;
       try {
-        result = await callbacks.current.onSave(next);
+        result = reviewed
+          ? await callbacks.current.onSave(next, reviewed)
+          : await callbacks.current.onSave(next);
       } catch {
         result = { ok: false, code: 'save_failed' };
       }
@@ -163,11 +169,12 @@ export function useSkillTextAutosave(
     }, AUTOSAVE_PAUSE_MS);
   }, [cancelPause, publishDirty, saveAfterPause]);
 
-  const settle = React.useCallback((): Promise<boolean> => {
+  const settle = React.useCallback((reviewed?: SkillReadResultV1): Promise<boolean> => {
     if (settling.current) return settling.current;
     cancelPause();
     const run = Promise.resolve().then(async () => {
       let previous: Readonly<{ text: string; ok: boolean }> | undefined;
+      let base = reviewed;
       for (;;) {
         const pending = inFlight.current;
         try {
@@ -185,39 +192,32 @@ export function useSkillTextAutosave(
           previous = await pending;
           continue;
         }
-        if (conflict.current) return false;
+        if (conflict.current && !base) return false;
         const next = textRef.current;
-        if (next === savedRef.current) {
+        if (!base && next === savedRef.current) {
           publishDirty();
           return true;
         }
         if (previous?.text === next && !previous.ok) return false;
-        previous = await save(next);
+        conflict.current = false;
+        previous = await save(next, base);
+        base = undefined;
       }
     }).finally(() => { settling.current = null; });
     settling.current = run;
     return run;
   }, [cancelPause, editorRef, publishDirty, save]);
 
-  const resolve = React.useCallback(async (theirs: SkillTextConflict, keepMine: boolean) => {
-    try {
-      if (keepMine) await editorRef?.current?.flushPendingChange();
-    } catch {
-      return false;
-    }
+  const takeTheirs = React.useCallback((theirs: SkillTextConflict) => {
     theirs.adopt();
     conflict.current = false;
     snapshotFailed.current = false;
     savedRef.current = theirs.text;
-    if (!keepMine) {
-      textRef.current = theirs.text;
-      setTextState(theirs.text);
-    }
+    textRef.current = theirs.text;
+    setTextState(theirs.text);
     setSaveState({ kind: 'idle' });
     publishDirty();
-    if (keepMine) await settle();
-    return true;
-  }, [editorRef, publishDirty, settle]);
+  }, [publishDirty]);
 
   React.useEffect(() => () => {
     cancelPause();
@@ -225,7 +225,7 @@ export function useSkillTextAutosave(
     callbacks.current.onDirtyChange?.(false);
   }, [cancelPause]);
 
-  return { text, setText, settle, readDirty, pending: hasPendingSave(), saveState, resolve } as const;
+  return { text, setText, settle, readDirty, pending: hasPendingSave(), saveState, takeTheirs } as const;
 }
 
 export function SkillTextSaveStatus(
@@ -239,20 +239,34 @@ export function SkillTextSaveStatus(
 ) {
   const { autosave, readTheirs, testID } = props;
   const { theme } = useUnistyles();
-  const [review, setReview] = React.useState<string | null>(null);
-  const readConflict = async (choice?: 'mine' | 'theirs') => {
+  const [review, setReview] = React.useState<SkillTextConflict | null>(null);
+  const readConflict = async () => {
     try {
       const theirs = await readTheirs?.();
-      if (theirs && choice === undefined) {
-        setReview(theirs.text);
-        return;
-      }
-      if (theirs && await autosave.resolve(theirs, choice === 'mine')) {
-        setReview(null);
+      if (theirs) {
+        setReview(theirs);
         return;
       }
     } catch {
       // The visible conflict and its review action remain available.
+    }
+    await Modal.alert(t('common.error'), t('errors.operationFailed'));
+  };
+  const keepMine = (reviewed: SkillTextConflict) => {
+    setReview(null);
+    void autosave.settle(reviewed.read);
+  };
+  const takeTheirs = async (reviewed: SkillTextConflict) => {
+    setReview(null);
+    try {
+      const current = await readTheirs?.();
+      if (current) {
+        if (current.read.revision === reviewed.read.revision) autosave.takeTheirs(reviewed);
+        else setReview(current);
+        return;
+      }
+    } catch {
+      // The draft stays available for another review.
     }
     await Modal.alert(t('common.error'), t('errors.operationFailed'));
   };
@@ -298,13 +312,13 @@ export function SkillTextSaveStatus(
               <Text variant="label" style={styles.quiet}>{t('capabilities.skillDetail.instructions.theirs')}</Text>
               <Text variant="label" style={styles.quiet}>{t('capabilities.skillDetail.instructions.yours')}</Text>
             </View>
-            <DiffViewer mode="text" oldText={review} newText={autosave.text} filePath={props.filePath}
+            <DiffViewer mode="text" oldText={review.text} newText={autosave.text} filePath={props.filePath}
               wrapLines presentationStyleOverride="split" />
             <View style={styles.reviewActions}>
               <RoundButton testID={`${testID}:takeTheirs`} size="small" display="secondary"
-                title={t('capabilities.skillDetail.instructions.takeTheirs')} onPress={() => void readConflict('theirs')} />
+                title={t('capabilities.skillDetail.instructions.takeTheirs')} onPress={() => void takeTheirs(review)} />
               <RoundButton testID={`${testID}:keepMine`} size="small" display="default"
-                title={t('capabilities.skillDetail.instructions.keepMine')} onPress={() => void readConflict('mine')} />
+                title={t('capabilities.skillDetail.instructions.keepMine')} onPress={() => keepMine(review)} />
             </View>
           </View>
         </SectionContentRow>
@@ -325,10 +339,11 @@ export function SkillInstructionsSection(
       onChange: (text: string) => void;
       editorRef: React.RefObject<TextEditorHandle | null>;
     }>;
-    onSave: (text: string) => Promise<SkillChangeResult>;
+    onSave: SaveSkillText;
     onDirtyChange: (dirty: boolean) => void;
     readTheirs?: () => Promise<SkillTextConflict | null>;
     settlementRef?: React.Ref<SkillTextEditorHandle>;
+    openEditorRef?: React.Ref<() => void>;
     testID: string;
   }>,
 ) {
@@ -336,6 +351,11 @@ export function SkillInstructionsSection(
   const draftMode = props.draft !== undefined;
   const [editing, setEditing] = React.useState(draftMode);
   const [tab, setTab] = React.useState<'preview' | 'edit'>('edit');
+  const openEditor = React.useCallback(() => {
+    setEditing(true);
+    setTab('edit');
+  }, []);
+  React.useImperativeHandle(props.openEditorRef, () => openEditor, [openEditor]);
   const [expanded, setExpanded] = React.useState(false);
   const [clipped, setClipped] = React.useState(false);
   const localEditorRef = React.useRef<TextEditorHandle | null>(null);
@@ -384,7 +404,7 @@ export function SkillInstructionsSection(
             icon={editing ? 'check' : 'pencil'}
             onPress={() => {
               if (editing) void done();
-              else setEditing(true);
+              else openEditor();
             }}
           />
         )

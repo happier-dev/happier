@@ -26,7 +26,7 @@ import {
   readSkillText,
   skillTextFile,
 } from './skillFileContent';
-import type { SkillChange, SkillChangeResult } from './useSkillDetail';
+import type { SkillDetailModel } from './useSkillDetail';
 import { readSkillActionFailure } from '../skillActionResult';
 
 /** Past this many files the list shows the first ones and one "N more" row (layout density, not a limit). */
@@ -46,7 +46,7 @@ function SkillFileEditor(
     readTheirs?: (path: string) => Promise<SkillTextConflict | null>;
     onDirtyChange?: (dirty: boolean) => void;
     settlementRef: React.Ref<SkillTextEditorHandle>;
-    update: (change: SkillChange) => Promise<SkillChangeResult>;
+    update: SkillDetailModel['update'];
     testID: string;
   }>,
 ) {
@@ -68,10 +68,10 @@ function SkillFileEditor(
   const { path, unixMode } = props.file;
   const update = props.update;
   const onSave = React.useCallback(
-    (text: string) =>
+    (text: string, reviewed?: SkillReadResultV1) =>
       update({
-        files: [{ kind: 'upsert', file: skillTextFile(path, text, unixMode) }],
-      }),
+        files: [{ kind: 'upsert', file: skillTextFile(path, text, reviewed ? reviewed.file?.unixMode : unixMode) }],
+      }, reviewed),
     [path, unixMode, update],
   );
   const editorRef = React.useRef<TextEditorHandle | null>(null);
@@ -132,7 +132,8 @@ export function SkillFilesSection(
   props: Readonly<{
     read: SkillReadResultV1;
     readOnly: boolean;
-    update: (change: SkillChange) => Promise<SkillChangeResult>;
+    update: SkillDetailModel['update'];
+    openInstructions: () => void;
     readFile: (path: string) => Promise<Readonly<{ text: string | null }>>;
     readTheirs?: (path: string) => Promise<SkillTextConflict | null>;
     onDirtyChange?: (dirty: boolean) => void;
@@ -141,7 +142,7 @@ export function SkillFilesSection(
   }>,
 ) {
   const { theme } = useUnistyles();
-  const { read, update } = props;
+  const { read, update, openInstructions } = props;
   const [open, setOpen] = React.useState<string | null>(null);
   const openEditor = React.useRef<SkillTextEditorHandle | null>(null);
   const publishEditor = props.settlementRef;
@@ -178,12 +179,28 @@ export function SkillFilesSection(
       )
     )?.trim();
     if (!path || !(await settleOpenFile())) return;
-    const result = await update({
-      files: [{ kind: 'upsert', file: skillTextFile(path, '') }],
-    });
-    // Typing in the open file goes on while the new one is stored.
-    if (result.ok && await settleOpenFile()) setOpen(path);
-  }, [settleOpenFile, update]);
+    const result = await update({ addFile: path });
+    if (!result.ok) {
+      if (result.code !== 'file_exists') {
+        await Modal.alert(t('common.error'), t('errors.operationFailed'));
+        return;
+      }
+      const openExisting = await Modal.confirm(
+        t('files.repositoryTree.rename.conflicts.title'),
+        t('files.repositoryTree.rename.conflicts.body', { path }),
+        { confirmText: t('common.open') },
+      );
+      if (!openExisting) return;
+    }
+    // Typing in the open file goes on while the new one is stored or the offer is open.
+    if (!(await settleOpenFile())) return;
+    if (path === 'SKILL.md') {
+      openInstructions();
+    } else {
+      if (folded && !visible.some(file => file.path === path)) setShowAll(true);
+      setOpen(path);
+    }
+  }, [folded, openInstructions, settleOpenFile, update, visible]);
 
   const removeFile = React.useCallback(
     async (path: string) => {

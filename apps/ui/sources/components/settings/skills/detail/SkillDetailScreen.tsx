@@ -199,6 +199,8 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
   const canShare = read !== null && read !== undefined && !hostOwned && access.canShare;
   const canRemove = !hostOwned && (read?.owner?.kind !== 'team' || access.canManage);
   const instructionsEditor = React.useRef<SkillTextEditorHandle | null>(null);
+  const openInstructionsEditor = React.useRef<(() => void) | null>(null);
+  const openInstructions = React.useCallback(() => openInstructionsEditor.current?.(), []);
   const fileEditor = React.useRef<SkillTextEditorHandle | null>(null);
   const [openEditors, setOpenEditors] = React.useState({ instructions: false, file: false });
   const attachInstructions = React.useCallback((editor: SkillTextEditorHandle | null) => {
@@ -435,23 +437,23 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
     detail.status === 'unavailable' || detail.library.status === 'unavailable';
   const readTheirs = React.useCallback(async () => {
     const latest = await readLatest();
-    return latest ? { text: latest.skillMd, adopt: () => adopt(latest) } : null;
+    return latest ? { text: latest.skillMd, read: latest, adopt: () => adopt(latest) } : null;
   }, [adopt, readLatest]);
   const readFileTheirs = React.useCallback(async (path: string) => {
     const latest = await readLatest(path);
     const text = readSkillFileText(latest?.file);
-    return latest && text !== null ? { text, adopt: () => adopt(latest) } : null;
+    return latest && text !== null ? { text, read: latest, adopt: () => adopt(latest) } : null;
   }, [adopt, readLatest]);
   const saveInstructions = React.useCallback(
-    (text: string) => {
-      const unixMode = read?.files.find(
+    (text: string, reviewed?: NonNullable<typeof read>) => {
+      const unixMode = (reviewed ?? read)?.files.find(
         (file) => file.path === 'SKILL.md',
       )?.unixMode;
       return update({
         files: [
           { kind: 'upsert', file: skillTextFile('SKILL.md', text, unixMode) },
         ],
-      });
+      }, reviewed);
     },
     [read?.files, update],
   );
@@ -551,6 +553,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
             onDirtyChange={holdInstructions}
             readTheirs={readTheirs}
             settlementRef={attachInstructions}
+            openEditorRef={openInstructionsEditor}
           />
           <SkillFilesSection
             testID="skill.detail.files"
@@ -559,6 +562,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
             update={detail.update}
             readFile={readFile}
             readTheirs={readFileTheirs}
+            openInstructions={openInstructions}
             onDirtyChange={holdFile}
             settlementRef={attachFile}
           />

@@ -22,7 +22,7 @@ import { HappyError } from '@/utils/errors/errors';
 
 import { useLockedArtifact, type LockedArtifact } from '@/components/artifacts/useLockedArtifact';
 
-import { readSkillText } from './skillFileContent';
+import { readSkillText, skillTextFile } from './skillFileContent';
 import { readSkillActionRefusal } from '../skillActionResult';
 import { acknowledgeSkillActionResult } from '../add/skillInstall';
 
@@ -158,12 +158,20 @@ export function useSkillDetail(skillId: string | null) {
     holdRef.current = hold;
   }, []);
 
-  /** This page has one update at a time, each using the latest acknowledged revision. */
+  /** Saves share a queue. Conflict resolution uses the exact base that was shown. */
   const update = React.useCallback(
-    (change: SkillChange): Promise<SkillChangeResult> => {
+    (requested: SkillChange | Readonly<{ addFile: string }>, reviewed?: SkillReadResultV1): Promise<SkillChangeResult> => {
       const next = updates.current.then(async (): Promise<SkillChangeResult> => {
-        const read = readRef.current;
+        const read = reviewed ?? readRef.current;
         if (!skillId || read?.skillId !== skillId) return { ok: false, code: 'not_ready' };
+        let change: SkillChange;
+        if ('addFile' in requested) {
+          const path = requested.addFile;
+          if (read.files.some(file => file.path === path)) return { ok: false, code: 'file_exists' };
+          change = { files: [{ kind: 'upsert', file: skillTextFile(path, '') }] };
+        } else {
+          change = requested;
+        }
         try {
           const result = await execute('skills.update', {
             skillId,
@@ -214,9 +222,8 @@ export function useSkillDetail(skillId: string | null) {
     [execute, skillId],
   );
 
-  /** Adopt a read the page asked for (Take theirs, Keep mine's base). */
+  /** Use the reviewed read as the page's base after the person takes theirs. */
   const adopt = React.useCallback((read: SkillReadResultV1) => {
-    // Keep mine can save immediately, before React commits the adopted revision.
     readRef.current = read;
     setState({ skillId: read.skillId, read, status: 'ready', errorCode: null });
   }, []);
