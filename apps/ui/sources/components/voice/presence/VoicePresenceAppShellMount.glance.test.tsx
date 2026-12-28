@@ -81,6 +81,39 @@ describe('the open glance and its container', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['island', 'orb'] as const)('removes the yielded web %s controls from keyboard navigation until Glance closes', async (container) => {
+    const platform = native.Platform.OS;
+    native.Platform.OS = 'web';
+    try {
+      getStorage().setState(state => ({
+        settings: {
+          ...state.settings, experiments: true,
+          featureToggles: { ...state.settings.featureToggles, voice: true, 'voice.agent': true },
+          voice: voiceSettingsParse({ providerId: 'local_conversation' }),
+        },
+        localSettings: { ...state.localSettings, voicePresenceContainer: container },
+      }));
+      screen = await renderScreen(<SessionCockpitChromeRegistryProvider><VoicePresenceAppShellMount /></SessionCockpitChromeRegistryProvider>);
+      await act(async () => {
+        screen!.findByTestId('voice-presence-float-host')!.props.onLayout({ nativeEvent: { layout: { width: 1024, height: 768 } } });
+      });
+      const body = screen.findByTestId('voice-presence-float-body')!;
+      const frame = body.props.style[0];
+      await act(async () => {
+        body.props.onLayout({ nativeEvent: { layout: { width: frame.width, height: frame.height } } });
+      });
+      const capsule = () => screen!.findHostByTestId('voice-presence-capsule')!;
+      expect(capsule().findAll(node => node.props.accessibilityRole === 'button').length).toBeGreaterThan(0);
+      expect(capsule().props.inert).toBeUndefined();
+      await act(async () => { setVoiceGlanceOpen(true); });
+      expect(capsule().props.inert).toBe(true);
+      await act(async () => { setVoiceGlanceOpen(false); });
+      expect(capsule().props.inert).toBeUndefined();
+    } finally {
+      native.Platform.OS = platform;
+    }
+  });
+
   it('mounts zero geometry, pet and keyboard readers while the Island is idle, then mounts current placement on connection', async () => {
     getStorage().setState(state => ({
       settings: { ...state.settings, experiments: true, featureToggles: { ...state.settings.featureToggles, voice: true, 'voice.agent': true }, voice: voiceSettingsParse({ providerId: 'local_conversation' }) },

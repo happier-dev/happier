@@ -78,29 +78,19 @@ export function resolveVoiceConnectRecoveryTarget(params: Readonly<{
             : { kind: 'unavailable' };
     }
 
-    let rawBinding: unknown;
+    let bindings;
     if (params.bindingScope === 'session') {
         if (!params.agentRuntime) return { kind: 'unavailable' };
-        const sessionBindings = readSessionConnectedServiceBindings({
+        bindings = readSessionConnectedServiceBindings({
             metadata: params.sessionMetadata,
             agentId: params.agentRuntime.localId,
         });
-        if (!sessionBindings) return { kind: 'unavailable' };
-        rawBinding = sessionBindings;
+        if (!bindings) return { kind: 'unavailable' };
     } else {
         const config = readRecord(params.providerConfig);
-        if (!config) return { kind: 'provider_settings' };
-        rawBinding = config[connectedServicesBinding.id];
-        if (rawBinding === null || rawBinding === undefined) {
-            return { kind: 'provider_settings' };
-        }
-    }
-
-    const bindings = BuiltInLegacyConnectedServiceBindingsV1IngressSchema.safeParse(rawBinding);
-    if (!bindings.success) {
-        return params.bindingScope === 'global'
-            ? { kind: 'provider_settings' }
-            : { kind: 'unavailable' };
+        const parsed = BuiltInLegacyConnectedServiceBindingsV1IngressSchema.safeParse(config?.[connectedServicesBinding.id]);
+        if (!parsed.success) return { kind: 'provider_settings' };
+        bindings = parsed.data;
     }
 
     const bindingAgent = resolveBindingAgent({
@@ -121,7 +111,7 @@ export function resolveVoiceConnectRecoveryTarget(params: Readonly<{
     const declaredServiceId = connectedServicesBinding.serviceIds[0];
     const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(declaredServiceId);
     if (!serviceId) return { kind: 'unavailable' };
-    const selection = bindings.data.bindingsByServiceId[serviceId];
+    const selection = bindings.bindingsByServiceId[serviceId];
     if (!selection || selection.source !== 'connected') {
         return params.bindingScope === 'global'
             ? { kind: 'provider_settings' }

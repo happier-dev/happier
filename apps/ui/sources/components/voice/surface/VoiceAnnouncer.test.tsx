@@ -527,6 +527,27 @@ describe('VoiceAnnouncer platform shape', () => {
         },
     );
 
+    it('announces renewed attention after a silent clear, once per transition', async () => {
+        platform.os = 'ios';
+        const view = (needsAttention: boolean) => <VoiceAnnouncerSurface
+            {...LISTENING}
+            stateAnnouncements={[{
+                id: 'session-attention',
+                transitionKey: needsAttention ? 'needs_attention' : 'clear',
+                text: needsAttention ? 'Needs attention' : null,
+            }]}
+            transcriptEntries={[]}
+        />;
+        const screen = await renderScreen(view(false));
+        await screen.update(view(true));
+        await screen.update(view(true));
+        await screen.update(view(false));
+        expect(announceForAccessibilityMock.mock.calls).toEqual([['Needs attention']]);
+        await screen.update(view(true));
+        expect(announceForAccessibilityMock.mock.calls).toEqual([['Needs attention'], ['Needs attention']]);
+        await screen.unmount();
+    });
+
     it('announces imperatively on iOS, where a live region does not exist', async () => {
         platform.os = 'ios';
         const screen = await renderScreen(

@@ -16,7 +16,7 @@ import type { VoiceSessionStatus } from '@/voice/session/types';
 
 import { registerVoiceBriefOperations, resumeVoiceBriefHomeRequest, voiceBriefOperationResult, voiceBriefUnavailable, type VoiceBriefOperation, type VoiceBriefOperationOutcome, type VoiceBriefScope } from './voiceBriefActionRuntime';
 
-const SURFACE_PROPS = Object.freeze({ variant: 'sidebar' as const });
+const SURFACE_PROPS = Object.freeze({ variant: 'sidebar' as const, isPresented: false });
 type Delivery = 'waiting' | 'sent' | 'refused' | 'stopped';
 type PendingBrief = { attemptId: string | null; scope: VoiceBriefScope; accountLifetime: ReturnType<typeof captureActiveServerAccountScopeCurrentness> };
 

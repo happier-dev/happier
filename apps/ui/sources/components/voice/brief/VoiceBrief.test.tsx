@@ -834,10 +834,18 @@ describe('mounted Voice Brief request', () => {
 
     it('offers Set up Voice as the Home entry while Voice is not set up, and never opens a silent Brief from it', async () => {
         const speech = await installTransport();
+        setActionPolicy({ v: 1, actions: {
+            'ui.voice_global.setup.open': { disabledSurfaces: ['ui'] },
+        } });
         screen = await renderScreen(renderHome());
         const entry = screen.findByTestId('home-brief-me');
         expect(entry?.props.accessibilityLabel).toBe(t('voicePresence.setUp'));
         await pressBriefControl('home-brief-me');
+        expect(navigation.push).not.toHaveBeenCalled();
+
+        await act(async () => setActionPolicy({}));
+        await pressBriefControl('home-brief-me');
+        expect(navigation.push).toHaveBeenCalledWith('/settings/voice');
         expect(screen.findByTestId('voice-brief')).toBeNull();
         expect(speech.starts).toHaveLength(0);
         await selectService();

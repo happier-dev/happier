@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { isHiddenSystemSession } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
 
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { storage, useStorage } from '@/sync/domains/state/storage';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 
@@ -18,6 +19,7 @@ type VoiceSurfaceStoreStateParams = Readonly<{
     providerId: string;
     surfaceSessionId: string | null;
     transcriptEnabled: boolean;
+    directTranscriptAddress?: SessionAddress | null;
     voiceSettings: unknown;
     voicePrivacy: VoiceSurfacePrivacySettings;
 }>;
@@ -64,6 +66,7 @@ export function useVoiceSurfaceSessionFacts(params: VoiceSurfaceStoreStateParams
         activeControlSessionId: params.activeControlSessionId,
         surfaceSessionId: params.surfaceSessionId,
         transcriptEnabled: params.transcriptEnabled,
+        directTranscriptAddress: params.directTranscriptAddress,
         voiceSettings: params.voiceSettings,
     });
 

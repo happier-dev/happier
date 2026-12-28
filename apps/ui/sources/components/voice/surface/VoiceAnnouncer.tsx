@@ -105,7 +105,7 @@ function claimAnnouncement(scopedKey: string): boolean {
     );
 }
 
-type VoiceAnnouncement = Readonly<{ key: string; text: string }>;
+type VoiceAnnouncement = Readonly<{ delivery: number; text: string }>;
 export type VoiceStateAnnouncement = Readonly<{
     /** Stable channel identity; for example microphone or recovery. */
     id: string;
@@ -172,7 +172,6 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
             lastStateKeysRef.current.get(item.id) !== item.transitionKey
         ));
 
-        const keys: string[] = [];
         const texts: string[] = [];
 
         if (!wasInitialized || scopeChanged) {
@@ -206,13 +205,11 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
          * forever.
          */
         if (statusChanged && props.statusAnnouncement) {
-            keys.push(props.statusTransitionKey);
             texts.push(props.statusAnnouncement);
         }
         for (const item of changedStateAnnouncements) {
             lastStateKeysRef.current.set(item.id, item.transitionKey);
             if (!item.text) continue;
-            keys.push(item.transitionKey);
             texts.push(item.text);
         }
         const transcriptJustAnnounced = transcriptAnnounced && !transcriptAnnouncedRef.current;
@@ -227,14 +224,13 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
             const scopedKey = scopedAnnouncementKey(props.announcementScopeKey, key);
             if (!rememberAnnouncement(observedAnnouncements.current, scopedKey)) continue;
             if (!claimAnnouncement(scopedKey)) continue;
-            keys.push(scopedKey);
             texts.push(entry.text);
         }
         if (texts.length > 0) {
             const text = texts.reduce((joined, next) => joined
                 ? `${joined}${/[.!?…。！？]$/u.test(joined) ? ' ' : '. '}${next.trim()}`
                 : next.trim(), '');
-            setAnnouncement({ key: keys.join('|'), text });
+            setAnnouncement(previous => ({ delivery: (previous?.delivery ?? 0) + 1, text }));
         }
     }, [
         props.announcementScopeKey,
@@ -248,7 +244,7 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
     return (
         <PoliteAccessibilityStatus
             announcement={announcement?.text ?? ''}
-            transitionKey={announcement?.key ?? 'voice-announcer:idle'}
+            transitionKey={`voice-announcer:${announcement?.delivery ?? 0}`}
             statusTestID={VOICE_ANNOUNCER_TEST_ID}
         />
     );

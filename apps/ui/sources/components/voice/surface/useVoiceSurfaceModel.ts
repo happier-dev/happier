@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSetting } from '@/sync/domains/state/storage';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
@@ -18,7 +19,7 @@ import { useVoiceSurfaceTargetState } from './useVoiceSurfaceTargetState';
 import type { VoiceSurfaceTranscriptEntry } from './mergeVoiceSurfaceTranscriptEntries';
 import type { VoiceSurfaceProps } from './voiceSurfaceTypes';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
-import { getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
+import { getLocalVoiceVisualSessionAddress, getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import {
     areVoiceTurnsShown,
@@ -126,6 +127,8 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
     const { expanded } = useVoiceActivityFeedExpansion();
     const attemptId = getVoiceSessionAttemptId();
     const activityFeedEnabled = areVoiceTurnsShown(canonicalVoice, attemptId);
+    const layoutPresented = useLayoutPresentationActive();
+    const transcriptEnabled = activityFeedEnabled && expanded && props.isPresented !== false;
     const {
         currentSessionHidden,
         controlledSessionId,
@@ -137,7 +140,8 @@ export function useVoiceSurfaceModel(props: VoiceSurfaceProps): VoiceSurfaceView
         activeControlSessionId: snap.sessionId ?? null,
         providerId,
         surfaceSessionId: props.sessionAddress?.sessionId ?? props.sessionId ?? null,
-        transcriptEnabled: activityFeedEnabled && expanded,
+        transcriptEnabled,
+        directTranscriptAddress: transcriptEnabled && layoutPresented ? getLocalVoiceVisualSessionAddress() : null,
         voiceSettings: voice,
         voicePrivacy,
     });

@@ -12,6 +12,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
 import {
+    canDismissVoiceSessionFailedAttempt,
     getVoiceSessionEndedAttempt,
     subscribeToVoiceSessionEndedAttempt,
 } from '@/voice/session/voiceSessionStore';
@@ -30,8 +31,8 @@ const SURFACE_PROPS = Object.freeze({ variant: 'sidebar' as const });
  * neighbours), not another floating container.
  *
  * After a clean End it stays as "Voice ended" with the way back to the conversation, until the next
- * start or a dismiss. Closed, it costs one snapshot read: the surface model and its transcript
- * subscription mount only while a conversation exists or has just ended.
+ * start or a dismiss. A failed conversation stays with its recovery controls. The surface model
+ * and its transcript subscription only mount when there is an attempt to present.
  */
 export const VoiceCompanionSection = React.memo(function VoiceCompanionSection(props: Readonly<{
     testID?: string;
@@ -39,13 +40,13 @@ export const VoiceCompanionSection = React.memo(function VoiceCompanionSection(p
     tracker: NearViewportTracker;
 }>): React.ReactElement | null {
     const voiceEnabled = useFeatureEnabled('voice');
-    const live = useVoiceSessionSnapshot().status !== 'disconnected';
+    const snapshot = useVoiceSessionSnapshot();
     const ended = React.useSyncExternalStore(
         subscribeToVoiceSessionEndedAttempt,
         getVoiceSessionEndedAttempt,
         getVoiceSessionEndedAttempt,
     ) !== null;
-    if (voiceEnabled !== true || (!live && !ended)) return null;
+    if (voiceEnabled !== true || (snapshot.status === 'disconnected' && !ended && !canDismissVoiceSessionFailedAttempt(snapshot))) return null;
     return <VoiceCompanionSectionPresentation tracker={props.tracker} testID={props.testID ?? 'voice-companion-section'} onReveal={props.onReveal} />;
 });
 

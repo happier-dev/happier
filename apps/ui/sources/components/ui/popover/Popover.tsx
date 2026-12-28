@@ -980,22 +980,22 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         };
     }, [open]);
 
-    // Whether this close came through `requestClose`, which already decided where focus goes.
-    const closeRequested = React.useRef(false);
+    const closeRequested = React.useRef<'return-focus' | 'leave-focus' | null>(null);
     const requestClose = React.useCallback((reason: PopoverCloseReason) => {
         const dismiss = pushStack?.getDismissHandler() ?? props.onRequestDismiss;
         if (dismiss) {
             dismiss();
             return;
         }
-        closeRequested.current = true;
         // A tooltip leaves focus on its trigger or another control. Returning it there
         // would steal focus and can reopen the tooltip through the trigger's focus handler.
         const ownsFocus = Platform.OS !== 'web' || (
             typeof document !== 'undefined' && getContentDomElement()?.contains(document.activeElement) === true
         );
+        const returnFocus = reason !== 'dismiss' && ownsFocus;
+        closeRequested.current = returnFocus ? 'return-focus' : 'leave-focus';
         onRequestClose?.();
-        if (reason !== 'dismiss' && ownsFocus) {
+        if (Platform.OS !== 'web' && returnFocus) {
             const restored = restoreFocusToBestTarget(preferOpenerInside(resolvedFocusReturnRef, activationFocusReturnRef.current), activationFocusReturnRef);
             if (!restored) {
                 restoreFocusToBestTarget(undefined, focusReturnFallbackRef);
@@ -1003,13 +1003,11 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         }
     }, [focusReturnFallbackRef, getContentDomElement, onRequestClose, props.onRequestDismiss, pushStack, resolvedFocusReturnRef]);
 
-    // Its content can close it too (a Done button turning `open` off or unmounting it). Focus then sits in the content
-    // or, once the content left, nowhere; it goes back to the opener exactly as a requested close returns it (L04).
-    // Only a popover that held focus gives it back. A tooltip never takes focus, and its trigger's own blur unmounts it
-    // while the document focuses nothing for a moment: pulling focus back then would stop Tab at that trigger.
+    // On web the close commit can make the opener focusable again. Content and explicit closes return
+    // focus here once the outgoing popover is gone. A tooltip that never held focus leaves it alone.
     React.useLayoutEffect(() => {
         if (Platform.OS !== 'web' || !open || typeof document === 'undefined') return;
-        closeRequested.current = false;
+        closeRequested.current = null;
         let heldFocus = getContentDomElement()?.contains(document.activeElement) === true;
         const noteFocus = (event: FocusEvent) => {
             if (!heldFocus && event.target instanceof Node && getContentDomElement()?.contains(event.target) === true) {
@@ -1019,15 +1017,16 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         document.addEventListener('focusin', noteFocus, true);
         return () => {
             document.removeEventListener('focusin', noteFocus, true);
-            if (closeRequested.current || !heldFocus) return;
+            if (closeRequested.current === 'leave-focus' || !heldFocus) return;
             const content = getContentDomElement();
+            const opener = activationFocusReturnRef.current;
             const stranded = () => {
                 const focused = document.activeElement;
                 return focused === null || focused === document.body || content?.contains(focused) === true;
             };
             const restore = () => {
                 if (!stranded()) return;
-                if (!restoreFocusToBestTarget(preferOpenerInside(resolvedFocusReturnRef, activationFocusReturnRef.current), activationFocusReturnRef)) {
+                if (!restoreFocusToBestTarget(preferOpenerInside(resolvedFocusReturnRef, opener), { current: opener })) {
                     restoreFocusToBestTarget(undefined, focusReturnFallbackRef);
                 }
             };

@@ -20,13 +20,16 @@ const { VoiceSessionRuntime } = await import('@/voice/session/VoiceSessionRuntim
 const { getVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
 const { readLocalConversationVoiceSettings, readLocalDirectVoiceSettings, voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
 const { getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+const { setFocusedSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+const { readMountedSessionRealtimeTranscriptConsumerSessionIds } = await import('@/sync/runtime/sessionRealtimeTranscriptConsumers');
+const { createFrontDoorUiActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
 const { VoiceGlance } = await import('./VoiceGlance');
 const { t } = await import('@/text');
 const { sync } = await import('@/sync/sync');
 const { resolveResumeFailurePresentation } = await import('@/sync/domains/session/resume/resolveResumeFailurePresentation');
 
-async function renderDirectVoice(spokenReplies: 'automatic' | 'always', hasTarget = true) {
+async function renderDirectVoice(spokenReplies: 'automatic' | 'always' | 'off', hasTarget = true) {
     const storage = await getStorage();
     const settings = storage.getState().settings;
     const config = readLocalDirectVoiceSettings(settings.voice);
@@ -52,8 +55,11 @@ async function renderVoiceCard(target?: { serverId: string; sessionId: string })
     function PresentedVoice() {
         const [open, setOpen] = React.useState(true);
         setCardOpen = setOpen;
+        return open ? <OpenVoice /> : null;
+    }
+    function OpenVoice() {
         const model = useVoiceSurfaceModel(target ? { variant: 'session', sessionAddress: target } : { variant: 'sidebar' });
-        return open && model ? <VoiceGlance model={model} presentation="popover" /> : null;
+        return model ? <VoiceGlance model={model} presentation="popover" /> : null;
     }
     const view = await renderScreen(<><VoiceSessionRuntime /><PresentedVoice /></>);
     const field = () => view.findAll(node => node.props?.accessibilityLabel === t('voicePresence.typeToVoice') &&
@@ -353,6 +359,55 @@ describe('typing to Direct Voice', () => {
             expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(1);
         } finally {
             await view.unmount();
+        }
+    });
+
+    it.each(['automatic', 'off'] as const)('shows submitted Direct turns in the expanded Glance with Spoken replies %s', async spokenReplies => {
+        const { view, target, field, sendButton, setOpen } = await renderDirectVoice(spokenReplies);
+        const storage = await getStorage();
+        const words = 'Describe the latest edit';
+        const reply = 'The edit updates the report.';
+        try {
+            localVoicePendingEnqueue.mockImplementationOnce(async request => {
+                await publishLocalVoiceSubmittedUserMessage(request);
+                return acknowledgeLocalVoicePendingEnqueue(request);
+            });
+            await act(async () => { changeTextTestInstance(field(), words); });
+            await act(async () => { sendButton()?.props.onPress(); });
+            await vi.waitFor(() => expect(field()?.props.textSource.getPrompt()).toBe(''));
+            expect(getVoiceSessionPresentedBinding()).toBeNull();
+            await vi.waitFor(() => expect(view.getTextContent()).toContain(`${t('voicePresence.you')} · ${words}`));
+            expect(readMountedSessionRealtimeTranscriptConsumerSessionIds(target.serverId)).toContain(target.sessionId);
+
+            await act(async () => {
+                await publishLocalVoiceAssistantMessage({ sessionId: target.sessionId, id: 'glance-direct-reply', text: reply });
+            });
+            await vi.waitFor(() => expect(view.getTextContent()).toContain(reply));
+            const otherHome = 'different-direct-home';
+            await act(async () => { setFocusedSessionId(target.sessionId, otherHome); });
+            expect(view.getTextContent()).toContain(reply);
+            expect(readMountedSessionRealtimeTranscriptConsumerSessionIds(otherHome)).not.toContain(target.sessionId);
+            const storedSession = storage.getState().sessions[target.sessionId];
+            await act(async () => { storage.getState().applySessions([{ ...storedSession, serverId: otherHome }]); });
+            expect(view.getTextContent()).not.toContain(reply);
+            await act(async () => { storage.getState().applySessions([storedSession]); });
+            expect(view.getTextContent()).toContain(reply);
+            await act(async () => {
+                await createFrontDoorUiActionExecutor()('ui.voice_global.transcript.set_visible', { visible: false });
+            });
+            expect(view.getTextContent()).not.toContain(reply);
+            if (spokenReplies === 'off') {
+                expect(readMountedSessionRealtimeTranscriptConsumerSessionIds(target.serverId)).not.toContain(target.sessionId);
+            }
+            await view.pressByTestIdAsync('voice-glance-show-transcript');
+            await vi.waitFor(() => expect(view.getTextContent()).toContain(reply));
+            await setOpen(false);
+            expect(view.getTextContent()).not.toContain(reply);
+            await setOpen(true);
+            expect(view.getTextContent()).toContain(reply);
+        } finally {
+            await view.unmount();
+            setFocusedSessionId(null);
         }
     });
 
