@@ -79,7 +79,8 @@ function createLazyCatalogExecutionRunBackend(
 
   return {
     async startSession(initialPrompt, openOptions) {
-      return await (await resolveBackend()).startSession(initialPrompt, openOptions);
+      const sanitizedPrompt = typeof initialPrompt === 'string' ? inert(initialPrompt) : initialPrompt;
+      return await (await resolveBackend()).startSession(sanitizedPrompt, openOptions);
     },
     async loadSession(sessionId, openOptions) {
       const backend = await resolveBackend();

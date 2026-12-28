@@ -5,6 +5,7 @@ import {
     HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1,
     MENTION_BOUNDS,
     MENTION_KIND_V1,
+    buildExecutionRunCompletionInputV1,
     buildMentionRefForKindV1,
 } from '@happier-dev/protocol';
 
@@ -144,6 +145,58 @@ it('keeps commands in Happier-relayed text inert for an agent that runs commands
         allowSeed: false, localId: 'typed', nowMs: 1_000, refreshMetadataBeforeRead: false,
     });
     expect(typed.providerPrompt).toBe('please /plan it');
+});
+
+it('neutralizes slash commands in execution-run completion notifications for agy without touching paths, user text, or other agents', async () => {
+    const completion = buildExecutionRunCompletionInputV1({
+        v: 1,
+        runId: 'run-slash-1',
+        status: 'succeeded',
+        finishedAtMs: 1_000,
+        canInspect: true,
+        summary: 'Run /diff /plan /clear /logout /my-skill on /tmp/demo',
+    });
+
+    const agySession = {
+        getMetadataSnapshot: () => ({ flavor: 'agy', slashCommands: ['plan', 'my-skill'] }),
+        updateMetadata: vi.fn(),
+    };
+    const agyResult = await resolveProviderPromptForDispatch({
+        session: agySession,
+        userText: completion.text,
+        meta: completion.meta,
+        allowSeed: false, localId: 'notif-1', nowMs: 1_000, refreshMetadataBeforeRead: false,
+    });
+    expect(agyResult.providerPrompt).toContain('/\u2060diff');
+    expect(agyResult.providerPrompt).toContain('/\u2060plan');
+    expect(agyResult.providerPrompt).toContain('/\u2060clear');
+    expect(agyResult.providerPrompt).toContain('/\u2060logout');
+    expect(agyResult.providerPrompt).toContain('/\u2060my-skill');
+    expect(agyResult.providerPrompt).toContain('/tmp/demo');
+
+    const leadingSlashNotif = await resolveProviderPromptForDispatch({
+        session: agySession,
+        userText: '/plan should stay inert in notification',
+        meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, executionRunCompletion: { v: 1, runId: 'r2', status: 'succeeded', finishedAtMs: 1_000, canInspect: false } } },
+        allowSeed: false, localId: 'notif-2', nowMs: 1_000, refreshMetadataBeforeRead: false,
+    });
+    expect(leadingSlashNotif.providerPrompt).toBe('/\u2060plan should stay inert in notification');
+
+    const userTyped = await resolveProviderPromptForDispatch({
+        session: agySession,
+        userText: 'please run /plan now',
+        meta: { source: 'ui' },
+        allowSeed: false, localId: 'ui-1', nowMs: 1_000, refreshMetadataBeforeRead: false,
+    });
+    expect(userTyped.providerPrompt).toBe('please run /plan now');
+
+    const claudeResult = await resolveProviderPromptForDispatch({
+        session: { getMetadataSnapshot: () => ({ flavor: 'claude' }), updateMetadata: vi.fn() },
+        userText: completion.text,
+        meta: completion.meta,
+        allowSeed: false, localId: 'notif-claude', nowMs: 1_000, refreshMetadataBeforeRead: false,
+    });
+    expect(claudeResult.providerPrompt).toBe(completion.text);
 });
 
 it('composes host sender context with selected session identities without breaking native commands', async () => {
