@@ -325,7 +325,9 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         onOpenLink: (url: string) => { void openExternalUrl(url); },
         onKeyDown: (event: KeyboardEvent, document: ComposerEditorDocument) => {
             const latest = currentProps.current;
-            const normalized = normalizeKeyboardKeyPressEvent(event);
+            const shortcutCandidate = (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)
+                && !event.getModifierState('AltGraph');
+            const normalized = normalizeKeyboardKeyPressEvent(event, shortcutCandidate);
             if (normalized && latest.onKeyPress?.({ ...normalized, inputState: { text: document.text, selection: document.selection } })) return true;
             if (event.key === 'Enter' && !event.shiftKey && (latest.submitBehavior === 'submit' || latest.submitBehavior === 'blurAndSubmit')) {
                 flush(); latest.onSubmitEditing?.();
