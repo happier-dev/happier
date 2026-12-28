@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Icon } from '@/components/ui/icons/Icon';
 
@@ -64,6 +65,7 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
         memoryStatusRequestState,
         fetchSettings,
         writeSettings,
+        action: { approval },
     } = useMachineMemorySettings({ enabled: memorySearchEnabled });
 
     const indexModeOptions = React.useMemo(() => [
@@ -153,6 +155,12 @@ export const MemorySettingsView = React.memo(function MemorySettingsView() {
     return (
         <ItemList>
             <SettingsPageHeader description={t('memorySearchSettings.pagePurpose')} actions={machineChip} actionsPlacement="page" />
+            {approval.approvalPending ? (
+                <ActionApprovalPendingNotice
+                    message={t('secrets.catalog.approvalPending')}
+                    onOpenApproval={approval.openApproval}
+                />
+            ) : null}
             <SettingSection section={MEMORY_SETTINGS.sectionRefs.localIndex} answersFor={access === 'ready' ? undefined : MEMORY_SECTIONS_AFTER_READY}>
                 <ItemGroup
                     title={t('memorySearchSettings.enabled.sectionTitle')}

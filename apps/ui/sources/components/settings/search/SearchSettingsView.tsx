@@ -10,7 +10,6 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
@@ -80,6 +79,7 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
     memoryStatus,
     fetchSettings,
     writeSettings,
+    action,
     resolveWritableTarget,
     refreshStatus,
   } = useMachineMemorySettings({ enabled: true });
@@ -114,7 +114,7 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
     sections: DAEMON_AGENT_CATALOG_SECTIONS,
   });
   const projectionInputs = projection.inputs;
-  const { execute: executeAction, ready: actionReady, isCurrent, approval } = useMountedActionExecution(serverId);
+  const { execute: executeAction, ready: actionReady, isCurrent, approval } = action;
   const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
   const agents = React.useMemo<
     ReadonlyArray<
@@ -235,6 +235,13 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
         // instead of folding into the navigation overflow, where "choose a machine" has no visible chooser.
         actionsPlacement="page"
       />
+      {approval.approvalPending ? (
+        <ActionApprovalPendingNotice
+          testID="search-settings-approval"
+          message={t('secrets.catalog.approvalPending')}
+          onOpenApproval={approval.openApproval}
+        />
+      ) : null}
       <SettingSection
         section={SEARCH_SETTINGS.sectionRefs.modes}
         answersFor={ready && memorySearchAvailable ? undefined : SEARCH_SECTIONS_AFTER_READY}
@@ -463,13 +470,6 @@ export const SearchSettingsView = React.memo(function SearchSettingsView() {
               subtitleLines={0}
               showChevron={false}
             />
-            {approval.approvalId && serverId ? (
-              <ActionApprovalPendingNotice
-                testID="search-settings-clear-approval"
-                message={t('secrets.catalog.approvalPending')}
-                onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(approval.approvalId!)}?serverId=${encodeURIComponent(serverId)}`)}
-              />
-            ) : null}
             {/* Destructive, so it sits last; the Action owns approval. */}
             <SettingRow
               testID="search-settings-clear-index-item"

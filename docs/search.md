@@ -230,8 +230,10 @@ be enabled. Positive whole `historyDays` values constrain eligible history;
 an empty Agent list selects none, including Agents installed later.
 
 Both settings pages read the latest machine settings before applying an edit
-and send the complete V1 record through the existing settings RPC. Edits from
-the same screen save in order. Separate clients can still write between the
+and send the complete V1 record through the mounted **Save Search settings**
+Action for the selected Machine. The Action applies the Account's Off or Ask
+policy to edits from Memory, Search and the hint runner. Edits from the same
+screen save in order. Separate clients can still write between the
 read and replacement. Invalid remote embeddings dimensions are refused on replacement.
 Older settings files still use the tolerant embeddings fallback when read.
 

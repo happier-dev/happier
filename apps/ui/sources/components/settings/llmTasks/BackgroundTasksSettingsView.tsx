@@ -4,7 +4,6 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { useMachineMemorySettings } from '@/components/settings/memory/useMachineMemorySettings';
@@ -35,11 +34,11 @@ const refs = BACKGROUND_TASKS_SETTINGS.settings;
 
 function MemoryRunnerEditor({ memory }: Readonly<{ memory: ReturnType<typeof useMachineMemorySettings> }>) {
     const { administrationTargetSelection, executionTarget: target, access, settings, writeHintRunner } = memory;
-    const { executeForPresentation, ready, approval } = useMountedActionExecution(target?.serverId);
+    const { ready, approval } = memory.action;
     const choice = settings.hints.summarizerRunner;
     const disabled = !ready || approval.approvalPending;
     function update(summarizerRunner: LlmTaskRunnerChoiceV1 | null | undefined) {
-        void writeHintRunner(summarizerRunner, executeForPresentation);
+        void writeHintRunner(summarizerRunner);
     }
     return <SettingAnchor settings={[refs.memoryModel, refs.memoryPermissions]}>
         <>

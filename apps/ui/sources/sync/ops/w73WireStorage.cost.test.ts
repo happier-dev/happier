@@ -57,7 +57,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
     }),
 }));
 
-import { fetchDaemonMemorySettings, writeDaemonMemorySettings } from '@/sync/domains/memory/fetchDaemonMemorySettings';
+import { fetchDaemonMemorySettings } from '@/sync/domains/memory/fetchDaemonMemorySettings';
+import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { fetchDaemonMemoryStatus } from '@/sync/domains/memory/fetchDaemonMemoryStatus';
 import { DEFAULT_MEMORY_SETTINGS } from '@happier-dev/protocol/memory/memorySettings';
 
@@ -190,7 +191,7 @@ describe('W73-NETWORK-WIRE-STORAGE-P2: UI network wire-size & RPC coalescing cos
         resetAdmittedMachineRpcReadsForTests();
     });
 
-    it('coalesces concurrent identical daemon memory read RPCs via readAdmission while keeping writes uncoalesced', async () => {
+    it('coalesces concurrent identical daemon memory read RPCs while issuing each write without read admission', async () => {
         let releaseGate!: () => void;
         const gate = new Promise<void>((resolveGate) => { releaseGate = resolveGate; });
         rpcHarness.impl = async ({ method }) => {
@@ -232,10 +233,13 @@ describe('W73-NETWORK-WIRE-STORAGE-P2: UI network wire-size & RPC coalescing cos
             fetchDaemonMemoryStatus({ serverId: 'srv-1', machineId: 'm-1' }),
             fetchDaemonMemoryStatus({ serverId: 'srv-1', machineId: 'm-1' }),
         ]);
-        const writes = Promise.all([
-            writeDaemonMemorySettings({ serverId: 'srv-1', machineId: 'm-1', settings: DEFAULT_MEMORY_SETTINGS }),
-            writeDaemonMemorySettings({ serverId: 'srv-1', machineId: 'm-1', settings: DEFAULT_MEMORY_SETTINGS }),
-        ]);
+        const write = {
+            serverId: 'srv-1',
+            machineId: 'm-1',
+            method: RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
+            payload: DEFAULT_MEMORY_SETTINGS,
+        };
+        const writes = Promise.all([machineRpcWithServerScope(write), machineRpcWithServerScope(write)]);
         releaseGate();
         await Promise.all([reads, writes]);
 
@@ -293,7 +297,7 @@ describe('W73-NETWORK-WIRE-STORAGE-P2: UI network wire-size & RPC coalescing cos
 
         expect(readUi('components/settings/plugins/diagnostics/PluginDiagnosticsScreen.tsx')).toContain('projectionSections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS');
         expect(readUi('components/settings/plugins/development/PluginDevelopmentScreen.tsx')).toContain('projectionSections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS');
-        expect(readUi('components/projects/deployments/AllDeploymentsScreen.tsx')).toContain('sections={LIST_EXTENSION_PROJECTION_SECTIONS}');
+        expect(readUi('components/projects/deployments/DeploymentEnvironmentRows.tsx')).toContain('sections={LIST_EXTENSION_PROJECTION_SECTIONS}');
         expect(readUi('components/plugins/surfaces/MountedPluginActionControls.tsx')).toContain('sections={mountedPluginUiSections(contributedPluginId)}');
         expect(readUi('components/sessions/reviews/findings/ReviewFindingRow.tsx')).toContain('sections={mountedPluginUiSections(TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1)}');
         const widgetSrc = readUi('components/widgets/surface/WidgetSurface.tsx');

@@ -1,11 +1,18 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
+import { MemorySettingsV1Schema } from '@happier-dev/protocol/memory/memorySettings';
 import type { MemoryStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -14,28 +21,13 @@ const machineRpcSpy = vi.fn();
 const modalPrompt = vi.fn();
 const featureState = vi.hoisted(() => ({ memorySearchEnabled: true }));
 const routerState = vi.hoisted(() => ({ push: null as null | ((...args: unknown[]) => unknown) & { mock: { calls: unknown[][] } } }));
-const administrationTargetState = vi.hoisted(() => {
-    const state: {
-        current: {
-            target: { serverIdentityId: string; machineId: string };
-            serverId: string;
-            machine: { id: string };
-        } | null;
-    } = {
-        current: {
-            target: { serverIdentityId: 'identity-1', machineId: 'm1' },
-            serverId: 'srv_1',
-            machine: { id: 'm1' },
-        },
-    };
-    return Object.assign(state, {
-        resolveExecutionTarget: () => state.current,
-    });
-});
-const machinesState = [
-    { id: 'm1', metadata: { displayName: 'Machine 1' } },
-    { id: 'm2', metadata: { displayName: 'Machine 2' } },
-];
+const account = createProviderSettingsAccountHarness();
+let serverId: string;
+
+function installAccountActionSettings(targetServerId: string) {
+    account.home.answer(targetServerId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {} } } });
+    account.home.answer(targetServerId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+}
 
 function createReadyMemoryStatus(overrides: Record<string, unknown> = {}): MemoryStatusV1 {
     return {
@@ -145,6 +137,7 @@ function findDropdownMenu(
 }
 
 installSettingsViewCommonModuleMocks({
+    storage: 'real',
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
@@ -169,12 +162,6 @@ installSettingsViewCommonModuleMocks({
             },
         }).module;
     },
-    storage: async () => {
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({
-            useAllMachines: () => machinesState,
-        });
-    },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
         const mock = createExpoRouterMock();
@@ -188,42 +175,38 @@ installSettingsViewCommonModuleMocks({
 
 
 
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
-    subscribeActiveServer: () => () => {},
-    getActiveServerSnapshot: () => ({ serverId: 'srv_1', generation: 1 }),
-}));
-
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: machineRpcSpy,
-}));
-
-vi.mock('@/sync/domains/machines/administration/useTargetSelection', () => ({
-    useMachineAdministrationTargetSelection: () => ({
-        selectedTarget: administrationTargetState.current?.target ?? null,
-        canExecute: administrationTargetState.current !== null,
-        resolveExecutionTarget: administrationTargetState.resolveExecutionTarget,
-    }),
-}));
-
-vi.mock('@/components/settings/machines/MachineAdministrationTargetSelector', () => ({
-    MachineAdministrationTargetSelector: (props: Record<string, unknown>) => (
-        React.createElement('MachineAdministrationTargetSelector', props)
-    ),
 }));
 
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: () => featureState.memorySearchEnabled,
 }));
 
-afterEach(() => {
+await loadSyncSingletonForTests();
+const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+const selectionKey = MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory;
+
+beforeEach(async () => {
+    await account.reset();
+    ({ serverId } = await account.restore({
+        serverIdentityId: 'srv_memory_settings',
+        accountId: 'memory-account',
+        currentAccount: true,
+        settings: settingsDefaults,
+        machines: [createMachineFixture({ id: 'm1', activeAt: Date.now() })],
+    }));
+    await account.selectMachine(serverId, 'm1', selectionKey);
+    installAccountActionSettings(serverId);
+});
+
+afterEach(async () => {
+    standardCleanup();
     machineRpcSpy.mockReset();
     modalPrompt.mockReset();
     featureState.memorySearchEnabled = true;
-    administrationTargetState.current = {
-        target: { serverIdentityId: 'identity-1', machineId: 'm1' },
-        serverId: 'srv_1',
-        machine: { id: 'm1' },
-    };
+    await account.reset();
 });
 
 // Load real screen owners after boundary setup, outside behavior deadlines.
@@ -362,9 +345,7 @@ describe('MemorySettingsView', () => {
             settingsGet: () => {
                 // Only a missing method marks an old daemon read-only (7cde1e059b);
                 // RPC_METHOD_NOT_AVAILABLE is a retryable routing failure.
-                throw Object.assign(new Error('Method not found'), {
-                    rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,
-                });
+                throw new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND);
             },
             status: () => createReadyMemoryStatus(),
         });
@@ -378,11 +359,16 @@ describe('MemorySettingsView', () => {
     });
 
     it('uses the exact Administration target rather than the first listed machine for memory RPCs', async () => {
-        administrationTargetState.current = {
-            target: { serverIdentityId: 'identity-2', machineId: 'm2' },
-            serverId: 'srv_2',
-            machine: { id: 'm2' },
-        };
+        const otherHome = await account.addHome({
+            name: 'Other Memory Home',
+            serverUrl: 'https://other-memory-home.test',
+            serverIdentityId: 'srv_memory_settings_other',
+            accountId: 'other-memory-account',
+            active: false,
+            machines: [createMachineFixture({ id: 'm2', activeAt: Date.now() })],
+        });
+        installAccountActionSettings(otherHome);
+        await account.selectMachine(otherHome, 'm2', selectionKey);
         installMemoryRpc({
             settingsGet: () => ({ v: 1, enabled: true, indexMode: 'hints', backfillPolicy: 'new_only' }),
             settingsSet: (params: any) => params.payload,
@@ -390,17 +376,18 @@ describe('MemorySettingsView', () => {
         });
 
         const screen = await renderSettledMemorySettingsView();
-        expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
+        await waitForHomeGovernance(() => expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'm2',
-            serverId: 'srv_2',
+            serverId: otherHome,
             method: 'daemon.memory.settings.get',
-        }));
+        })));
 
         await chooseSegment(screen, 'all_history');
 
         expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'm2',
-            serverId: 'srv_2',
+            serverId: 'srv_memory_settings_other',
+            accountId: 'other-memory-account',
             method: 'daemon.memory.settings.set',
         }));
     });
@@ -412,9 +399,7 @@ describe('MemorySettingsView', () => {
             settingsSet: () => {
                 // Only a missing method marks an old daemon read-only (7cde1e059b);
                 // RPC_METHOD_NOT_AVAILABLE is a retryable routing failure.
-                throw Object.assign(new Error('Method not found'), {
-                    rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,
-                });
+                throw new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND);
             },
         });
 
@@ -782,6 +767,38 @@ describe('MemorySettingsView', () => {
         expect(screen.findAllByTestId('memory-settings-content-tool-outputs-item')).toHaveLength(0);
     });
 
+    it('keeps both content choices after reopening when the first save is still pending', async () => {
+        const firstSaveStarted = createDeferred<void>();
+        const releaseSave = createDeferred<void>();
+        let saved = MemorySettingsV1Schema.parse({ v: 1, enabled: true });
+        installMemoryRpc({
+            settingsGet: () => saved,
+            async settingsSet({ payload }) {
+                if (saved.contentPolicy.includeUserMessages) {
+                    firstSaveStarted.resolve();
+                    await releaseSave.promise;
+                }
+                saved = MemorySettingsV1Schema.parse(payload);
+                return saved;
+            },
+        });
+        const screen = await renderSettledMemorySettingsView();
+        const user = 'memory-settings-content-user-messages';
+        const assistant = 'memory-settings-content-assistant-messages';
+        const choice = (view: MemorySettingsScreen, id: string) => view.findByProps({ testID: `${id}-item` }).props.rightElement;
+        await act(async () => choice(screen, user).props.onValueChange(false));
+        await firstSaveStarted.promise;
+        await act(async () => choice(screen, assistant).props.onValueChange(false));
+        await act(async () => releaseSave.resolve());
+        await waitForHomeGovernance(() => expect(saved.contentPolicy).toMatchObject({
+            includeUserMessages: false, includeAssistantMessages: false,
+        }));
+
+        const reopened = await renderSettledMemorySettingsView();
+        expect(choice(reopened, user).props.value).toBe(false);
+        expect(choice(reopened, assistant).props.value).toBe(false);
+    });
+
     it('keeps the typed budget during a pending and refused save, then saves a revised draft', async () => {
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.alert).mockClear();
@@ -836,7 +853,7 @@ describe('MemorySettingsView', () => {
     });
 
     it('asks for a machine instead of showing machine settings when none is selected', async () => {
-        administrationTargetState.current = null;
+        await account.publishMachines(serverId, []);
         installMemoryRpc({});
 
         const screen = await renderSettledMemorySettingsView();

@@ -1,21 +1,19 @@
 import * as React from 'react';
-import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import {
   DEFAULT_MEMORY_SETTINGS,
   MemorySettingsV1Schema,
+  type MemoryHintRunnerPatchRequestV1,
   type MemorySettingsV1,
 } from '@happier-dev/protocol/memory/memorySettings';
 import type { MemoryStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 
-import {
-  fetchDaemonMemorySettings,
-  writeDaemonMemorySettings,
-} from '@/sync/domains/memory/fetchDaemonMemorySettings';
+import { fetchDaemonMemorySettings } from '@/sync/domains/memory/fetchDaemonMemorySettings';
 import { fetchDaemonMemoryStatus } from '@/sync/domains/memory/fetchDaemonMemoryStatus';
 import type { ArchivedMemoryStatusRequestState } from '@/sync/domains/memory/resolveArchivedMemoryEligibilityControl';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
@@ -74,6 +72,8 @@ export function useMachineMemorySettings(
   const executionTarget = resolveExecutionTarget();
   const executionTargetKey = resolveExecutionTargetKey(executionTarget);
   const hasExecutionTarget = executionTarget !== null;
+  const action = useMountedActionExecution(enabled ? executionTarget?.serverId : null);
+  const { executeForPresentation } = action;
   const isExecutionTargetCurrent = React.useCallback(
     (target: FreshMachineAdministrationExecutionTargetV1) => {
       return isMachineAdministrationExecutionTargetCurrent({
@@ -226,6 +226,34 @@ export function useMachineMemorySettings(
         : null;
     }, [resolveExecutionTarget, enabled]);
 
+  const saveSettings = React.useCallback(async (
+    target: FreshMachineAdministrationExecutionTargetV1,
+    signal: AbortSignal,
+    request: Readonly<{ settings: MemorySettingsV1 }> | MemoryHintRunnerPatchRequestV1,
+  ) => {
+    const isCurrent = () => !signal.aborted && isExecutionTargetCurrent(target);
+    const presentFailure = (failure: unknown) => {
+      if (readActionErrorCodeV1(failure) === RPC_ERROR_CODES.METHOD_NOT_FOUND) {
+        settleRead({ targetKey: resolveExecutionTargetKey(target)!, access: 'updateRequired' });
+      } else {
+        presentSettingWriteFailure(failure, 'search.settings.set');
+      }
+    };
+    try {
+      const result = await executeForPresentation('search.settings.set', { machineId: target.machine.id, ...request }, { signal });
+      if (!result || !isCurrent()) return false;
+      if (!result.ok) {
+        presentFailure(result);
+        return false;
+      }
+      setSettings(MemorySettingsV1Schema.parse(result.result));
+      return true;
+    } catch (error) {
+      if (isCurrent()) presentFailure(error);
+      return false;
+    }
+  }, [executeForPresentation, isExecutionTargetCurrent, settleRead]);
+
   const writeSettings = React.useCallback<MachineMemorySettingsWriter>(
     async (update) => {
       const target = resolveWritableTarget();
@@ -239,17 +267,14 @@ export function useMachineMemorySettings(
         try {
           const current = await fetchDaemonMemorySettings(request);
           if (!isCurrent()) return false;
-          const next = current.supported ? update(current.settings) : current.settings;
-          if (current.supported && next === current.settings) return false;
-          const saved = current.supported
-            ? await writeDaemonMemorySettings({ ...request, settings: next })
-            : current;
-          if (!isCurrent()) return false;
-          if (!saved.supported) {
+          if (!current.supported) {
             settleRead({ targetKey: resolveExecutionTargetKey(target)!, access: 'updateRequired' });
             return false;
           }
-          setSettings(saved.settings);
+          const next = update(current.settings);
+          if (next === current.settings) return false;
+          const saved = await saveSettings(target, signal, { settings: next });
+          if (!saved || !isCurrent()) return false;
           await refreshStatus(target);
           return isCurrent();
         } catch (error) {
@@ -264,36 +289,21 @@ export function useMachineMemorySettings(
       isExecutionTargetCurrent,
       refreshStatus,
       resolveWritableTarget,
+      saveSettings,
       settleRead,
     ],
   );
 
   const writeHintRunner = React.useCallback(async (
     summarizerRunner: MemorySettingsV1['hints']['summarizerRunner'],
-    execute: ReturnType<typeof useMountedActionExecution>['executeForPresentation'],
   ) => {
     const target = resolveWritableTarget();
     const signal = scopeController.current?.signal;
     if (!target || !signal || signal.aborted) return;
-    const actionId = 'search.settings.set';
-    const presentFailure = (failure: unknown) => {
-      if (!presentActionTurnedOffNoticeIfOff({ errorCode: readActionErrorCodeV1(failure) }, actionId)) {
-        presentSettingWriteFailure(failure);
-      }
-    };
-    const isCurrent = () => !signal.aborted && isExecutionTargetCurrent(target);
-    try {
-      const result = await execute(actionId, {
-        machineId: target.machine.id,
-        patch: { hints: { summarizerRunner: summarizerRunner === undefined ? 'inherit' : summarizerRunner } },
-      }, { signal });
-      if (!result || !isCurrent()) return;
-      if (result.ok) setSettings(MemorySettingsV1Schema.parse(result.result));
-      else presentFailure(result);
-    } catch (error) {
-      if (isCurrent()) presentFailure(error);
-    }
-  }, [isExecutionTargetCurrent, resolveWritableTarget]);
+    await saveSettings(target, signal, {
+      patch: { hints: { summarizerRunner: summarizerRunner === undefined ? 'inherit' : summarizerRunner } },
+    });
+  }, [resolveWritableTarget, saveSettings]);
 
   const access: MachineMemorySettingsAccess = !hasExecutionTarget
     ? 'noMachine'
@@ -312,6 +322,7 @@ export function useMachineMemorySettings(
     fetchSettings,
     writeSettings,
     writeHintRunner,
+    action,
     resolveWritableTarget,
     refreshStatus,
   };
