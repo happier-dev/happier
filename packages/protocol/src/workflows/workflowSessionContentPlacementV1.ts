@@ -7,7 +7,6 @@ import { workflowStepPromptLabel } from './workflowStepLabel.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
-import { MACHINE_VITALS_GET_ACTION_ID_V1 } from '../actions/specs/machineVitalsActionIdsV1.js';
 import { isMachineSetupRecipeItemV1, type MachineSetupV1 } from '../machines/managed/machineSetupV1.js';
 import type { WorkflowSessionContentPlacementRefusalV1 } from './workflowProgressV1.js';
 import { collectWorkflowConditionValueReferences, type WorkflowResolvedInputsV1, type WorkflowValueReference } from './workflowReferenceV1.js';
@@ -59,10 +58,9 @@ export function readWorkflowSessionContentPlacementRefusalV1<Definition extends 
     }
     if (placement !== 'restricted' && !heldRun) continue;
     for (const leaf of collectWorkflowLeavesV1(definition)) {
-      // Plan opens Account content even on the running computer. Apply can use the exact
-      // local reviewed Setup, and local vitals can read directly on the running computer.
+      // Plan opens Account content even on the running computer. Apply can use the exact local reviewed Setup.
       if (heldRun && leaf.kind === 'action' && (leaf.actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1
-        || (leaf.actionId === MACHINE_VITALS_GET_ACTION_ID_V1 || leaf.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1)
+        || leaf.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
           && heldRun.readActionMachineIds(definition, leaf)
             .some(machineId => typeof machineId === 'string' && machineId !== heldRun.machineId))) {
         return { code: 'placement_requires_own_computer', blockId: leaf.id };

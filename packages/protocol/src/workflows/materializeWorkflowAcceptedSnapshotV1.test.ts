@@ -9,6 +9,7 @@ import { resolveActionCurrentSessionScopeFailure } from '../actions/executor/ses
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '../actions/actionCatalog.js';
 import { ActionIdSchema } from '../actions/actionIds.js';
 import { getActionSpec, listActionSpecsForSurface } from '../actions/actionSpecs.js';
+import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1 } from '../actions/specs/machineVitalsActionIdsV1.js';
 import { resolveActionSurfaceAvailability } from '../actions/actionSurfaceAvailability.js';
 import { createActionExecutor } from '../actions/actionExecutor.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -164,6 +165,28 @@ it.each(['session.status.get', 'session.events.get', 'session.history.get'] as c
     { kind: 'finish', id: 'route', outcome: 'no_work', summary: { kind: 'literal', value: 'Ask a person' } },
   ] } })).toMatchObject({ ok: true });
   expect(await materialize({ definition: draft, context: shared.context, effects })).toMatchObject({ ok: true });
+});
+
+it('admits current vitals and vitals history for a second computer in a held Run', async () => {
+  const secondMachineId = '406ca7e8-1865-4c48-811a-78db8699b029';
+  const machineId = { kind: 'input', name: 'vitalsComputer' };
+  const result = await materialize({
+    definition: { version: 1, defaults: {}, inputs: [{ name: 'vitalsComputer', valueType: 'string', required: true }], blocks: [
+      { kind: 'action', id: 'current-vitals', actionId: MACHINE_VITALS_GET_ACTION_ID_V1,
+        input: { machineId, view: { kind: 'literal', value: 'summary' } } },
+      { kind: 'action', id: 'vitals-history', actionId: MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1,
+        input: { machineId, range: { kind: 'literal', value: '1h' } } },
+    ] },
+    context: { ...context, inputs: { vitalsComputer: secondMachineId } },
+    holdsOnlyRunKey: true,
+    sessionContentPlacement: 'unavailable',
+    effects: { resolveTargetAvailability: available, readActionContract: async (id: string) =>
+      freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+  });
+  expect(result).toMatchObject({ ok: true, snapshot: { materializedLeaves: [
+    { blockId: 'current-vitals', actionInput: { machineId: secondMachineId, view: 'summary' } },
+    { blockId: 'vitals-history', actionInput: { machineId: secondMachineId, range: '1h' } },
+  ] } });
 });
 
 it('names the step a Restricted start cannot run, also inside the Workflow another one runs', async () => {
