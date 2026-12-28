@@ -227,7 +227,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     const allowsFollowUp = profile.permitsBoundedFollowUp?.(start) === true;
 
     let continuing = false;
-    let completionNotice: ExecutionRunError | void;
+    let completionNotice: ExecutionRunError | void = undefined;
     let streamedAnswer: Readonly<{ turnId: string; localId: string | null; awaitsHome?: true }> | undefined;
     // A recovery input belongs to the Session's queue too, so its sender is owed this Run's answer.
     let recoveredTurnOpen = backendCtrl.pendingInputAcceptance !== undefined;
