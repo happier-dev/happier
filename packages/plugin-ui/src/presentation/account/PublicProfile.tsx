@@ -379,6 +379,7 @@ function PublishedPublicProfile(props: PublishedPublicProfileProps) {
                     key={link.url}
                     href={link.url}
                     label={link.label}
+                    onOpen={props.usage?.openLink}
                     rel="me ugc nofollow noopener"
                   />
                 ))}
@@ -447,6 +448,7 @@ function PublishedPublicProfile(props: PublishedPublicProfileProps) {
             {view.urls ? <PublicLink
               href={view.urls.report}
               label={labels.report}
+              onOpen={props.usage?.openLink}
               testID={`${testID}-report`}
             /> : null}
             <HappierText variant="meta" tone="secondary">
@@ -768,6 +770,7 @@ function PublicLink(
     label: string;
     rel?: string;
     variant?: 'meta' | 'body';
+    onOpen?: (url: string) => void;
     testID?: string;
   }>,
 ) {
@@ -777,6 +780,7 @@ function PublicLink(
       tone="secondary"
       testID={props.testID}
       accessibilityRole="link"
+      onPress={props.onOpen && (() => props.onOpen?.(props.href))}
       {...anchorProps(props.href, props.rel)}
     >
       {props.label}

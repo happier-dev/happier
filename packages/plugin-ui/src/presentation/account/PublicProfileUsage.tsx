@@ -55,6 +55,8 @@ export type HappierPublicProfileUsageHost = Readonly<{
   paint: UsageChartPaint;
   agent: (agentId: string) => UsageChartAgent;
   renderPlanet?: UsagePlanetSlot;
+  /** Native App preview opens admitted profile URLs through its platform host. */
+  openLink?: (url: string) => void;
   /**
    * The host cannot measure (the server's cold page): each placed block draws at the width its cell has in the
    * page column and scales down with a narrower window. Interactive hosts measure the body instead.
@@ -162,7 +164,7 @@ function PublicProfileUsageChart({ presentation, models, records, host, width, f
       if (labels.machines) return <UsageMachines {...base} model={models.machines} labels={labels.machines} renderPlanet={host.renderPlanet} />;
       break;
     case 'usage_projects':
-      if (labels.projects) return <UsageProjects {...base} model={models.projects} labels={labels.projects} />;
+      if (labels.projects) return <UsageProjects {...base} model={models.projects} labels={labels.projects} onOpen={host.openLink} />;
       break;
     case 'usage_atmosphere':
       if (models.atmosphere && labels.atmosphere) return <UsageAtmosphere {...base} model={models.atmosphere} labels={labels.atmosphere} renderPlanet={host.renderPlanet} />;

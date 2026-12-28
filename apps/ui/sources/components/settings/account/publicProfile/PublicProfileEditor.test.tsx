@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Linking } from 'react-native';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -185,7 +186,10 @@ describe('PublicProfileEditor', () => {
     });
     const visitorView = projectPublicProfile({
       context, snapshot: chartSnapshot,
-      metadata: { projects: [{ label: 'Public project', url: 'https://example.com/project' }] },
+      metadata: {
+        links: [{ label: 'Saved link', url: 'https://example.com/saved' }],
+        projects: [{ label: 'Public project', url: 'https://example.com/project' }],
+      },
       layout: PublicProfileLayoutV1Schema.parse({ v: 1, items: chartItems }),
       appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
       policy: PublicProfilePolicyV1Schema.parse({ ...DEFAULT_PUBLIC_PROFILE_POLICY_V1,
@@ -217,7 +221,25 @@ describe('PublicProfileEditor', () => {
       screen.findHostByTestId(galaxy)?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } });
     });
     expect(screen.findByTestId(`${galaxy}-spiral`)).toBeTruthy();
-    await screen.unmount();
+    await act(async () => {
+      screen.findHostByTestId('public-profile-usage-usage_projects')?.props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 100 } },
+      });
+    });
+    const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    try {
+      for (const [label, url] of [['Saved link', 'https://example.com/saved'], ['Report', context.urls.report],
+        ['Public project', 'https://example.com/project']]) {
+        const link = screen.findAll(node => typeof node.type === 'string' && node.props.accessibilityRole === 'link')
+          .find(node => node.children.includes(label));
+        expect.soft(link, label).toBeDefined();
+        await act(async () => link?.props.onPress?.());
+        expect.soft(open, label).toHaveBeenLastCalledWith(url);
+      }
+    } finally {
+      open.mockRestore();
+      await screen.unmount();
+    }
   });
 
   it('shows the owner-reported private-project omission in Edit and Preview', async () => {
