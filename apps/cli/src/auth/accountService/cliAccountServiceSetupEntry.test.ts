@@ -807,7 +807,7 @@ describe('production CLI Account Service approval continuation', () => {
     expect(acquireTerminalAuthEnrollmentRuntimeMock).not.toHaveBeenCalled();
   });
 
-  it('uses a transient neutral label only for a null Directory bootstrap marker', async () => {
+  it('uses the address for a Home with no Directory label', async () => {
     const harness = await configureProductionJourney({ immediateRedemption: true, directoryLabel: null });
 
     await expect(runCliAccountServiceSetupEntry({
@@ -820,7 +820,7 @@ describe('production CLI Account Service approval continuation', () => {
 
     expect((await listServerProfiles()).find(
       (profile) => profile.homeConnectionDescriptor?.homeServerIdentityId === home.homeServerIdentityId,
-    )?.name).toBe('Home');
+    )?.name).toBe(new URL(home.canonicalServerUrl).hostname);
   });
 
   it('fails closed before enrollment when an E2EE Directory label lacks this reader envelope', async () => {

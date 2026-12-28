@@ -389,7 +389,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                             descriptor: authenticatedDescriptor,
                             source: 'account-directory',
                             preserveUserLabel: true,
-                            suggestedName: input.home.label,
+                            suggestedName: input.home.label ?? undefined,
                             descriptorAuthority: 'current_connection_observation',
                             credentials: existing ? moveCredentialMaterialToSignIn(existing, credential) : { token: credential.token },
                             shouldCancel: () => isCancelled(cancellationState),

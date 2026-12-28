@@ -86,6 +86,19 @@ export function resolveDirectoryHomeDisplayAddress(homeServerIdentityId: string,
     return saved.kind === 'resolved' ? resolveHomeDisplayAddress(saved.profile) : toServerUrlDisplay(advertisedUrl);
 }
 
+/** A directory label stays absent in storage. Present the saved name or address when it is absent. */
+export function resolveDirectoryHomeDisplayLabel(entry: Readonly<{
+    homeServerIdentityId: string;
+    canonicalServerUrl: string;
+    label: string | null;
+}>): string {
+    if (entry.label !== null) return entry.label;
+    const saved = resolveServerProfileForPortableIdentity(entry.homeServerIdentityId);
+    return saved.kind === 'resolved'
+        ? resolveHomeDisplayName(saved.profile) ?? resolveHomeDisplayAddress(saved.profile)
+        : toServerUrlDisplay(entry.canonicalServerUrl);
+}
+
 /**
  * How the app names a Home to a person: the name the Home itself publishes (`homePresentation`, set
  * in its Home settings, so every device says the same), else the name this device gave it, else

@@ -212,7 +212,7 @@ export function createAccountDirectoryClient(
     async function openHome(entry: WireAccountDirectoryHomeEntryV1,
         labelContext?: Awaited<ReturnType<typeof privateLabels>>): Promise<OpenedAccountDirectoryHomeEntryV1> {
         // Bootstrap can publish a descriptor before any client owns its label.
-        if (entry.label === null) return { ...entry, label: 'Home' };
+        if (entry.label === null) return { ...entry, label: null };
         const { client, contentEncryptionMode } = labelContext ?? await privateLabels();
         if (!contentEncryptionMode) throw new AccountDirectoryResponseError('home_label_unavailable');
         const label = await client.open({

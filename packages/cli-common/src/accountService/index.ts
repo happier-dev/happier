@@ -253,7 +253,7 @@ export async function adoptAccountServiceDirectoryHomes(input: Readonly<{
   const failures: Array<AccountServiceDirectoryAdoptionTarget & Readonly<{ error: unknown }>> = [];
   for (const home of input.homes) {
     if (input.shouldCancel?.()) return { kind: 'cancelled', adopted, failures };
-    const target = { homeServerIdentityId: home.homeServerIdentityId, label: home.label };
+    const target = { homeServerIdentityId: home.homeServerIdentityId, label: home.label ?? home.canonicalServerUrl };
     try {
       await input.adoptHome(home);
       adopted.push(target);

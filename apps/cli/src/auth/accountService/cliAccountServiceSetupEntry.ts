@@ -126,8 +126,7 @@ class CliAccountDirectoryLabelUnavailableError extends Error {}
 
 /**
  * Cross the private-label boundary exactly once, before cli-common receives
- * Directory homes. A null wire label is the server's legacy keyless bootstrap
- * marker, so it gets only a transient neutral display label.
+ * Directory homes. A bootstrap Home can have no label yet.
  */
 async function openAccountDirectoryHomes(input: Readonly<{
   homes: readonly AccountDirectoryHomeEntryV1[];
@@ -137,18 +136,17 @@ async function openAccountDirectoryHomes(input: Readonly<{
 }>): Promise<readonly OpenedAccountDirectoryHomeEntryV1[]> {
   input.signal?.throwIfAborted();
   const homes = await Promise.all(input.homes.map(async (home) => {
-    const label = home.label === null
-      ? 'Home'
-      : await openCliPrivateLabelForAccount({
-          binding: {
-            entity: 'account_directory_home',
-            field: 'label',
-            id: home.homeServerIdentityId,
-          },
-          label: home.label,
-          readPolicy: { kind: 'account-owned', contentEncryptionMode: input.accountContentEncryptionMode },
-          credentials: input.credentials,
-        });
+    if (home.label === null) return OpenedAccountDirectoryHomeEntryV1Schema.parse(home);
+    const label = await openCliPrivateLabelForAccount({
+      binding: {
+        entity: 'account_directory_home',
+        field: 'label',
+        id: home.homeServerIdentityId,
+      },
+      label: home.label,
+      readPolicy: { kind: 'account-owned', contentEncryptionMode: input.accountContentEncryptionMode },
+      credentials: input.credentials,
+    });
     if (!label) throw new CliAccountDirectoryLabelUnavailableError();
     return OpenedAccountDirectoryHomeEntryV1Schema.parse({ ...home, label });
   }));
@@ -1137,10 +1135,10 @@ export async function runCliAccountServiceSetupEntry(
         };
         const adoptDirectoryHome = async (home: OpenedAccountDirectoryHomeEntryV1) => {
           const adopted = await adoptServerProfileHomeConnectionDescriptor({
-            descriptor: home.connectionDescriptor, suggestedName: home.label, observation: 'advisory',
+            descriptor: home.connectionDescriptor, suggestedName: home.label ?? undefined, observation: 'advisory',
           });
           profileIds.set(home.homeServerIdentityId, adopted.profile.id);
-          homeLabels.set(home.homeServerIdentityId, home.label);
+          homeLabels.set(home.homeServerIdentityId, home.label ?? home.canonicalServerUrl);
         };
         const mapJourney = async (
           journey: AccountServiceDirectoryJourneyResult<Uint8Array, CliHomeEnrollmentCommit>,
@@ -1184,7 +1182,7 @@ export async function runCliAccountServiceSetupEntry(
             if (!promptInputFn) {
               return {
                 kind: 'choose_home',
-                homes: journey.homes.map(({ homeServerIdentityId, label }) => ({ homeServerIdentityId, label })),
+                homes: journey.homes.map(({ homeServerIdentityId, label, canonicalServerUrl }) => ({ homeServerIdentityId, label: label ?? canonicalServerUrl })),
                 ...(adoptionFailures.length > 0 ? { directoryAdoptionFailures: adoptionFailures } : {}),
               };
             }
@@ -1192,7 +1190,7 @@ export async function runCliAccountServiceSetupEntry(
               [
                 'Choose a Home',
                 ...journey.homes.map((candidate, index) => (
-                  `  ${index + 1}) ${candidate.label}${candidate.preferred ? ' · preferred' : ''}\n       ${candidate.canonicalServerUrl}`
+                  `  ${index + 1}) ${candidate.label ?? candidate.canonicalServerUrl}${candidate.preferred ? ' · preferred' : ''}${candidate.label ? `\n       ${candidate.canonicalServerUrl}` : ''}`
                 )),
                 '  x) Cancel',
               ].join('\n'),

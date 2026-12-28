@@ -28,7 +28,7 @@ import { WelcomeActionAdmissionContext, WelcomeActionList } from '@/components/o
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import { useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
 import { describeAccountPostAuthResultReason, describeAccountServiceFailure } from './accountServiceFailurePresentation';
-import { resolveDirectoryHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveDirectoryHomeDisplayAddress, resolveDirectoryHomeDisplayLabel, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
@@ -129,8 +129,9 @@ export function AccountServiceContinuation(props: Readonly<{
     // internal "Account Service" concept. The verified presentation name is the
     // authority; its address is the only honest fallback.
     const serviceDisplayName = verifiedAccountServiceName ?? toServerUrlDisplay(props.input.service.endpointUrl);
-    const homeName = props.input.session.snapshot.homes.find((home) => home.homeServerIdentityId === target)?.label
-        ?? (targetProfile?.kind === 'resolved' ? resolveHomeDisplayLabel(targetProfile.profile, targetProfile.profile.id) : t('common.homeProductName'));
+    const targetDirectoryHome = props.input.session.snapshot.homes.find((home) => home.homeServerIdentityId === target);
+    const homeName = targetDirectoryHome ? resolveDirectoryHomeDisplayLabel(targetDirectoryHome)
+        : targetProfile?.kind === 'resolved' ? resolveHomeDisplayLabel(targetProfile.profile, targetProfile.profile.id) : t('common.homeProductName');
     const openHomeGenerationRef = React.useRef(0);
     React.useEffect(() => () => {
         openHomeGenerationRef.current += 1;
@@ -249,9 +250,11 @@ export function AccountServiceContinuation(props: Readonly<{
             commands.push({ title, ...(description ? { description } : {}), command });
         };
         if (props.result.kind === 'choose_home') {
-            for (const home of props.result.homes) add(home.label,
-                { operation: 'choose', homeServerIdentityId: home.homeServerIdentityId },
-                resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl));
+            for (const home of props.result.homes) {
+                const label = resolveDirectoryHomeDisplayLabel(home);
+                const address = resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl);
+                add(label, { operation: 'choose', homeServerIdentityId: home.homeServerIdentityId }, label === address ? undefined : address);
+            }
         }
         if (restartable || noHomes) add(t('common.refresh'), { operation: 'refresh' });
         else if (canRetry) add(t('common.retry'), { operation: 'retry' });
@@ -317,10 +320,13 @@ export function AccountServiceContinuation(props: Readonly<{
             }}>
                 {props.result.homes.map((home) => {
                     const address = resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl);
+                    const label = resolveDirectoryHomeDisplayLabel(home);
+                    const subtitle = [label === address ? null : address, home.preferred ? t('settingsAccount.accountServicePreferredHome') : null]
+                        .filter(Boolean).join(' · ');
                     return <WelcomeActionCard key={home.homeServerIdentityId}
                         testID={`account-service-choose-home-${home.homeServerIdentityId}`}
-                        title={home.label}
-                        subtitle={home.preferred ? `${address} · ${t('settingsAccount.accountServicePreferredHome')}` : address}
+                        title={label}
+                        subtitle={subtitle || undefined}
                         iconName="house"
                         onPress={async () => { await requestStep({ operation: 'choose', homeServerIdentityId: home.homeServerIdentityId }); }} />;
                 })}

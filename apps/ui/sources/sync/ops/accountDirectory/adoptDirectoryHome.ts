@@ -8,6 +8,6 @@ export async function adoptDirectoryHome(entry: AccountDirectoryHomeEntryV1): Pr
         source: 'account-directory',
         preserveUserLabel: true,
         descriptorAuthority: 'advisory',
-        suggestedName: entry.label,
+        suggestedName: entry.label ?? undefined,
     });
 }

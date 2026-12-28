@@ -59,7 +59,7 @@ import { AccountServicePasswordForm, type AccountServicePasswordFormView } from 
 import { AccountServiceMethodStrip } from './AccountServiceMethodStrip';
 import { ACCOUNT_SETTINGS } from './accountSettings';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveDirectoryHomeDisplayLabel, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -901,6 +901,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
         ? t('settingsAccount.accountServiceRefreshedAt', { time: formatRelativeTimeShort(directorySnapshot.refreshedAtMs, Date.now()) })
         : null;
     const account = directorySnapshot?.account ?? null;
+    const preferredDirectoryHome = directorySnapshot?.homes.find((home) => home.homeServerIdentityId === directorySnapshot.preferredHomeServerIdentityId);
     const linkedMethod = account?.linkedAuthenticationMethods[0] ?? null;
     const signedInWith = linkedMethod ? t('settingsAccount.accountServiceSignedInWith', {
         provider: getAuthProvider(linkedMethod.providerId)?.displayName ?? linkedMethod.providerId,
@@ -1211,14 +1212,13 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                         <Item
                             testID="settings-account-service-technical-preferred"
                             title={t('settingsAccount.accountServicePreferredHome')}
-                            detail={directorySnapshot.homes.find((home) => (
-                                home.homeServerIdentityId === directorySnapshot.preferredHomeServerIdentityId
-                            ))?.label ?? directorySnapshot.preferredHomeServerIdentityId}
+                            detail={preferredDirectoryHome ? resolveDirectoryHomeDisplayLabel(preferredDirectoryHome) : directorySnapshot.preferredHomeServerIdentityId}
                             mode="info"
                             showChevron={false}
                         />
                     ) : null}
                     {directorySnapshot?.homes.map((home) => {
+                        const label = resolveDirectoryHomeDisplayLabel(home);
                         const endpointDetails = formatHomeEndpointDetails(home);
                         const technicalDetails = endpointDetails === home.canonicalServerUrl
                             ? home.canonicalServerUrl
@@ -1227,7 +1227,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                             <Item
                                 key={`technical-${home.homeServerIdentityId}`}
                                 testID={`settings-account-service-technical-home-${home.homeServerIdentityId}`}
-                                title={home.label}
+                                title={label}
                                 subtitle={technicalDetails}
                                 subtitleLines={2}
                                 subtitleEllipsizeMode="middle"
@@ -1258,6 +1258,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                 >
                     {directoryNotice}
                     {directorySnapshot?.homes.map((home) => {
+                        const label = resolveDirectoryHomeDisplayLabel(home);
                         const preferred = directorySnapshot.preferredHomeServerIdentityId === home.homeServerIdentityId;
                         const testID = `settings-account-service-home-${home.homeServerIdentityId}`;
                         const pendingAction = pendingRowActions[home.homeServerIdentityId];
@@ -1316,7 +1317,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                                     : 'link-break' as const,
                                 disabled: Boolean(pendingAction) || busy,
                                 destructive: true,
-                                onPress: () => { void unlinkHome(home.homeServerIdentityId, home.label); },
+                                onPress: () => { void unlinkHome(home.homeServerIdentityId, label); },
                             }] : []),
                             ...(!preferred ? [{
                                 id: `${testID}-set-preferred`,
@@ -1347,7 +1348,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                                     : 'trash' as const,
                                 disabled: Boolean(pendingAction),
                                 destructive: true,
-                                onPress: () => { void removeHome(home.homeServerIdentityId, home.label); },
+                                onPress: () => { void removeHome(home.homeServerIdentityId, label); },
                             },
                         ];
                         const commonActionId = !durablyEnrolled || enrollmentCanRestart
@@ -1383,10 +1384,10 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                                 key={home.homeServerIdentityId}
                                 testID={testID}
                                 icon={<Icon name="house" size={20} color={theme.colors.text.secondary} />}
-                                title={home.label}
+                                title={label}
                                 subtitle={[preferred ? preferredLabel : null, failureLabel].filter(Boolean).join(' · ') || undefined}
                                 subtitleTestID={preferred ? `${testID}-preferred` : undefined}
-                                accessibilityLabel={statusLabel ? `${home.label}, ${statusLabel}` : home.label}
+                                accessibilityLabel={statusLabel ? `${label}, ${statusLabel}` : label}
                                 mode="info"
                                 rightElement={(
                                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
@@ -1399,7 +1400,7 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                                             />
                                         ) : null}
                                         <ItemRowActions
-                                            title={home.label}
+                                            title={label}
                                             actions={actions}
                                             compactThreshold={Number.MAX_SAFE_INTEGER}
                                             compactActionIds={commonActionId ? [commonActionId] : []}

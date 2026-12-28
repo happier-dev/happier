@@ -22,7 +22,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 export function toAccountDirectoryHomeWire(home: AccountDirectoryHomeEntryV1): WireAccountDirectoryHomeEntryV1 {
     return {
         ...home,
-        label: { content: { t: 'plain', v: home.label }, recipientEnvelope: null },
+        label: home.label === null ? null : { content: { t: 'plain', v: home.label }, recipientEnvelope: null },
     };
 }
 
@@ -66,7 +66,7 @@ export function createDirectoryHttpFixture(options: Readonly<{
     const directoryToken = createAccountTokenForTests('account-directory');
     const endpoint = 'https://directory.test';
     const identity = 'srv_directory';
-    const home: AccountDirectoryHomeEntryV1 = {
+    const home = {
         v: 1, homeServerIdentityId: options.sameServiceHome ? identity : 'srv_home_b',
         canonicalServerUrl: options.sameServiceHome ? endpoint : 'https://home-b.test',
         label: 'Home B', preferred: true, createdAtMs: 1, updatedAtMs: 1,
@@ -74,7 +74,7 @@ export function createDirectoryHttpFixture(options: Readonly<{
             homeServerIdentityId: options.sameServiceHome ? identity : 'srv_home_b',
             canonicalServerUrl: options.sameServiceHome ? endpoint : 'https://home-b.test',
             revision: 1, endpoints: [{ kind: 'https', url: options.sameServiceHome ? endpoint : 'https://home-b.test' }] },
-    };
+    } satisfies AccountDirectoryHomeEntryV1;
     const capability = { version: 1 as const, homeDirectory: true, homeEnrollment: true,
         homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) } };
     const features = createRootLayoutFeaturesResponse({ capabilities: {
@@ -85,7 +85,7 @@ export function createDirectoryHttpFixture(options: Readonly<{
     const service = { endpointUrl: endpoint, serverIdentityId: identity, canonicalServerUrl: endpoint,
         capability, snapshot: { status: 'ready' as const, features } };
     const state = {
-        homes: [home], preferredHomeServerIdentityId: home.homeServerIdentityId as string | null,
+        homes: [home] as AccountDirectoryHomeEntryV1[], preferredHomeServerIdentityId: home.homeServerIdentityId as string | null,
         approval: 'required' as 'required' | 'approved' | 'rejected' | 'expired',
         mode: 'plain' as 'plain' | 'e2ee',
         directoryStatus: 200, loginAssertionStatus: 200, exchangeStatus: 200, exchangeError: 'invalid_request',
@@ -100,7 +100,7 @@ export function createDirectoryHttpFixture(options: Readonly<{
         ? 'e2ee'
         : options.sameServiceHome ? state.mode : state.me.encryptionMode;
     const directoryHomeWire = (entry: AccountDirectoryHomeEntryV1): WireAccountDirectoryHomeEntryV1 => {
-        if (options.freshDirectoryBinding) return { ...entry, label: null };
+        if (entry.label === null || options.freshDirectoryBinding) return { ...entry, label: null };
         if (!directoryContentPublicKey) return toAccountDirectoryHomeWire(entry);
         const dataKey = tweetnacl.randomBytes(32);
         return { ...entry, label: projectPrivateLabelForRecipientV1({
