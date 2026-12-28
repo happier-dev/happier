@@ -342,7 +342,9 @@ export function useProjectsListModel() {
             rememberApproval(result);
             if (!result.ok) { alertProjectSaveFailure(result); return; }
             // A checkout the person separated is a Project they made: it stays in the list (the one visibility write).
-            if (projectKey === 'self') await setProjectHidden({ serverId: ref.serverId, projectKey: ref.id }, false);
+            if (projectKey === 'self' && 'workspaceRef' in result) {
+                await setProjectHidden(projectWorkspaceRefV1(result.workspaceRef), false);
+            }
         }
     }, [rememberApproval, setProjectHidden]);
 

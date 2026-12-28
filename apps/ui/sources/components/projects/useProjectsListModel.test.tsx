@@ -156,6 +156,33 @@ describe('separating a checkout after its Home learns its identity', () => {
     });
 });
 
+it.each(['ref', 'second'])('keeps %s listed as its own Project after separating and reopening the list', async (id) => {
+    const rowsForGroup = ['ref', 'second'].map((id, index) => {
+        const key = { kind: 'workspace-ref' as const, serverId, id };
+        return { key, revision: 1, content: { t: 'plain' as const, v: {
+            key, value: { id, serverId, machineId: 'machine', rootPath: '/repo-' + id, projectKey: 'ref', createdAtMs: index + 1 },
+        } } };
+    });
+    const key = { kind: 'project-organization' as const, serverId, projectKey: 'ref' };
+    rows = [...rowsForGroup, { key, revision: 0, content: { t: 'plain', v: { key, value: { hidden: true } } } }];
+    const { sync } = await import('@/sync/sync');
+    expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' });
+    const hook = await renderHook(() => useProjectsListModel());
+    try {
+        const group = hook.getCurrent().groups.hiddenProjectGroups.find(group => group.projectKey.projectKey === 'ref');
+        expect(group?.items.map(ref => ref.id).sort()).toEqual(['ref', 'second']);
+        const outgoing = group!.items.find(ref => ref.id === id)!;
+        await act(async () => { await hook.getCurrent().groupCheckouts([outgoing], 'self'); });
+    } finally { await hook.unmount(); }
+    expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' });
+    const reopened = await renderHook(() => useProjectsListModel());
+    try {
+        expect(reopened.getCurrent().groups.projectGroups.map(group => group.items.map(ref => ref.id))).toEqual([[id]]);
+        expect(reopened.getCurrent().groups.hiddenProjectGroups.map(group => group.items.map(ref => ref.id)))
+            .toEqual([[id === 'ref' ? 'second' : 'ref']]);
+    } finally { await reopened.unmount(); }
+});
+
 describe('"From your sessions" (TL-A 11-08)', () => {
     it('offers every folder a Session ran in that no checkout covers, on any Machine, and adds one through Project Open', async () => {
         storage.getState().applyMachines([createMachineFixture({ id: 'machine', activeAt: Date.now() })], true, { sourceServerId: serverId });

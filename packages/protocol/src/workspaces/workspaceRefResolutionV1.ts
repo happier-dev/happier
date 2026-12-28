@@ -581,9 +581,16 @@ export function resolveWorkspaceGroupingV1(
   refs: readonly WorkspaceRefV1[], ref: WorkspaceRefV1, request: string,
   context: Pick<WorkspaceRefResolutionContextV1, 'normalizeServerId'> = {},
 ): Readonly<{ ok: true; projectKey: string } | { ok: false; code: 'project_not_found' }> {
-  if (request === 'self') return { ok: true, projectKey: ref.id };
   const server = context.normalizeServerId ?? ((id: string) => id.trim());
-  const exists = refs.some(candidate => server(candidate.serverId) === server(ref.serverId) && (candidate.projectKey ?? candidate.id) === request);
+  const home = server(ref.serverId);
+  if (request === 'self') {
+    const occupied = new Set(refs.filter(candidate => server(candidate.serverId) === home && candidate.id !== ref.id)
+      .map(candidate => candidate.projectKey ?? candidate.id));
+    let projectKey = ref.id;
+    for (let suffix = 1; occupied.has(projectKey); suffix++) projectKey = `${ref.id}:self:${suffix}`;
+    return { ok: true, projectKey };
+  }
+  const exists = refs.some(candidate => server(candidate.serverId) === home && (candidate.projectKey ?? candidate.id) === request);
   return exists ? { ok: true, projectKey: request } : { ok: false, code: 'project_not_found' };
 }
 
