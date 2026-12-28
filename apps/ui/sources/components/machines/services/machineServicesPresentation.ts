@@ -441,5 +441,6 @@ export function machineServiceLogReadFailureReason(error: unknown, machine: stri
     return t('machineServices.logs.error.machineNotAnswering', { machine });
   }
   if (code === 'terminal_forbidden') return t('machineServices.logs.unavailable.denied', { machine });
+  if (code === 'service_not_running') return t('machineServices.logs.error.noContainer');
   return resolveActionExecutionErrorMessage(error, '', { safeToRetry: true, closedCodesOnly: true }) || undefined;
 }

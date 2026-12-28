@@ -14630,7 +14630,7 @@ const machineDetailPageTranslations = { it: translated({
                 none: ({ service }) => `${service} non ha log che Happier possa leggere.`,
                 reading: 'Lettura delle ultime righe…',
                 approval: 'In attesa di approvazione per leggere questi log.',
-                error: { title: 'Impossibile leggere i log', machineNotAnswering: ({ machine }) => `${machine} non risponde` },
+                error: { title: 'Impossibile leggere i log', noContainer: 'Il servizio non ha alcun container da cui leggere i log.', machineNotAnswering: ({ machine }) => `${machine} non risponde` },
                 needMachineOnline: ({ machine }) => `Per leggere i log in tempo reale, ${machine} deve essere online.`,
                 remedy: {
                     redeployEnvironment: 'Distribuisci di nuovo l’Ambiente per ripristinare il mascheramento dei segreti, poi rileggi i log.',

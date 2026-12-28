@@ -14655,7 +14655,7 @@ const machineDetailPageTranslations = { fr: translated({
                 none: ({ service }) => `${service} n’a pas de logs que Happier peut lire.`,
                 reading: 'Lecture des dernières lignes…',
                 approval: 'En attente d’approbation pour lire ces logs.',
-                error: { title: 'Impossible de lire les logs', machineNotAnswering: ({ machine }) => `${machine} ne répond pas` },
+                error: { title: 'Impossible de lire les logs', noContainer: 'Le service n’a aucun conteneur dont on puisse lire les journaux.', machineNotAnswering: ({ machine }) => `${machine} ne répond pas` },
                 needMachineOnline: ({ machine }) => `Pour lire les journaux en direct, ${machine} doit être en ligne.`,
                 remedy: {
                     redeployEnvironment: 'Redéployez l’Environnement pour rétablir le masquage des secrets, puis relisez les logs.',

@@ -14538,7 +14538,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 none: ({ service }) => `${service} 沒有 Happier 可讀取的日誌。`,
                 reading: '正在讀取最新幾行…',
                 approval: '正在等待核准以讀取這些日誌。',
-                error: { title: '無法讀取日誌', machineNotAnswering: ({ machine }) => `${machine} 沒有回應` },
+                error: { title: '無法讀取日誌', noContainer: '此服務沒有可讀取日誌的容器。', machineNotAnswering: ({ machine }) => `${machine} 沒有回應` },
                 needMachineOnline: ({ machine }) => `查看即時記錄需要 ${machine} 在線。`,
                 remedy: {
                     redeployEnvironment: '重新部署環境以恢復機密值遮蔽，然後重新讀取日誌。',

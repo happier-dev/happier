@@ -796,6 +796,17 @@ describe('Compose exact native resource lifetime', () => {
         expect(requests).toHaveLength(beforeWatch);
         if (!watch || !('dispose' in watch)) throw new Error('Expected a native watch disposal');
         await watch.dispose();
+
+        id = '';
+        await control.lifecycle.inspect();
+        await expect(control.lifecycle.logs?.({ kind: 'read', maxBytes: 5 }))
+            .rejects.toMatchObject({ code: 'service_not_running' });
+        await expect(control.lifecycle.logs?.({ kind: 'read', maxBytes: 5,
+            cursor: { sourceRevision: result.page.sourceRevision, token: '' } }))
+            .rejects.toMatchObject({ code: 'service_not_running' });
+        await expect(control.lifecycle.logs?.({ kind: 'watch', maxBytes: 5, emit: result => events.push(result) }))
+            .rejects.toMatchObject({ code: 'service_not_running' });
+        expect(requests.filter(request => request.includes('logs'))).toHaveLength(reads);
     });
 
     it('stops reading admitted containers once long Docker lines fill the log page', async () => {

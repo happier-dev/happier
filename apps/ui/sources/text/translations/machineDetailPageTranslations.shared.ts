@@ -2853,7 +2853,7 @@ export const english = {
             none: ({ service }: { service: string }) => `${service} has no logs Happier can read.`,
             reading: 'Reading the latest lines…',
             approval: 'Waiting for approval to read these logs.',
-            error: { title: 'Couldn’t read logs', machineNotAnswering: ({ machine }: { machine: string }) => `${machine} isn’t answering` },
+            error: { title: 'Couldn’t read logs', noContainer: 'The service has no container to read logs from.', machineNotAnswering: ({ machine }: { machine: string }) => `${machine} isn’t answering` },
             needMachineOnline: ({ machine }: { machine: string }) => `Live logs need ${machine} online.`,
             remedy: {
                 redeployEnvironment: 'Redeploy the Environment to restore secret masking, then read the logs again.',

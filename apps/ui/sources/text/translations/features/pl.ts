@@ -14657,7 +14657,7 @@ const machineDetailPageTranslations = { pl: translated({
                 none: ({ service }) => `${service} nie ma logów, które Happier może odczytać.`,
                 reading: 'Odczytywanie najnowszych wierszy…',
                 approval: 'Czekam na zgodę na odczyt tych logów.',
-                error: { title: 'Nie udało się odczytać logów', machineNotAnswering: ({ machine }) => `${machine} nie odpowiada` },
+                error: { title: 'Nie udało się odczytać logów', noContainer: 'Usługa nie ma kontenera, z którego można odczytać dzienniki.', machineNotAnswering: ({ machine }) => `${machine} nie odpowiada` },
                 needMachineOnline: ({ machine }) => `Aby odczytać logi na żywo, ${machine} musi być online.`,
                 remedy: {
                     redeployEnvironment: 'Wdróż Środowisko ponownie, aby przywrócić maskowanie sekretów, a następnie odczytaj logi jeszcze raz.',

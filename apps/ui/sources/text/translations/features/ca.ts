@@ -14622,7 +14622,7 @@ const machineDetailPageTranslations = { ca: translated({
                 none: ({ service }) => `${service} no té logs que Happier pugui llegir.`,
                 reading: 'S’estan llegint les darreres línies…',
                 approval: 'S’espera l’aprovació per llegir aquests logs.',
-                error: { title: 'No s’han pogut llegir els logs', machineNotAnswering: ({ machine }) => `${machine} no respon` },
+                error: { title: 'No s’han pogut llegir els logs', noContainer: 'El servei no té cap contenidor del qual es puguin llegir els registres.', machineNotAnswering: ({ machine }) => `${machine} no respon` },
                 needMachineOnline: ({ machine }) => `Per llegir els registres en directe, ${machine} ha d’estar en línia.`,
                 remedy: {
                     redeployEnvironment: 'Torna a desplegar l’Entorn per restablir l’emmascarament dels secrets i després torna a llegir els logs.',

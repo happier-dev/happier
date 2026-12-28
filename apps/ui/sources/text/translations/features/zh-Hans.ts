@@ -14517,7 +14517,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 none: ({ service }) => `${service} 没有 Happier 可读取的日志。`,
                 reading: '正在读取最新几行…',
                 approval: '正在等待批准以读取这些日志。',
-                error: { title: '无法读取日志', machineNotAnswering: ({ machine }) => `${machine} 没有响应` },
+                error: { title: '无法读取日志', noContainer: '此服务没有可读取日志的容器。', machineNotAnswering: ({ machine }) => `${machine} 没有响应` },
                 needMachineOnline: ({ machine }) => `查看实时日志需要 ${machine} 在线。`,
                 remedy: {
                     redeployEnvironment: '重新部署环境以恢复机密值遮盖，然后重新读取日志。',

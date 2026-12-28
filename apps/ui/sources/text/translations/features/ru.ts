@@ -14665,7 +14665,7 @@ const machineDetailPageTranslations = { ru: translated({
                 none: ({ service }) => `У ${service} нет логов, которые Happier может прочитать.`,
                 reading: 'Чтение последних строк…',
                 approval: 'Ожидается разрешение на чтение этих логов.',
-                error: { title: 'Не удалось прочитать логи', machineNotAnswering: ({ machine }) => `${machine} не отвечает` },
+                error: { title: 'Не удалось прочитать логи', noContainer: 'У службы нет контейнера, из которого можно прочитать логи.', machineNotAnswering: ({ machine }) => `${machine} не отвечает` },
                 needMachineOnline: ({ machine }) => `Для чтения журналов в реальном времени ${machine} должна быть в сети.`,
                 remedy: {
                     redeployEnvironment: 'Разверните Окружение заново, чтобы восстановить маскирование секретов, затем прочитайте логи ещё раз.',

@@ -38,6 +38,7 @@ function assertRedaction(input: NativeComposeLogSource, allowIncompleteSecretMas
 
 function readLogSource(input: NativeComposeLogSource, options: Pick<ManagedServiceNativeLogReadForHost, 'cursor'>):
     Readonly<{ sourceRevision: string; kind?: never }> | Exclude<ManagedServiceNativeLogResultV1, { kind: 'page' }> {
+    if (input.observedIds?.length === 0) throw new PluginError({ code: 'service_not_running' });
     if (!input.containerIds.length) return { kind: 'unavailable', reason: 'admission_unavailable' };
     const sourceRevision = JSON.stringify([...input.containerIds].sort());
     const observedRevision = input.observedIds ? JSON.stringify([...input.observedIds].sort()) : sourceRevision;

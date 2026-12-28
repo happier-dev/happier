@@ -85,6 +85,7 @@ describe('Machine service shared log viewer', () => {
             unavailable: true },
         { code: 'unclassified_log_failure', message: 'Log read failed', details: undefined, unavailable: false },
         { code: 'access_denied', message: 'Read refused', details: undefined, unavailable: false },
+        { code: 'service_not_running', message: 'No Compose container', details: undefined, unavailable: false },
     ])('presents the typed $code refusal without inventing a Machine reachability failure', async failure => {
         const actionId = 'machines.services.logs.read';
         const actionPath = `/v1/actions/${actionId}`;
@@ -137,6 +138,10 @@ describe('Machine service shared log viewer', () => {
             if (failure.code === 'access_denied') {
                 expect(copy).toContain(t('errors.permissionDenied'));
                 expect(copy).not.toContain('Retry');
+            }
+            if (failure.code === 'service_not_running') {
+                expect(copy).toContain('The service has no container to read logs from.');
+                expect(copy).not.toContain('The log started over');
             }
             await screen.pressByTestIdAsync(`${cardId}-details-toggle`);
             expect(screen.getTextContent()).toContain(failure.code);

@@ -14631,7 +14631,7 @@ const machineDetailPageTranslations = { de: translated({
                 none: ({ service }) => `${service} hat keine Logs, die Happier lesen kann.`,
                 reading: 'Die neuesten Zeilen werden gelesen…',
                 approval: 'Warte auf Freigabe, um diese Logs zu lesen.',
-                error: { title: 'Logs konnten nicht gelesen werden', machineNotAnswering: ({ machine }) => `${machine} antwortet nicht` },
+                error: { title: 'Logs konnten nicht gelesen werden', noContainer: 'Der Dienst hat keinen Container, aus dem sich Logs lesen lassen.', machineNotAnswering: ({ machine }) => `${machine} antwortet nicht` },
                 needMachineOnline: ({ machine }) => `Für Live-Logs muss ${machine} online sein.`,
                 remedy: {
                     redeployEnvironment: 'Stelle die Umgebung erneut bereit, um Secrets wieder zu maskieren, und lies dann die Logs erneut.',
