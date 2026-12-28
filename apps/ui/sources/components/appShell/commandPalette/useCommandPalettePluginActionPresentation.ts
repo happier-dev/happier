@@ -153,7 +153,7 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         serverId,
         sections: PRESENTED_PLUGIN_SLICE_SECTIONS,
         enabled: sessionDemanded && activeSessionId !== null && machineId !== null,
-        load: presented || sessionActionOpen,
+        load: sessionDemanded,
     });
     const pluginUiProjection = activeSessionId
         ? sessionDemanded && projection.phase === 'ready' ? projection.inputs?.pluginUiProjection ?? null : null

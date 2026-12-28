@@ -751,7 +751,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 {keyboardDeliveryAvailable ? <><WorkspaceKeyboardShortcuts /><WorkspaceRecentPlacesBridge /></> : null}
                 <KeyboardCommandPaletteBridge target={keyboardCommandsRef} />
                 <NextPendingNavigationHost />
-                {!commandContextSessionId && (paletteOpen || universalSearchRouteActive)
+                {!commandContextSessionId && (paletteOpen || universalSearchRouteActive || pluginActionShortcutBound)
                     ? <CommandPalettePluginActionProjectionDemand /> : null}
                 {children}
             </KeyboardShortcutProvider>

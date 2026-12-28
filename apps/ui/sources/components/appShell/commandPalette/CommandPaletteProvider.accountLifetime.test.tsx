@@ -348,8 +348,8 @@ it('keeps a routed Session Action form through Search dismissal and focused Acco
         useCommandPalettePluginActionPresentation(session.id, presented, presented || shortcutBound),
     { initialProps: { presented: false } });
     await flushHookEffects();
-    expect(machineRpc).not.toHaveBeenCalled();
-    await rendered.rerender({ presented: true });
+    expect(machineRpc).toHaveBeenCalledTimes(0);
+    await rendered.rerender({ presented: false, shortcutBound: true });
     await vi.waitFor(() => expect(rendered.getCurrent()?.controller.list({ placement: 'commandPalette', scope: 'session' })).toHaveLength(1));
     expect([...sectionReads].sort()).toEqual(['base', 'installedPackagesById', 'actionsById', 'resourcesById'].sort());
     expect(manifests).toBe(1);
@@ -431,6 +431,7 @@ it('keeps a routed Session Action form through Search dismissal and focused Acco
         actionId: 'action.invoke', execute: executeAtHome,
     });
 
+    await rendered.rerender({ presented: true });
     const openWhileDismissing = async (reply: unknown) => {
         await rendered.rerender({ presented: true });
         await vi.waitFor(() => expect(rendered.getCurrent()?.descriptors).toHaveLength(1));
