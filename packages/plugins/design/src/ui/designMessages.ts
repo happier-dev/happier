@@ -49,8 +49,8 @@ export function presentDesignActionFailure(
         const requestId = readPluginErrorRequestIdV1(cause);
         failure = {
             ok: false,
-            // The generic code says nothing; the browser's own words do: the Home never answered.
-            errorCode: isDesignNetworkFailure(cause) ? 'network_error' : cause.code,
+            // Only infer a connection failure when the host gave us a generic Action error.
+            errorCode: cause.code === 'action_failed' && isDesignNetworkFailure(cause) ? 'network_error' : cause.code,
             ...(message === undefined ? {} : { message }),
             ...(requestId === undefined ? {} : { requestId }),
             ...(cause.details === undefined ? {} : { details: cause.details }),

@@ -213,7 +213,7 @@ it('keeps the mounted canvas usable when background comments fail, and clears th
     const presentActionFailure = vi.fn(async (_failure: unknown) => ({
         reason: 'Design comments could not be loaded.', nextStep: null, technicalDetails: [],
     }));
-    const executeAction = vi.fn(async (id: string) => {
+    const executeAction = vi.fn(async (id: string, input: { state?: string }) => {
         if (id === 'artifact.get') return { artifact };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
         if (id === 'discussion.list' && !fail) return discussions;
@@ -236,13 +236,15 @@ it('keeps the mounted canvas usable when background comments fail, and clears th
     expect(presentActionFailure).toHaveBeenCalledWith({ ok: false, errorCode: 'internal_error' }, expect.anything());
     expect(alert?.textContent).toContain('Design comments could not be loaded.');
     expect(alert?.textContent).not.toContain('internal_error');
-    expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toHaveLength(1);
+    const listedStates = () => executeAction.mock.calls
+        .filter(([id]) => id === 'discussion.list').map(([, input]) => input.state);
+    expect(listedStates()).toEqual(['active', 'archived']);
     fail = false;
     await act(async () => retry!.click());
     expect(root.contains(alert)).toBe(false);
     expect(root.querySelector('button[aria-label="Retry discussions"]')).toBeNull();
     expect(root.querySelector('.dce-studio [aria-label="Design canvas"]')).toBe(canvas);
-    expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toHaveLength(2);
+    expect(listedStates()).toEqual(['active', 'archived', 'active']);
     expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get')).toHaveLength(1);
 });
 
@@ -1049,13 +1051,18 @@ it.each([true, false])('opens revoked link review in Studio with retained sticke
         .find(btn => btn.textContent?.includes('Comments'));
     expect(commentsTab).toBeTruthy();
     await act(async () => { commentsTab!.click(); });
+    const threadSelector = '[aria-label="Previous link reviews"] button[data-previous-link-thread]';
+    await vi.waitFor(() => expect(root.querySelector(threadSelector)).not.toBeNull());
+    await act(async () => root.querySelector<HTMLButtonElement>(threadSelector)!.click());
     await vi.waitFor(() => {
         expect(root.textContent).toContain('Previous link reviews');
+        const reply = root.querySelector('.dce-prev-replies');
+        expect(reply).not.toBeNull();
         if (packReadable) {
-            expect(root.querySelector<HTMLImageElement>('img[alt=":Party cat:"]')?.src).toBe(`data:image/gif;base64,${contentBase64}`);
+            expect(reply?.querySelector<HTMLImageElement>('img[alt=":Party cat:"]')?.src).toBe(`data:image/gif;base64,${contentBase64}`);
         } else {
-            expect(root.textContent).toContain('Tighten hero spacing :Party cat:');
-            expect(root.querySelector('img[alt=":Party cat:"]')).toBeNull();
+            expect(reply?.textContent).toContain('Tighten hero spacing :Party cat:');
+            expect(reply?.querySelector('img[alt=":Party cat:"]')).toBeNull();
         }
     });
     expect(executeAction).toHaveBeenCalledWith('discussion.list', expect.objectContaining({ state: 'active' }), expect.anything());
