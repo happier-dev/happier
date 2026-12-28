@@ -401,6 +401,9 @@ describe('Home runtime Action parity', () => {
     const config = { provider: { kind: 'builtin', id: 'lan' }, config: { url: 'https://relay.example.test' }, credentialRefs: [] };
     expect(spec.inputSchema.safeParse({ config }).success).toBe(true);
     expect(spec.inputSchema.safeParse({ providerId: 'lan', config }).success).toBe(false);
+    const upstreamField = serializeActionSpec(spec).inputHints?.fields?.find(field => field.path === 'upstreamUrl');
+    expect(upstreamField).toMatchObject({ widget: 'url' });
+    expect(upstreamField?.required).not.toBe(true);
     // LAN URLs can still contain credentials; durable approval uses a safe projection.
     expect(spec.approvalInputCustody).toBe('live_only');
     const credentialRefs = [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount',

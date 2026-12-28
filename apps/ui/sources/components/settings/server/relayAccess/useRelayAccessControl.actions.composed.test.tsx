@@ -290,6 +290,24 @@ it.each(['reject', 'retire'] as const)('keeps native Relay input private and uni
     expect(home.artifacts(serverId).list()).toEqual([]);
 });
 
+it.each(['tailscaleServe', 'lan'] as const)('starts relay configuration without an upstream only when %s allows it', async provider => {
+    const { serverId } = await openRelay({ v: 1 }, undefined, true);
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const config = provider === 'lan' ? relaySelection('lan', { url: 'https://relay.test' }) : relaySelection(provider);
+    const startCount = bridge.specs.length;
+    const outcome = await createDefaultActionExecutor({ homeRuntimeRunner: getSystemTasksRunner() }).execute(
+        'relay.access.configure', { config }, { surface: 'ui', authority: 'present_user',
+            actionCaller: { kind: 'host' }, serverId, expectedAccountId: 'account' });
+    const started = bridge.specs.slice(startCount);
+    if (provider === 'tailscaleServe') {
+        expect(started).toEqual([]);
+        expect(outcome).toMatchObject({ ok: false, errorCode: 'invalid_access_provider_selection', effectAttempted: false });
+    } else {
+        expect(outcome).toMatchObject({ ok: true, result: { status: 'task_started' } });
+        expect(started).toMatchObject([{ kind: 'relay.access.configure.v1', params: { config } }]);
+    }
+});
+
 it('native task cancellation is scoped to the admitted Account and requests cancellation without claiming termination', async () => {
     const { serverId } = await openRelay({ v: 1, actions: { 'remote_hosts.relay.access.status': { enabled: false } } });
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');

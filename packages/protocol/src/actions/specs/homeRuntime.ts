@@ -78,6 +78,7 @@ function createHomeRuntimeActionSpecsV1() {
       ...(id === 'relay.runtime.personal_home.claim' ? [{ path: 'personalHomeOperation.accountId', title: 'Account', widget: 'text' as const, required: true }] : []),
       ...(id === 'relay.access.configure' ? [
         { path: 'config', title: 'Access selection', widget: 'json' as const, required: true },
+        { path: 'upstreamUrl', title: 'Upstream URL', widget: 'url' as const },
       ] : []),
       ...(id === 'relay.runtime.open_path' || id === 'relay.runtime.reveal_output' ? [{ path: 'path', title: 'Path', widget: 'text' as const, required: true }] : []),
       ...(id === 'relay.runtime.task.cancel' ? [{ path: 'taskId', title: 'Local task', widget: 'text' as const, required: true }] : []),

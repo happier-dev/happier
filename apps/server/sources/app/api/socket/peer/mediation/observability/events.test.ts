@@ -6,6 +6,9 @@ import {
     PEER_MEDIATION_OBSERVABILITY_UNSUBSCRIBE_SOCKET_EVENT,
 } from "@happier-dev/protocol";
 
+import { createPeerMediationFlowEvent } from "./events";
+import { createPeerMediationObservabilityStore } from "./store";
+
 type EventsModule = typeof import("./events");
 type StoreModule = typeof import("./store");
 type RoutesModule = typeof import("./routes");
@@ -153,19 +156,13 @@ describe("server peer mediation observability", () => {
         expect(record(longId)).not.toBe(record(`${longId}2`));
     });
 
-    it("keeps per-scope snapshots bounded with monotonic sequences", async () => {
-        const events = await loadEventsModule();
-        const storeMod = await loadStoreModule();
-        expect(events?.createPeerMediationFlowEvent).toBeTypeOf("function");
-        expect(storeMod?.createPeerMediationObservabilityStore).toBeTypeOf("function");
-        if (!events?.createPeerMediationFlowEvent || !storeMod?.createPeerMediationObservabilityStore) return;
-
-        const store = storeMod.createPeerMediationObservabilityStore({
+    it("keeps per-scope snapshots bounded with monotonic sequences", () => {
+        const store = createPeerMediationObservabilityStore({
             maxEventsPerScope: 2,
             nowMs: () => 1002,
         });
         for (const flowId of ["flow_1", "flow_2", "flow_3"]) {
-            store.publish(events.createPeerMediationFlowEvent({
+            store.publish(createPeerMediationFlowEvent({
                 accountId: "account_1",
                 machineId: "machine_1",
                 flowKind: "tcp_tunnel",
