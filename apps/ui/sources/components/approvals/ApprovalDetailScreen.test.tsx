@@ -3032,6 +3032,42 @@ describe('ApprovalDetailScreen', () => {
     expect(screen.findByTestId('approvals.session-consent:scoped')).toBeNull();
   });
 
+  it('saves a contributed Action consent on its inherited Environment and honors Ask every time', async () => {
+    await prepareApprovalFixture();
+    const artifact = createTargetActionApprovalArtifact();
+    const request = TargetActionApprovalRequestV1Schema.parse({
+      ...JSON.parse(artifact.body),
+      environmentApprovalScope: { kind: 'environment', environmentId: 'environment-fork', inheritedEnvironmentId: 'environment-template' },
+    });
+    const { ApprovalSessionConsentRow, saveConsentWithAnswer, useApprovalRequestSessionConsentChoice } =
+      await import('./ApprovalSessionConsentChoice');
+    let answer: () => Promise<void> | null = () => null;
+    const Consent = ({ request }: { request: TargetApprovalRequest }) => {
+      const choice = useApprovalRequestSessionConsentChoice({
+        artifactId: artifact.id, request, serverId: account.serverId, askingSessionId: 'session-1', viewerOwnsSession: true,
+      });
+      answer = () => saveConsentWithAnswer(choice, 'approve', { ok: true });
+      return <ApprovalSessionConsentRow choice={choice} open agentLabel={null} actionTitle={request.summary} />;
+    };
+    const screen = await renderScreen(<Consent request={request} />);
+    await vi.waitFor(() => expect(screen.findByTestId('approvals.session-consent:scoped')).not.toBeNull());
+    await screen.pressByTestIdAsync('approvals.session-consent:scoped');
+    await act(async () => { await answer(); });
+    const stored = homes.artifacts(account.serverId).list()
+      .filter(row => row.kindHint === SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1);
+    expect(stored).toHaveLength(1);
+    const { rows } = JSON.parse(homes.artifacts(account.serverId).readPlainBody(stored[0]!.id)!);
+    expect(rows).toEqual([expect.objectContaining({
+      actionId: request.qualifiedActionId, audience: 'agent', mode: 'allowed',
+      scope: { kind: 'environment', environmentId: 'environment-template' },
+    })]);
+    const askEveryTime = TargetActionApprovalRequestV1Schema.parse({ ...request, targetAsksEveryTime: true });
+    const askScreen = await renderScreen(<Consent request={askEveryTime} />);
+    expect(askScreen.findByTestId('approvals.session-consent:scoped')).toBeNull();
+    expect(askScreen.findByTestId('approvals.session-consent:always')).toBeNull();
+    expect(answer()).toBeNull();
+  });
+
   it('saves no "Always" Session row when the approved Action does not run', async () => {
     currentArtifact = createTargetActionApprovalArtifact();
     const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="target-artifact-1" />);

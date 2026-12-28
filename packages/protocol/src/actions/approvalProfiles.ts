@@ -2,7 +2,7 @@ import type { z } from '../zodRuntimePolicy.js';
 import { type ApprovalProfileActionRowV1, type ApprovalProfileV1 } from './approvalProfileActionRowV1.js';
 export { ApprovalProfileV1Schema, type ApprovalProfileV1, ApprovalProfileActionRowV1Schema, ApprovalProfileSessionAttentionBoundsV1Schema,
   type ApprovalProfileActionRowV1, type ApprovalProfileSessionAttentionBoundsV1 } from './approvalProfileActionRowV1.js';
-import { isActionEnabledByActionsSettings, setActionApprovalOverride, setScopedActionApprovalPreference, tightenActionsSettingsV1,
+import { isActionEnabledByActionsSettings, projectEffectiveEnvironmentApprovalScopeV1, setActionApprovalOverride, setScopedActionApprovalPreference, tightenActionsSettingsV1,
   type ActionSettingsActionId, type ActionSettingsOverride, type ActionsSettingsV1 } from './actionSettings.js';
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
 import { isDelegatedActionRequesterV1 } from './delegatedRequesterV1.js';
@@ -350,8 +350,7 @@ function applyAdmittedTargetApproval(account: ActionsSettingsV1, profiled: Actio
   // an invocation-local overlay; inherited template identity is never persisted
   // as part of a child preference.
   const scope = target.approvalScope?.kind === 'environment'
-    ? { kind: 'environment' as const,
-      environmentId: target.approvalScope.inheritedEnvironmentId ?? target.approvalScope.environmentId }
+    ? projectEffectiveEnvironmentApprovalScopeV1(target.approvalScope)
     : target.approvalScope;
   let settings = scope
     ? setScopedActionApprovalPreference({ settings: profiled, actionId: target.actionId, scope,

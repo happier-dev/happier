@@ -59,6 +59,13 @@ export const ActionEnvironmentApprovalScopeV1Schema = lazyZodSchema(() =>
 /** Full private scope retains the Environment and the template it inherited at admission. */
 export const AdmittedActionEnvironmentApprovalScopeV1Schema = lazyZodSchema(() =>
   z.extend(ActionEnvironmentApprovalScopeV1Schema, { inheritedEnvironmentId: z.optional(z.string().check(z.minLength(1))) }));
+/** The preference row for an admitted Environment uses its template when inherited. */
+export function projectEffectiveEnvironmentApprovalScopeV1(
+  scope: z.infer<typeof AdmittedActionEnvironmentApprovalScopeV1Schema>,
+): z.infer<typeof ActionEnvironmentApprovalScopeV1Schema> {
+  return { kind: 'environment', environmentId: scope.inheritedEnvironmentId ?? scope.environmentId };
+}
+
 export const ActionApprovalScopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('machine'), machineId: z.string().check(z.minLength(1)) }),
   ActionEnvironmentApprovalScopeV1Schema,

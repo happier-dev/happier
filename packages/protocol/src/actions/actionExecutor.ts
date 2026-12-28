@@ -479,6 +479,7 @@ import type { AcpConfigOptionOverridesV1 } from '../sessions/metadata/metadataOv
 import { normalizeConnectedServiceSelectionInput } from '../connect/normalizeConnectedServiceSelectionInput.js';
 import {
   isActionEnabledByActionsSettings,
+  projectEffectiveEnvironmentApprovalScopeV1,
   type ActionsSettingsV1,
 } from './actionSettings.js';
 import type { ActionDefinitionSummaryV1 } from './actionDefinitionV1.js';
@@ -1244,7 +1245,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // The effective scope the preference reader answers on: an inherited Environment template keys the rung.
       ...(args.approvalScope ? { approvalScope: args.approvalScope.kind === 'machine'
         ? { kind: 'machine' as const, machineId: args.approvalScope.machineId }
-        : { kind: 'environment' as const, environmentId: args.approvalScope.inheritedEnvironmentId ?? args.approvalScope.environmentId } } : {}),
+        : projectEffectiveEnvironmentApprovalScopeV1(args.approvalScope) } : {}),
       ...(automaticChecks ? { automaticChecks } : {}),
       approval: args.approval, actionId, actionArgs: args.actionArgs,
       summary: buildApprovalSummary(getActionSpec(actionId), input, args.preview), preview: args.preview,

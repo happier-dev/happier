@@ -1,5 +1,5 @@
 import { resolveApprovalSurface } from './actionApprovalSurface.js';
-import { readScopedActionApprovalPreference, type ActionSettingsActionId, type ActionsSettingsV1 } from './actionSettings.js';
+import { projectEffectiveEnvironmentApprovalScopeV1, readScopedActionApprovalPreference, type ActionSettingsActionId, type ActionsSettingsV1 } from './actionSettings.js';
 import type { ActionApprovalPolicyScopeV1 } from './actionApprovalPolicy.js';
 import type { ActionExecutorContext } from './executor/types.js';
 
@@ -21,9 +21,9 @@ export function readExplicitActionApprovalPreferenceFromSettingsV1(
   if (surface.kind !== 'ambiguous') {
     if (scoped?.approvalRequiredSurfaces.includes(surface.surface)) return true;
     // A child's explicit Ask can tighten the inherited template's choice.
-    const inheritedEnvironmentId = approvalScope?.kind === 'environment' ? approvalScope.inheritedEnvironmentId : undefined;
-    const effective = inheritedEnvironmentId ? readScopedActionApprovalPreference(settings, actionId,
-      { kind: 'environment', environmentId: inheritedEnvironmentId }) : scoped;
+    const effective = approvalScope?.kind === 'environment' && approvalScope.inheritedEnvironmentId
+      ? readScopedActionApprovalPreference(settings, actionId, projectEffectiveEnvironmentApprovalScopeV1(approvalScope))
+      : scoped;
     if (effective?.approvalRequiredSurfaces.includes(surface.surface)) return true;
     if (effective?.approvalWaivedSurfaces.includes(surface.surface)) return false;
   }
