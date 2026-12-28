@@ -43,6 +43,8 @@ import { SessionServerStartSpawnDraftV1Schema } from '@happier-dev/plugin-sdk/se
 import { projectTriageNewSessionDestinationV1 } from '../ui/header/newSessionDestination.js';
 import { linkEntryToSession } from '../sessions/entrySessionLinks.js';
 import { createTriageEntrySessionStartController, type TriageEntrySessionStartRequestV1, type TriageStartHostV1 } from '../sessions/entrySessionStartController.js';
+import { createTriageBulkEntrySessionsController } from '../sessions/bulkEntrySessionsController.js';
+import { TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1 } from './actionsCatalogProtocol.js';
 import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutcome.js';
 import { buildTriageEntryAttachmentPresentation } from '../composer/mutationPlan.js';
 import { startTriageEntrySession } from './entrySession.js';
@@ -1210,6 +1212,25 @@ describe('the registered formal Review transition', () => {
         expect(h.prepareInputs).toHaveLength(1);
     });
 
+    it('surfaces an unreadable checkout for both numeric resolution and URL preparation', async () => {
+        const h = await createTriagePullRequestReviewActionTestkit({ manualCheckout: {
+            factsFailure: { success: false, errorCode: 'COMMAND_TIMEOUT', error: 'Repository status timed out' },
+        } });
+        const refusal = { code: 'COMMAND_TIMEOUT', message: 'Repository status timed out', data: { effectAttempted: false } };
+        await expect(h.resolveManualInput(17)).rejects.toMatchObject(refusal);
+        const input = await h.resolveManualInput('https://github.com/example/repository/pull/17');
+        await expect(h.invoke('entries/prepare-pull-request-review-v1', input)).rejects.toMatchObject(refusal);
+        expect(h.prepareInputs).toEqual([]);
+    });
+
+    it('keeps the existing refusals for a directory with no repository', async () => {
+        const h = await createTriagePullRequestReviewActionTestkit({ manualCheckout: { isRepo: false } });
+        await expect(h.resolveManualInput(17)).rejects.toMatchObject({ code: 'invalid_input' });
+        const input = await h.resolveManualInput('https://github.com/example/repository/pull/17');
+        await expect(h.invoke('entries/prepare-pull-request-review-v1', input)).rejects.toMatchObject({ code: 'repositoryMismatch' });
+        expect(h.prepareInputs).toEqual([]);
+    });
+
     it.each(['example/repository', 'other/repository'] as const)('checks the checkout of a Session on a local-only Home (%s)', async repository => {
         const h = await createTriagePullRequestReviewActionTestkit({ manualCheckout: { repository, localHome: true } });
         const input = await h.resolveManualInput('https://github.com/example/repository/pull/17');
@@ -2069,10 +2090,11 @@ describe('the Session-start wire', () => {
         ).toBe(true);
     });
 
-    it.each(['created', 'checkout link refused', 'carrier mismatch', 'agent signed out', 'signed out retry', 'team credential removed', 'update required'] as const)('starts from the exact provider Action through native Session admission (%s)', async (outcome) => {
+    it.each(['created', 'checkout link refused', 'carrier mismatch', 'agent signed out', 'signed out retry', 'bulk retry', 'bulk refusal', 'team credential removed', 'update required'] as const)('starts from the exact provider Action through native Session admission (%s)', async (outcome) => {
         const mismatch = outcome === 'carrier mismatch';
-        const signedOut = outcome === 'agent signed out' || outcome === 'signed out retry';
-        const retry = outcome === 'signed out retry';
+        const bulk = outcome === 'bulk retry' || outcome === 'bulk refusal';
+        const signedOut = outcome === 'agent signed out' || outcome === 'signed out retry' || bulk;
+        const retry = outcome === 'signed out retry' || outcome === 'bulk retry';
         const failureCause = { phase: 'session.launch.authentication', errorClass: 'Error',
             errorCode: 'agent_signed_out', httpStatus: null } as const;
         const spawnFailure = outcome === 'team credential removed'
@@ -2143,7 +2165,7 @@ describe('the Session-start wire', () => {
                 launchRequests.push(spawn);
                 if (refused && (!retry || launchRequests.length === 1)) {
                     throw new PluginError({ code: spawnFailure.code,
-                        details: signedOut ? { ...spawnFailure, sessionId: 'session-a',
+                        details: signedOut ? { ...spawnFailure, ...(outcome === 'bulk refusal' ? {} : { sessionId: 'session-a' }),
                             ...(retry ? {} : { requestId: 'spawn-auth-request' }) } : spawnFailure,
                         ...(signedOut ? { failureCause } : {}) });
                 }
@@ -2195,6 +2217,9 @@ describe('the Session-start wire', () => {
             const repository = { kind: 'github' as const, deployment: 'https://example.test', repository: 'example/repository' };
             const approval = startInput.prepareReviewWorkspaceSelection!;
             let authorizations = 0;
+            const bulkAction = { actionId: 'repair', label: 'Repair', enabled: true, appliesTo: ['pullRequest'],
+                profileId: null, workspaceMode: 'pull_request',
+                target: { kind: 'agent', delivery: 'send', promptInvocationId: null, seededFallbackInstruction: 'Repair the change.' } } as const;
             const host = {
                 executeAction: async (action, input) => {
                     if (action === 'projects.list') return { truncated: false, items: [{
@@ -2202,6 +2227,9 @@ describe('the Session-start wire', () => {
                     }] };
                     if (typeof action !== 'string' && action.localId === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
                         return handler(input, invocationContext);
+                    }
+                    if (typeof action !== 'string' && action.localId === TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1) {
+                        return { v: 1, availability: 'parsed', revision: '1', actions: [bulkAction] };
                     }
                     throw new Error('Unexpected launcher Action');
                 },
@@ -2228,6 +2256,31 @@ describe('the Session-start wire', () => {
                     preparation: request,
                 },
             };
+            if (bulk) {
+                const owner = createTriageBulkEntrySessionsController(host as Parameters<typeof createTriageBulkEntrySessionsController>[0]);
+                try {
+                    const { action: _action, ...entry } = launcherRequest;
+                    owner.getSnapshot().run({ action: bulkAction, destination: 'oneSessionPerEntry',
+                        entries: [{ ...entry, key: 'example-pr', workflowSubject: 'pullRequest' }],
+                        settlementForEntries: () => recipe });
+                    const first = await owner.waitForSettled();
+                    expect(first.phase).toMatchObject({ kind: 'settled', results: [{ outcome: {
+                        start: { type: 'creationFailed', failureCode: 'agent_signed_out' },
+                    } }] });
+                    expect(first.retryable).toBe(retry);
+                    owner.getSnapshot().retry();
+                    const next = await owner.waitForSettled();
+                    if (retry) {
+                        expect(next.phase).toMatchObject({ kind: 'settled', results: [{ outcome: {
+                            start: { type: 'linked', sessionId: 'session-a', disposition: 'rejoined' },
+                        } }] });
+                        expect(launchRequests).toEqual([launchRequests[0], launchRequests[0]]);
+                    } else expect(launchRequests).toHaveLength(1);
+                    expect(prepareCalls).toBe(1);
+                    expect(authorizations).toBe(1);
+                } finally { owner.dispose(); }
+                return;
+            }
             controller.getSnapshot().start(launcherRequest);
             const first = await controller.waitForSettled();
             expect(launchRequests, JSON.stringify(first.phase)).toHaveLength(1);

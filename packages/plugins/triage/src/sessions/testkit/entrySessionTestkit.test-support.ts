@@ -1,5 +1,5 @@
 import type { PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import type { ScmComparison, ScmWorkingSnapshot } from '@happier-dev/plugin-sdk/scm';
+import type { ScmComparison, ScmStatusSnapshotResponse, ScmWorkingSnapshot } from '@happier-dev/plugin-sdk/scm';
 import {
     TriageConfiguredSourceInstanceV1Schema,
     TriageSourceInstanceDraftV1Schema,
@@ -422,6 +422,7 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
     repositoryConnected?: () => boolean;
     resolveManualResourceNumber?: (resource: Readonly<{ kind: string; url: string }>) => string | undefined;
     manualCheckout?: Readonly<{ repository?: string; localHome?: boolean; prState?: 'closed' | 'merged';
+        factsFailure?: ScmStatusSnapshotResponse; isRepo?: false;
         /** A forge whose comparison names the repository by its web address. */
         gitlab?: Readonly<{ deployment: string; comparisonRepository: string }>; remotes?: ScmWorkingSnapshot['repo']['remotes'] }>;
     /** The host-stamped caller, as a workflow run's Action invocation carries it. */
@@ -566,7 +567,9 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                         return await registeredTriageActionHandler(action)(input as JsonValue, context);
                 }
                 if (action === 'scm.status.snapshot' && options.manualCheckout) {
-                    return { success: true, snapshot: { repo: { isRepo: true, rootPath: TESTKIT_SELECTED_WORKSPACE.rootPath,
+                    if (options.manualCheckout.factsFailure) return options.manualCheckout.factsFailure;
+                    const isRepo = options.manualCheckout.isRepo ?? true;
+                    return { success: true, snapshot: { repo: { isRepo, rootPath: isRepo ? TESTKIT_SELECTED_WORKSPACE.rootPath : null,
                         remotes: options.manualCheckout.remotes ?? [] }, ...(options.manualCheckout.repository === undefined ? {} : {
                             hostingProvider: { id: options.manualCheckout.gitlab ? 'gitlab' : 'github', kind: options.manualCheckout.gitlab ? 'gitlab' : 'github',
                                 baseUrl: options.manualCheckout.gitlab?.deployment ?? 'https://github.com',
