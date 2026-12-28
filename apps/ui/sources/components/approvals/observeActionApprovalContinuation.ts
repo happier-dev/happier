@@ -36,6 +36,7 @@ export function observeActionApprovalContinuation(input: Readonly<{
                 || event.entityIds.some(isAccountCurrentnessEntityIdV1))) read.invalidate();
     };
     const wake = subscribeHomeAccountChange(onChange, {
+        serverIds: [input.scope.serverId],
         reconnect: { readNotCurrent: () => Boolean(input.observer.getSnapshot().approval) } });
     const observePending = () => {
         if (input.observer.getSnapshot().approval) read.invalidate();
