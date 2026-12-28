@@ -12,7 +12,7 @@ import {
 
 type RefreshInput = Readonly<{ credentials: StoredCredentials; signal?: AbortSignal; serverHttpBaseUrl?: string;
   readMode?: 'admitted';
-  authorizeRequest?: Parameters<(typeof import('./connectedMetadataStore'))['createCliConnectedMetadataStore']>[0]['authorizeRequest'];
+  authorizeRequest?: Parameters<typeof import('./connectedMetadataStore').createCliConnectedMetadataStore>[0]['authorizeRequest'];
   isCredentialCurrent?: () => boolean | Promise<boolean> }>;
 type CapturedAccount = Readonly<{ scopeKey: string; lifetimeToken: number }>;
 const pending = new Map<string, Promise<ConnectedMetadataCatalogV1>>();

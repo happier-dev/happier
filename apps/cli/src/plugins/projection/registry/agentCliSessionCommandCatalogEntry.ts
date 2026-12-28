@@ -14,10 +14,10 @@ type CatalogCliCommandHandler = Awaited<ReturnType<NonNullable<ResolvedCatalogEn
 type SessionRuntimePreferencesInput = Parameters<
     NonNullable<ResolvedCatalogEntry['resolveSessionRuntimePreferences']>
 >[0];
-type RunBackendSessionCliCommand = typeof import('@/cli/runBackendSessionCliCommand')['runBackendSessionCliCommand'];
+type RunBackendSessionCliCommand = typeof import('@/cli/runBackendSessionCliCommand').runBackendSessionCliCommand;
 type ResolveSessionCommandResumeDelegation =
-    typeof import('@/cli/sessionCommandResumeDelegation')['resolveSessionCommandResumeDelegation'];
-type HandleResumeCommand = typeof import('@/cli/commands/resume')['handleResumeCommand'];
+    typeof import('@/cli/sessionCommandResumeDelegation').resolveSessionCommandResumeDelegation;
+type HandleResumeCommand = typeof import('@/cli/commands/resume').handleResumeCommand;
 type CliSessionCommandHandlerDeps = Readonly<{
     runBackendSessionCliCommand?: RunBackendSessionCliCommand;
     resolveSessionCommandResumeDelegation?: ResolveSessionCommandResumeDelegation;

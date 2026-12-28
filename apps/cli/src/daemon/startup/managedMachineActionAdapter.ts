@@ -122,7 +122,7 @@ type ManagedMachineActionAdapterParams = Readonly<{
     observeActionExecution?: ApiMachineClient['observeActionExecution'];
     waitForActionOperationCompletion?: ApiMachineClient['waitForActionOperationCompletion'];
     findActionOperationByRequestIdentity?: ApiMachineClient['findActionOperationByRequestIdentity'];
-    readTargetCurrent?: Parameters<typeof import('@/machines/managed/acquire')['createManagedMachineAcquisitionDriver']>[0]['readTargetCurrent'];
+    readTargetCurrent?: Parameters<typeof import('@/machines/managed/acquire').createManagedMachineAcquisitionDriver>[0]['readTargetCurrent'];
     readPolicyCurrent?: (managedId: string, signal?: AbortSignal) => Promise<ManagedMachineV1 | null>;
     prepareTeamCredentialNativeSource?: RuntimeProviderModelManagementServices['prepareTeamCredentialNativeSource'];
     subscribeManagedMachineChanges?: ApiMachineClient['onManagedMachinePolicyInvalidated'];
@@ -137,10 +137,10 @@ type ManagedMachineActionAdapterParams = Readonly<{
 export type ManagedMachinePolicyRequest = Readonly<{ machine: ManagedMachineV1; purpose: ManagedPolicyPurposeV1; signal?: AbortSignal; actionOrigin?: ExternalActionExecutionAuthorizationV1;
     retentionRequestId?: string; retentionContinuationRequestId?: string; response?: 'admission' }>;
 
-type TargetHolderPlacements = NonNullable<Parameters<typeof import('@/machines/managed/acquire')['createManagedMachineAcquisitionDriver']>[1]>;
+type TargetHolderPlacements = NonNullable<Parameters<typeof import('@/machines/managed/acquire').createManagedMachineAcquisitionDriver>[1]>;
 
 async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, signal: AbortSignal | undefined,
-    execute: (driver: ReturnType<typeof import('@/machines/managed/acquire')['createManagedMachineAcquisitionDriver']>,
+    execute: (driver: ReturnType<typeof import('@/machines/managed/acquire').createManagedMachineAcquisitionDriver>,
         controllerCredentials: StoredCredentials, host: Readonly<{ homeId: string; installationId: string;
             registry: PluginRuntimeRegistryLease['registry']; isCurrent(): boolean;
             readCredentialConfigurationRevision: ConnectedAccountPurposeBindingOwner['readCredentialConfigurationRevision'] }>) => Promise<T>,
