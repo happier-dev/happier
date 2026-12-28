@@ -1321,10 +1321,11 @@ describe('managed Machine detail', () => {
         }
         await screen.unmount();
     });
-    it.each(['signed out', 'removed', 'removed, no organization on record', 'removed, no organization on record, opened again'] as const)('names the connection a failed Delete misses, offers to connect it only where that helps, and the way to remove the computer (%s)', async connection => {
-        const removed = connection !== 'signed out';
-        const openedAgain = connection === 'removed, no organization on record, opened again';
-        const helps = connection !== 'removed, no organization on record' && !openedAgain;
+    it.each(['signed out', 'removed', 'removed, no organization on record', 'removed, no organization on record, opened again', 'provider outage', 'provider outage, opened again'] as const)('shows the recovery for a failed Delete (%s)', async connection => {
+        const outage = connection.startsWith('provider outage');
+        const removed = connection !== 'signed out' && !outage;
+        const openedAgain = connection.endsWith('opened again');
+        const helps = connection !== 'removed, no organization on record' && !openedAgain && !outage;
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-delete-connection.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_delete_connection');
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
@@ -1356,12 +1357,12 @@ describe('managed Machine detail', () => {
             if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
-        const code = 'connected_service_credential_reconnect_required';
+        const code = outage ? 'provider_unavailable' : 'connected_service_credential_reconnect_required';
         const realExecute = createFrontDoorActionExecute(createDefaultActionExecutor());
         const executeAction: typeof realExecute = Object.assign(async (...args: Parameters<typeof realExecute>) =>
             args[0] === 'machines.managed.references.get' ? { ok: true as const, result: { homeId: machine.homeId,
                 machineId: null, coverage: 'complete', references: [], unavailable: [] } } : realExecute(...args),
-        { confirmed: async () => ({ ok: false as const, errorCode: code, error: code }), prepare: realExecute.prepare });
+        { confirmed: vi.fn(async () => ({ ok: false as const, errorCode: code, error: code })), prepare: realExecute.prepare });
         const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id} executeAction={executeAction} />);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
@@ -1385,6 +1386,21 @@ describe('managed Machine detail', () => {
             await press('managed-machine.delete-confirm');
         }
         const card = screen.tree.findAll(node => node.props?.testID === 'managed-machine.control-error' && node.props.title)[0];
+        if (outage) {
+            const message = t('session.providerEndpointFailure.unreachable');
+            if (openedAgain) {
+                expect(screen.getTextContent()).toContain(message);
+                expect(screen.findByTestId('managed-machine.missing-connection')).toBeNull();
+            } else {
+                expect(card?.props.title).toBe(message);
+                expect(card?.props.action).toBeUndefined();
+            }
+            await press('managed-machine.delete');
+            await press('managed-machine.delete-confirm');
+            expect(executeAction.confirmed).toHaveBeenCalledTimes(openedAgain ? 1 : 2);
+            await screen.unmount();
+            return;
+        }
         if (helps) expect(card?.props.title).toBe(t('managedMachines.creation.signInEnded'));
         else {
             // Signing in again can't bring a removed connection back: the page says once what the person can do instead.

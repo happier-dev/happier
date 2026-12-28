@@ -3,8 +3,9 @@ import type { JsonValue } from '@happier-dev/protocol';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from './controllerErrors.js';
-import { executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent, settleManagedMachineDeleteIntent, withManagedDeleteConnections } from './destroy.js';
+import { executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent, settleManagedMachineDeleteIntent, withManagedControlConnections } from './destroy.js';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { executeManagedMachinePowerIntent } from './power.js';
 
 it.each([false, true])('preserves unknown Delete diagnostics without overriding confirmed absence (report rejected=%s)', async rejected => {
     const machine = ManagedMachineFullV1Schema.parse({
@@ -116,7 +117,7 @@ it.each([
     let loggedOut = 0;
     const work = executeManagedMachineDeleteIntent({ machine, io: { beforeDestroy: async () => { loggedOut++; } },
         // Home's connection list and the contributed native Action are external boundaries.
-        invoke: withManagedDeleteConnections(async (role, _body, io): Promise<JsonValue> => {
+        invoke: withManagedControlConnections(async (role, _body, io): Promise<JsonValue> => {
             if (role === 'inspect') return { observedAt: 2, availability: 'unavailable', reason: 'provider_unavailable' };
             const selected = io?.credentials ?? machine.launch.credentials;
             expect(selected).toHaveLength(1);
@@ -162,7 +163,7 @@ it('uses the exact Vercel project replacement for Delete', async () => {
         }),
     };
     const used: string[] = [];
-    const invoke = withManagedDeleteConnections(async (_role, _body, io): Promise<JsonValue> => {
+    const invoke = withManagedControlConnections(async (_role, _body, io): Promise<JsonValue> => {
         const binding = (io?.credentials ?? machine.launch.credentials)?.[0];
         if (!binding || !('account' in binding)) throw new Error('Expected a connected account');
         if (binding.account.accountId === 'recorded') throw new ManagedMachineControllerError('plugin_connected_account_binding_unavailable');
@@ -185,11 +186,69 @@ it('keeps the refusal of the effect guard, whatever happened to the connection',
     let effects = 0;
     await expect(executeManagedMachineDeleteIntent({ machine,
         io: { beforeNativeEffect: async () => { throw busy; } },
-        invoke: withManagedDeleteConnections(async (_role, _body, io): Promise<JsonValue> => {
+        invoke: withManagedControlConnections(async (_role, _body, io): Promise<JsonValue> => {
             await io?.beforeNativeEffect?.();
             effects++;
             return { kind: 'confirmed' };
         }, () => machine, { listAccounts: async () => [connection('same', 'org-a')] }),
     })).rejects.toBe(busy);
     expect(effects).toBe(0);
+});
+
+
+it.each([
+    { desired: 'delete', effect: 'destroy', visible: true },
+    { desired: 'stop', effect: 'power', visible: true },
+    { desired: 'delete', effect: 'destroy', visible: false },
+    { desired: 'stop', effect: 'power', visible: false },
+    { desired: 'delete', effect: 'destroy', visible: false, outage: true },
+] as const)('uses the reconnected E2B account for $desired only when the sandbox is visible ($visible)', async scenario => {
+    const { desired, effect, visible } = scenario;
+    let outage = 'outage' in scenario;
+    const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+    const service = { pluginId: provider.pluginId, localId: 'e2b-account' };
+    const resource = { sandboxId: 'retained-sandbox', managedId: 'retained' };
+    const machine = ManagedMachineFullV1Schema.parse({
+        id: 'retained', homeId: 'home', custodianAccountId: 'owner',
+        launch: { provider, schemaVersion: 1, name: 'guest', choices: {},
+            credentials: [{ purpose: { consumer: provider, purpose: 'cloud-api' }, account: { service, accountId: 'recorded' } }] },
+        resource: { contributionRef: provider, schemaVersion: 1, value: resource },
+        allocation: 'bound', creationState: 'active', desired, desiredWhen: 'now', intentRevision: 1,
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+    });
+    const calls: string[] = [];
+    // The provider Action and the custodian's connection inventory are external boundaries.
+    const invoke = withManagedControlConnections(async (role, body, io): Promise<JsonValue> => {
+        const binding = (io?.credentials ?? machine.launch.credentials)?.[0];
+        if (!binding || !('account' in binding)) throw new Error('Expected a connected account');
+        if (binding.account.accountId === 'recorded') throw new ManagedMachineControllerError('plugin_connected_account_binding_unavailable');
+        expect(body).toMatchObject({ resource });
+        calls.push(role);
+        if (role === 'inspect') {
+            if (outage) return { observedAt: 1, availability: 'unavailable', reason: 'provider_unavailable' };
+            return visible || 'outage' in scenario ? { observedAt: 1, availability: 'present', power: 'suspended', storage: 'retained' }
+                : { observedAt: 1, availability: 'absent', storage: 'lost' };
+        }
+        return { kind: 'confirmed' };
+    }, () => machine, { listAccounts: async accountService => {
+        expect(accountService).toEqual(service);
+        return [{ ...connection('reconnected', null), ref: { service, accountId: 'reconnected' } }];
+    } });
+    const execute = () => desired === 'delete' ? executeManagedMachineDeleteIntent({ machine, invoke })
+        : executeManagedMachinePowerIntent({ machine, invoke });
+    const work = execute();
+    if ('outage' in scenario) {
+        await expect(work).rejects.toMatchObject({ code: 'provider_unavailable' });
+        expect(calls).toEqual(['inspect']);
+        outage = false;
+        await expect(execute()).resolves.toMatchObject({ result: { kind: 'confirmed' } });
+        expect(calls).toEqual(['inspect', 'inspect', effect]);
+    } else if (visible) {
+        await expect(work).resolves.toMatchObject({ result: { kind: 'confirmed' },
+            observation: { availability: desired === 'delete' ? 'absent' : 'present' } });
+        expect(calls).toEqual(desired === 'delete' ? ['inspect', effect] : ['inspect', effect, 'inspect']);
+    } else {
+        await expect(work).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required' });
+        expect(calls).toEqual(['inspect']);
+    }
 });

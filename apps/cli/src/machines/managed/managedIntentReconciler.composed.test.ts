@@ -777,9 +777,10 @@ describe('Delete with a retained native resource after canceled bootstrap', () =
 
 /** A computer at E2B whose plan allows one-hour runs, held by the real plugin. As E2B does it: at its end the
  *  sandbox pauses and every connection to it drops, and connecting starts a paused one again. */
-async function e2bComputer(start: number) {
+async function e2bComputer(start: number, replacementVisibility?: 'visible' | 'absent') {
     const minute = 60_000;
     const resource = { sandboxId: 'sandbox-one', managedId: 'managed' };
+    const replacementRequests: string[] = [];
     const sandbox = { startedAt: start, endAt: start + 60 * minute, state: 'running' as 'running' | 'paused',
         power: [] as string[], timeouts: [] as number[], refusesConnect: false, onPaused: () => {},
         /** Guest memory and processes outlive the pause; their clock stands still meanwhile, and the wall clock is set again. */
@@ -800,6 +801,10 @@ async function e2bComputer(start: number) {
         const path = new URL(request.url).pathname;
         const body = request.body ? JSON.parse(new TextDecoder().decode(request.body)) : undefined;
         const answer = (status: number, value?: unknown) => ({ status, headers: {}, body: new TextEncoder().encode(value === undefined ? '' : JSON.stringify(value)) });
+        if (replacementVisibility) {
+            replacementRequests.push(path);
+            if (replacementVisibility === 'absent') return path === '/v2/sandboxes' ? answer(200, []) : answer(404);
+        }
         if (path.endsWith('/pause')) { sandbox.power.push('pause'); sandbox.state = 'paused'; return answer(204); }
         if (path.endsWith('/connect')) {
             sandbox.power.push('connect');
@@ -819,7 +824,9 @@ async function e2bComputer(start: number) {
     const service = { pluginId: E2B_PLUGIN.manifest.id, localId: E2B_ACCOUNT_ID };
     const credentialOwner = createConnectedAccountPurposeBindingOwner({ credentialOwnerAccountId: 'owner',
         store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
-        selectTarget: unavailable, resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: 'Captured' } : null,
+        selectTarget: unavailable, resolveTarget: async target => target.kind === 'account'
+            && (!replacementVisibility || target.account.accountId === 'replacement-account')
+            ? { account: target.account, displayName: target.account.accountId } : null,
         materializeAccount: async () => ({ kind: 'httpHeaders', headers: { 'X-API-Key': 'fixture' } }),
         resolveCredentialConfigurationRevision: async () => 'fixture-configuration',
         projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable });
@@ -839,13 +846,46 @@ async function e2bComputer(start: number) {
             purpose: { consumer: provider, purpose }, configurationRevision: 'fixture-configuration',
             account: { service, accountId: 'captured-account' } }] },
         resource: { contributionRef: provider, schemaVersion: 1, value: resource } });
-    return { sandbox, test, dispose: async () => { clearTimeout(ending); await plugin.dispose(); test.retireNative(); } };
+    return { sandbox, test, replacementRequests, dispose: async () => { clearTimeout(ending); await plugin.dispose(); test.retireNative(); } };
 }
 
 /** Turns of the event loop, without moving the fake clock. */
 const untilTurns = async (done: () => boolean) => {
     for (let turn = 0; turn < 20_000 && !done(); turn++) await new Promise<void>(resolve => setImmediate(resolve));
 };
+
+it.each(['visible', 'absent'] as const)('uses the owner’s replacement E2B connection for their retention rule only when the exact sandbox is %s', async visibility => {
+    const now = Date.now();
+    const { sandbox, test, replacementRequests, dispose } = await e2bComputer(now, visibility);
+    const service = { pluginId: E2B_PLUGIN.manifest.id, localId: E2B_ACCOUNT_ID };
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/accounts');
+        return { status: 200, data: { service, accounts: [{
+            ref: { service, accountId: 'replacement-account' }, status: 'connected', authenticationModeId: 'token',
+            configurationReady: true, configurationRevision: 'fixture-configuration', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [],
+        }] } };
+    });
+    try {
+        test.setMachine({ retention: { kind: 'unused', afterMs: 1, effect: 'stop' } });
+        const driver = createManagedMachineAcquisitionDriver({ ...test.driverInput, token, credentials: { token, encryption: null } });
+        const machine = test.readMachine();
+        const execution = driver.executePolicy(machine, { kind: 'retention', evidence: signedIdle(machine, 0, now) }, test.options);
+        if (visibility === 'visible') {
+            await execution;
+            expect(sandbox.power).toEqual(['pause']);
+            expect(test.readMachine().observation).toMatchObject({ availability: 'present', power: 'suspended' });
+        } else {
+            await expect(execution).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required' });
+            expect(sandbox.power).toEqual([]);
+        }
+        expect(replacementRequests[0]).toBe('/sandboxes/sandbox-one');
+    } finally {
+        get.mockRestore();
+        await dispose();
+    }
+});
 
 describe('a provider whose plan limits one run', () => {
     it.each(['this computer itself', 'another computer'] as const)('is kept on by %s', async keeper => {

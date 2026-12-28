@@ -166,6 +166,10 @@ export function ManagedMachineResizeResult({ output }: Readonly<{ output: Manage
 }
 
 /** The provider account the machine was made with is gone, or the provider no longer takes its key. */
+function describeManagedProviderUnreachable(code: string | undefined): string | undefined {
+    return code === 'provider_unavailable' ? t('session.providerEndpointFailure.unreachable') : undefined;
+}
+
 function isMissingConnectionCode(code: string | undefined): boolean {
     return code === 'connected_service_credential_reconnect_required' || code === 'credential_unavailable';
 }
@@ -439,16 +443,18 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 ? 'recovery'
                 : actionId === 'machines.managed.inspect' && !(input && typeof input === 'object' && 'includeGuestDiagnostics' in input && input.includeGuestDiagnostics)
                     ? 'check' : undefined;
+            const stoppingOrDeleting = actionId === MANAGED_DELETE_ACTION_ID_V1
+                || actionId === 'machines.managed.power.set' && ['stop', 'suspend'].includes(String((input as { intent?: unknown }).intent));
             setError(describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause),
-                (actionId === 'machines.managed.bootstrap.respond' ? describeMachineSignInRefusal(code) : null) ?? (code === 'computer_key_unavailable' ? describeManagedComputerKeyUnavailable(machine, providerName) : resolveActionExecutionFailureMessage({ ok: false, errorCode: code, details: failure?.details, failureCause: failure?.failureCause },
+                (actionId === 'machines.managed.bootstrap.respond' ? describeMachineSignInRefusal(code) : null)
+                    ?? (stoppingOrDeleting ? describeManagedProviderUnreachable(code) : undefined) ?? (code === 'computer_key_unavailable' ? describeManagedComputerKeyUnavailable(machine, providerName) : resolveActionExecutionFailureMessage({ ok: false, errorCode: code, details: failure?.details, failureCause: failure?.failureCause },
                     // Everything but Setup is carried by the managing computer: a refusal for one that's away names it.
                     t('common.requestFailed'), { closedCodesOnly: true, machine: { displayName: actionId === 'machines.setup.apply' ? machineName : controllerName }, ...(actionId === 'machines.setup.apply'
                         ? { targetUnavailableMessage: t('errors.machineNotAnsweringNamed', { machine: machineName }) } : {}) })) ?? undefined,
                 placement,
                 // Its managing computer is away, so nothing reached the provider and the computer may run on there.
                 canManage && machine.controller !== undefined && readMachineAvailabilityReason(failure?.details) === 'machine_offline'
-                    && (actionId === MANAGED_DELETE_ACTION_ID_V1
-                        || actionId === 'machines.managed.power.set' && (input as { intent?: unknown }).intent === 'stop')
+                    && stoppingOrDeleting
                     && billing?.location === 'cloud' && !isManagedMachineResourceAbsent(machine)
                     && machine.observation?.power !== 'stopped' && machine.observation?.power !== 'suspended',
                 actionId === MANAGED_DELETE_ACTION_ID_V1 && isMissingConnectionCode(code));
@@ -890,8 +896,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const keepChannel = useLiveValueChannel(keep);
     const installationOperation = currentManagedCreationOperation(machine, operation);
     // A Delete that ended for want of its connection names it and offers it, whether this press failed or the recorded operation did.
-    const deleteOperationMissesConnection = operation?.snapshot.actionId === MANAGED_DELETE_ACTION_ID_V1 && operation.snapshot.state === 'failed'
-        && machine.cleanup?.disposition === 'pending' && isMissingConnectionCode(operation.snapshot.error?.errorCode);
+    const deleteOperationErrorCode = operation?.snapshot.actionId === MANAGED_DELETE_ACTION_ID_V1
+        && operation.snapshot.state === 'failed' && machine.cleanup?.disposition === 'pending'
+        ? operation.snapshot.error?.errorCode : undefined;
+    const deleteOperationMissesConnection = isMissingConnectionCode(deleteOperationErrorCode);
     const missesConnection = failure?.missesConnection || !failure && deleteOperationMissesConnection;
     const recordedCredential = machine.launch.credentials?.length === 1 ? machine.launch.credentials[0] : undefined;
     const recordedAccount = recordedCredential && 'account' in recordedCredential ? recordedCredential.account : undefined;
@@ -1064,7 +1072,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         <ManagedCreationProgress machine={machine} operation={operation} setupRecovery={setupRecovery} recoveryFailure={failure?.placement === 'recovery' ? failureCard : undefined} provider={providerName}
             hasCheckFailure={attached && failure?.placement === 'check'}
             enrolledMachine={creationContext.enrolledMachine} asleepWake={creationContext.asleepWake} title={machineName}
-            startWaiting={creationContext.startWaiting} deleteRefusal={connectionRemoved}
+            startWaiting={creationContext.startWaiting} deleteRefusal={connectionRemoved ?? describeManagedProviderUnreachable(deleteOperationErrorCode)}
             guestPayloadStale={guestPayloadStale}
             {...(props.staleRead ? { staleRead: props.staleRead } : {})}
             {...(!pendingDeleteApprovalId ? { reviewApproval: (artifactId: string) => router.push(

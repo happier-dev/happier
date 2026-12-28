@@ -490,8 +490,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 return response;
             }
             if (path === '/v4/connect/qualified/accounts') return Response.json({ service: selected.service, accounts: (connections === 'original' ? [{ ref: selected }]
-                : [{ ref: { ...selected, accountId: 'other-organization' }, organizationId: 'org-b' },
-                    ...(connections === 'reconnected' ? [{ ref: replacement, organizationId: 'org-a' }] : [])]).map(({ ref, ...identity }) => ({
+                : [{ ref: { ...selected, accountId: 'other-organization' }, organizationId: 'team_other' },
+                    ...(connections === 'reconnected' ? [{ ref: replacement, organizationId: 'team_one' }] : [])]).map(({ ref, ...identity }) => ({
                 ref, status: 'connected', authenticationModeId: 'token', configurationReady: true,
                 configurationRevision: 'selected-config', revisionSemantics: 'revisioned',
                 credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [],
@@ -1210,12 +1210,11 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                         submittedNativeEffect: { requestId: 'prior-delete', intentRevision: 2, intent: 'delete' } });
                 }
                 if (reconnectedDelete) {
-                    // Stands in for a provider that writes its organization into the resource, with the removal already asked for.
                     // A Preset's native facts are in its sealed content, never on the Home's row.
                     const sealed = plainPreset ? admittedPresetContent!.content as { v: { nativeResult: { resource: NonNullable<ManagedMachineFullV1['resource']> } } } : undefined;
                     const resource = sealed?.v.nativeResult.resource ?? managed!.resource;
                     if (!resource || typeof resource.value !== 'object' || resource.value === null) throw new Error('Missing native resource');
-                    const native = { resource: { ...resource, value: { ...resource.value, organizationId: 'org-a' } },
+                    const native = { resource,
                         nativeOperationRef: { contributionRef: resource.contributionRef, schemaVersion: resource.schemaVersion,
                             value: { kind: 'delete', resource: resource.value, phase: 'delete', snapshotIds: [] } } };
                     if (sealed) admittedPresetContent = { ...admittedPresetContent!, content: { ...sealed, v: { ...sealed.v,

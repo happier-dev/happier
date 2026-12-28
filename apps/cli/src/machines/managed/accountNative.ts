@@ -3,7 +3,7 @@ import type { CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCu
 import { projectManagedMachineRolePurposeBindingsV1, readManagedMachineRoleCredentialConfigurationsV1,
     bindManagedMachineRoleCredentials, createManagedOpaquePresetReviewedChildPortV1, ManagedMachineControllerError,
     ManagedMachineNativeEffectGuardRefusal, projectAccountManagedProvisioners, resolveRetainedMachineProvisioner,
-    type ManagedDeleteConnections, type ManagedNativeInvocation } from '@happier-dev/cli-common/machines/managed';
+    type ManagedControlConnections, type ManagedNativeInvocation } from '@happier-dev/cli-common/machines/managed';
 import { projectConnectedAccountHostAccessScopes, type ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import { readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -156,10 +156,10 @@ function createAccountNativeInvocation(input: Readonly<{
     };
 }
 
-/** Delete may look for the owner's other connections only when the owner is the one deleting. */
-export function resolveManagedDeleteConnections(machine: ManagedMachineFullV1, input: Readonly<{
+/** A finite control may look for the owner's other connections when the owner requested it. */
+export function resolveManagedControlConnections(machine: ManagedMachineFullV1, input: Readonly<{
     credentials: StoredCredentials; serverUrl: string; context?: ActionExecutorContext;
-}>): ManagedDeleteConnections | undefined {
+}>): ManagedControlConnections | undefined {
     const requesterId = input.context?.externalActionExecutionAuthorization?.binding.accountId ?? machine.custodianAccountId;
     if (requesterId !== machine.custodianAccountId || readAccountIdFromToken(input.credentials.token) !== machine.custodianAccountId) return undefined;
     return {

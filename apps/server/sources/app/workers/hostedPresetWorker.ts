@@ -1,3 +1,4 @@
+import { isManagedProviderResourceObservationAuthoritativeV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { Prisma } from '@prisma/client';
 import {
     allocateHostedSandbox, openHostedProvider, openManagedMachineProviderEffectHost, openRetainedHostedNativeGuest,
@@ -290,7 +291,7 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
                 const { id, createdAt } = input.row;
                 const keyUnchanged = await openedProvider.isKeyUnchangedSince(createdAt);
                 if (input.signal.aborted) return;
-                if (keyUnchanged) throw new HostedMachineGoneError(id, error);
+                if (isManagedProviderResourceObservationAuthoritativeV1(seen, keyUnchanged)) throw new HostedMachineGoneError(id, error);
                 throw new ManagedMachineNativeRefusal('resource_absent_under_current_key', undefined, undefined, undefined, error);
             }
             return seen;
