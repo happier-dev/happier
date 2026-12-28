@@ -39,7 +39,7 @@ type StatsRow<Group> = Extract<DatabaseStatsObservationV1, { status: 'available'
 
 /** No read has used it since statistics started, and it enforces nothing. */
 export function isDatabaseIndexUnused(index: StatsRow<'indexes'>[number]): boolean {
-    return index.scans === '0' && !index.primary && !index.constraint;
+    return index.scans === '0' && !index.unique && !index.primary && !index.constraint;
 }
 
 /** Above this a person waiting for one call notices it. */

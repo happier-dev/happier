@@ -258,7 +258,8 @@ that account for a large share of the listed time, it shows the call count, tota
 time, and share. For repeated statements that take 100 ms or more on average, it
 shows the average. Open a finding to see the same explanation with its details.
 Findings also shows tables vacuum is behind on, large tables most scans read whole,
-indexes no read has used, and connections waiting for another one.
+ordinary indexes with no recorded scans, and connections waiting for another one.
+Unique, primary, and constraint-backed indexes are excluded from unused-index advice.
 Use **Ask for investigation** to open an editable Session draft with the
 selected finding and its available baseline. For a statement, the brief keeps
 the numbers you were viewing alongside the latest available detail. The draft

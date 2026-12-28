@@ -233,7 +233,7 @@ describe('selected native finding identity', () => {
             { key: 'fast', database: 'shop', calls: '100000', totalTimeMs: 5000, rows: '1', nativeTimeUnit: 'milliseconds' },
             { key: 'old', database: 'shop', calls: '1200000', totalTimeMs: 6_000_000, rows: '1', nativeTimeUnit: 'milliseconds' },
             { key: 'once', database: 'shop', calls: '1', totalTimeMs: 9000, rows: '1', nativeTimeUnit: 'milliseconds' },
-        ], ['slow', 'slow']],
+        ], ['slow', 'high_total_time']],
         ['tables', [
             { relation: { schema: 'public', name: 'vacuumed' }, liveRows: '1000', deadRows: '250' },
             { relation: { schema: 'public', name: 'behind' }, liveRows: '1000', deadRows: '251' },
@@ -242,6 +242,8 @@ describe('selected native finding identity', () => {
             { relation: { schema: 'public', name: 'indexed' }, sequentialScans: '1', indexScans: '90', size: { bytes: '8388608', measurement: 'table_bytes_estimate' } },
         ], ['dead_rows', 'full_scans']],
         ['indexes', [
+            { relation: { schema: 'public', name: 'orders' }, name: 'orders_email', columns: ['email'], unique: true, primary: false, constraint: false, scans: '0' },
+            { relation: { schema: 'public', name: 'orders' }, name: 'orders_number', columns: ['number'], unique: true, primary: false, constraint: true, scans: '0' },
             { relation: { schema: 'public', name: 'orders' }, name: 'orders_pkey', columns: ['id'], unique: true, primary: true, constraint: true, scans: '0' },
             { relation: { schema: 'public', name: 'orders' }, name: 'orders_note', columns: ['note'], unique: false, primary: false, constraint: false, scans: '0' },
             { relation: { schema: 'public', name: 'orders' }, name: 'orders_day', columns: ['day'], unique: false, primary: false, constraint: false, scans: '4' },

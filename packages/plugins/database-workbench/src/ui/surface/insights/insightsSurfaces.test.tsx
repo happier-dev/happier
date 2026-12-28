@@ -1941,7 +1941,17 @@ describe('Database Insights surfaces', () => {
         executeAction: request => request.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)
           && (request.input as { request?: { group?: string } }).request?.group === 'tables'
           ? projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read', observation: snapshot })
-          : execute(request),
+          : request.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)
+            && (request.input as { request?: { group?: string } }).request?.group === 'indexes'
+            ? projectNativeJsonValueForTransport({ ok: true, operation: 'stats.read', observation: {
+              ...snapshot, group: 'indexes', data: [
+                { name: 'invoice_note_idx', unique: false, primary: false, constraint: false },
+                { name: 'invoice_external_key', unique: true, primary: false, constraint: false },
+                { name: 'invoice_number_key', unique: true, primary: false, constraint: true },
+                { name: 'invoice_pkey', unique: true, primary: true, constraint: true },
+              ].map(index => ({ ...index, relation: { schema: 'public', name: 'invoices' }, scans: '0' })),
+            } })
+            : execute(request),
         replacePageLocation: async ({ subPath }) => subPath,
       },
     });
@@ -1949,7 +1959,7 @@ describe('Database Insights surfaces', () => {
       await settle();
       await page.press(await page.getByRole('tab', { name: 'Tables and indexes' }));
       await settle();
-      expect(await page.queryByText('invoices')).toBeTruthy();
+      expect(document.body.textContent).toContain('invoices');
       if (engine === 'mysql') {
         expect(document.body.textContent).toContain('Biggest first');
         for (const words of ['Last vacuum', 'Dead rows', 'never']) expect(document.body.textContent).not.toContain(words);
@@ -1958,6 +1968,10 @@ describe('Database Insights surfaces', () => {
       expect(document.body.textContent).toContain('Last vacuum');
       expect(await page.queryByText('2 min ago')).toBeTruthy();
       expect(await page.queryByText('3 min ago')).toBeTruthy();
+      expect(await page.getByText('invoice_note_idx')).toBeTruthy();
+      for (const name of ['invoice_external_key', 'invoice_number_key', 'invoice_pkey']) {
+        expect(await page.queryByText(name)).toBeUndefined();
+      }
     } finally {
       await page.dispose();
       width.mockRestore();
