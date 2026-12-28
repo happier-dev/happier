@@ -31,6 +31,8 @@ import {
 } from '@/auth/capabilities/authMethodCapabilities';
 import { useOAuthProviderConfigured } from '@/hooks/server/useOAuthProviderConfigured';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { isHomeAdministrationAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -162,6 +164,7 @@ let lastSettledCatalog: Readonly<{
     catalog: ProviderCatalogState;
     generation: number;
     linkedProviderKey: string;
+    stale: boolean;
     accountLifetime: ReturnType<typeof captureActiveServerAccountScopeLifetime>;
 }> | null = null;
 
@@ -171,8 +174,43 @@ function settledCatalogFor(targetKey: string): ProviderCatalogState | null {
         : null;
 }
 
+type CatalogAccountLifetime = NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>;
+
+let catalogGovernance: Readonly<{
+    lifetime: CatalogAccountLifetime;
+    readers: Set<() => void>;
+    dispose: () => void;
+}> | null = null;
+
+function catalogGovernanceReaders(lifetime: CatalogAccountLifetime): Set<() => void> {
+    if (catalogGovernance?.lifetime === lifetime) return catalogGovernance.readers;
+    catalogGovernance?.dispose();
+
+    const readers = new Set<() => void>();
+    // Keep the invalidation while Account is closed. Only mounted readers issue a request.
+    const stopChanges = subscribeHomeAccountChange(event => {
+        if (!areServerProfileIdentifiersEquivalent(event.serverId, lifetime.scope.serverId)) return;
+        if (event.source === 'socket' && event.changesCatchUp) return;
+        if (event.settingsDocumentChange === 'only' || (event.changeKinds && !event.changeKinds.includes('account'))) return;
+        if (!isHomeAdministrationAccountChange(event)) return;
+        if (lastSettledCatalog?.accountLifetime === lifetime) {
+            lastSettledCatalog = { ...lastSettledCatalog, stale: true };
+        }
+        for (const refresh of readers) refresh();
+    });
+    const dispose = () => {
+        stopChanges();
+        retirement.dispose();
+        catalogGovernance = null;
+    };
+    const retirement = lifetime.onRetire(dispose);
+    catalogGovernance = { lifetime, readers, dispose };
+    return readers;
+}
+
 /** Test seam: forget the held catalog. */
 export function resetProviderCatalogForTests(): void {
+    catalogGovernance?.dispose();
     lastSettledCatalog = null;
 }
 
@@ -393,7 +431,7 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
             ? { targetKey, catalog: settled, requestStatus: 'ready' }
             : { targetKey, catalog: { kind: 'loading' }, requestStatus: 'loading' };
     });
-    const [retryAttempt, setRetryAttempt] = React.useState(0);
+    const [readAttempt, setReadAttempt] = React.useState(0);
     const settled = catalogSnapshot.targetKey === targetKey ? null : settledCatalogFor(targetKey);
     const catalog: ProviderCatalogState = catalogSnapshot.targetKey === targetKey
         ? catalogSnapshot.catalog
@@ -422,21 +460,33 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
     React.useEffect(() => {
         // A signed-in visit waits for the applied Account scope instead of dispatching a public read.
         if (signedIn && !accountScope) return;
+        const accountLifetime = signedIn ? captureActiveServerAccountScopeLifetime() : null;
+        if (signedIn && !accountLifetime) return;
+        const readers = accountLifetime ? catalogGovernanceReaders(accountLifetime) : null;
+        const abortController = new AbortController();
+        const refresh = () => {
+            abortController.abort();
+            setReadAttempt(attempt => attempt + 1);
+        };
+        readers?.add(refresh);
+        const stop = () => {
+            readers?.delete(refresh);
+            abortController.abort();
+        };
+
         const last = lastSettledCatalog;
-        if (signedIn && retryAttempt === 0 && last?.targetKey === targetKey
-            && last.accountLifetime?.isCurrent() && last.generation === activeServer.generation
+        if (accountLifetime && readAttempt === 0 && last?.targetKey === targetKey
+            && !last.stale && last.accountLifetime === accountLifetime && last.generation === activeServer.generation
             && last.linkedProviderKey === linkedProviderKey) {
             setCatalogSnapshot(previous => previous.targetKey === targetKey
                 && previous.catalog === last.catalog && previous.requestStatus === 'ready'
                 ? previous
                 : { targetKey, catalog: last.catalog, requestStatus: 'ready' });
-            return;
+            return stop;
         }
-        const accountLifetime = signedIn ? captureActiveServerAccountScopeLifetime() : null;
-        const abortController = new AbortController();
         const settle = (snapshot: ProviderCatalogSnapshot) => {
             lastSettledCatalog = {
-                targetKey, catalog: snapshot.catalog, generation: activeServer.generation, linkedProviderKey, accountLifetime,
+                targetKey, catalog: snapshot.catalog, generation: activeServer.generation, linkedProviderKey, stale: false, accountLifetime,
             };
             setCatalogSnapshot(snapshot);
         };
@@ -452,7 +502,7 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
             };
         });
         const fail = (retainCatalog: boolean) => {
-            if (abortController.signal.aborted) return;
+            if (abortController.signal.aborted || accountLifetime?.isCurrent() === false) return;
             if (!retainCatalog && lastSettledCatalog?.targetKey === targetKey) lastSettledCatalog = null;
             setCatalogSnapshot((previous) => ({
                 targetKey,
@@ -485,8 +535,8 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
                 });
             })
             .catch(() => fail(true));
-        return () => abortController.abort();
-    }, [accountScope, activeServer.generation, linkedProviderKey, targetKey, retryAttempt, signedIn]);
+        return stop;
+    }, [accountScope, activeServer.generation, linkedProviderKey, targetKey, readAttempt, signedIn]);
 
     const rows = React.useMemo(() => {
         const byId = new Map<string, Readonly<{
@@ -578,7 +628,7 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
     }, [requestStatus]);
     const retryCatalog = React.useCallback(() => new Promise<void>((resolve) => {
         retrySettledRef.current = resolve;
-        setRetryAttempt((attempt) => attempt + 1);
+        setReadAttempt((attempt) => attempt + 1);
     }), []);
 
     return (

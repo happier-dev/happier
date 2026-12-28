@@ -14,18 +14,18 @@ installAccountCommonModuleMocks();
 // Images are a native rendering boundary; the catalog, transport, registry and rows stay real.
 vi.mock('expo-image', () => ({ Image: 'Image' }));
 
-const entryResponse = (providerId: string) => Response.json({
+const entryResponse = (...providerIds: string[]) => Response.json({
     v: 1,
     state: 'ready',
     scope: { kind: 'home' },
-    actions: [{
+    actions: providerIds.map((providerId) => ({
         kind: 'authenticate',
         methodId: providerId,
         action: 'connect',
         mode: 'keyed',
         origin: 'home',
         presentation: { displayName: providerId },
-    }],
+    })),
     autoRedirect: null,
 } satisfies AuthEntryProjectionV1);
 
@@ -338,4 +338,90 @@ describe('ProviderIdentityItems while the live entry is read', () => {
         await act(async () => { entry.resolve(entryResponse('workforce')); });
         expect(rowsAbove(returnVisit)).toEqual(settled);
     });
+});
+
+it('reuses an unchanged signed-in catalog and refreshes it after a Home governance change while closed', async () => {
+    const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+    const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+
+    resetProviderCatalogForTests();
+    const accountId = 'catalog-owner';
+    const profile = { ...profileDefaults, id: accountId };
+    const catalogReads: Array<string | null> = [];
+    let newCatalog: ReturnType<typeof createDeferred<Response>> | undefined;
+    const restored = await restoreServerAccountForTest({
+        serverUrl: 'https://signed-catalog-home.example.test',
+        accountId,
+        request: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/auth/entry') {
+                catalogReads.push(new Headers(init?.headers).get('Authorization'));
+                return newCatalog ? await newCatalog.promise : entryResponse('workforce');
+            }
+            if (path.startsWith('/v1/features')) return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/account/profile') return Response.json(profile);
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        },
+    });
+    const mount = () => renderScreen(<ProviderIdentityItems
+        profile={profile}
+        credentials={restored.credentials}
+        applyProfile={() => {}}
+        returnTo="/settings/account"
+    />);
+    let screen: Awaited<ReturnType<typeof mount>> | undefined;
+
+    try {
+        screen = await mount();
+        await vi.waitFor(() => expect(screen?.findHostByTestId('settings-account-identity-workforce-connect')).toBeTruthy());
+        expect(catalogReads).toEqual([`Bearer ${restored.credentials.token}`]);
+        await screen.unmount();
+        screen = undefined;
+
+        await act(async () => {
+            publishHomeAccountChange(restored.serverId, ['unrelated-account-row'], { changeKinds: ['account'], feedPageConsumed: true });
+        });
+        screen = await mount();
+        expect(screen.findHostByTestId('settings-account-identity-workforce-connect')).not.toBeNull();
+        expect(catalogReads).toHaveLength(1);
+        await screen.unmount();
+        screen = undefined;
+
+        newCatalog = createDeferred<Response>();
+        await act(async () => {
+            publishHomeAccountChange(restored.serverId, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1], {
+                changeKinds: ['account'], feedPageConsumed: true,
+            });
+        });
+        expect(catalogReads).toHaveLength(1);
+
+        screen = await mount();
+        expect(screen.findHostByTestId('settings-account-identity-workforce-connect')).not.toBeNull();
+        expect(screen.findHostByTestId('settings-account-identity-catalog')).toBeNull();
+        await vi.waitFor(() => expect(catalogReads).toHaveLength(2));
+        await act(async () => { newCatalog?.resolve(entryResponse('workforce', 'newly-enabled')); });
+        await vi.waitFor(() => expect(screen?.findHostByTestId('settings-account-identity-newly-enabled-connect')).toBeTruthy());
+        expect(screen.findHostByTestId('settings-account-identity-workforce-connect')).not.toBeNull();
+        expect(catalogReads).toEqual(Array(2).fill(`Bearer ${restored.credentials.token}`));
+
+        newCatalog = createDeferred<Response>();
+        await act(async () => {
+            publishHomeAccountChange(restored.serverId, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1], {
+                changeKinds: ['account'], feedPageConsumed: true,
+            });
+        });
+        await vi.waitFor(() => expect(catalogReads).toHaveLength(3));
+        expect(screen.findHostByTestId('settings-account-identity-newly-enabled-connect')).not.toBeNull();
+        await act(async () => { newCatalog?.resolve(entryResponse('workforce')); });
+        await vi.waitFor(() => expect(screen?.findHostByTestId('settings-account-identity-newly-enabled-connect')).toBeNull());
+    } finally {
+        await screen?.unmount();
+        await restored.dispose();
+        resetProviderCatalogForTests();
+    }
 });
