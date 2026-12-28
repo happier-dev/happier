@@ -17,6 +17,9 @@ import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActio
 import type { ProviderTargetIntent } from './targetMachine';
 
 type ProviderConnectionMutationResult = Awaited<ReturnType<typeof MutateProviderConnection>> | null;
+type ProviderConnectionMutationOptions = Pick<UiActionOperation, 'confirmed' | 'presentUserConfirmation'> & Readonly<{
+    onSuccess?: (result: Extract<ProviderConnectionMutationResult, { status: 'success' }>) => void;
+}>;
 type ProviderConnectionExecutionTarget = Readonly<{ machineId: string; serverId: string }>;
 type ProviderConnectionMutationScope = {
     resolveTarget: (intent?: ProviderTargetIntent) => ProviderConnectionExecutionTarget | null;
@@ -142,7 +145,7 @@ export function useProviderConnectionMutation(input: Readonly<{
     const run = React.useCallback((
         request: Parameters<typeof MutateProviderConnection>[0]['request'],
         key = `${request.action}:${request.connectionId}`,
-        options?: Pick<UiActionOperation, 'confirmed' | 'presentUserConfirmation'>,
+        options?: ProviderConnectionMutationOptions,
     ): Promise<ProviderConnectionMutationResult> => {
         const scope = boundScope;
         let parsedRequest: typeof request;
@@ -214,12 +217,13 @@ export function useProviderConnectionMutation(input: Readonly<{
                     }) });
                     return null;
                 }
+                const { onSuccess, ...approval } = options ?? {};
                 let result: Awaited<ReturnType<typeof mutateProviderConnection>>;
                 try {
                     // Keep the credential-bound client that authored this callback.
                     // A peer Account replacement must not lend its new client to an old draft.
                     result = await mutateProviderConnection({ serverId: target?.serverId ?? scope.serverId, request: parsedRequest },
-                        { ...options, ...(operation.controller ? { signal: operation.controller.signal } : {}) });
+                        { ...approval, ...(operation.controller ? { signal: operation.controller.signal } : {}) });
                 } catch (caught) {
                     if (!isCurrentScope()) return null;
                     // A rejected or canceled approval is the person's own decision: nothing ran, nothing failed.
@@ -267,6 +271,7 @@ export function useProviderConnectionMutation(input: Readonly<{
                         },
                     });
                 }
+                onSuccess?.(result);
                 return result;
             } finally {
                 if (inFlightByRequestKey.current.get(requestKey) === operation) {

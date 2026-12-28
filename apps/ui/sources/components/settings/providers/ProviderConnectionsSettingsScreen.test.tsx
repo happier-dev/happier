@@ -824,7 +824,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(run).toHaveBeenCalledTimes(1);
     });
 
-    it('hands a found server it switched on to the caller that opened the Provider picker', async () => {
+    it.each([false, true])('hands a connected listener to the model picker exactly once (retry=%s)', async retry => {
         const query = state.describeReply as { data: ReturnType<typeof createProviderConnectionsDescribeFixture> };
         query.data = createProviderConnectionsDescribeFixture({ ...query.data, discoveryCandidates: [{
             v: 1, machineId: machine.id, contributionKey: 'happier.provider.ollama/ollama', providerName: 'Ollama',
@@ -832,19 +832,30 @@ describe('ProviderConnectionsSettingsScreen', () => {
             candidateId: 'discovery-candidate:v1:handed-on', evidence: { kind: 'attributed_listener' },
             ownership: 'adopted', connection: { status: 'enable_default' },
         }] });
+        if (retry) run.mockResolvedValueOnce({ status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable', { machineId: machine.id }) });
         run.mockImplementationOnce((request: { connectionId: string }) => ({ status: 'success', action: 'enableDetected',
             connection: createProviderConnectionViewFixture({ connectionId: request.connectionId }) }));
-        const { openProviderAddModal } = await import('./add/openProviderAddModal');
-        const onCreated = vi.fn();
+        const { openAddProviderForPicker } = await import('@/components/sessions/modelPicker/openAddProviderForPicker');
+        const onAdded = vi.fn();
         const caller = await renderScreen(React.createElement('Pressable', { testID: 'caller-add',
-            onPress: () => { openProviderAddModal({ onCreated }); } }));
+            onPress: () => openAddProviderForPicker({
+                target: { machineId: machine.id, serverIdentityId: 'srv_provider_list' }, onAdded,
+            }),
+        }));
         const picker = await openProviderPicker(caller, 'caller-add');
         const found = () => picker.config().catalog.items.find((row: { kind: string }) => row.kind === 'found');
         await waitForHomeGovernance(() => expect(found()).toBeDefined());
         await picker.select(found().key);
         await picker.modal.pressByTestIdAsync('providers.add:primary');
-        await waitForHomeGovernance(() => expect(onCreated).toHaveBeenCalledExactlyOnceWith(
-            { connectionId: run.mock.calls[0]![0].connectionId, label: 'Ollama' }));
+        if (retry) {
+            const retryId = 'provider-error-action:provider_endpoint_unreachable';
+            await waitForHomeGovernance(() => expect(picker.modal.findByTestId(retryId)).not.toBeNull());
+            expect(onAdded).not.toHaveBeenCalled();
+            await picker.modal.pressByTestIdAsync(retryId);
+            expect(run.mock.calls[1]?.[0]).toEqual(run.mock.calls[0]?.[0]);
+        }
+        await waitForHomeGovernance(() => expect(onAdded).toHaveBeenCalledExactlyOnceWith(
+            { connectionId: run.mock.calls[0]![0].connectionId, label: 'Ollama', added: true }));
         expect(picker.onClose).toHaveBeenCalledTimes(1);
         expect(routerPush).not.toHaveBeenCalled();
     });

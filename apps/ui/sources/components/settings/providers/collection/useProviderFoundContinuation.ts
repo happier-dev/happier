@@ -14,7 +14,7 @@ import { newProviderRoute, providerCandidatePendingKey, providerInstallationPend
 type ProviderFoundContinuation = Readonly<{
     mutation: ReturnType<typeof useProviderConnectionMutation>;
     selectionError: ProviderErrorV1 | null;
-    connectDetectedCandidate: (candidate: ProviderDiscoveryCandidateV1) => ReturnType<ReturnType<typeof useProviderConnectionMutation>['run']>;
+    connectDetectedCandidate: (candidate: ProviderDiscoveryCandidateV1, onConnected?: (connectionId: string) => void) => ReturnType<ReturnType<typeof useProviderConnectionMutation>['run']>;
     startLocalInstallation: (installation: Readonly<{ contributionKey: string }>) => ReturnType<ReturnType<typeof useProviderConnectionMutation>['run']>;
 }>;
 
@@ -37,7 +37,7 @@ export function useProviderFoundContinuation(input: Readonly<{
     const mutation = useProviderConnectionMutation({ resolveTarget: resolveCurrentTarget, serverId,
         initiatingLifetime: accountAddressAvailable ? undefined : null, refresh: input.refresh });
     const [selectionError, setSelectionError] = React.useState<ProviderErrorV1 | null>(null);
-    const connectDetectedCandidate = async (candidate: ProviderDiscoveryCandidateV1) => {
+    const connectDetectedCandidate = async (candidate: ProviderDiscoveryCandidateV1, onConnected?: (connectionId: string) => void) => {
         if (!machineId || !resolveCurrentTarget()) return null;
         setSelectionError(null);
         const candidateId = candidate.candidateId;
@@ -58,6 +58,7 @@ export function useProviderFoundContinuation(input: Readonly<{
         const result = await mutation.run({ action: 'enableDetected', machineId, connectionId, candidateId,
             displayName: null, savedSecretId: null }, providerCandidatePendingKey(candidate), {
             presentUserConfirmation: { actionId: PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.enableDetected },
+            onSuccess: onConnected ? result => { if ('connection' in result) onConnected(result.connection.connectionId); } : undefined,
         });
         if (result?.status === 'error' && result.error.code === 'provider_secret_missing') {
             if (candidate.connection.status === 'matched') input.openConnection(candidate.connection.connectionId);
