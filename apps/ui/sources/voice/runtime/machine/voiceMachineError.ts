@@ -14,6 +14,7 @@ import { CONNECTED_SERVICE_BINDING_UNSUPPORTED } from '@happier-dev/protocol/ses
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 
+import { VoiceMachineFailure } from './VoiceMachineFailure';
 import type {
     VoiceMachineError,
     VoiceMachineErrorPhase,
@@ -28,17 +29,6 @@ import { isVoiceHomeUnreachableFailure } from '@/voice/runtime/voiceHomeUnreacha
 import { isAbortError } from '@/sync/http/abortError';
 
 export type { VoiceMachineError, VoiceMachineErrorKind };
-
-/** Carries a failure's typed identity from its producer to the lifecycle owner. */
-export class VoiceMachineFailure extends Error {
-    constructor(
-        readonly kind: VoiceMachineErrorKind,
-        readonly code: string,
-        cause: unknown,
-    ) {
-        super(code, { cause });
-    }
-}
 
 const durableFailureKinds = new Set<VoiceMachineErrorKind>([
     'mic_permission_denied', 'mic_unavailable', 'mic_permission_revoked', 'mic_ended', 'mic_plateau',

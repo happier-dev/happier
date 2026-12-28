@@ -18,7 +18,7 @@ import { decodeBase64 } from '@/encryption/base64';
 import { openAes256GcmBytes, sealAes256GcmBytes } from '@/encryption/aes256GcmBytes';
 import type { PeerTcpTunnelClientStream } from '@/sync/domains/machines/peer/mediation/tunnel';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
-import { VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
+import { VoiceMachineFailure } from '@/voice/runtime/machine/VoiceMachineFailure';
 import { DaemonSpeechRelayDisconnectedError } from './DaemonSpeechRelayDisconnectedError';
 import type { DaemonSpeechStreamRelayEncryptionFailure } from './daemonSpeechStreamDiagnostics';
 

@@ -12,7 +12,8 @@ import {
 } from '@/voice/transcript/voiceConversationTranscript';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { transitionVoiceRuntimeToIdle } from '@/voice/runtime/machine/voiceConversationRuntimeHelpers';
-import { classifyVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
+import { classifyVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import { VoiceMachineFailure } from '@/voice/runtime/machine/VoiceMachineFailure';
 import { voiceOutputStatusStore } from '@/voice/runtime/outputStatus/voiceOutputStatusStore';
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
@@ -64,7 +65,7 @@ type VoiceAgentSessionsLike = Readonly<{
   ) => Promise<{ assistantText: string; actions?: ReadonlyArray<unknown> }>;
 }>;
 
-export { VoiceMachineFailure as VoiceTextTurnError } from '@/voice/runtime/machine/voiceMachineError';
+export { VoiceMachineFailure as VoiceTextTurnError } from '@/voice/runtime/machine/VoiceMachineFailure';
 
 export async function sendVoiceTextTurn(params: {
   sessionId: string;
