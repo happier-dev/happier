@@ -15,10 +15,13 @@ import { createScmBackendSettingsRegistry } from '@/scm/settings/scmBackendSetti
 import { useDaemonScmContributionCatalog } from '@/scm/registry/useDaemonScmContributionCatalog';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { buildMachineAdministrationTargetRouteParams } from '@/sync/domains/machines/administration/targetSelection';
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import type { ScmCommitStrategy } from '@/scm/settings/commitStrategy';
 import type { ScmDiffArea } from '@happier-dev/protocol/scm/workingSnapshot';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildConnectedServiceSetupRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { getLanguageEnglishName, getLanguageNativeName, SUPPORTED_LANGUAGE_CODES, t, type TranslationKey } from '@/text';
 import type { ImageBackground, ImageBackgroundByKind } from '@/sync/domains/settings/registry/local/localSettingDefinitions.files';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -711,18 +714,24 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                     description={t('settingsSourceControl.page.services.description')}
                 >
                     {hostingProviders.map((provider) => {
-                        const serviceId = provider.serviceId;
+                        const authService = provider.serviceId !== null ? provider.authService : null;
                         return (
                         <Item
                             key={provider.providerId}
                             title={provider.title}
                             subtitle={describeProjectedMetadata(provider.description)}
-                            onPress={!contributionCatalogIsStale && serviceId ? () => push({
-                                pathname: '/(app)/settings/connected-services/[serviceId]',
-                                params: { serviceId },
-                            }) : undefined}
+                            onPress={!contributionCatalogIsStale && authService ? () => {
+                                const route = buildConnectedServiceSetupRoute({
+                                    kind: 'service',
+                                    serviceKey: buildQualifiedPluginContributionKey(authService),
+                                });
+                                push({ ...route, params: {
+                                    ...route.params,
+                                    ...(executionTarget ? buildMachineAdministrationTargetRouteParams(executionTarget.target) : {}),
+                                } });
+                            } : undefined}
                             disabled={contributionCatalogIsStale}
-                            showChevron={!contributionCatalogIsStale && provider.serviceId !== null}
+                            showChevron={!contributionCatalogIsStale && authService !== null}
                         />
                         );
                     })}

@@ -505,8 +505,8 @@ describe('SourceControlSettingsView', () => {
         expect(screen.findRowByTitle('Acme Forge Enterprise')).toBeTruthy();
         screen.pressRowByTitle('Acme Forge Enterprise');
         expect(routerPush).toHaveBeenCalledWith({
-            pathname: '/(app)/settings/connected-services/[serviceId]',
-            params: { serviceId: 'forge-cloud' },
+            pathname: '/(app)/settings/connected-services/connect',
+            params: { service: 'acme.scm/forge-account', serverIdentityId: HOME_IDENTITY, machineId: machine.id },
         });
 
     });

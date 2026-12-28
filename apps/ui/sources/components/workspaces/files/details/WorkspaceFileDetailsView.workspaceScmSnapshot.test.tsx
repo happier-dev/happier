@@ -136,6 +136,48 @@ describe('WorkspaceFileDetailsView (workspace SCM snapshot)', () => {
         expect(contentPanel?.props.lineSelectionEnabled).toBe(true);
     });
 
+    it('stages the chosen pending line after Select lines switches from the combined diff', async () => {
+        fixture.storage.getState().applySettingsLocal({
+            scmCommitStrategy: 'git_staging',
+            scmDefaultDiffModeByBackend: { git: 'both' },
+        });
+        workspaceSnapshot = {
+            ...workspaceSnapshot,
+            entries: workspaceSnapshot.entries.map(entry => ({
+                ...entry, hasIncludedDelta: true, includeStatus: 'M',
+                stats: { ...entry.stats, includedAdded: 1, includedRemoved: 1 },
+            })),
+        };
+        const header = 'diff --git a/src/a.txt b/src/a.txt\n--- a/src/a.txt\n+++ b/src/a.txt\n';
+        fileDiff = header + '@@ -1 +1 @@\n-index\n+working\n';
+        fileText = 'working';
+
+        const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
+        const screen = await renderFileScreen(
+            <WorkspaceFileDetailsView scopeId="project:combined-diff" scope={fixture.scope}
+                filePath={activeFilePath} sessionIdForAugmentation={null} />,
+        );
+        try {
+            const toolbar = () => screen.findByType(FilePageHeader);
+            expect(toolbar().props.diffMode).toBe('both');
+            const selectLines = toolbar().props.menuActions.find((action: { id: string }) => action.id === 'selectLines');
+            expect(selectLines).toBeDefined();
+            nextDiff = () => header + '@@ -1 +1 @@\n-staged\n+pending\n';
+            await act(async () => { selectLines.onSelect(); });
+            await flushHookEffects({ cycles: 20 });
+            expect(toolbar().props.diffMode).toBe('pending');
+            expect(screen.findByType(FileContentPanel).props.diffContent).toContain('+pending');
+            expect(toolbar().props.lineSelectionActive).toBe(true);
+            await act(async () => { screen.findByType(FileContentPanel).props.onToggleLine('additions:1'); });
+            await act(async () => { await toolbar().props.onApplySelectedLines(); });
+            expect(fixture.requests.filter(request => request.method === RPC_METHODS.SCM_CHANGE_INCLUDE)).toEqual([
+                expect.objectContaining({ payload: expect.objectContaining({
+                    patch: header + '@@ -1,1 +1,2 @@\n staged\n+pending\n',
+                }) }),
+            ]);
+        } finally { await screen.unmount(); }
+    });
+
     it('owns range selection state and passes it to file content while selecting commit lines', async () => {
         // Select lines is a commit-selection write: the ⋯ item exists only with SCM writes on.
 

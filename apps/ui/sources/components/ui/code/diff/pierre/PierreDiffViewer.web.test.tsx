@@ -190,7 +190,7 @@ describe('PierreDiffViewer (web)', () => {
             else Reflect.deleteProperty(document, 'caretPositionFromPoint');
         }
     });
-    it('commits a real shadow-row touch on click before line selection, while gutter and cancelled selection gestures remain owned by Pierre', async () => {
+    it('commits a real shadow-row touch on click before line selection, without losing an ordinary line-number click to range selection', async () => {
         const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
         const { FileDiff } = await import('@pierre/diffs');
         const patch = '--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-before();\n+target();\n';
@@ -234,10 +234,12 @@ describe('PierreDiffViewer (web)', () => {
             // A platform text-selection cancellation must never turn its later release/click into a name tap.
             await renderer.act(async () => { dispatch('pointerdown', token); dispatch('contextmenu', token); dispatch('pointerup', token); dispatch('click', token); });
             expect(activate).not.toHaveBeenCalled();
+            select.mockClear();
             const gutter = shadow.querySelector('[data-column-number="1"][data-line-type="change-addition"]')!;
             await renderer.act(async () => { dispatch('pointerdown', gutter); dispatch('pointerup', gutter); dispatch('click', gutter); });
             expect(activate).not.toHaveBeenCalled();
-            expect(range.mock.calls.some(([lines]) => lines.some((line: { newLine: number | null }) => line.newLine === 1))).toBe(true);
+            expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ newLine: 1 }));
+            expect(range).not.toHaveBeenCalled();
         } finally {
             await screen.unmount(); instance.cleanUp(); detach();
             if (replaceSync) Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', replaceSync);
@@ -697,7 +699,7 @@ describe('PierreDiffViewer (web)', () => {
         const before = lines.find(line => line.kind === 'remove')!;
         const after = lines.find(line => line.kind === 'add')!;
         const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
-        const screen = await renderScreen(<PierreDiffViewer mode="unified" unifiedDiff={patch} interactionMode="commitSelection"
+        const screen = await renderScreen(<PierreDiffViewer mode="unified" unifiedDiff={patch} interactionMode="commitSelection" rangeSelectionActive
             selectedLineIds={new Set([before.id, after.id])} onPressLineRange={onPressLineRange} onPressLine={onPressLine} />);
         const call = fileDiffSpy.mock.calls.at(-1)?.[0];
         expect(call.options.enableLineSelection).toBe(true);

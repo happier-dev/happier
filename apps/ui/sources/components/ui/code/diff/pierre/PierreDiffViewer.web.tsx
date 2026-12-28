@@ -800,7 +800,11 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         return codeLinesByAdditionLine?.get(lineNumber) ?? null;
     }, [codeLinesByAdditionLine, codeLinesByDeletionLine]);
 
-    const rangeSelectionEnabled = (props.interactionMode ?? 'read') !== 'read' && Boolean(props.onPressLineRange);
+    const commitSelection = props.interactionMode === 'commitSelection';
+    // Pierre's controlled range can consume a repeated gutter click as a null range.
+    // In commit selection, let the line toggle own the gutter until Range is active.
+    const rangeSelectionEnabled = (props.interactionMode ?? 'read') !== 'read'
+        && Boolean(props.onPressLineRange) && (!commitSelection || props.rangeSelectionActive === true);
     const selectedLines = React.useMemo<SelectedLineRange | null>(() => {
         const selected = codeLines?.filter(line => !line.renderIsHeaderLine && props.selectedLineIds?.has(line.id));
         const first = selected?.[0];
@@ -1107,11 +1111,13 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             onLineSelected,
             lineHoverHighlight: hasPressAddComment ? 'line' : options.lineHoverHighlight,
             onLineClick: hasPressLine ? onLineClick : undefined,
-            onLineNumberClick: hasPressAddComment && !rangeSelectionEnabled ? onLineNumberClick : undefined,
+            onLineNumberClick: rangeSelectionEnabled ? undefined
+                : hasPressAddComment ? onLineNumberClick
+                : commitSelection && hasPressLine ? onLineClick : undefined,
         };
 
         return withClicks;
-    }, [hasPressAddComment, hasPressLine, needsCodeLines, onLineClick, onLineNumberClick, onLineSelected, options, rangeSelectionEnabled]);
+    }, [commitSelection, hasPressAddComment, hasPressLine, needsCodeLines, onLineClick, onLineNumberClick, onLineSelected, options, rangeSelectionEnabled]);
 
     const renderGutterUtility = React.useCallback((getHoveredLine: () => { lineNumber: number; side: 'additions' | 'deletions' } | undefined) => {
         if (!props.onPressAddComment) return null;

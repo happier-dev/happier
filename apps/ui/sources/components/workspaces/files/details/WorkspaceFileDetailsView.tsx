@@ -937,7 +937,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         : EMPTY_WORKSPACE_FILE_VIEWER_MATCHES,
     [canOpenPathViewer, fileEntry?.stats.isBinary, filePath, viewerCandidates]);
     const readForEdit = fileView.mode === 'edit' && !evidenceOnly;
-    const { fileContent, diffContent, setDiffContent, isLoading, isDiffLoading, error, fileWriteSupported, setFileWriteSupported, staleSince, lastOwnWriteHash, tooLarge, refreshAll, readFileForSave, publishSavedFile } = useWorkspaceFileDetailsLoading({
+    const { fileContent, diffContent, isLoading, isDiffLoading, error, fileWriteSupported, setFileWriteSupported, staleSince, lastOwnWriteHash, tooLarge, refreshAll, readFileForSave, publishSavedFile } = useWorkspaceFileDetailsLoading({
         scope, filePath, diffMode,
         accountId: editorAccountScope?.accountId ?? null,
         fileEntryKind: fileEntry?.kind ?? null,
@@ -1001,43 +1001,32 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const effectiveLineSelectionEnabled = lineSelectionEnabled && commitSelectionModeActive;
     const displayedSelectedLineKeys = commitSelectionModeActive ? selectedLineKeys : appliedSelectedLineKeys;
 
-    const selectionResetKey = React.useMemo(
-        () => [
-            diffMode,
-            diffContent ?? '',
-            lineSelectionFingerprint ?? '',
-        ].join('\n'),
-        [diffContent, diffMode, lineSelectionFingerprint],
-    );
-    const previousSelectionResetRef = React.useRef<{
-        key: string;
-        diffContent: string | null;
+    const previousSelectionDiff = React.useRef<{
+        mode: typeof diffMode;
+        content: typeof diffContent;
+        fingerprint: typeof lineSelectionFingerprint;
     } | null>(null);
     React.useEffect(() => {
-        const previous = previousSelectionResetRef.current;
-        if (previous === null) {
-            previousSelectionResetRef.current = { key: selectionResetKey, diffContent };
-            return;
-        }
-        if (previous.key === selectionResetKey) return;
-        previousSelectionResetRef.current = { key: selectionResetKey, diffContent };
-        if (previous.diffContent === null && diffContent !== null) {
-            return;
-        }
+        const previous = previousSelectionDiff.current;
+        previousSelectionDiff.current = { mode: diffMode, content: diffContent, fingerprint: lineSelectionFingerprint };
+        if (previous === null || (
+            previous.mode === diffMode && previous.fingerprint === lineSelectionFingerprint
+            && (previous.content === null || previous.content === diffContent)
+        )) return;
         setSelectedLineKeys(new Set());
         setCommitSelectionModeActive(false);
         setRangeSelectionActive(false);
         setReviewCommentModeActive(false);
-    }, [diffContent, selectionResetKey]);
+    }, [diffContent, diffMode, lineSelectionFingerprint]);
 
     React.useEffect(() => {
-        if (!lineSelectionCanStart) {
+        if (!lineSelectionCanStart && !(isDiffLoading && diffContent === null)) {
             setSelectedLineKeys(new Set());
             setCommitSelectionModeActive(false);
             setRangeSelectionActive(false);
             setReviewCommentModeActive(false);
         }
-    }, [lineSelectionCanStart]);
+    }, [diffContent, isDiffLoading, lineSelectionCanStart]);
 
     const language = getFileLanguageFromPath(filePath);
     // Binary bytes under a text-looking name (`firmware.bin`) are a binary file, not a "Text file" (FV2b).
@@ -1403,15 +1392,18 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const onStartLineSelection = React.useCallback(() => {
         if (!lineSelectionCanStart) return;
         setReviewCommentModeActive(false);
+        patchFileView({ mode: 'diff' });
         setDisplayMode('diff');
         if (!lineSelectionEnabled) {
-            setDiffContent(null);
-            setDiffMode(hasPendingDelta ? 'pending' : 'included');
+            const side = hasPendingDelta ? 'pending' : 'included';
+            // The chosen side's first diff takes over this selection as soon as it loads.
+            previousSelectionDiff.current = { mode: side, content: null, fingerprint: lineSelectionFingerprint };
+            setDiffMode(side);
         }
         setSelectedLineKeys(new Set(appliedSelectedLineKeys));
         setCommitSelectionModeActive(true);
         setRangeSelectionActive(false);
-    }, [appliedSelectedLineKeys, hasPendingDelta, lineSelectionCanStart, lineSelectionEnabled]);
+    }, [appliedSelectedLineKeys, hasPendingDelta, lineSelectionCanStart, lineSelectionEnabled, lineSelectionFingerprint, patchFileView, setDiffMode]);
 
     const onStartRangeSelection = React.useCallback(() => {
         if (!lineSelectionEnabled || !commitSelectionModeActive) return;
