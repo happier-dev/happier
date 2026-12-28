@@ -431,7 +431,11 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             expect.soft(await readFiredTurnIds(trigger.id)).toEqual([]);
 
             const failedTurnId = "turn-failed-tests";
-            await runTurn(failedTurnId, [[runner, 1], [`false && ${runner}; echo done`, 0]]);
+            await runTurn(failedTurnId, [[runner, 1], [`false && ${runner}; echo done`, 0], ["node --version --test", 0]]);
+            expect.soft(await readFiredTurnIds(trigger.id)).toEqual([failedTurnId]);
+
+            await writeFile(join(directory, "passing.test.cjs"), 'require("node:test")("sample", () => {});\n');
+            await runTurn("turn-repaired-tests", [[runner, 1], ["node --test passing.test.cjs", 0]]);
             expect(await readFiredTurnIds(trigger.id)).toEqual([failedTurnId]);
         } finally {
             lifecycle.dispose();

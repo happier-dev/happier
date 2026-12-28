@@ -375,6 +375,62 @@ describe('createSessionTurnLifecycle', () => {
         turn('runner help', ['pytest --help | tail -5', 'For example:\n1 failed']);
         turn('script help', ['npm test --help', 'For example:\n1 failed']);
         turn('failure before help', ['pytest', '1 failed'], ['pytest --help', 'Usage: pytest [options]']);
+        const runningCommands = [
+            'pytest -q',
+            'python -m pytest -q',
+            'python -I -m pytest',
+            'python3 -X dev -m pytest',
+            'time -p pytest',
+            'TIMEFORMAT=short time pytest',
+            'timeout -s TERM 20s pytest',
+            'env -u PYTEST_ADDOPTS pytest',
+            'env NODE_ENV=test npx jest',
+            'env -u CI FOO_BAR=1 pytest',
+            './node_modules/.bin/vitest run sample.test.ts',
+            'pnpm --dir web exec vitest run sample.test.ts',
+            'npm exec --package vitest -- vitest run',
+            'npx --yes jest',
+            'bunx vitest run',
+            'yarn jest',
+            'bun test',
+            'uv run --with pytest pytest -q',
+            'uv run --env-file .env pytest',
+            'npm --cache .npm-cache test',
+            'pnpm dlx vitest run',
+            'yarn dlx --package vitest vitest run',
+            'yarn workspaces foreach --all run test',
+            'bun x vitest run',
+            'npm exec -- cross-env NODE_ENV=test vitest run',
+            'poetry run pytest',
+            'bundle exec rspec',
+            'playwright test',
+            'node --require ./test-setup.cjs --test sample.test.cjs',
+            'npm run test:unit',
+            'go test ./...',
+            'cargo test --workspace',
+            './gradlew -q test',
+        ];
+        for (const command of runningCommands) {
+            turn(`fails: ${command}`, [command, '1 failed', true]);
+            turn(`passes: ${command}`, [command, '1 failed', true], [command, '1 passed']);
+        }
+
+        const nonRunningCommands = [
+            'pytest --collect-only',
+            'pytest --version',
+            'pnpm exec vitest list',
+            'pnpm add test',
+            'pnpm install test',
+            'pnpm run build --mode test',
+            'npm run build -- test',
+            'npm run build -- pytest',
+            'uv pip install pytest',
+            'node --version --test',
+        ];
+        for (const command of nonRunningCommands) {
+            turn(`failure before ${command}`, ['pytest -q', '1 failed', true], [command, 'done']);
+            turn(command, [command, '1 failed']);
+        }
         turn('many lines', ['npm test', `${'\n'.repeat(100_000)}6 passed`]);
         turn('denied', ['npm run test:unit', 'The user refused this command', true]);
         turn('refused rerun', ['npm test', '1 failed', true], ['npm test', 'The user refused this command', true]);
@@ -383,13 +439,50 @@ describe('createSessionTurnLifecycle', () => {
         lifecycle.dispose();
 
         const terminal = mutations.filter(mutation => mutation.action === 'complete');
-        const expected = ['piped', 'structured', 'cut off', 'failure before skipped rerun', 'failure before a commented rerun', 'failure before an echoed status', 'first runner failure', 'skipped rerun', 'built first', 'failure before help', 'refused rerun'];
+        for (const command of nonRunningCommands) {
+            expect.soft(terminal.find(mutation => mutation.turnId === command)?.automationLifecycleFacts?.testsFailed).toBeUndefined();
+        }
+        for (const command of runningCommands) {
+            expect.soft(terminal.find(mutation => mutation.turnId === `fails: ${command}`)?.automationLifecycleFacts?.testsFailed,
+                command).toBe(true);
+            expect.soft(terminal.find(mutation => mutation.turnId === `passes: ${command}`)?.automationLifecycleFacts?.testsFailed,
+                command).toBeUndefined();
+        }
+        const expected = ['piped', 'structured', 'cut off', 'failure before skipped rerun', 'failure before a commented rerun', 'failure before an echoed status', 'first runner failure', 'skipped rerun', 'built first', 'failure before help', ...runningCommands.map(command => `fails: ${command}`), ...nonRunningCommands.map(command => `failure before ${command}`), 'refused rerun'];
         expect.soft(terminal.filter(mutation => mutation.automationLifecycleFacts?.testsFailed).map(mutation => mutation.turnId))
             .toEqual(expected);
         expect(terminal.filter(mutation => matchesAutomationSessionLifecycleFilter(
             { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] },
             mutation.automationLifecycleFacts,
         )).map(mutation => mutation.turnId)).toEqual(expected);
+    });
+
+    it.each([
+        { length: 'short', optionCount: 36 },
+        { length: 'long', optionCount: 50_000 },
+    ])('classifies a $length Node command with repeated options in under a second', async ({ optionCount }) => {
+        const sessionId = 'node-options-session';
+        const turnId = 'node-options-turn';
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(mutation); } },
+        });
+        let at = 0;
+        const observe = (event: Readonly<Record<string, unknown>>) => lifecycle.observeRuntimeEvent(
+            canonicalRuntimeEvent({ sessionId, turnId, emittedAtMs: ++at, ...event }));
+        try {
+            observe({ kind: 'turn-start' });
+            const command = `node ${'--require '.repeat(optionCount)}entry.js --test-only`;
+            const startedAt = performance.now();
+            observe({ kind: 'tool-call', toolName: 'Bash', toolCallId: 'node-command', input: { command } });
+            expect(performance.now() - startedAt).toBeLessThan(1_000);
+            observe({ kind: 'tool-result', toolCallId: 'node-command', output: '1 failed', isError: true });
+            observe({ kind: 'turn-complete' });
+            await lifecycle.drainAcceptedLifecycle();
+            expect(mutations.find(mutation => mutation.action === 'complete')?.automationLifecycleFacts?.testsFailed).toBeUndefined();
+        } finally {
+            lifecycle.dispose();
+        }
     });
 
     it('leaves a quiet native turn active without scheduling silence diagnostics', async () => {

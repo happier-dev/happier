@@ -121,8 +121,109 @@ export function resolvePullRequestCallResult(
         : evidence.action;
 }
 
-const testRunnerCommand = /^(?:(?:npx|bunx|npm|pnpm|yarn|bun|uv|poetry|bundle|python3?|env|time|timeout)\s(?:(?!(?:add|install|i|remove|view|why)\s)\S+\s)*)?(?:\S*\/)?(?:vitest|jest|pytest|mocha|rspec|phpunit|playwright test|node (?:\S+ )*--test)(?:\s|$)/;
-const testScriptCommand = /^(?:npm|pnpm|yarn|bun|deno|go|cargo|dotnet|swift|mix|make|rake|rails|composer|mvn|gradle|\S*\/(?:mvnw|gradlew))\s(?:.*\s)?test(?::\S+)?(?:\s|$)/;
+const launcherOptionsWithValue = new Set([
+    '--dir', '--prefix', '--filter', '--filter-prod', '--cwd', '--package', '--workspace', '--config',
+    '--directory', '--project', '--gemfile', '--with', '--with-editable', '--with-requirements',
+    '--group', '--extra', '--python', '--index', '--default-index', '--env-file',
+    '--cache', '--userconfig', '--registry', '--from', '-C', '-F', '-p', '-w', '-c',
+]);
+const envOptionsWithValue = new Set(['-u', '--unset', '-C', '--chdir']);
+const timeOptionsWithValue = new Set(['-f', '--format', '-o', '--output']);
+const timeoutOptionsWithValue = new Set(['-k', '--kill-after', '-s', '--signal']);
+const pythonOptionsWithValue = new Set(['-W', '-X', '--check-hash-based-pycs']);
+const dependencyCommands = new Set(['add', 'install', 'i', 'remove', 'view', 'why']);
+
+function afterOptions(
+    words: readonly string[], index: number, withValue: ReadonlySet<string>, stopAt?: string,
+): number {
+    while (words[index]?.startsWith('-') && words[index] !== stopAt) {
+        const option = words[index]!;
+        if (option === '--') return index + 1;
+        index += withValue.has(option) ? 2 : 1;
+    }
+    return index;
+}
+
+function isTestRun(words: readonly string[]): boolean {
+    if (isHelp(words) || words.includes('--version')) return false;
+    let index = 0;
+    while (index < words.length) {
+        const command = words[index]!;
+        switch (command) {
+            case 'env': case 'cross-env':
+                index = command === 'env' ? afterOptions(words, index + 1, envOptionsWithValue) : index + 1;
+                while (/^[A-Za-z_]\w*=/.test(words[index] ?? '')) index++;
+                continue;
+            case 'time':
+                index = afterOptions(words, index + 1, timeOptionsWithValue);
+                continue;
+            case 'timeout':
+                index = afterOptions(words, index + 1, timeoutOptionsWithValue) + 1;
+                continue;
+            case 'python': case 'python3':
+                index = afterOptions(words, index + 1, pythonOptionsWithValue, '-m');
+                if (words[index] === '-m') index++;
+                continue;
+            case 'npm': case 'pnpm': case 'yarn': case 'bun': {
+                index = afterOptions(words, index + 1, launcherOptionsWithValue);
+                if (command === 'yarn' && words[index] === 'workspace') index += 2;
+                if (command === 'yarn' && words[index] === 'workspaces' && words[index + 1] === 'foreach') {
+                    index = afterOptions(words, index + 2, launcherOptionsWithValue);
+                }
+                if (command === 'pnpm' && words[index] === 'recursive') index++;
+                const subcommand = words[index] ?? '';
+                if (dependencyCommands.has(subcommand)) return false;
+                if (subcommand === 'exec'
+                    || (subcommand === 'x' && (command === 'npm' || command === 'bun'))
+                    || (subcommand === 'dlx' && (command === 'pnpm' || command === 'yarn'))) {
+                    index = afterOptions(words, index + 1, launcherOptionsWithValue);
+                    continue;
+                }
+                if (subcommand === 'run' || subcommand === 'run-script') {
+                    index = afterOptions(words, index + 1, launcherOptionsWithValue);
+                }
+                if (/^test(?::\S+)?$/.test(words[index] ?? '')) return true;
+                if (command === 'npm' && subcommand !== 'run' && subcommand !== 'run-script') return false;
+                continue;
+            }
+            case 'npx': case 'bunx':
+                index = afterOptions(words, index + 1, launcherOptionsWithValue);
+                continue;
+            case 'uv': case 'poetry': case 'bundle': {
+                index = afterOptions(words, index + 1, launcherOptionsWithValue);
+                if (command === 'uv' && words[index] === 'tool') index++;
+                if (words[index] !== (command === 'bundle' ? 'exec' : 'run')) return false;
+                index = afterOptions(words, index + 1, launcherOptionsWithValue);
+                continue;
+            }
+        }
+
+        const executable = command.slice(Math.max(command.lastIndexOf('/'), command.lastIndexOf('\\')) + 1);
+        switch (executable) {
+            case 'node':
+                for (let argument = index + 1; argument < words.length; argument++) {
+                    if (words[argument] === '--') return false;
+                    if (words[argument] === '--test') return true;
+                }
+                return false;
+            case 'pytest':
+                return !words.slice(index + 1).some(word => /^--(?:collect-only|collectonly|co)$/.test(word));
+            case 'vitest':
+                return words[afterOptions(words, index + 1, launcherOptionsWithValue)] !== 'list';
+            case 'playwright':
+                return words[index + 1] === 'test';
+            case 'jest': case 'mocha': case 'rspec': case 'phpunit':
+                return true;
+            case 'deno': case 'go': case 'cargo': case 'dotnet': case 'swift': case 'mix':
+            case 'make': case 'rake': case 'rails': case 'composer': case 'mvn': case 'gradle':
+            case 'mvnw': case 'gradlew':
+                return words.slice(index + 1).some(word => /^test(?::\S+)?$/.test(word));
+            default:
+                return false;
+        }
+    }
+    return false;
+}
 
 type TestRunCallEvidence = Readonly<{
     command: string;
@@ -134,11 +235,7 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     const command = extractShellCommand(input);
     if (!command) return null;
     const parts = readShellCommandParts(command);
-    const runner = parts.map(({ words }) => {
-        if (isHelp(words)) return false;
-        const line = words.join(' ');
-        return testRunnerCommand.test(line) || testScriptCommand.test(line);
-    }).lastIndexOf(true);
+    const runner = parts.map(({ words }) => isTestRun(words)).lastIndexOf(true);
     if (runner < 0) return null;
     const hasOwnSuccess = runner >= firstCommandWithOwnSuccess(parts);
     const build = /^pnpm build(?:\s|$)/;
