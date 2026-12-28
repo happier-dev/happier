@@ -113,6 +113,8 @@ describe('Session-attributed background programs & listening TCP ports (U4)', ()
                     id: `entry-${port}`, machineId: 'machine', port, protocol: 'tcp', detectedAt: 1, lastSeenAt: 1,
                     state: 'listening', source: 'detected', address: { kind: 'loopback', host: '127.0.0.1', family: 'ipv4' },
                     provenance: { process: { pid, lineagePids: [], command: '', redacted: true } },
+                    labels: [], diagnostics: [],
+                    confidence: 'high', processOwnershipConfidence: 'high', workspaceAssociationConfidence: 'low',
                 })),
             },
         }).map(program => program.pid);
