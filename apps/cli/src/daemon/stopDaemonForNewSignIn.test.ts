@@ -14,9 +14,17 @@ import { spawnDaemonLifecycleOwner } from '@/testkit/process/daemonLifecycleOwne
 import { stopDaemonForNewSignIn } from './stopDaemonForNewSignIn';
 
 // Stopping a daemon, starting a detached one and running the service command are process boundaries.
-const os = vi.hoisted(() => ({ events: [] as string[], serviceEnv: undefined as NodeJS.ProcessEnv | undefined, serviceExit: 0 }));
+const os = vi.hoisted(() => ({ events: [] as string[], serviceEnv: undefined as NodeJS.ProcessEnv | undefined, serviceExit: 0,
+  status: 'stopped' as 'stopped' | 'not_running', whileStopping: undefined as (() => void) | undefined }));
 vi.mock('@/daemon/controlClient', async importOriginal => ({ ...await importOriginal<typeof import('@/daemon/controlClient')>(),
-  stopDaemon: async () => { os.events.push('stop'); return { status: 'stopped', method: 'graceful' }; } }));
+  stopDaemon: async ({ signal }: { signal?: AbortSignal } = {}) => {
+    os.events.push('stop');
+    os.whileStopping?.();
+    // The daemon was already asked to stop: a cancelled wait leaves early, and the daemon still goes down.
+    signal?.throwIfAborted();
+    os.events.push('stop settled');
+    return { status: os.status, method: 'graceful' };
+  } }));
 vi.mock('@/daemon/restartDaemonAndWait', async importOriginal => ({ ...await importOriginal<typeof import('@/daemon/restartDaemonAndWait')>(),
   restartDaemonAndWait: async () => { os.events.push('detached start'); return { ok: true }; } }));
 vi.mock('child_process', async importOriginal => {
@@ -42,14 +50,11 @@ afterEach(async () => {
   owner = undefined;
   env.restore();
   reloadConfiguration();
-  Object.assign(os, { events: [], serviceEnv: undefined, serviceExit: 0 });
+  Object.assign(os, { events: [], serviceEnv: undefined, serviceExit: 0, status: 'stopped', whileStopping: undefined });
 });
 
-it.each([
-  { startedBy: 'background-service', serviceExit: 0, expected: ['stop', 'service start'] },
-  { startedBy: 'background-service', serviceExit: 1, expected: ['stop', 'service start', 'detached start'] },
-  { startedBy: 'manual', serviceExit: 0, expected: ['stop', 'detached start'] },
-] as const)('starts a daemon again the way it ran ($startedBy, service exit $serviceExit)', async ({ startedBy, serviceExit, expected }) => {
+async function withRunningDaemon(startedBy: 'background-service' | 'manual',
+  run: (runtime: ReturnType<typeof resolveDaemonServiceCliRuntimeFromEnv>) => Promise<void>): Promise<void> {
   await withTempDir('happier-new-sign-in-daemon-', async homeDir => {
     const happierHomeDir = join(homeDir, '.happier');
     env.patch({ HAPPIER_HOME_DIR: happierHomeDir, HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux', HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
@@ -66,14 +71,48 @@ it.each([
     writeDaemonState({ pid: owner.pid, httpPort: 43150, startedAt: Date.now(), startedWithCliVersion: configuration.currentCliVersion,
       startedWithPublicReleaseChannel: 'stable', startupSource: startedBy,
       ...(startedBy === 'manual' ? {} : { serviceLabel: resolveDaemonServicePaths(runtime).label }) });
+    await run(runtime);
+  });
+}
+
+it.each([
+  { startedBy: 'background-service', serviceExit: 0, expected: ['service start'] },
+  { startedBy: 'background-service', serviceExit: 1, expected: ['service start', 'detached start'] },
+  { startedBy: 'manual', serviceExit: 0, expected: ['detached start'] },
+] as const)('starts a daemon again the way it ran ($startedBy, service exit $serviceExit)', async ({ startedBy, serviceExit, expected }) => {
+  await withRunningDaemon(startedBy, async runtime => {
     os.serviceExit = serviceExit;
 
     const startAgain = await stopDaemonForNewSignIn();
-    expect(os.events).toEqual(['stop']);
+    expect(os.events).toEqual(['stop', 'stop settled']);
     expect(await startAgain()).toBe(true);
 
-    expect(os.events).toEqual(expected);
+    expect(os.events).toEqual(['stop', 'stop settled', ...expected]);
     if (startedBy === 'background-service') expect(os.serviceEnv).toMatchObject({ HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable',
       HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following', HAPPIER_DAEMON_SERVICE_INSTANCE_ID: runtime.instanceId });
+  });
+}, 120_000);
+
+it.each([
+  { startedBy: 'background-service', status: 'stopped', expected: ['stop', 'stop settled', 'service start'] },
+  { startedBy: 'manual', status: 'stopped', expected: ['stop', 'stop settled', 'detached start'] },
+  { startedBy: 'manual', status: 'not_running', expected: ['stop', 'stop settled'] },
+] as const)('leaves the computer as it was when the sign-in is cancelled while its daemon stops ($startedBy, $status)', async ({ startedBy, status, expected }) => {
+  await withRunningDaemon(startedBy, async () => {
+    const cancel = new AbortController();
+    const reason = new Error('sign-in cancelled');
+    Object.assign(os, { status, whileStopping: () => cancel.abort(reason) });
+
+    await expect(stopDaemonForNewSignIn(cancel.signal)).rejects.toBe(reason);
+
+    expect(os.events).toEqual(expected);
+  });
+}, 120_000);
+
+it('does not stop the daemon for a sign-in that was already cancelled', async () => {
+  await withRunningDaemon('manual', async () => {
+    const reason = new Error('sign-in cancelled');
+    await expect(stopDaemonForNewSignIn(AbortSignal.abort(reason))).rejects.toBe(reason);
+    expect(os.events).toEqual([]);
   });
 }, 120_000);
