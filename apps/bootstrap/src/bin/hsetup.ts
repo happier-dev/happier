@@ -195,6 +195,7 @@ export function createDefaultInteractiveKinds(): InteractiveSystemTaskKindMap {
       createProductionSetupRepairThisComputerInteractiveDeps(),
     ),
     'remote.ssh.bootstrapMachine.v1': systemTasks.createRemoteSshBootstrapMachineTaskKind({
+      materializeIdentityPrivateKey: systemTasks.materializeSshIdentityPrivateKeyToTempFile,
       resolveHostTrust: resolveRemoteSshHostTrustDefault,
       installRemoteCli: async ({ parsed, auth, knownHostsMode, signal, context }) => {
         const channel = parsed.channel ?? 'stable';

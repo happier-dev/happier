@@ -64,4 +64,27 @@ describe('retained SSH task', () => {
         expect(resumed.getCurrent().activeTaskSnapshot?.awaitingInput).toBe(false);
         await resumed.unmount();
     });
+
+    it.each([
+        [{ kind: 'auth.approveRemoteProvisioning', publicKey: 'remote-key' }, { approved: true }],
+        [{ kind: 'ssh.trustHost', host: 'build-box', target: 'build-box', port: 22, keyType: 'ssh-ed25519', fingerprint: 'SHA256:remote' }, { trusted: true }],
+    ])('answers the waiting desktop task for $kind instead of starting the set-up again', async (data, answer) => {
+        const manual = createManualSystemTaskRunner('tauri');
+        const form = {
+            sshUsername: '', sshHost: 'build-box', sshPort: '', sshAuth: 'agent' as const,
+            sshPassword: '', identityFilePath: '', identityPrivateKey: '', installRelayRuntime: false,
+        };
+        const hook = await renderHook(() => useRemoteSshBootstrapTask({ runner: manual.runner, relayUrl: 'https://home.example.test' }));
+        let taskId = '';
+        await act(async () => { taskId = await hook.getCurrent().start(form); });
+        await act(async () => manual.emitEvent(taskId, { type: 'prompt', message: 'Continue?', data }));
+        let continued = '';
+        await act(async () => { continued = await hook.getCurrent().continueAfterPrompt(form); });
+        // The computer makes a new sign-in key for each run, so only this run can use the answer.
+        expect(continued).toBe(taskId);
+        expect(manual.bridge.respond).toHaveBeenCalledWith(taskId, answer);
+        expect(manual.bridge.cancel).not.toHaveBeenCalled();
+        expect(manual.bridge.start).toHaveBeenCalledTimes(1);
+        await hook.unmount();
+    });
 });

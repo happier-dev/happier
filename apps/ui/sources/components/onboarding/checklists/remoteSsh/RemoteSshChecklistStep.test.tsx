@@ -893,9 +893,9 @@ describe('RemoteSshChecklistStep', () => {
         const startsBefore = runnerHarness.startSpy.mock.calls.length;
         await act(async () => { shown[0]!.props?.onResolve?.(true); });
         await flushHookEffects({ cycles: 3, turns: 3 });
-        // Trusting continues setup with exactly that key.
-        expect(runnerHarness.startSpy.mock.calls.length).toBe(startsBefore + 1);
-        expect(JSON.stringify(runnerHarness.startSpy.mock.calls.at(-1))).toContain('SHA256:p3Ox1q9Z');
+        // Trusting answers the waiting setup, which asked about exactly that key.
+        expect(runnerHarness.startSpy.mock.calls.length).toBe(startsBefore);
+        expect(runnerHarness.respondSpy).toHaveBeenCalledWith('task-2', { trusted: true });
     });
 
     it('answers a declined remote release-channel switch instead of cancelling the task', async () => {

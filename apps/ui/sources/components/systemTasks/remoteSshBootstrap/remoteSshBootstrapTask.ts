@@ -66,7 +66,8 @@ export async function continueRemoteSshBootstrapTask(params: Readonly<{
         await options.runner.cancel(taskId);
         return { taskId, resolution: params.resolution };
     }
-    if ((options.runner.mode === 'native' || options.intent === 'personalHome.create') && snapshot?.result == null) {
+    // A waiting task takes the answer itself. Starting it again would make a new sign-in key on that computer and ask again.
+    if (snapshot?.result == null) {
         await options.runner.respond(taskId, prompt.kind === 'auth.approveRemoteProvisioning' ? { approved: true } : { trusted: true });
         return { taskId, resolution: params.resolution };
     }
@@ -74,6 +75,5 @@ export async function continueRemoteSshBootstrapTask(params: Readonly<{
         ? { ...params.resolution, ...(prompt.publicKey ? { authApproval: { publicKey: prompt.publicKey } } : {}) }
         : { ...params.resolution, hostTrust: { kind: prompt.kind, fingerprint: prompt.fingerprint,
             ...(prompt.kind === 'ssh.replaceHostKey' ? { existingFingerprint: prompt.existingFingerprint } : {}) } };
-    if (snapshot?.result == null) await options.runner.cancel(taskId).catch(() => {});
     return { taskId: await startRemoteSshBootstrapTask(options, form, resolution), resolution };
 }
