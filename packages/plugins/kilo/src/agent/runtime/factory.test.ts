@@ -12,6 +12,7 @@ async function launch(
   mode: string,
   intent: NonNullable<AgentExecutionRunOpenRequest['configuration']>['permissionIntent']['value'],
   values: Readonly<Record<string, string>> = {},
+  toolPolicy?: Pick<NonNullable<AgentExecutionRunOpenRequest['configuration']>, 'allowedTools' | 'unlistedTools'>,
 ) {
   const signal = new AbortController().signal;
   const runtime = createKiloAgentRuntime({
@@ -36,6 +37,7 @@ async function launch(
       mode: { value: mode, updatedAtMs: 0 },
       permissionIntent: { value: intent, updatedAtMs: 0 },
       options: {},
+      ...toolPolicy,
     },
   }, context);
   const [request, { transport }] = open.mock.calls[0]!;
@@ -47,10 +49,10 @@ async function launch(
 }
 
 describe('Kilo launch permissions', () => {
-  it('keeps Plan reads and blocks unpromptable edits and shell commands under Default', async () => {
+  it('keeps native Plan shell patterns and blocks unpromptable edits under Default', async () => {
     const { outcome, config } = await launch('plan', 'default');
     expect(outcome).toEqual({ status: 'admitted' });
-    expect(config.agent.plan.permission).toEqual({ bash: 'deny', edit: 'deny' });
+    expect(config.agent.plan.permission).toEqual({ edit: 'deny' });
   });
 
   it('restores allowed reads after the Read-only catch-all and denies Plan edits', async () => {
@@ -59,6 +61,11 @@ describe('Kilo launch permissions', () => {
     expect(config.agent.plan.permission).toEqual(expect.objectContaining({
       read: 'allow', grep: 'allow', glob: 'allow', list: 'allow', bash: 'deny', edit: 'deny',
     }));
+  });
+
+  it.each(['plan', 'ask'])('preserves the launch restriction on a scoped shell ask in %s', async mode => {
+    const { config } = await launch(mode, 'default', {}, { allowedTools: ['Bash(pnpm test:*)'], unlistedTools: 'deny' });
+    expect(config.agent[mode].permission.bash).toBe('deny');
   });
 
   it('leaves Plan workspace edits, shell patterns, and delegation targets to the native guards under YOLO', async () => {

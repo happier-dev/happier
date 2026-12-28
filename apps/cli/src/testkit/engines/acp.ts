@@ -61,7 +61,7 @@ type AcpWire = Readonly<{
   quietStart?: true;
   /** The person configured this Agent with their own executable. */
   configured?: true;
-  recordPrompt?: (env: Readonly<Record<string, string | undefined>>) => AcpPromptRecording;
+  recordPrompt?: (env: Readonly<Record<string, string | undefined>>, mode: string | undefined, text: string) => AcpPromptRecording;
 }>;
 
 type Message = Readonly<{ id?: number | string; method?: string; params?: any; result?: any;
@@ -279,11 +279,12 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             // Kimi also numbers the turns it starts by itself; they are in its journal.
             const turnId = Math.max(prompts.length, wire.journal === 'kimi' ? readFileSync(journalPath(params.sessionId), 'utf8').split('"turn.ended"').length - 1 : 0);
             live = { socket, sessionId: params.sessionId, promptId: id, correlationId: params._meta?.promptId ?? '', turnId };
-            prompts.push({ text: promptText(params.prompt),
+            const text = promptText(params.prompt);
+            prompts.push({ text,
               model: choices.model!, effort: choices.effort!, conversation: params.sessionId, resumed, ...(mode ? { mode } : {}) });
             if (answerLost) { answerLost = false; live = null; socket.destroy(); return; }
             if (wire.recordPrompt) {
-              void replayPrompt(wire.recordPrompt(launchEnv));
+              void replayPrompt(wire.recordPrompt(launchEnv, mode, text));
               continue;
             }
             if (wire.quietStart && turnId === 0) continue;
@@ -545,9 +546,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
   });
 
 export const withGeminiEngine = acpEngine('gemini', createGeminiAgentRuntime, { journal: 'gemini' });
-export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime, { modes: ['code', 'ask', 'debug', 'orchestrator', 'plan'] });
+const kiloModes = ['code', 'ask', 'debug', 'orchestrator', 'plan'] as const;
+export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime, { modes: kiloModes });
 export const withRecordedKiloEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
-  acpEngine('kilo', createKiloAgentRuntime, { recordPrompt });
+  acpEngine('kilo', createKiloAgentRuntime, { modes: kiloModes, recordPrompt });
 export const withCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true });
 export const withQuietCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true, quietStart: true });
 const copilotWire = { effortOption: 'reasoning_effort', steering: 'injected', resetEffortOnModelChange: true } satisfies AcpWire;

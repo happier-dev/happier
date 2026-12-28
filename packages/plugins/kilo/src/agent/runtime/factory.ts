@@ -29,7 +29,11 @@ export { kiloExternalSessionsContribution } from '../externalSessions/contributi
 const KILO_CONFIG_CONTENT_ENV = 'KILO_CONFIG_CONTENT';
 const DEFAULT_KILO_MODE = 'code';
 
-function projectKiloModePermission(mode: string, permission: Readonly<Record<string, unknown>>) {
+function projectKiloModePermission(
+  mode: string,
+  permission: Readonly<Record<string, unknown>>,
+  intent: AgentSessionConfigurationSnapshot['permissionIntent']['value'],
+) {
   const action = (name: string) => permission[name] ?? permission['*'];
   switch (mode) {
     case DEFAULT_KILO_MODE:
@@ -47,11 +51,14 @@ function projectKiloModePermission(mode: string, permission: Readonly<Record<str
     case 'ask': {
       // Kilo reapplies native read-only shell and Plan file rules after the global policy.
       // A mode-level ask would reopen forbidden shell commands, and Plan ignores edit asks.
-      // Deny those tools when launch did not allow them, and leave the native guards in charge otherwise.
+      // Default's ordinary shell ask leaves native shell patterns in charge. A restrictive
+      // catch-all can also have a scoped shell ask, which must keep its launch denial here.
+      const nativeShell = normalizeAcpPermissionIntent(intent) === 'default'
+        && permission['*'] === 'ask' && action('bash') === 'ask';
       const reads = ['read', 'grep', 'glob', 'list', 'question'];
       return {
         ...(permission['*'] === 'deny' ? Object.fromEntries(reads.map(name => [name, action(name)])) : {}),
-        ...(action('bash') !== 'allow' ? { bash: 'deny' } : {}),
+        ...(action('bash') !== 'allow' && !nativeShell ? { bash: 'deny' } : {}),
         ...(mode === AGENT_DEFINITION.sessionModeDescriptor.planModeId && action('edit') !== 'allow' ? { edit: 'deny' } : {}),
       };
     }
@@ -61,7 +68,12 @@ function projectKiloModePermission(mode: string, permission: Readonly<Record<str
 }
 
 /** Kilo reads Agent rules after the shared ones. Repeat launch permissions without widening native mode restrictions. */
-function composeKiloConfigContent(generated: string | undefined, permissions: string | undefined, mode: string) {
+function composeKiloConfigContent(
+  generated: string | undefined,
+  permissions: string | undefined,
+  configuration: Pick<AgentSessionConfigurationSnapshot, 'mode' | 'permissionIntent'>,
+) {
+  const mode = configuration.mode.value ?? DEFAULT_KILO_MODE;
   const config: Readonly<{ experimental?: Readonly<{ primary_tools?: readonly string[] }> }> =
     generated ? JSON.parse(generated) : {};
   const permission: Readonly<Record<string, unknown>> | undefined = permissions ? JSON.parse(permissions) : undefined;
@@ -70,7 +82,7 @@ function composeKiloConfigContent(generated: string | undefined, permissions: st
   const primaryTools = Object.entries(permission ?? {})
     .filter(([name, action]) => name !== '*' && action === 'ask')
     .map(([name]) => name);
-  const modePermission = permission && projectKiloModePermission(mode, permission);
+  const modePermission = permission && projectKiloModePermission(mode, permission, configuration.permissionIntent.value);
   const content = JSON.stringify({
     ...OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG,
     ...config,
@@ -118,7 +130,7 @@ async function createKiloAcpOptions(
   const composed = isOwnContent ? undefined : composeKiloConfigContent(
     launchContent ?? account.env[KILO_CONFIG_CONTENT_ENV],
     policyEnv[KILO_PERMISSION_ENV],
-    request.configuration.mode.value ?? DEFAULT_KILO_MODE,
+    request.configuration,
   );
   const config: Readonly<Record<string, string>> = composed ? { [KILO_CONFIG_CONTENT_ENV]: composed.content } : {};
   // The launch environment wins over the transport's, so what it already names is replaced there.
