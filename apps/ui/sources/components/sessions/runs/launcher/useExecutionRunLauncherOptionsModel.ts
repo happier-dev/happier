@@ -19,7 +19,7 @@ import type { ActionFieldOption } from '@/components/sessions/actions/ActionInpu
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { getValueAtPath, setValueAtTopLevelPatch } from '@/components/sessions/actions/ActionInputFields';
 import type { MachineCapabilitiesCacheState } from '@/hooks/server/useMachineCapabilitiesCache';
-import { getGenericPermissionModeOptions, getPermissionModeOptionsForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
+import { getPermissionModeOptionsForAuthoring } from '@/sync/domains/permissions/permissionModeOptions';
 import { extractExecutionRunProfilesFromMachineCapabilitiesState } from '@/sync/domains/executionRuns/extractExecutionRunsBackendsFromMachineCapabilities';
 import type { ExecutionRunsBackendSnapshotEntry } from '@/sync/domains/reviews/reviewEngineCatalog';
 import { normalizeActionInputPatch } from '@/sync/domains/actions/normalizeActionInputPatch';
@@ -228,9 +228,7 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     const permissionModeOptions = React.useMemo(() => {
         const agentId = resolveExecutionRunPermissionAgentId({ selectedBackendChoices, fallbackAgentId: params.fallbackAgentId });
         if (!agentId) return [];
-        const declared = getPermissionModeOptionsForAgentType(agentId);
-        // An Agent with no bundled entry (a configured ACP Agent) still chooses among the choices every Run accepts.
-        return (declared.length > 0 ? declared : getGenericPermissionModeOptions()).map((option) => ({
+        return getPermissionModeOptionsForAuthoring(agentId, true).map((option) => ({
             ...option,
             value: toExecutionRunActionPermissionMode(option.value),
         }));

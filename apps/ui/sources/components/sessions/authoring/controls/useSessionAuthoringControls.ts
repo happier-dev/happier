@@ -36,8 +36,7 @@ import { describeEffectivePermissionMode } from '@/sync/domains/permissions/desc
 import {
     getPermissionModeBadgeLabelForAgentType,
     getPermissionModeLabelForAgentType,
-    getGenericPermissionModeOptions,
-    getPermissionModeOptionsForSession,
+    getPermissionModeOptionsForAuthoring,
     restrictPermissionModeOptions,
 } from '@/sync/domains/permissions/permissionModeOptions';
 import type { ModelMode, PermissionMode } from '@/sync/domains/permissions/permissionTypes';
@@ -114,7 +113,7 @@ export type SessionAuthoringControlsInput = Readonly<{
 
 export type SessionAuthoringControls = Readonly<{
     modelOptions: readonly ModelOption[];
-    permissionModeOptions: ReturnType<typeof getPermissionModeOptionsForSession>;
+    permissionModeOptions: ReturnType<typeof getPermissionModeOptionsForAuthoring>;
     permissionModeOrder: readonly PermissionMode[];
     effectivePermissionPolicy: ReturnType<typeof describeEffectivePermissionMode>;
     effectivePermissionLabel: string;
@@ -163,11 +162,9 @@ export function useSessionAuthoringControls(
     [agentId, composerOptionsInput, modelOptionsOverride, input.modelMode]);
 
     const allowedPermissionModes = input.allowedPermissionModes ?? null;
-    const permissionModeOptions = React.useMemo(() => {
-        const declared = getPermissionModeOptionsForSession(permissionAgentId, permissionMetadata);
-        // An Agent without a bundled entry gets the shared choices, as in a Run's launcher.
-        return restrictPermissionModeOptions(declared.length === 0 ? getGenericPermissionModeOptions() : declared, allowedPermissionModes);
-    }, [permissionAgentId, allowedPermissionModes, permissionMetadata]);
+    const permissionModeOptions = React.useMemo(() => restrictPermissionModeOptions(
+        getPermissionModeOptionsForAuthoring(permissionAgentId, true), allowedPermissionModes,
+    ), [permissionAgentId, allowedPermissionModes]);
 
     const permissionModeOrder = React.useMemo(() => {
         return permissionModeOptions.map((option) => option.value);

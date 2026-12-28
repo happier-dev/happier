@@ -7,7 +7,7 @@ import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getRes
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
-import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAgentType, getPermissionModesWithinCeiling, restrictPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
+import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAuthoring, getPermissionModesWithinCeiling, restrictPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { t } from '@/text';
 import { resolveProfileBackendTargetKeyForEntry } from './profileBackendEntryStorage';
@@ -42,7 +42,9 @@ export function SlimProfileAgentDefaultsFields(props: Readonly<{
         return props.entries.flatMap((entry) => {
             if (props.chosenAgentTargetKey && backendTargetKeysMatch(resolveProfileBackendTargetKeyForEntry(entry), props.chosenAgentTargetKey)) return [];
             const agentId = entry.builtInAgentId ?? entry.catalogAgentId ?? entry.agentId;
-            const options = restrictPermissionModeOptions(getPermissionModeOptionsForAgentType(agentId), allowed);
+            const options = restrictPermissionModeOptions(
+                getPermissionModeOptionsForAuthoring(agentId, entry.kind === 'configuredBackend'), allowed,
+            );
             return options.length > 0 ? [{ entry, agentId, options }] : [];
         });
     }, [permissionCeiling, props.chosenAgentTargetKey, props.entries]);

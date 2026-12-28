@@ -34,7 +34,7 @@ import { isProfileCompatibleWithAgent, type AIBackendProfile } from '@/sync/doma
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { OrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAgentType, restrictPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
+import { getPermissionModeLabelForAgentType, getPermissionModeOptionsForAuthoring, restrictPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
 import { describeNativeSandbox } from '@/sync/domains/permissions/describeEffectivePermissionMode';
 import { OrganizationPolicyManagedLine } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import type { SecretSatisfactionResult } from '@/utils/secrets/secretSatisfaction';
@@ -678,9 +678,10 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         sectionPresentation.paths,
         pathVisibleRowCount >= WIZARD_AUTO_DROPDOWN_MIN_VISIBLE_ROWS ? 'compact' : 'expanded',
     );
+    const acceptsGenericPermissions = selectedBackendEntry?.kind === 'configuredBackend';
     const permissionOptions = React.useMemo(() => restrictPermissionModeOptions(
-        getPermissionModeOptionsForAgentType(agentType), allowedPermissionModes,
-    ), [agentType, allowedPermissionModes]);
+        getPermissionModeOptionsForAuthoring(agentType, acceptsGenericPermissions), allowedPermissionModes,
+    ), [agentType, acceptsGenericPermissions, allowedPermissionModes]);
     const permissionPresentation = resolveWizardAdaptivePresentation(
         sectionPresentation.permissions,
         permissionOptions.length > 6 ? 'compact' : 'expanded',

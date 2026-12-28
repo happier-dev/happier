@@ -132,6 +132,11 @@ export function getGenericPermissionModeOptions(): readonly PermissionIntentOpti
     return buildPermissionModeOptions(getPermissionModeLabel, getSharedPermissionModeDescription);
 }
 
+export function getPermissionModeOptionsForAuthoring(agentType: AgentType, acceptsGenericPermissions: boolean): readonly PermissionIntentOption[] {
+    const declared = getPermissionModeOptionsForAgentType(agentType);
+    return declared.length === 0 && acceptsGenericPermissions ? getGenericPermissionModeOptions() : declared;
+}
+
 export function getPermissionModeOptionsForSession(agentType: AgentType, metadata: Metadata | null): readonly PermissionModeOption[] {
     // ACP session modes (e.g. OpenCode plan/build) are surfaced via a separate UI control.
     // Permission modes represent approval/sandbox intent only.

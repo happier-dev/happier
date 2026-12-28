@@ -138,7 +138,8 @@ vi.mock('@/sync/domains/profiles/profileUtils', () => ({
     getBuiltInProfileDocumentation: () => null,
 }));
 
-vi.mock('@/sync/domains/permissions/permissionModeOptions', () => ({
+vi.mock('@/sync/domains/permissions/permissionModeOptions', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/permissions/permissionModeOptions')>(),
     getPermissionModeLabelForAgentType: () => '',
     getPermissionModeOptionsForAgentType: () => [],
     normalizePermissionModeForAgentType: <T,>(value: T) => value,

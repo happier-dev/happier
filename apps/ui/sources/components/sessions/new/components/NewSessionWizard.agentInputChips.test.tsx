@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 
+import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { renderScreen } from '@/dev/testkit';
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -66,6 +67,29 @@ describe('NewSessionWizard real AgentInput composition', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('managedPower.resourceAbsent'));
         expect(screen.getTextContent()).not.toContain('newSession.machineOfflineInlineTitle');
         expect(screen.getTextContent()).not.toContain('newSession.machineOfflineInlineBody');
+    });
+
+    it('offers only the allowed configured ACP permissions in the wizard', async () => {
+        const props = buildProps();
+        const entry = getResolvedBackendCatalogEntries({
+            enabledAgentIds: [],
+            acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: [{
+                id: 'custom-backend', name: 'custom-backend', title: 'Custom Backend',
+                launch: { kind: 'command', command: 'custom-acp', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
+            }] } },
+        }).find((candidate) => candidate.kind === 'configuredBackend')!;
+        props.sectionPresentation = { permissions: 'list' };
+        const handlePermissionModeChange = vi.fn();
+        props.agent = { ...props.agent, agentType: entry.agentId, selectedBackendEntry: entry,
+            allowedPermissionModes: ['default', 'read-only'], handlePermissionModeChange };
+        const { screen } = await renderWizard(props);
+        const { Item } = await import('@/components/ui/lists/Item');
+        const choices = screen.findAllByType(Item).filter(node => node.props.onPress);
+        const readOnly = choices.find(node => node.props.title === getPermissionModeLabelForAgentType(entry.agentId, 'read-only'));
+        expect(readOnly).toBeDefined();
+        expect(choices.some(node => node.props.title === getPermissionModeLabelForAgentType(entry.agentId, 'yolo'))).toBe(false);
+        await act(async () => { readOnly?.props.onPress?.(); });
+        expect(handlePermissionModeChange).toHaveBeenCalledWith('read-only');
     });
 
     it.each(['list', 'dropdown'] as const)('shows the managed permission value instead of %s choices', async (presentation) => {

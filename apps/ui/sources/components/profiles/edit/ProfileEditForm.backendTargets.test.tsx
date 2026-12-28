@@ -92,8 +92,9 @@ vi.mock('@/agents/hooks/useEnabledAgentIds', () => ({
 }));
 
 vi.mock('@/components/ui/lists/Item', () => ({
-    Item: ({ title, onPress }: any) => {
-        if (title === 'Custom Backend' && typeof onPress === 'function') {
+    Item: ({ title, selected, onPress }: any) => {
+        // The default permission row carries the same title; as a menu trigger it passes `selected`.
+        if (title === 'Custom Backend' && selected === undefined && typeof onPress === 'function') {
             capture.customBackendPress = onPress;
         }
         return React.createElement('Item', { title, onPress });
