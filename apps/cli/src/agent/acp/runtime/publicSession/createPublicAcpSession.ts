@@ -3560,7 +3560,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           effectAttempted: false,
         });
       }
-      if (preparedFork !== true && 'operation' in preparedFork) {
+      if (preparedFork !== true && preparedFork.operation) {
         const childSessionId = await preparedFork.operation.requestSelected({
           sourceProviderSessionId: request.source.providerSessionId,
           sourceCwd: request.source.cwd,
