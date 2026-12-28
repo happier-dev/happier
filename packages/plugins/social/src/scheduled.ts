@@ -574,6 +574,11 @@ async function fireTarget(request: ReturnType<typeof singleFireInput.parse>, con
     if (!approvedDraft) throw refusal('scheduled_occurrence_mismatch');
     if (invokedAtMs < approvedDraft.scheduledAt) throw refusal('not_due');
     const selectedOutcome = selectedScheduledOutcome(row, caller.cause.triggerRevision);
+    if (admittedAccount) {
+        // An account of the group that was already sent by hand keeps its own result.
+        const settled = readSettledOutcome(selectedOutcome);
+        if (settled) return settled;
+    }
     if (selectedOutcome != null && !retainedScheduledPublication(selectedOutcome)) {
         throw refusal('already_settled');
     }
@@ -681,10 +686,17 @@ export async function reconcile(request: ReturnType<typeof reconcileInput.parse>
     return outcome;
 }
 
+function needsAttention(value: SavedPostValue['outcome']) {
+    const outcome = asObject(value);
+    return outcome.status === 'outcome_unknown'
+        || ((outcome.status === 'failed' || outcome.status === 'partial') && !isReconciledFailure(outcome));
+}
+
 async function countScheduledAttention(campaign: string | undefined, context: PluginInvocationContext) {
     const { services, signal } = context;
     let needYou = 0;
-    const unfinishedByAutomation = new Map<string, number>();
+    // The schedule tells which of its copies a row stands for, so the count agrees with the list.
+    const scheduled = new Map<string, SavedPostValue[]>();
     let cursor: string | undefined;
     do {
         signal.throwIfAborted();
@@ -692,25 +704,29 @@ async function countScheduledAttention(campaign: string | undefined, context: Pl
         if (isPluginActionApprovalRequestCreated(page)) return page;
         for (const { value } of page.rows) {
             if (campaign !== undefined && value.campaign !== campaign) continue;
-            if (value.outcome === null) {
-                if (value.automationId !== null) {
-                    unfinishedByAutomation.set(value.automationId, (unfinishedByAutomation.get(value.automationId) ?? 0) + 1);
-                }
-                continue;
-            }
-            const outcome = asObject(value.outcome);
-            if (outcome.status === 'outcome_unknown' ||
-                ((outcome.status === 'failed' || outcome.status === 'partial') && !isReconciledFailure(outcome))) needYou++;
+            const attention = needsAttention(value.outcome);
+            if (value.automationId !== null && (value.outcome === null || (attention && value.approvedDrafts))) {
+                const rows = scheduled.get(value.automationId);
+                if (rows) rows.push(value);
+                else scheduled.set(value.automationId, [value]);
+            } else if (attention) needYou++;
         }
         cursor = page.nextCursor ?? undefined;
     } while (cursor);
-    if (unfinishedByAutomation.size > 0) {
+    if (scheduled.size > 0) {
         const projection = await services.actions.execute('workflow.trigger.list', {
-            scope: 'account_inline', automationIds: [...unfinishedByAutomation.keys()],
+            scope: 'account_inline', automationIds: [...scheduled.keys()],
         }, { signal });
         if (!('sets' in projection)) return projection;
-        for (const set of projection.sets) {
-            if (set.enabled && set.missedSchedules?.length) needYou += unfinishedByAutomation.get(set.automationId) ?? 0;
+        const sets = new Map(projection.sets.map(set => [set.automationId, set]));
+        for (const [automationId, rows] of scheduled) {
+            const set = sets.get(automationId);
+            const missed = Boolean(set?.enabled && set.missedSchedules?.length);
+            const revision = oneShotSchedule(set)?.revision;
+            for (const row of rows) {
+                const { outcome } = activeScheduledPost(row, revision);
+                if (outcome === null ? missed : needsAttention(outcome)) needYou++;
+            }
         }
     }
     return { needYou };

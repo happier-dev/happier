@@ -1765,8 +1765,9 @@ describe('Social scheduled publication', () => {
             } finally { await host.dispose(); }
         });
 
-    it('sends each account of a group once when one was posted by hand after an interrupted second move', async () => {
-        const fixture = harness();
+    it.each([false, true])('preserves the published target when the later target fails: %s', async rejectBob => {
+        const fixture = harness(() => ({ data: { id: String(fixture.calls.length) } }),
+            request => rejectBob && String(request.body).includes('Bob copy') ? 400 : 201);
         const other = { service: { ...account.service }, accountId: 'bob' };
         const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
         try {
@@ -1790,8 +1791,18 @@ describe('Social scheduled publication', () => {
                 parts: [{ text: 'Alice copy' }] }, fixture.context(1600));
             expect(texts()).toEqual(['Alice copy']);
             clock.mockReturnValue(4000);
-            await social.actions[SOCIAL_ACTIONS.scheduledPublish].run(automation!.inputs, fixture.context(4000, true, 2, 4000));
+            const result = await social.actions[SOCIAL_ACTIONS.scheduledPublish].run(automation!.inputs,
+                fixture.context(4000, true, 2, 4000));
+            expect.soft(result).toMatchObject({ targets: [
+                { account, outcome: { status: 'published', posts: [expect.objectContaining({ url: expect.any(String) })] } },
+                { account: other, outcome: { status: rejectBob ? 'failed' : 'published' } },
+            ] });
             expect(texts()).toEqual(['Alice copy', 'Bob copy']);
+            const history = await social.actions[SOCIAL_ACTIONS.scheduledList].run({}, fixture.context(4001));
+            expect.soft(history).toMatchObject({ items: expect.arrayContaining([
+                expect.objectContaining({ account, outcome: expect.objectContaining({ status: 'published' }) }),
+                expect.objectContaining({ account: other, outcome: expect.objectContaining({ status: rejectBob ? 'failed' : 'published' }) }),
+            ]) });
             expect((await fixture.store.get(alice!.scheduledPostId))?.value)
                 .toMatchObject({ scheduledAt: 4000, activeDraftRevision: 2, outcome: { status: 'published' } });
         } finally { clock.mockRestore(); }
@@ -2339,6 +2350,35 @@ describe('Social scheduled publication', () => {
             items: [{ id: scheduledPostId, outcome: { status: 'failed', code: 'media_file_missing', mediaPath: 'media/video.mp4' } }],
         });
         await expect(fire.run({ scheduledPostId, account }, fixture.context(2001, true))).rejects.toMatchObject({ code: 'already_settled' });
+        expect(fixture.calls).toHaveLength(0);
+    });
+
+    it('keeps a missing file in attention when its replacement has only been staged', async () => {
+        const fixture = harness();
+        const { 'post-schedule': schedule, 'post-scheduled-publish': fire } = social.actions;
+        const created = await schedule.run({
+            account, project, parts: [{ text: 'Video', media: [{ ...photo, path: 'media/video.mp4' }] }], scheduledAt: 2000,
+        }, fixture.context(1000));
+        if (!('scheduledPostId' in created)) throw new Error('Missing scheduled post ID');
+        const { scheduledPostId } = created;
+        fixture.removeFile();
+        await expect(fire.run({ scheduledPostId, account }, fixture.context(2000, true)))
+            .rejects.toMatchObject({ code: 'media_file_missing' });
+        const controller = new AbortController();
+        const trigger = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementation(async (id, input, options) => {
+            if (id !== 'workflow.trigger.update') return trigger(id, input, options);
+            controller.abort();
+            throw controller.signal.reason;
+        });
+        await expect(social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({
+            scheduledPostId, account, scheduledAt: 4000, parts: [{ text: 'Without the file' }],
+        }, { ...fixture.context(2100), signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(social.actions[SOCIAL_ACTIONS.scheduledList].run({}, fixture.context(2200))).resolves.toMatchObject({
+            items: [{ id: scheduledPostId, outcome: { status: 'failed', code: 'media_file_missing' } }],
+        });
+        await expect(social.actions[SOCIAL_ACTIONS.scheduledList].run({ summary: true }, fixture.context(2200)))
+            .resolves.toEqual({ needYou: 1 });
         expect(fixture.calls).toHaveLength(0);
     });
 
