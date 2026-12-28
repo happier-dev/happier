@@ -547,30 +547,32 @@ describe('mounted local form ordinary compute hook', () => {
     } })).toEqual({ status: 'unavailable' });
     expect(controller.getSnapshot().selection.architecture).toBe('');
   });
-  it('exposes actual workflow choices and the selected job dependency mappings before host Run preparation', async () => {
+  it.each(['unseeded', 'seeded'] as const)('loads job dependency mappings in the rendered %s workflow form', async entry => {
     const renderer = new AbortController();
     let current!: ReturnType<typeof useLocalActRunFormV1>;
     const calls: { action: unknown; input: unknown }[] = [];
-    const unmappedSeed = { workspace: seed.workspace, target: seed.target };
     const workflowPath = '.github/workflows/dependencies.yml';
+    const formSeed = { workspace: seed.workspace, target: seed.target,
+      ...(entry === 'seeded' ? { workflowPath } : {}) };
     function Probe() {
       const host = usePluginHostApi();
-      current = useLocalActRunFormV1({ accountId: 'account', mountId: 'unmapped-mounted-id', seed: unmappedSeed, host, sharedScope,
+      current = useLocalActRunFormV1({ accountId: 'account', mountId: 'unmapped-mounted-id', seed: formSeed, host, sharedScope,
         signal: renderer.signal });
-      return null;
+      return <LocalActRunFormView form={current} host={host} machineName="Build box" jobLabel={null} />;
     }
     let fixture!: PluginUiTestkit;
     await act(async () => { fixture = await createPluginUiTestkit({
       identity: { instanceId: 'unmapped-local-form', mountNonce: 'unmapped-local-form' },
       authorPlugin: { id: 'happier.scm.forge.github', version: '0.0.0' },
       surface: defineUiSurface(() => <Probe />), surfaceContext: createSurfaceContextFixture(),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: { readMachineDisplayName: async () => ({ status: 'unavailable' }),
         executeAction: async ({ action, input }) => {
           calls.push({ action, input });
           if (typeof action === 'object' && action.localId === 'github/actions/local-inspect') {
-            const selected = typeof input === 'object' && input !== null && 'workflowPath' in input;
-            return { workspace: seed.workspace, workflows: [workflowPath], secretRequirements: [],
+            const selected = typeof input === 'object' && input !== null && 'workflowPath' in input
+              && input.workflowPath === workflowPath;
+            return { workspace: seed.workspace, workflows: selected ? [workflowPath] : [seed.workflowPath, workflowPath], secretRequirements: [],
               tool: { kind: 'ready', executablePath: '/tools/act', version: 'act 0.2.89' },
               preferenceAddress: { serverId: 'home', refId: 'checkout' },
               preference: { status: 'ready', revision: 1, provenance: 'saved', preference: {
@@ -585,13 +587,19 @@ describe('mounted local form ordinary compute hook', () => {
       },
     }); });
     mounted.push(fixture);
-    expect(current.workflowChoices).toEqual([workflowPath]);
-    expect(current.runnerRequirements).toBeNull();
-    await act(async () => { current.controller!.setSelection({ ...current.snapshot!.selection, workflowPath }); });
+    if (entry === 'unseeded') {
+      expect(current.runnerRequirements).toBeNull();
+      expect(current.controller!.canRun()).toBe(false);
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Workflow' })); });
+      await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: workflowPath })); });
+    }
+    expect(await fixture.getByRole('button', { name: `Workflow: ${workflowPath}` })).toBeDefined();
     expect(current.runnerRequirements).toEqual({ kind: 'ready', labels: ['ubuntu-latest', 'ubuntu-24.04'] });
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Job' })); });
+    await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'test' })); });
     const wholeWorkflow = current.runnerRequirements;
     await act(async () => { current.controller!.setSelection({ ...current.snapshot!.selection,
-      yamlJobId: 'test', event: 'push', architecture: 'linux/arm64',
+      event: 'push', architecture: 'linux/arm64',
       platforms: [{ label: 'ubuntu-latest', image: 'ghcr.io/example/test:reviewed' }] }); });
     expect(current.runnerRequirements).toEqual({ kind: 'ready', labels: ['ubuntu-latest', 'ubuntu-24.04'] });
     expect(current.controller!.canRun()).toBe(false);

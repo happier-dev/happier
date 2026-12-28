@@ -496,6 +496,8 @@ export function LocalActRunFormView(
     );
   })();
 
+  const workflowOptions = props.form.workflowChoices.map((path) => ({ value: path, label: path }));
+  const workflowLabel = t('plugins.github.actions.workflow', 'Workflow');
   const jobOptions = (workflow?.jobs ?? []).map((row) => ({
     value: row.id,
     label: row.id,
@@ -511,9 +513,23 @@ export function LocalActRunFormView(
 
   const form = (
     <ItemGroup surface="sheet" testID="github-local-run-operands">
+      {workflowOptions.length > 0 ? (
+        <Item
+          title={workflowLabel}
+          {...field}
+          accessory={
+            <Select
+              presentation="field"
+              label={workflowLabel}
+              value={selection.workflowPath}
+              options={workflowOptions}
+              onChange={(value) => set({ workflowPath: String(value) })}
+            />
+          }
+        />
+      ) : null}
       <Item
         title={t('plugins.github.localRun.job', 'Job')}
-        subtitle={selection.workflowPath || undefined}
         {...field}
         accessory={
           jobOptions.length > 0 ? (
