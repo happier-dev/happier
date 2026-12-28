@@ -127,7 +127,7 @@ function ParameterForm({ work, assets, existing, boundKey, imageLayer, onSave, o
         ? `--param-${key}` : existing && 'token' in existing ? existing.token : undefined;
     const settings = (() => {
       switch (kind) {
-        case 'text': return { required, defaultValue: field('default'), multiline: data.has('multiline') };
+        case 'text': return { required, defaultValue: String(data.get('default') ?? '') || undefined, multiline: data.has('multiline') };
         case 'image': return { required, defaultAssetId: field('asset') };
         case 'color': return { required, token, defaultValue: field('default'), swatches: list('swatches') };
         case 'range': return { required, token, min: number('min'), max: number('max'), step: number('step'),
@@ -188,8 +188,11 @@ function ParameterForm({ work, assets, existing, boundKey, imageLayer, onSave, o
       defaultValue={existing?.kind === 'color' ? existing.swatches?.join('\n') : undefined} /></label> : null}
     {kind === 'color' || kind === 'range' || kind === 'enum' ? <label className="dce-fld"><span className="dce-lbl">{say('plugins.design.ui.layerCssProperty', 'Layer CSS property')}</span> <input className="dce-fbox" name="property"
       placeholder={kind === 'color' ? 'color' : undefined} /></label> : null}
-    {kind === 'text' || kind === 'color' || kind === 'range' || kind === 'enum' ? <label className="dce-fld"><span className="dce-lbl">{say('plugins.design.ui.defaultValue', 'Default value')}</span> <input className="dce-fbox" key={kind} name="default" type={kind === 'range' ? 'number' : 'text'} step={kind === 'range' ? 'any' : undefined}
-        defaultValue={typeof defaultValue === 'boolean' ? undefined : defaultValue} />
+    {kind === 'text' || kind === 'color' || kind === 'range' || kind === 'enum' ? <label className="dce-fld"><span className="dce-lbl">{say('plugins.design.ui.defaultValue', 'Default value')}</span>
+      {kind === 'text'
+        ? <textarea className="dce-fbox" name="default" defaultValue={typeof defaultValue === 'string' ? defaultValue : undefined} />
+        : <input className="dce-fbox" key={kind} name="default" type={kind === 'range' ? 'number' : 'text'} step={kind === 'range' ? 'any' : undefined}
+            defaultValue={typeof defaultValue === 'boolean' ? undefined : defaultValue} />}
     </label> : null}
     {switches.length ? <label className="dce-fld"><span className="dce-lbl">{say('plugins.design.ui.showWhen', 'Show when')}</span> <select className="dce-fbox" name="showWhen" defaultValue={existing?.showWhen ?? ''}>
       <option value="">{say('plugins.design.ui.always', 'Always')}</option>
