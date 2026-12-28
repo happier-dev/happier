@@ -15685,13 +15685,22 @@ export async function startDaemonSessionControlRuntime(
           if (request.operation.kind === 'provider_broker.refusal.read') {
             const turnId = request.operation.turnId;
             const evidence = trackedSession?.teamCredentialBrokerEvidence;
-            if (!evidence) {
+            const refusal = trackedSession && !executionRunSnapshotId ? modelSourceRefusals.get(trackedSession) : undefined;
+            const requestAuthUsageLimit = refusal?.turnId === turnId && !refusal.reported
+              && refusal.classification.kind === 'usage_limit'
+              ? (await import('@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue'))
+                .buildUsageLimitDetailsFromRuntimeAuthClassification({
+                  ...refusal.classification, resetsAtMs: refusal.resetsAtMs,
+                }, null)
+              : null;
+            if (!evidence && !requestAuthUsageLimit) {
               recordSessionBrokerApplicationEvidenceRead({ sessionId, turnId, pid: runner.pid,
                 processStartTimeMs: runner.processStartTimeMs, outcome: 'miss',
                 reason: 'no_evidence' });
             }
             return { ok: true as const, result: { kind: 'provider_broker.refusal' as const,
-              ...(await evidence?.readFailureEvidence(turnId) ?? { denial: null }) } };
+              ...(await evidence?.readFailureEvidence(turnId) ?? { denial: null }),
+              ...(requestAuthUsageLimit ? { requestAuthUsageLimit } : {}) } };
           }
           if (request.operation.kind === 'provider_broker.binding.open') {
             const tracked = trackedSession;

@@ -101,11 +101,12 @@ export async function readCurrentRunnerTeamCredentialBrokerFailureEvidence(
       }),
     });
     if (!response.ok || response.result.kind !== 'provider_broker.refusal') return null;
-    diagnostic = response.result.denial
+    const { denial, carrierFailure, requestAuthUsageLimit } = response.result;
+    diagnostic = denial || requestAuthUsageLimit
       ? { outcome: 'hit' }
       : { outcome: 'miss', reason: 'no_evidence' };
-    return { denial: response.result.denial, ...(response.result.carrierFailure
-      ? { carrierFailure: response.result.carrierFailure } : {}) };
+    return { denial, ...(carrierFailure ? { carrierFailure } : {}),
+      ...(requestAuthUsageLimit ? { requestAuthUsageLimit } : {}) };
   } finally {
     recordRunnerTeamCredentialRefusalRead({ authority: input.authority, turnId: input.turnId, ...diagnostic });
   }

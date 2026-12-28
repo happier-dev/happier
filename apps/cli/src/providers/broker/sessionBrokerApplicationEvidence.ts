@@ -1,4 +1,4 @@
-import type { SessionRuntimeTeamCredentialDenialDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionRuntimeTeamCredentialDenialDetailsV1, SessionRuntimeUsageLimitDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ConnectedAccountQuotaFailureRequestV1 } from '@happier-dev/protocol';
 import type { ProviderBrokerApplicationFailure, SessionBrokerApplicationOutcomeRecorder } from './providerBrokerApplicationFailure';
 import { logger } from '@/ui/logger';
@@ -28,6 +28,7 @@ export type SessionBrokerApplicationFailureEvidence = Readonly<{
   denial: SessionRuntimeTeamCredentialDenialDetailsV1 | null;
   carrierFailure?: MachineCarrierFailureDiagnostic;
   managedGatewayFailure?: ManagedGatewayFailure;
+  requestAuthUsageLimit?: SessionRuntimeUsageLimitDetailsV1;
   /** The limit the Provider named when it refused this turn's request through the gateway. */
   providerLimit?: ProviderLimit;
 }>;

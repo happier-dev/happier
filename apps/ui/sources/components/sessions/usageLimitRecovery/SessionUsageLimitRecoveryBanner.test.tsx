@@ -7,6 +7,8 @@ import { createReactNativeAppStateEmitter } from '@/dev/testkit/mocks/reactNativ
 import { AppState } from 'react-native';
 import { t } from '@/text';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -111,6 +113,51 @@ describe('overload recovery countdown', () => {
         expect(screen.findByTestId('recovery-checkNow')).not.toBeNull();
         expect(screen.findByTestId('recovery-remember')).toBeNull();
     });
+    it('renders the reset and lets the owner cancel a running Pi account pool wait', async () => {
+        vi.useFakeTimers();
+        const now = Math.max(Date.now(), sessionListRuntimeClock.getNowMs());
+        vi.setSystemTime(now);
+        const resetAtMs = now + 60 * 60_000;
+        // The daemon's Pi request-auth refusal and wait projection, with times relative to the test clock.
+        const connectedService = { serviceId: 'happier.agent.codex/openai-codex', profileId: 'second', groupId: 'two-keys' };
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+            agentId: 'pi', occurredAt: now, sanitizedPreview: 'Usage limit reached',
+            failureCause: { phase: 'turn', failureReason: 'usage_limit', retryable: false },
+            usageLimit: {
+                v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'switch_account',
+                limitCategory: 'usage_limit', planType: null, connectedService,
+            },
+        });
+        const issueFingerprint = `usage-limit:pi:unknown-turn:${now}:${resetAtMs}`;
+        const recoveryState = SessionUsageLimitRecoveryV1Schema.parse({
+            v: 1, status: 'waiting', issueFingerprint, armedAtMs: now, resetAtMs, nextCheckAtMs: resetAtMs,
+            runtimeAuthRecoveryAttemptId: `runtime-auth-attempt:${issueFingerprint}`,
+            attemptCount: 1, maxAttempts: 0, lastProbeError: 'pool_used_up', resumePromptMode: 'standard',
+            selectedAuth: { kind: 'group', ...connectedService },
+        });
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', nowMs: now, recoveryState,
+            checkNowSupported: true, settings: { v: 1, mode: 'auto_wait' }, translate: translateUsageLimitRecoveryPresentationKey,
+        });
+        if (!presentation) throw new Error('Expected the pool wait');
+        const { secondaryActions, ...banner } = presentation.banner;
+        const cancel = vi.fn();
+        const switchAccount = vi.fn();
+        const checkNow = vi.fn();
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner
+            {...banner} runtimeIssue={issue} waiting={presentation.waiting} onActionPress={cancel}
+            onSwitchAccountNow={switchAccount}
+            secondaryActions={secondaryActions.map(action => ({ ...action, key: action.kind, onPress: checkNow }))} />);
+        expect(screen.getTextContent()).toContain(formatMoment(resetAtMs, now));
+        await screen.pressByTestIdAsync('session-usageLimit-recovery-cancel');
+        await screen.pressByTestIdAsync('session-usageLimit-recovery-switch-account');
+        await screen.pressByTestIdAsync('session-usageLimit-recovery-checkNow');
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(switchAccount).toHaveBeenCalledOnce();
+        expect(checkNow).toHaveBeenCalledOnce();
+    });
+
     it('shows the reset it is given, and says when the provider gave none', async () => {
         const banner = (resetAtMs?: number | null) => <SessionUsageLimitRecoveryBanner testID="recovery"
             title="Usage limit reached" body="Wait and resume" resetAtMs={resetAtMs} />;

@@ -207,6 +207,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         const sendRequestId = mutation.action === 'fail' ? activeSendRequestId : undefined;
         const enqueueResolvedMutation = async () => {
             if (mutation.action === 'fail' && params.enrichTurnFailure) {
+                // Refusal evidence belongs to the turn the daemon has already recorded.
+                await markerLifecycleTail;
                 mutation = { ...mutation, issue: await params.enrichTurnFailure(mutation, failedEvent) };
             }
             if (mutation.action === 'fail' && sendRequestId !== undefined) {

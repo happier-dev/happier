@@ -1,5 +1,6 @@
 import { resolveCurrentSessionCapabilityBinding } from '@/session/presentation/currentSessionUiBindings';
 import { randomUUID } from 'node:crypto';
+import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createGitTurnFile, gitTurnIdentityFile } from '@/scm/gitTurnIdentity';
 import { createSessionTargetGitTurn, readSessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
@@ -1320,11 +1321,13 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 secretSources: pluginMcp.secretSources,
                 mcpRequestAuth,
                 async readTeamCredentialFailureEvidence(params) {
+                    const usesRequestAuth = Boolean(sessionLaunchEnvironment[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV]);
+                    const readsDaemonEvidence = hasSessionTeamCredentialBinding || usesRequestAuth;
                     if (params.sessionId === expectedAuthority.sessionId && managedGatewayEvidence) {
                         const evidence = await managedGatewayEvidence.readFailureEvidence(params.turnId);
-                        if (evidence.managedGatewayFailure || evidence.providerLimit || !hasSessionTeamCredentialBinding) return evidence;
+                        if (evidence.managedGatewayFailure || evidence.providerLimit || !readsDaemonEvidence) return evidence;
                     }
-                    if (!hasSessionTeamCredentialBinding || params.sessionId !== expectedAuthority.sessionId) {
+                    if (!readsDaemonEvidence || params.sessionId !== expectedAuthority.sessionId) {
                         recordRunnerTeamCredentialRefusalRead({ authority: expectedAuthority,
                             turnId: params.turnId, outcome: 'miss', reason: 'unsupported' });
                         return null;

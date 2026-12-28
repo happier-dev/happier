@@ -412,7 +412,7 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
 }
 
-function buildUsageLimitDetailsFromRuntimeAuthClassification(
+export function buildUsageLimitDetailsFromRuntimeAuthClassification(
   classification: Readonly<Record<string, unknown>> | null,
   measured: SessionRuntimeUsageLimitDetailsV1 | null,
 ): SessionRuntimeUsageLimitDetailsV1 | null {

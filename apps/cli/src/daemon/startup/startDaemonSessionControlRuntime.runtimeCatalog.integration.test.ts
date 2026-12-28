@@ -8806,7 +8806,26 @@ describe('startDaemonSessionControlRuntime', () => {
                     agent: 'pi', sessionId: 'pool-session', catalogEntry: AGENTS.pi, cwd: requestAuthDirectory,
                     model: { source: 'native', agentTargetKey: 'pi', modelId: 'gpt-4.1-nano' },
                     notifyTurnLifecycle: accountUsageControlTransport.notifyDaemonConnectedServiceTurnLifecycle,
-                    readFailureEvidence: async () => ({ denial: null }),
+                    readFailureEvidence: async turnId => {
+                        const reply = await controlServerInput.agentRuntimeDaemonServices!.dispatch(
+                            AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                                v: 1, context: { token: 'e'.repeat(43), sessionId: 'pool-session' },
+                                operation: { kind: 'provider_broker.refusal.read', requestId: turnId, turnId },
+                            }), {
+                                sessionId: 'pool-session', trackedSession: tracked,
+                                runner: { pid: tracked.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:pool' },
+                                retainedAgent: createAgentSessionRunnerFactoryBinding({
+                                    v: 1, pluginId: 'happier.agent.pi', pluginVersion: '1.0.0', agentId: 'pi', localAgentId: 'pi',
+                                    sourceCustody: { kind: 'managed', immutableGenerationId: 'pool', installSource: 'localPath' },
+                                    locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+                                    normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+                                }),
+                                invocationContext: { cwd: requestAuthDirectory, environment: {}, providerBindingActive: false },
+                                isCurrent: async () => true,
+                            });
+                        if (!reply.ok || reply.result.kind !== 'provider_broker.refusal') throw new Error('Expected daemon refusal evidence');
+                        return reply.result;
+                    },
                 });
                 sendSessionMessageMock.mockImplementation(async ({ idOrPrefix, message, localId }) => {
                     const subject = await readRequestSubject(idOrPrefix);
@@ -8828,7 +8847,8 @@ describe('startDaemonSessionControlRuntime', () => {
                         const { credentialContext } = await requestAuth.lookupRequestAuth({ subject, purpose: subject.listPurposeUses()[0]!.binding.purpose });
                         return await requestAuth.reportQuotaFailure({ subject, request: { credentialContext, normalizedFailure: {
                             class: 'quota', evidence: { httpStatus: response.status, limitCategory: 'usage_limit',
-                                quotaScope: 'account', evidenceSource: { kind: 'structured' } },
+                                quotaScope: 'account', evidenceSource: { kind: 'structured' },
+                                ...(response.resetAtMs === null ? {} : { resetAtMs: response.resetAtMs }) },
                         } } });
                     };
                     const first = await report();
@@ -8845,7 +8865,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 limitCategory = 'usage_limit' }: RefusedRequest = {}) => {
                 if (piSignIn) {
                     const message = 'You have hit your ChatGPT usage limit (plus plan). Try again in ~120 min.';
-                    vendorRefusal = { status: 429, resetAtMs: null, errorMessage: message,
+                    vendorRefusal = { status: 429, resetAtMs: resetsAtMs ?? null, errorMessage: message,
                         body: JSON.stringify({ error: { type: 'usage_limit_reached', message } }) };
                     return;
                 }
@@ -8884,7 +8904,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     runtimeIssue = await runner.refuse(response);
                     expect(actual).toEqual([response.status, response.body]);
                     if (piSignIn) {
-                        expect(runtimeIssue.failureCause).toMatchObject({ phase: 'turn', failureReason: 'unknown' });
+                        expect(runtimeIssue).toMatchObject({ source: 'usage_limit',
+                            failureCause: { phase: 'turn', failureReason: 'usage_limit' } });
+                        expect(runtimeIssue.usageLimit?.resetAtMs ?? null).toBe(response.resetAtMs);
                     } else {
                         expect(runtimeIssue.source).toBe('usage_limit');
                         expect(runtimeIssue.usageLimit?.resetAtMs ?? null).toBe(response.resetAtMs);
@@ -9168,7 +9190,8 @@ describe('startDaemonSessionControlRuntime', () => {
         try {
             await withSessionsOnPool('direct', true, async ({ refuseCurrentAccount, reportFailedTurn, readActive, readLimitWait,
                 readRecoveryStatus, refreshPoolQuota, advancePastPoolCooldown, resumedPiRequests }) => {
-                await refuseCurrentAccount();
+                const resetAtMs = mode === 'auto_wait' ? Date.now() + 60 * 60_000 : null;
+                await refuseCurrentAccount(resetAtMs ?? undefined);
                 const result = await reportFailedTurn();
                 const expectedStatus = mode === 'auto_wait' ? 'waiting' : 'cancelled';
                 const diagnostics = () => JSON.stringify({
@@ -9176,12 +9199,12 @@ describe('startDaemonSessionControlRuntime', () => {
                     warnings: vi.mocked(logger.warn).mock.calls.filter(([message]) => /recovery|runtime.auth/i.test(message)),
                     recovery: vi.mocked(logger.debug).mock.calls.filter(([message]) => message === '[DAEMON RUN] Connected-service runtime-auth recovery diagnostic'),
                 });
-                expect(result, diagnostics()).toMatchObject({ status: 'pool_used_up', resetsAtMs: null });
+                expect(result, diagnostics()).toMatchObject({ status: 'pool_used_up', resetsAtMs: resetAtMs });
                 expect(readActive()).toBe('second');
                 expect(readRecoveryStatus(), diagnostics()).toBe(expectedStatus);
                 await vi.waitFor(() => expect(readLimitWait(), diagnostics()).toMatchObject({
                     status: expectedStatus,
-                    resetAtMs: null,
+                    resetAtMs,
                 }), { timeout: 5000 });
                 expect(sendSessionMessageMock).not.toHaveBeenCalled();
                 await refreshPoolQuota('first', true);
