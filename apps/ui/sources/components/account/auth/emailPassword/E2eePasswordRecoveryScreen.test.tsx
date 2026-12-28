@@ -228,6 +228,31 @@ it('activates the exact recovered Home before showing its content, with another 
     expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeIdForIdentifier(homeBProfileId));
     await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(HOME_B_URL, { serverId: resolveServerProfileScopeIdForIdentifier(homeBProfileId) })).toEqual({ token, secret: key, encryptionOffAtMs: expect.any(Number) }));
 });
+it('retries local sign-in after the replacement committed and credential storage failed', async () => {
+    await mount('b');
+    await proveKey();
+    let failedSave = false;
+    local.setItemMock.mockImplementation((name, value) => {
+        if (!failedSave && name.startsWith('auth_credentials__srv_')) {
+            failedSave = true;
+            throw new Error('Device credential storage unavailable');
+        }
+        local.store.set(name, value);
+    });
+    await replacePassword();
+    await waitForHomeGovernance(() => {
+        expect(failedSave).toBe(true);
+        expect(screen!.findByTestId('e2ee-password-recovery-error')).not.toBeNull();
+    });
+    expect(screen!.findByTestId('e2ee-password-recovery-password')).toBeNull();
+    expect(screen!.findByTestId('e2ee-password-recovery-confirm')).toBeNull();
+    await primary(t('common.retry'));
+    await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
+    expect(homes.requestsFor(PREPARE)).toHaveLength(1);
+    expect(homes.requestsFor(CHANGE)).toHaveLength(1);
+    expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeIdForIdentifier(homeBProfileId));
+    expect(await TokenStorage.getCredentialsForServerUrl(HOME_B_URL, { serverId: homeBProfileId })).toMatchObject({ token, secret: key });
+});
 it('stays on recovery with a retry when the recovered Home cannot be activated', async () => {
     blockFocus = true; await recoverOnHomeB();
     await waitForHomeGovernance(() => expect(screen?.findByTestId('e2ee-password-recovery-destination-home')?.props.accessibilityRole, screen!.getTextContent()).toBe('alert'));

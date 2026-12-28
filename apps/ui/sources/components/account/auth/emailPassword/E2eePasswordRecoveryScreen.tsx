@@ -127,7 +127,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         refreshAuth: auth.refreshFromActiveServer,
         onFocused: React.useCallback(() => resolvePostAuthLanding({ replace: router.replace, returnTo }), [returnTo, router]),
     });
-    const [phase, setPhase] = React.useState<'key' | 'password'>('key');
+    const [phase, setPhase] = React.useState<'key' | 'password' | 'sign_in'>('key');
     const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft());
     const [problem, setProblem] = React.useState<EmailPasswordProblem | null>(null);
     const [busy, setBusy] = React.useState(false);
@@ -234,18 +234,11 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         }
     }, [targetState]);
 
-    const submitPassword = React.useCallback(async () => {
+    const submitRecovery = React.useCallback(async () => {
         if (busy || targetState.kind !== 'ready') return;
         const context = contextRef.current;
         if (!context) {
             setPhase('key');
-            return;
-        }
-        const validated = validateEmailPasswordDraft({ purpose: 'recover', draft });
-        if (!validated.ok) {
-            setProblem(validated.problem);
-            if (validated.problem.field === 'password') passwordRef.current?.focus();
-            if (validated.problem.field === 'confirmPassword') confirmRef.current?.focus();
             return;
         }
         setProblem(null);
@@ -253,27 +246,38 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         const signal = targetAbortRef.current.signal;
         try {
             const { target } = targetState;
-            const request: ServerFetch = (path, init, options) => withHomeAuthenticationTransport(target, async (transport) => {
-                // Before each step: another machine may have this address by now.
-                if (!transport.homeCarrier) await assertSameHomeAnswers({
-                    serverUrl: target.canonicalServerUrl, runtimeOrigin: transport.runtimeOrigin ?? target.endpointUrl, serverIdentityId: target.serverIdentityId, signal,
+            if (phase === 'password') {
+                const validated = validateEmailPasswordDraft({ purpose: 'recover', draft });
+                if (!validated.ok) {
+                    setProblem(validated.problem);
+                    if (validated.problem.field === 'password') passwordRef.current?.focus();
+                    if (validated.problem.field === 'confirmPassword') confirmRef.current?.focus();
+                    return;
+                }
+                const request: ServerFetch = (path, init, options) => withHomeAuthenticationTransport(target, async (transport) => {
+                    // Before each step: another machine may have this address by now.
+                    if (!transport.homeCarrier) await assertSameHomeAnswers({
+                        serverUrl: target.canonicalServerUrl, runtimeOrigin: transport.runtimeOrigin ?? target.endpointUrl, serverIdentityId: target.serverIdentityId, signal,
+                    });
+                    return await createServerFetchAtEndpoint({ ...target, ...transport, credentials: context.credentials, signal })(path, init, options, bufferResponse);
+                }, signal);
+                const prepared = await prepareE2eeAccountPasswordChange(request, {
+                    accountId: context.accountId,
+                    action: 'recover',
+                    expectedCredentialRevision: context.credentialRevision,
+                    normalizedNativeEmail: context.normalizedNativeEmail,
+                    newPassword: validated.password,
+                    secret: context.secret,
+                    ...(context.rotated ? { recoveryLocator: context.rotated.locator } : {}),
+                    expectedAudience: context.expectedAudience,
+                    signal,
                 });
-                return await createServerFetchAtEndpoint({ ...target, ...transport, credentials: context.credentials, signal })(path, init, options, bufferResponse);
-            }, signal);
-            const prepared = await prepareE2eeAccountPasswordChange(request, {
-                accountId: context.accountId,
-                action: 'recover',
-                expectedCredentialRevision: context.credentialRevision,
-                normalizedNativeEmail: context.normalizedNativeEmail,
-                newPassword: validated.password,
-                secret: context.secret,
-                ...(context.rotated ? { recoveryLocator: context.rotated.locator } : {}),
-                expectedAudience: context.expectedAudience,
-                signal,
-            });
-            if (!mountedRef.current || signal.aborted || contextRef.current !== context) return;
-            await submitAccountPasswordChange(request, prepared);
-            if (!mountedRef.current || signal.aborted || contextRef.current !== context) return;
+                if (!mountedRef.current || signal.aborted || contextRef.current !== context) return;
+                await submitAccountPasswordChange(request, prepared);
+                if (!mountedRef.current || signal.aborted || contextRef.current !== context) return;
+                setDraft(createEmailPasswordDraft());
+                setPhase('sign_in');
+            }
             let completed = false;
             await presentFirstKeyCredentialLifecycle({
                 run: async () => await auth.loginWithCredentials({
@@ -300,7 +304,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         } finally {
             if (mountedRef.current && !signal.aborted) setBusy(false);
         }
-    }, [auth, busy, destination, draft, homeName, targetState]);
+    }, [auth, busy, destination, draft, homeName, phase, targetState]);
 
     const problemMessage = problem ? resolveEmailPasswordProblemMessage(problem) : null;
     const embedded = props.returnToWelcome !== undefined;
@@ -382,48 +386,50 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         testID="e2ee-password-recovery"
         progress={{ index: 1, count: 2 }}
         title={t('settingsAccount.nativePassword.resetTitle')}
-        subtitle={t('settingsAccount.nativePassword.resetChooseNew')}
+        subtitle={phase === 'password' ? t('settingsAccount.nativePassword.resetChooseNew') : undefined}
         context={homeContext}
-        onBack={() => {
+        onBack={phase === 'sign_in' ? leaveRecovery : () => {
             clearRecoveryContext(contextRef);
             setDraft(createEmailPasswordDraft());
             setProblem(null);
             setPhase('key');
         }}
-        primary={{
-            label: t('settingsAccount.nativePassword.setNewPassword'),
-            onPress: () => { void submitPassword(); },
+        primary={phase === 'sign_in' && busy ? undefined : {
+            label: t(phase === 'sign_in' ? 'common.retry' : 'settingsAccount.nativePassword.setNewPassword'),
+            onPress: () => { void submitRecovery(); },
             disabled: busy,
         }}
     >
         <StepForm>
-            <PasswordField
-                testID="e2ee-password-recovery-password"
-                label={t('settingsAccount.nativePassword.newPassword')}
-                labelStyle={stepFieldLabelStyle()}
-                value={draft.password}
-                onChangeText={(password) => setDraft((current) => ({ ...current, password }))}
-                autoComplete="new-password"
-                inputRef={passwordRef}
-                supportingText={t('settingsAccount.nativePassword.passwordRequirements')}
-                error={problem?.field === 'password' ? problemMessage : null}
-                editable={!busy}
-                returnKeyType="next"
-                onSubmitEditing={() => confirmRef.current?.focus()}
-            />
-            <PasswordField
-                testID="e2ee-password-recovery-confirm"
-                label={t('settingsAccount.nativePassword.confirmPassword')}
-                labelStyle={stepFieldLabelStyle()}
-                value={draft.confirmPassword}
-                onChangeText={(confirmPassword) => setDraft((current) => ({ ...current, confirmPassword }))}
-                autoComplete="new-password"
-                inputRef={confirmRef}
-                error={problem?.field === 'confirmPassword' ? problemMessage : null}
-                editable={!busy}
-                returnKeyType="done"
-                onSubmitEditing={() => { void submitPassword(); }}
-            />
+            {phase === 'password' ? <>
+                <PasswordField
+                    testID="e2ee-password-recovery-password"
+                    label={t('settingsAccount.nativePassword.newPassword')}
+                    labelStyle={stepFieldLabelStyle()}
+                    value={draft.password}
+                    onChangeText={(password) => setDraft((current) => ({ ...current, password }))}
+                    autoComplete="new-password"
+                    inputRef={passwordRef}
+                    supportingText={t('settingsAccount.nativePassword.passwordRequirements')}
+                    error={problem?.field === 'password' ? problemMessage : null}
+                    editable={!busy}
+                    returnKeyType="next"
+                    onSubmitEditing={() => confirmRef.current?.focus()}
+                />
+                <PasswordField
+                    testID="e2ee-password-recovery-confirm"
+                    label={t('settingsAccount.nativePassword.confirmPassword')}
+                    labelStyle={stepFieldLabelStyle()}
+                    value={draft.confirmPassword}
+                    onChangeText={(confirmPassword) => setDraft((current) => ({ ...current, confirmPassword }))}
+                    autoComplete="new-password"
+                    inputRef={confirmRef}
+                    error={problem?.field === 'confirmPassword' ? problemMessage : null}
+                    editable={!busy}
+                    returnKeyType="done"
+                    onSubmitEditing={() => { void submitRecovery(); }}
+                />
+            </> : null}
             {problem?.field === 'form' && problemMessage ? (
                 <Text testID="e2ee-password-recovery-error" accessibilityRole="alert" style={styles.error}>
                     {problemMessage}
