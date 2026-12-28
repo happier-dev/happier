@@ -388,6 +388,19 @@ describe('reopening a stopped Session of another person', () => {
     expect(started.map(options => options.scopedSessionReopen?.waitingMessageId)).toEqual(expected ? [expected] : []);
   });
 
+  it('reopens for input returned before dispatch when its runner ended', async () => {
+    await stopGuestSession();
+    answer = () => detail({});
+    pending = [
+      { ...waitingRow('possibly-dispatched', 10, { status: 'blocked' }),
+        deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' } },
+      { ...waitingRow('returned-before-dispatch', 20, { status: 'blocked' }),
+        deliveryStatus: { status: 'blocked', reason: 'host_retired_before_dispatch' } },
+    ];
+    await (await machine()).ended();
+    expect(started.map(options => options.scopedSessionReopen?.waitingMessageId)).toEqual(['returned-before-dispatch']);
+  });
+
   it.each([
     ['held until the usage limit resets', { v: 1, kind: 'reset_start', reset: { recordId: 'paug_v1_guest-usage', meterId: 'window',
       source: { ref: { service: { pluginId: 'example.usage', localId: 'quota' }, accountId: 'account' }, bindingKind: 'account' },

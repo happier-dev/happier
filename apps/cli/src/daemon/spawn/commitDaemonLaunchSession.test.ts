@@ -254,7 +254,8 @@ type LaunchResult = Awaited<ReturnType<typeof commitDaemonLaunchSession>>;
 async function withDaemonReopening(input: Readonly<{
   token: string;
   target: Readonly<{ homeId: string; accountId: string; sessionId: string; machineId: string; installationId: string }>;
-}>, run: (notice: (requestId: string) => Promise<LaunchResult | undefined>, reconnect: () => Promise<LaunchResult | undefined>) => Promise<void>): Promise<void> {
+}>, run: (notice: (requestId: string) => Promise<LaunchResult | undefined>,
+  reconnect: () => Promise<LaunchResult | undefined>, ended: () => Promise<LaunchResult | undefined>) => Promise<void>): Promise<void> {
   const { token, target } = input;
   const { machineId } = target;
   type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
@@ -301,6 +302,10 @@ async function withDaemonReopening(input: Readonly<{
       if (!recover) throw new Error('Expected the daemon to recover waiting entries');
       launched = undefined;
       await recover({ cursor: 1 });
+      return launched;
+    }, async () => {
+      launched = undefined;
+      await runtime.recoverWaitingSessionStart(target.sessionId);
       return launched;
     });
   } finally { await retireMachineSyncRuntimeAttempt(runtime); }
@@ -575,6 +580,7 @@ describe('commitDaemonLaunchSession', () => {
         let waitingMessage: unknown;
         let waitingTransportError: Error | undefined;
         let personMessageAt: number | undefined;
+        let returnedBeforeDispatchAt: number | undefined;
         // A kept start signs its own calls; before that the fixture's two proofs stand for the runner's.
         let reopening = false;
         const failedStarts: unknown[] = [];
@@ -711,7 +717,12 @@ describe('commitDaemonLaunchSession', () => {
           if (request.pathname === `/v2/sessions/${sessionId}/pending`
             && signedBy(config, 'installed-session-signature')) {
             if (waitingTransportError) throw waitingTransportError;
-            return { status: 200, data: { pending: waitingMessage === undefined ? [] : [{ localId: 'waiting-message', content: waitingMessage, personMessageAt }] } };
+            return { status: 200, data: { pending: waitingMessage === undefined ? [] : [{
+              localId: 'waiting-message', content: waitingMessage, personMessageAt,
+              ...(returnedBeforeDispatchAt === undefined ? {} : { createdAt: returnedBeforeDispatchAt,
+                requestedAction: { v: 1, kind: 'enqueue' },
+                deliveryStatus: { status: 'blocked', reason: 'host_retired_before_dispatch' } }),
+            }] } };
           }
           if (moves && request.pathname === `/v1/sessions/${sessionId}/messages` && signedBy(config, 'installed-session-signature')) {
             order.push('messages');
@@ -930,7 +941,7 @@ describe('commitDaemonLaunchSession', () => {
               await removeSessionMarker(trackingKey);
               reopening = true;
               const target = { homeId, accountId, sessionId, machineId, installationId };
-              await withDaemonReopening({ token, target }, async (notice, reconnect) => {
+              await withDaemonReopening({ token, target }, async (notice, reconnect, ended) => {
                 const reopen = async (content: unknown) => {
                   waitingMessage = content;
                   return await notice('waiting-message');
@@ -965,10 +976,15 @@ describe('commitDaemonLaunchSession', () => {
                 } finally {
                   clock.mockRestore();
                 }
+                bornSession = { ...beforeStop, pendingActivationAuthorization: undefined };
+                personMessageAt = 19;
+                returnedBeforeDispatchAt = 19;
+                expect(await ended()).toMatchObject({ ok: false, result: { errorDetail: { code: 'held_by_person' } } });
+                returnedBeforeDispatchAt = undefined;
                 bornSession = { ...beforeStop, pendingActivationAuthorization: {
                   status: 'waiting', requestId: 'waiting-message', requestedAt: 25, admittedTarget: target,
                 } };
-                personMessageAt = 19;
+
                 expect(await reconnect()).toMatchObject({ ok: false, result: { errorDetail: { code: 'held_by_person' } } });
                 personMessageAt = undefined;
                 expect(await reconnect()).toMatchObject({ ok: false, result: { errorDetail: { code: 'held_by_person' } } });

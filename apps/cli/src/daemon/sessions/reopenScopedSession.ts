@@ -160,9 +160,14 @@ async function readUntakenMessage(host: ScopedSessionHost, authority: ScopedSess
   if (!proof) return null;
   const messages = await listPendingQueueV2DeliveryStatusesFromServer({ token: host.token, sessionId,
     resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${host.token}` }) });
-  for (const { localId, status, requestedAction, createdAt } of messages) {
+  for (const { localId, deliveryStatus, requestedAction, createdAt } of messages) {
     if (!requestedAction || requestedAction.kind === 'reset_start' || requestedAction.kind === 'recover_execution_run') continue;
-    if (status === 'queued' && createdAt !== undefined && (!startedFor || createdAt > startedFor.requestedAt)) return { requestId: localId, requestedAt: createdAt };
+    // The successor releases inputs that the retiring runner recorded as undispatched.
+    const waitsForRunner = deliveryStatus.status === 'queued'
+      || (deliveryStatus.status === 'blocked' && deliveryStatus.reason === 'host_retired_before_dispatch');
+    if (waitsForRunner && createdAt !== undefined && (!startedFor || createdAt > startedFor.requestedAt)) {
+      return { requestId: localId, requestedAt: createdAt };
+    }
   }
   return null;
 }
