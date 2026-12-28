@@ -91,7 +91,6 @@ describe('W60-UI-P4 key-level StorageSubscriptionScope cost contracts', () => {
 
         const routeHook = await renderHook(() => useSessionRouteQualification({
             params: { id: 's-target' },
-            query: {},
             pathname: '/session/s-target',
             enabled: true,
         }));

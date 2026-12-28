@@ -12,6 +12,7 @@ import { SelectionList } from '@/components/ui/selectionList/SelectionList';
 import type { SelectionListStep } from '@/components/ui/selectionList/_types';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
+import type { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { getServerProfileById, listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
@@ -27,8 +28,9 @@ const styles = StyleSheet.create(() => ({
     back: { marginVertical: 12, alignSelf: 'center' },
 }));
 
-function SessionHomeChooser(props: Readonly<{
-    sessionId: string;
+type SessionLinkDestination = Pick<Parameters<typeof buildScopedSessionRouteHref>[0], 'sessionId' | 'suffix' | 'query'>;
+
+function SessionHomeChooser(props: SessionLinkDestination & Readonly<{
     candidateServerIds: readonly string[];
     descriptionKey: 'session.whichHomeDescription' | 'session.whichHomeUnknownDescription';
 }>) {
@@ -70,7 +72,7 @@ function SessionHomeChooser(props: Readonly<{
                 fillAvailableSpace
                 onSelect={(serverId) => {
                     if (props.candidateServerIds.includes(serverId)) {
-                        void navigateToSession(props.sessionId, { serverId });
+                        void navigateToSession(props.sessionId, { serverId, suffix: props.suffix, query: props.query });
                     }
                 }}
                 onRequestClose={backToSessions}
@@ -81,13 +83,13 @@ function SessionHomeChooser(props: Readonly<{
     );
 }
 
-function UnknownSessionHomeChooser(props: Readonly<{ sessionId: string }>) {
+function UnknownSessionHomeChooser(props: SessionLinkDestination) {
     const profilesGeneration = useServerProfilesGeneration();
     const savedServerIds = React.useMemo(() => [...new Set(
         listServerProfiles().map((profile) => resolveServerProfileScopeId(profile)).filter(Boolean),
     )], [profilesGeneration]);
     if (savedServerIds.length === 0) return <SessionInvalidLinkMessage />;
-    return <SessionHomeChooser sessionId={props.sessionId} candidateServerIds={savedServerIds} descriptionKey="session.whichHomeUnknownDescription" />;
+    return <SessionHomeChooser {...props} candidateServerIds={savedServerIds} descriptionKey="session.whichHomeUnknownDescription" />;
 }
 
 /**
@@ -118,8 +120,7 @@ export function SessionInvalidLinkMessage(props: Readonly<{ sessionGone?: boolea
  * A Session page passes the read that failed: a Session its Team refuses to this sign-in is no broken link,
  * so it leads to that Team's sign-in like the Session itself.
  */
-export function SessionInvalidLinkFallback(props: Readonly<{
-    sessionId?: string;
+export function SessionInvalidLinkFallback(props: Partial<SessionLinkDestination> & Readonly<{
     candidateServerIds?: readonly string[];
     homeChoice?: 'unknown';
     hydration?: SessionRouteHydrationState & { retry?: () => void };
@@ -138,10 +139,10 @@ export function SessionInvalidLinkFallback(props: Readonly<{
         );
     }
     if (props.sessionId && props.candidateServerIds && props.candidateServerIds.length > 1) {
-        return <SessionHomeChooser sessionId={props.sessionId} candidateServerIds={props.candidateServerIds} descriptionKey="session.whichHomeDescription" />;
+        return <SessionHomeChooser sessionId={props.sessionId} suffix={props.suffix} query={props.query} candidateServerIds={props.candidateServerIds} descriptionKey="session.whichHomeDescription" />;
     }
     if (props.sessionId && props.homeChoice === 'unknown') {
-        return <UnknownSessionHomeChooser sessionId={props.sessionId} />;
+        return <UnknownSessionHomeChooser sessionId={props.sessionId} suffix={props.suffix} query={props.query} />;
     }
     return <SessionInvalidLinkMessage sessionGone={props.hydration?.kind === 'missing'
         && (props.hydration.cause === 'not_found' || props.hydration.cause === 'forbidden')} />;

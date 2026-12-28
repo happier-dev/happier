@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
+import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
 import { useActiveRetainedSessionListQueryStates } from '@/components/sessions/shell/sessionListPaneRetention';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
@@ -13,13 +14,15 @@ const NO_HOMES: readonly string[] = [];
 
 type SessionRouteParams = Readonly<Record<string, string | string[] | undefined>>;
 
+type SessionRouteDestination = Readonly<{ sessionId: string; suffix: string; query: SessionRouteParams }>;
+
 export type SessionRouteQualification = Readonly<{
     sessionId: string;
     explicitServerId: string | null;
     resolvedServerId: string | null;
     /** What to ask the person when no sole Home is known: which of several candidates, or any saved Home. */
-    homeQuestion: Readonly<{ sessionId: string; candidateServerIds: readonly string[] }>
-        | Readonly<{ sessionId: string; homeChoice: 'unknown' }> | null;
+    homeQuestion: (SessionRouteDestination & (Readonly<{ candidateServerIds: readonly string[] }>
+        | Readonly<{ homeChoice: 'unknown' }>)) | null;
     /**
      * Keep the page unmounted: the saved sign-ins are still being read, or they named the Home and only the
      * qualified address will tell the page about it.
@@ -32,11 +35,10 @@ export type SessionRouteQualification = Readonly<{
 /**
  * The one decision for a Session route's Home: an explicit `serverId`, else the sole Home known to hold
  * the Session, else the only Home the person is signed in to, else the person's choice (`homeQuestion`).
- * Focus never breaks a tie. `query` is the route's remaining query (path params excluded).
+ * Focus never breaks a tie. Expo and hosted params can also include the leaf's path params.
  */
 export function useSessionRouteQualification(input: Readonly<{
     params: SessionRouteParams;
-    query: SessionRouteParams;
     pathname: string;
     enabled: boolean;
 }>): SessionRouteQualification {
@@ -74,15 +76,23 @@ export function useSessionRouteQualification(input: Readonly<{
     const resolvedServerId = knownServerId ?? soleSignedInServerId;
     const promotedServerId = explicitServerId === null ? resolvedServerId : null;
     // A retained Session's params outlive its route. Only qualify the route that is current.
-    const qualifiedHref = input.enabled && promotedServerId && isSessionRoutePathActive(input.pathname, sessionId)
-        ? buildScopedSessionRouteHref({
-            sessionId,
-            serverId: promotedServerId,
-            suffix: input.pathname.slice(`/session/${encodeURIComponent(sessionId)}`.length),
-            query: input.query,
-        }) : null;
+    const activePath = isSessionRoutePathActive(input.pathname, sessionId);
+    const needsDestination = explicitServerId === null && !readingSignIns;
+    const query = React.useMemo(() => {
+        if (!needsDestination) return {};
+        const pathParams = activePath ? matchWorkspaceDestinationRoute(input.pathname)?.params : undefined;
+        return Object.fromEntries(Object.entries(input.params).filter(([key]) =>
+            key !== 'id' && (!pathParams || !Object.hasOwn(pathParams, key))));
+    }, [activePath, input.params, input.pathname, needsDestination]);
+    const destination = {
+        sessionId,
+        suffix: activePath ? input.pathname.slice(`/session/${encodeURIComponent(sessionId)}`.length) : '',
+        query,
+    };
+    const qualifiedHref = input.enabled && promotedServerId && activePath
+        ? buildScopedSessionRouteHref({ ...destination, serverId: promotedServerId }) : null;
     const awaitingHome = readingSignIns || soleSignedInServerId !== null;
     const homeQuestion = resolvedServerId !== null || readingSignIns ? null
-        : candidateServerIds.length > 1 ? { sessionId, candidateServerIds } : { sessionId, homeChoice: 'unknown' as const };
+        : candidateServerIds.length > 1 ? { ...destination, candidateServerIds } : { ...destination, homeChoice: 'unknown' as const };
     return { sessionId, explicitServerId, resolvedServerId, homeQuestion, awaitingHome, qualifiedHref };
 }

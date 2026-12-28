@@ -1,6 +1,5 @@
 import * as React from 'react';
 
-import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { useSessionRouteQualification, type SessionRouteQualification } from '@/hooks/session/useSessionRouteQualification';
@@ -41,12 +40,8 @@ export function HostedSessionRouteQualification(props: Readonly<{
     replace: (href: QualifiedHref) => void;
     children: React.ReactNode;
 }>): React.ReactNode {
-    const query = React.useMemo(() => {
-        const pathParams = matchWorkspaceDestinationRoute(props.pathname)?.params ?? {};
-        return Object.fromEntries(Object.entries(props.params).filter(([key]) => key !== 'id' && !Object.hasOwn(pathParams, key)));
-    }, [props.pathname, props.params]);
     const { homeQuestion, awaitingHome, qualifiedHref } = useSessionRouteQualification({
-        params: props.params, query, pathname: props.pathname, enabled: true,
+        params: props.params, pathname: props.pathname, enabled: true,
     });
     return homeQuestion
         ? <React.Suspense fallback={null}><HostedSessionHomeQuestion pathname={props.pathname} question={homeQuestion} /></React.Suspense>

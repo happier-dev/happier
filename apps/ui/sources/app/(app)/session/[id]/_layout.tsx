@@ -68,7 +68,7 @@ export default function OrdinarySessionRouteLayout() {
     // this layout qualifies only the Expo-owned (native/unhosted) route.
     const hosted = useDestinationInstanceKey() !== null;
     const { sessionId, explicitServerId, resolvedServerId, homeQuestion, awaitingHome, qualifiedHref } = useSessionRouteQualification({
-        params, query: routeQuery, pathname, enabled: !mirrorsWorkspace && !hosted,
+        params, pathname, enabled: !mirrorsWorkspace && !hosted,
     });
     const promotedServerId = explicitServerId === null ? resolvedServerId : null;
     const { cockpitEnabled } = useMobileWorkspaceExperienceState();

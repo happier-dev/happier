@@ -11,7 +11,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionRouteHomesFixture, installSessionRouteCommonModuleMocks } from './sessionRouteTestHelpers';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 
-const routeRuntime = vi.hoisted(() => ({ pathname: '/session/session-unloaded', replace: vi.fn() }));
+const routeRuntime = vi.hoisted(() => ({ pathname: '/session/session-unloaded', replace: vi.fn(), navigate: vi.fn() }));
 
 // Expo's route context contains only this layout's params. Its parsed search
 // params live on the child route; use the real installed navigator underneath.
@@ -23,10 +23,10 @@ installSessionRouteCommonModuleMocks({ text: async () => vi.importActual('@/text
         useNavigationBuilder: core.useNavigationBuilder, StackRouter: core.StackRouter };
 }, router: async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    const boundary = createExpoRouterMock();
+    const boundary = createExpoRouterMock({ router: { navigate: routeRuntime.navigate } });
     return { ...boundary.module, useLocalSearchParams: () => useRoute().params ?? {},
         usePathname: () => routeRuntime.pathname,
-        useRouter: () => ({ replace: routeRuntime.replace }),
+        useRouter: () => ({ replace: routeRuntime.replace, navigate: routeRuntime.navigate }),
         Slot: () => React.createElement('SessionChild') };
 } });
 
@@ -40,8 +40,8 @@ const Layout = (await import('@/app/(app)/session/[id]/_layout')).default;
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const homesFixture = await createSessionRouteHomesFixture();
 // Expo's root follows the browser's Back and Forward through this one window port.
-beforeEach(() => { vi.stubGlobal('window', new EventTarget()); });
-afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); homesFixture.restore(); routeRuntime.replace.mockClear(); routeRuntime.pathname = '/session/session-unloaded'; });
+beforeEach(() => { vi.stubGlobal('window', Object.assign(new EventTarget(), { history: { replaceState: vi.fn(), pushState: vi.fn() } })); });
+afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); homesFixture.restore(); routeRuntime.replace.mockClear(); routeRuntime.navigate.mockClear(); routeRuntime.pathname = '/session/session-unloaded'; });
 
 it('admits a cold Home-qualified Session leaf when the Home is on its parsed child, not the layout', async () => {
     const context = getMockContext({
@@ -116,4 +116,41 @@ it('qualifies a cold sole-Home Session link once the workspace admits the Accoun
     // Account admission is the fact this route waits on: navigation issued before it is refused.
     await act(async () => { admit(); });
     expect(routeRuntime.replace.mock.calls.map(([href]) => href)).toEqual(['/session/session-unloaded?serverId=home-b']);
+});
+
+it.each([
+    { leaf: 'file', suffix: 'file', query: 'path=src%2Fa.ts&startLine=7', membership: 'unknown' },
+    { leaf: 'file', suffix: 'file', query: 'path=src%2Fa.ts&startLine=7', membership: 'ambiguous' },
+    { leaf: 'message/[messageId]', suffix: 'message/message-1', query: 'jumpChildId=call%3A1', membership: 'unknown' },
+    { leaf: 'runs/[runId]', suffix: 'runs/run-1', query: 'retryInputLocalId=retry%3A1', membership: 'ambiguous' },
+    { leaf: 'sharing', suffix: 'sharing', query: 'shareDirectory=team', membership: 'unknown' },
+])('opens the cold $leaf link on the chosen Home with $membership membership', async ({ leaf, suffix, query, membership }) => {
+    homesFixture.seed(['home-a', 'home-b']);
+    routeRuntime.pathname = `/session/session-unloaded/${suffix}`;
+    const { getStorage } = await import('@/sync/domains/state/storage');
+    const store = getStorage();
+    const previous = store.getState().ordinarySessionListMembershipByServerId;
+    if (membership === 'ambiguous') store.setState({ ordinarySessionListMembershipByServerId: {
+        'home-a': ['session-unloaded'], 'home-b': ['session-unloaded'],
+    } });
+    try {
+        const context = getMockContext({
+            _layout: () => <Root />,
+            'session/[id]/_layout': Layout,
+            [`session/[id]/${leaf}`]: () => React.createElement('SessionChild'),
+        });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+            <ExpoRoot context={context} location={new URL(`https://happier.test${routeRuntime.pathname}?${query}`)} />
+        </InjectedAuthProvider>);
+        expect(screen.findAllByType('SessionChild')).toHaveLength(0);
+        expect(routeRuntime.navigate).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('session-home-chooser.list:homes:option:home-b');
+        await vi.waitFor(() => expect(routeRuntime.navigate).toHaveBeenCalledWith(
+            `${routeRuntime.pathname}?serverId=home-b&${query}`, expect.anything(),
+        ));
+        expect(routeRuntime.navigate).toHaveBeenCalledTimes(1);
+        expect(routeRuntime.replace).not.toHaveBeenCalled();
+    } finally {
+        store.setState({ ordinarySessionListMembershipByServerId: previous });
+    }
 });
