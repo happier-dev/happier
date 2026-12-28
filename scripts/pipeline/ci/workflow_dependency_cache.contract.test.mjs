@@ -92,7 +92,7 @@ test('Yarn download keys survive checkout line endings and change for a new trac
       writeFileSync(output, '');
       execFileSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
         cwd: checkout,
-        env: { ...process.env, GITHUB_WORKSPACE: checkout, GITHUB_ENV: output, GITHUB_OUTPUT: output },
+        env: { ...process.env, HAPPIER_CI_REUSE_INSTALLED_PACKAGES: '', GITHUB_WORKSPACE: checkout, GITHUB_ENV: output, GITHUB_OUTPUT: output },
       });
       return readFileSync(output, 'utf8').match(/^key=(.+)$/m)?.[1];
     };
