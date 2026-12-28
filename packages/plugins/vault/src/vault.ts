@@ -177,7 +177,9 @@ export function listVaultFields(input: PluginSecretSourceListRequestV1, context:
         for (const mount of mounts) {
             const items = input.itemId ? [input.itemId] : await listItems(vault, mount, denied);
             fields.push(...(await mapWithConcurrency(items, LIST_CONCURRENCY, async item => {
-                const names = Object.keys(await visible(readFields(vault, mount, item), {}, denied));
+                // A field without a name or a value can't be linked, and must not cost the others their place in the list.
+                const names = Object.entries(await visible(readFields(vault, mount, item), {}, denied))
+                    .flatMap(([name, value]) => name && value !== null ? [name] : []);
                 return names.map(name => ({ account: input.account, reference: formatReference(vault, `${mount.path}/${item}`, name),
                     vault: { id: mount.path, name: mount.path }, item: { id: item, title: item }, field: { id: name, title: name, kind: 'secret' } }));
             }, { signal: vault.signal })).flat());

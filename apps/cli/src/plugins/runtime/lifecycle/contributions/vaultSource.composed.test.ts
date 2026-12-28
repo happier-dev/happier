@@ -145,6 +145,14 @@ describe('HashiCorp Vault secret source', () => {
             .toMatchObject({ ok: true, fields: [{ reference: 'secret/open#value#' }] });
     });
 
+    it('offers only the fields that can be linked and read', async () => {
+        const { host, contribution, account } = await start(kvServer({
+            secrets: { 'secret/app/db': { password: 'private-one', '': 'private-unnamed', unset: null, empty: '', off: false } } }));
+        const listed = await host.listFields(contribution, { account, vaultId: 'secret' });
+        if (!listed.ok) throw new Error(listed.code);
+        expect(listed.fields.map(field => field.field.title)).toEqual(['password', 'empty', 'off']);
+    });
+
     it('says that access is missing instead of showing an empty vault', async () => {
         const { host, contribution, account } = await start(kvServer({ unlistable: 'secret/', secrets: { 'secret/app/db': { password: 'private-one' } } }));
         const refused = { ok: false, code: 'access_denied', repair: 'configure' };
