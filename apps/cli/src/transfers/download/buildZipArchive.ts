@@ -40,21 +40,31 @@ export async function buildZipArchive(input: Readonly<{
 
   const rootName = basename(input.sourcePath);
 
+  const addEntry = (): void => {
+    entryCount += 1;
+    if (entryCount > input.maxEntryCount) {
+      throw new Error('Zip exceeds entry count limit');
+    }
+  };
+
   const addFile = async (filePath: string, entryPath: string, knownSizeBytes?: number): Promise<void> => {
     const fileSize = knownSizeBytes ?? (await stat(filePath)).size;
     totalBytes += fileSize;
     if (totalBytes > input.maxTotalBytes) {
       throw new Error('Zip exceeds total input size limit');
     }
-    entryCount += 1;
-    if (entryCount > input.maxEntryCount) {
-      throw new Error('Zip exceeds entry count limit');
-    }
+    addEntry();
     archive.file(filePath, { name: entryPath });
+  };
+
+  const addDirectory = (entryPath: string): void => {
+    addEntry();
+    archive.append('', { name: `${entryPath}/`, type: 'directory' });
   };
 
   const walkDir = async (dirPath: string, relPrefix: string): Promise<void> => {
     const entries = await readdir(dirPath, { withFileTypes: true });
+    const entriesBeforeWalk = entryCount;
     for (const entry of entries) {
       const name = entry.name;
       if (!name) continue;
@@ -85,6 +95,9 @@ export async function buildZipArchive(input: Readonly<{
         const entryPath = toZipEntryPath([rootName, relPath]);
         await addFile(fullPath, entryPath, linkStats.size);
       }
+    }
+    if (entryCount === entriesBeforeWalk && (rootName || relPrefix)) {
+      addDirectory(toZipEntryPath([rootName, relPrefix]));
     }
   };
 
