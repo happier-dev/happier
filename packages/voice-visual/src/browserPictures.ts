@@ -6,7 +6,7 @@ import type {
     VoiceVisualSelection,
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
-import { createVoicePictureMarks, readComputerPictureConcealment, unmarkedPicture } from './computerSharing.js';
+import { createVoicePictureMarks, executeComputerAnnotation, readComputerPictureConcealment, unmarkedPicture } from './computerSharing.js';
 
 export function createBrowserPictures(selection: VoiceVisualSelection, host: VoiceVisualFeatureHost['browserPictures']) {
     const marks = createVoicePictureMarks<VoiceVisualBrowserPicture>(selection.signal);
@@ -31,8 +31,10 @@ export function createBrowserPictures(selection: VoiceVisualSelection, host: Voi
     }
 
     // Voice works on the picture it got last. Only its change there replaces the marks still shown on an older one.
-    const annotationTarget: Pick<typeof marks, 'read' | 'update'> = {
+    const annotationTarget: Pick<typeof marks, 'read' | 'update'>
+        & Pick<NonNullable<Parameters<typeof executeComputerAnnotation>[0]>, 'readEarlier'> = {
         read: () => newer ? unmarkedPicture(newer) : marks.read(),
+        readEarlier: () => newer ? marks.read()?.voice : undefined,
         update(picture, author, next) {
             if (newer?.id === picture.id) show(newer);
             return marks.update(picture, author, next);

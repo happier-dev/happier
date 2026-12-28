@@ -79,7 +79,10 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
 }
 
 export function executeComputerAnnotation(
-    marks: Pick<ReturnType<typeof createVoicePictureMarks>, 'read' | 'update'> | undefined, request: MediaAnnotationActionRequestV1,
+    marks: Pick<ReturnType<typeof createVoicePictureMarks>, 'read' | 'update'> & Readonly<{
+        /** What Voice drew on the picture before this one, while the person still sees it. */
+        readEarlier?(): ImageMarksDocumentV1 | undefined;
+    }> | undefined, request: MediaAnnotationActionRequestV1,
 ): MediaAnnotationReadResultV1 | MediaAnnotationApplyResultV1 {
     const current = marks?.read();
     if (!current || request.input.target.kind !== 'capture' || request.input.target.captureRef !== current.picture.id) {
@@ -94,9 +97,17 @@ export function executeComputerAnnotation(
             image, hasBlur: hasBlur(current.person) };
     }
     // Voice counts in thousandths of the picture, here as in its clicks.
-    const next = applyImageMarksOperations(current.voice, request.input.reset ? [{ kind: 'reset' }]
+    const { image } = current.picture;
+    const earlier = marks?.readEarlier?.();
+    // Moving or removing an earlier mark works on the earlier drawing. A new drawing starts on the clean picture.
+    const continues = earlier && request.input.operations?.some(operation => {
+        const id = operation.kind === 'mark.update' ? operation.mark.id : operation.kind === 'mark.remove' ? operation.id : undefined;
+        return earlier.marks.some(mark => mark.id === id);
+    });
+    const drawn = continues ? { ...current.voice, marks: earlier.marks.map(mark => resizeImageMark(mark, earlier.image, image)) } : current.voice;
+    const next = applyImageMarksOperations(drawn, request.input.reset ? [{ kind: 'reset' }]
         : request.input.operations!.map(operation => 'mark' in operation
-            ? { ...operation, mark: resizeImageMark(operation.mark, NORMALIZED_IMAGE_SIZE_V1, current.picture.image) } : operation));
+            ? { ...operation, mark: resizeImageMark(operation.mark, NORMALIZED_IMAGE_SIZE_V1, image) } : operation));
     if (next.crop) return { status: 'unavailable', reason: 'annotation.targetUnavailable' };
     marks?.update(current.picture, 'voice', next.marks);
     return { status: request.input.reset ? 'reverted' : 'replaced' };

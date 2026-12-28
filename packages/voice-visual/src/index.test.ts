@@ -1,8 +1,10 @@
 import { expect, it, vi } from 'vitest';
 
+import type { ImageMarksOperationV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+
 import { createVoiceVisualFeature } from './index.js';
 
-function setup() {
+function setup(browserPictures?: Parameters<typeof createVoiceVisualFeature>[0]['browserPictures']) {
     const scope = { accountId: 'requester', serverId: 'home' };
     const attempt = new AbortController();
     const account = new AbortController();
@@ -20,6 +22,7 @@ function setup() {
     const feature = createVoiceVisualFeature({
         attemptId: 'attempt',
         signal: attempt.signal,
+        browserPictures,
         readAccountScope: () => scope,
         createBrowserViewId: () => 'new-view',
         accountScopesEqual: (a, b) => a?.serverId === b.serverId && a.accountId === b.accountId,
@@ -90,6 +93,34 @@ it('keeps the marked picture instead of capturing over it', async () => {
         color: 'red', size: 'm' }]);
     await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toEqual(original);
     expect(dispatch).toHaveBeenCalledTimes(1);
+});
+
+it('moves and removes what Voice drew before on the new picture of the same page', () => {
+    const { feature, disclose, scope, second } = setup({ readNavigation: () => 1, readDraft: () => null, subscribe: () => () => {} });
+    expect(disclose('second')?.share()).toBe(true);
+    const viewer = feature.readBrowserPictures(scope, second)!;
+    const present = (id: string, size = 1000) => viewer.present({ id, uri: `picture:${id}`, image: { width: size, height: size, scale: 1 } }, 1);
+    const arrow = (id: string, x: number) => ({ id, kind: 'arrow' as const, from: { x: 0, y: 0 }, to: { x, y: 100 }, color: 'red' as const, size: 'm' as const });
+    const apply = (captureRef: string, ...operations: ImageMarksOperationV1[]) => feature.executeComputerAnnotation({
+        actionId: 'media.annotation.apply', input: { scope, target: { kind: 'capture', captureRef }, operations } });
+    const shown = () => {
+        const held = viewer.readGuidance(null);
+        return held && [held.picture.id, ...held.voice.marks.map(mark => `${mark.id}:${mark.kind === 'arrow' ? mark.to.x : ''}`)];
+    };
+    present('one');
+    apply('one', { kind: 'mark.add', mark: arrow('save', 100) }, { kind: 'mark.add', mark: arrow('name', 200) });
+    present('two', 500);
+    expect(apply('two', { kind: 'mark.update', mark: arrow('save', 600) })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['two', 'save:300', 'name:100']);
+    present('three', 500);
+    expect(apply('three', { kind: 'mark.remove', id: 'save' })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['three', 'name:100']);
+    present('four', 500);
+    expect(apply('four', { kind: 'mark.add', mark: arrow('name', 800) })).toEqual({ status: 'replaced' });
+    expect(shown()).toEqual(['four', 'name:400']);
+    present('five', 500);
+    apply('five', { kind: 'mark.remove', id: 'name' });
+    expect(shown()).toBeNull();
 });
 
 it('starts a recording without a length when the call names no operands', async () => {
