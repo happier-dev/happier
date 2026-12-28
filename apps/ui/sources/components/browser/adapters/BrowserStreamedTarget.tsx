@@ -445,7 +445,7 @@ export function BrowserStreamedTarget(props: Readonly<{
     // caps its CSS size as the encoder lowers or raises its capture resolution.
     const remoteViewport = input?.viewport;
     const pageShape = React.useMemo(() => {
-        if (!frameSize || !remoteViewport) return frameSize ?? remoteViewport;
+        if (!frameSize || !remoteViewport) return frameSize ?? remoteViewport ?? null;
         const scale = Math.min(remoteViewport.width / frameSize.width, remoteViewport.height / frameSize.height);
         return { width: frameSize.width * scale, height: frameSize.height * scale };
     }, [frameSize, remoteViewport]);
