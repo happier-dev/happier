@@ -3460,6 +3460,38 @@ describe('McpServerEditorScreen', () => {
     expect(modalAlertSpy).not.toHaveBeenCalled();
   });
 
+  it.each(['acknowledges', 'conflicts'] as const)('coalesces field commits while the first save %s', async (outcome) => {
+    const screen = await renderEditorScreen();
+    const { McpServerDetailPage } = await import('./detail/McpServerDetailPage');
+    rowMutationGate = new Promise((resolve) => { releaseRowMutation = resolve; });
+    await typeConfig(screen, 'mcp.server.editor.command', 'updated-command');
+    await leaveConfig(screen, 'mcp.server.editor.command');
+    await vi.waitFor(() => expect(rowMutationRequests).toHaveLength(1));
+
+    try {
+      await typeConfig(screen, 'mcp.server.editor.args.item.0', 'intermediate.js');
+      await leaveConfig(screen, 'mcp.server.editor.args.item.0');
+      await typeConfig(screen, 'mcp.server.editor.args.item.0', 'latest.js');
+      await leaveConfig(screen, 'mcp.server.editor.args.item.0');
+      expect(rowMutationRequests).toHaveLength(1);
+      if (outcome === 'conflicts') rowMutationOutcome = 'conflict';
+    } finally {
+      await act(async () => { releaseRowMutation?.(); });
+    }
+
+    if (outcome === 'conflicts') {
+      await vi.waitFor(() => expect(screen.findByType(McpServerDetailPage).props.configurationConflict?.phase).toBe('detected'));
+      expect(rowMutationRequests).toHaveLength(1);
+      expect(configField(screen, 'mcp.server.editor.args.item.0').props.value).toBe('latest.js');
+      return;
+    }
+    await vi.waitFor(() => expect(catalogRevision).toBe(5));
+    expect(rowMutationRequests.map(request => request.expectedRevision)).toEqual([3, 4]);
+    expect(McpServersSettingsV1Schema.parse(liveMcpSettings).servers[0]?.stdio)
+      .toMatchObject({ command: 'updated-command', args: ['latest.js'] });
+    expect(screen.findByType(McpServerDetailPage).props.configurationConflict).toBeNull();
+  });
+
   it('leaves a saved editor pristine when a typed field returns to its acknowledged value', async () => {
     const screen = await renderEditorScreen();
     await typeConfig(screen, 'mcp.server.editor.command', 'temporary-command');

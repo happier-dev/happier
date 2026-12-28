@@ -267,11 +267,11 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
         return commit.promise;
     }, []);
     React.useEffect(() => {
-        // Wait for this render's catalog rebase before saving, and settle the field's attempt from the save result.
-        if (!configurationCommit || queuedConfigurationCommit.current !== configurationCommit) return;
+        // Let the active save acknowledge its revision before the next request reads the latest draft.
+        if (!configurationCommit || queuedConfigurationCommit.current !== configurationCommit || configurationSaveState === 'saving') return;
         queuedConfigurationCommit.current = null;
-        if (!serverId || !dirtyFields.current.server || saveDisabled) {
-            configurationCommit.resolve(false);
+        if (!serverId || saveDisabled || !dirtyFields.current.server) {
+            configurationCommit.resolve(Boolean(serverId && !saveDisabled));
             return;
         }
         setConfigurationSaveState('saving');
@@ -279,7 +279,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
             setConfigurationSaveState(saved ? 'saved' : 'idle');
             configurationCommit.resolve(saved);
         });
-    }, [commitDraft, configurationCommit, saveDisabled, serverId]);
+    }, [commitDraft, configurationCommit, configurationSaveState, saveDisabled, serverId]);
 
     const discardDraft = React.useCallback(() => {
         const next = existingServer ?? liveDraftRef.current.server;
@@ -375,7 +375,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
         isDirtyRef,
         requestDecision: requestUnsavedChangesDecision,
         onDiscard: discardDraft,
-        onSave: commitDraft,
+        onSave: saveDisabled ? commitDraft : requestConfigurationCommit,
         onContinue: continueNavigation,
         tag: 'McpServerEditorScreen.beforeRemove',
     });
