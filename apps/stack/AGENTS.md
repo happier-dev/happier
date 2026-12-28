@@ -134,7 +134,7 @@ origin recorded at its launch. Retry stop after the consumer exits.
 Stop removes the seat's own routes and units, releases its Stack port
 reservation even after the checkout is gone, and removes its disposable Git
 worktree. It keeps the install log and Stack storage, except what the next start makes again (`cache`, `expo-dev`). Use `stop --keep-checkout`
-if you plan to reuse the installation. For a stopped checkout that predates
+to pause a seat: it keeps its checkout and addresses, and `refresh` starts it again. For a stopped checkout that predates
 lifecycle locking, use `stop --retire-legacy` with the recorded owner. The worker
 requires all three seat units to have exited and refuses on a live process
 reference or incomplete pathname census. The census inspects the remaining

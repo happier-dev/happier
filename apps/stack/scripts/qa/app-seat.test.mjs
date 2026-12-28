@@ -882,6 +882,19 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
   assert.equal(readFileSync(join(stackDir, 'env'), 'utf8').match(/^HAPPIER_PUBLIC_SERVER_URL=.*$/gmu).length, 1);
   assert.match(readFileSync(join(stackDir, 'env'), 'utf8'), /^HAPPIER_STACK_SERVER_BACKEND_PORT=19600$/mu,
     'an older seat gets its own server ports when it starts again');
+
+  // Stopped for reuse, it comes back the same way.
+  rmSync(join(proc, '12345'), { recursive: true });
+  const paused = spawnSync('bash', [worker, 'stop', fixture.root, 'lane-a', 'demo', '--keep-checkout'], {
+    env: { ...fixture.env, HAPPIER_QA_SEAT_STACK_REPO: new URL('../../../../', import.meta.url).pathname }, encoding: 'utf8' });
+  assert.equal(paused.status, 0, paused.stderr);
+  assert.match(readFileSync(fixture.env.TEST_STOPS, 'utf8'), /^app-seat-demo-server\.service$/mu);
+  writeFileSync(fixture.env.TEST_DOWN, '');
+  writeFileSync(fixture.env.TEST_SERVICE_ARGS, '');
+  const resumed = refresh('lane-a');
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8'), startedService);
+  assert.equal(readFileSync(join(seat, 'ports'), 'utf8'), startedPorts);
 });
 
 test('QA seats advertise the published App ingress to Expo and preserve the Home public origin', { skip: process.platform !== 'linux' }, t => {
