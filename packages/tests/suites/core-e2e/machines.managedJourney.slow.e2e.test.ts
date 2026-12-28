@@ -112,9 +112,9 @@ const nativeDockerTest = replaceController
     : 'J2 native Docker guest wakes for UI and CLI Send and processes each input once';
 it(nativeDockerTest, async () => {
   // Source-server preparation supplies the canonical guest CLI archive.
+  // The guest setup below installs Debian packages and uses Debian's CA store.
   // Immutable multi-platform index; DockerLibrary revision d0ecd4b7313e9bc6b00d9a4fe62ad5787bc197ae.
-  const image = process.env.HAPPIER_TEST_SANDBOX_IMAGE?.trim()
-    || 'docker.io/library/buildpack-deps@sha256:5bac6b3020afcf0358de87990605d5dc4c3f060629381912266b9b9278375af3';
+  const image = 'docker.io/library/buildpack-deps@sha256:5bac6b3020afcf0358de87990605d5dc4c3f060629381912266b9b9278375af3';
   const [{ startTeamSetupFFixture }, { startDatabaseWorkbenchPostgres },
     { connectUiPersonActionClient }, { runManagedMachineJourney }, { waitFor }] = await Promise.all([
     import('../../src/testkit/teamSetupF'), import('../../src/testkit/process/databaseWorkbenchPostgres'),
