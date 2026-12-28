@@ -860,7 +860,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
 
   if (!input.receivingFullMachine && readRequesterAccountActionContext(requesterContext?.authorization)?.reviewRoles) {
-    return refuseExternalActionEnvelope(envelope.data, 'requester_account_material_unavailable');
+    return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_refused');
   }
   const reviewKeyRefusal = await readReviewRunKeyRefusal(actionId.data, decodedInput, requesterContext?.authorization);
   if (reviewKeyRefusal) return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId, execution: reviewKeyRefusal });
