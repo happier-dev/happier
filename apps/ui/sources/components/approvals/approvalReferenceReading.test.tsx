@@ -17,6 +17,7 @@ vi.mock('@/sync/sync', async importOriginal => ({
     sync: { ensureSessionVisibleForMessageRoute: exactRead, hydrateSessionListRows: readListRows, refreshArtifactsByIds: async () => undefined },
 }));
 
+const { t } = await import('@/text');
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { storage } = await import('@/sync/domains/state/storage');
@@ -41,6 +42,21 @@ describe('approval item reference resolution', () => {
                 storageMode: 'e2ee', kindHint, access: 'edit', isDecrypted: false, headerVersion: 1, createdAt: 1, updatedAt: 1,
                 seq: 1, availability: { kind: 'locked', reason: 'key_not_held' } } } });
         const hook = await renderHook(() => useApprovalReferenceReading({ kind: 'artifact', id: 'locked-item' }, 'locked-item', home));
+        expect(hook.getCurrent()).toEqual(reads);
+    });
+
+    it.each([
+        { id: 'removed-skill', reads: { text: t('common.unavailable'), named: false } },
+        { id: 'happier:deploy', reads: { text: 'deploy', named: true } },
+    ])('settles the skill $id that no saved item stands for', async ({ id, reads }) => {
+        await harness.reset();
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://requester.example',
+            accountId: 'account-1', serverIdentityId: 'srv_requester' });
+        await harness.selectHomes([home]);
+        const scope = { serverId: 'srv_requester', accountId: 'account-1' };
+        storage.setState({ profileScope: scope, settingsScope: scope, artifacts: {} });
+        const hook = await renderHook(() => useApprovalReferenceReading({ kind: 'skill', id, unavailableWithoutName: true }, id, home));
+        await act(async () => undefined);
         expect(hook.getCurrent()).toEqual(reads);
     });
 });

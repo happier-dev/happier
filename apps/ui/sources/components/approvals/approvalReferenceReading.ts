@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { readSessionOrganizationTagLabel } from '@/sync/domains/session/organization/tagLabels';
@@ -136,6 +137,11 @@ export type ApprovalReferenceReading = Readonly<{ text: string; named: boolean; 
     session?: Readonly<{ id: string; serverId: string | null }>;
     /** A document this device read: the reference opens it, so a person reads what they approve. */
     document?: Readonly<{ artifactId: string }> }>;
+
+/** Happier's own skills are part of the release, never a saved Artifact. */
+function readFirstPartySkillName(reference: ApprovalReference | null | undefined): string | null {
+    return reference?.kind === 'skill' ? FIRST_PARTY_SKILLS_V1.find(skill => skill.skillId === reference.id)?.name ?? null : null;
+}
 
 /** Both cached UI rows and authorized exact reads use the same content-readable name rule. */
 function readApprovalArtifactReference(reference: Extract<ApprovalReference, { kind: 'artifact' | 'skill' }>,
@@ -737,7 +743,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const sessionTagName = useStorage(state => readSessionTagName(state, reference, ownHome ? approvalServerId : null), sessionTagScope);
     const artifact = useArtifact((reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome ? reference.id : '');
     // A Document this Account can open names itself on a cold page: the one exact demand Doc labels use opens it.
-    const artifactRefs = React.useMemo(() => (reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome
+    const artifactRefs = React.useMemo(() => (reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome && !readFirstPartySkillName(reference)
         ? [reference.id] : NO_ARTIFACT_REFS, [ownHome, reference]);
     const artifactTitles = useArtifactTitleProjections(viewer, artifactRefs, artifactRefs.length > 0);
     const machineReference = reference?.kind === 'machine' && (!reference.serverId
@@ -1213,6 +1219,8 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
             ...(sources.managedMachineLoading && !title ? { resolving: true } : {}) };
     }
     if (reference?.kind === 'skill' || reference?.kind === 'artifact') {
+        const firstPartyName = readFirstPartySkillName(reference);
+        if (firstPartyName) return { text: firstPartyName, named: true };
         if (sources.artifactResolving) return { text: t('common.loading'), named: false, resolving: true };
         return readApprovalArtifactReference(reference, ownHome ? artifact : null);
     }

@@ -32,6 +32,8 @@ export function useArtifactTitleProjections(scope: ServerAccountScope | null, ar
     const artifactIdsKey = artifactIds.join('\u0000');
     const artifactIdsRef = React.useRef(artifactIds);
     artifactIdsRef.current = artifactIds;
+    const readKey = `${scope?.serverId}\u0000${scope?.accountId}\u0000${artifactIdsKey}`;
+    const [absentReadKey, setAbsentReadKey] = React.useState<string | null>(null);
     React.useEffect(() => {
         // Presentation only starts and stops this work: a subscription, so a show/hide renders nothing here.
         const start = (presented: boolean): (() => void) | void => {
@@ -39,7 +41,10 @@ export function useArtifactTitleProjections(scope: ServerAccountScope | null, ar
             const missingIds = artifactIdsRef.current.filter(id => id !== openedArtifactId && !storage.getState().artifacts[id]?.isDecrypted);
             if (missingIds.length === 0) return;
             const controller = new AbortController();
-            fireAndForget(sync.refreshArtifactsByIds(missingIds, { signal: controller.signal }), { tag: 'artifacts.hydrateTitles' });
+            fireAndForget(sync.refreshArtifactsByIds(missingIds, { signal: controller.signal }).finally(() => {
+                // The read is over: an Artifact it didn't bring has no title on its way.
+                if (!controller.signal.aborted && missingIds.some(id => !storage.getState().artifacts[id])) setAbsentReadKey(readKey);
+            }), { tag: 'artifacts.hydrateTitles' });
             return () => controller.abort();
         };
         let presented = presentedSignal.get();
@@ -52,7 +57,10 @@ export function useArtifactTitleProjections(scope: ServerAccountScope | null, ar
         });
         return () => { unsubscribe(); stop?.(); };
     }, [active, scope?.serverId, scope?.accountId, current, artifactIdsKey, openedArtifactId, presentedSignal]);
-    return titles;
+    return React.useMemo(() => absentReadKey === readKey
+        // The opened item loads itself, so this read says nothing about it.
+        ? titles.map((title, index) => artifactIdsRef.current[index] === openedArtifactId ? title : title ?? null)
+        : titles, [absentReadKey, openedArtifactId, readKey, titles]);
 }
 
 /** Reads a projection of already hydrated headers without starting another fetch. */
