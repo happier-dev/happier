@@ -450,6 +450,37 @@ fn a_duplicate_explicit_start_returns_existing_selection_without_acquisition() {
 }
 
 #[test]
+fn exclusive_interactive_starts_reject_other_sessions_without_replacing_picker() {
+    let a = CaptureSessionTarget { server_id: "home".into(), account_id: "account".into(), session_id: "session-a".into() };
+    let b = CaptureSessionTarget { session_id: "session-b".into(), ..a.clone() };
+    let first = CaptureStartOptions { target_session: Some(a), exclusive: true, ..CaptureStartOptions::default() };
+    let second = CaptureStartOptions { target_session: Some(b), exclusive: true, ..CaptureStartOptions::default() };
+    let state = CaptureState::default();
+    let root = tempfile::tempdir().unwrap();
+    let backend = os(false);
+    let picker = state.start_with_target(CaptureMode::Still, None, first.clone(), None, || Ok(backend), root.path(),
+        || Ok(()), |_, _| Ok(())).unwrap();
+    assert_eq!(state.start_with_target(CaptureMode::Still, None, second.clone(), None, || panic!("duplicate backend"), root.path(),
+        || panic!("incumbent picker is visible"), |_, _| panic!("duplicate picker")), Err(CaptureError::OperationUnavailable));
+    let completed = state.commit(picker.operation_ref().unwrap(), CaptureTarget::Display { display_id: 1 }, root.path(), || Ok(())).unwrap();
+    assert!(matches!(completed, CaptureSnapshot::Completed { target_session, .. } if target_session == first.target_session));
+
+    let state = CaptureState::default();
+    let picker = state.select_system_recording(first.clone()).unwrap();
+    assert_eq!(state.select_system_recording(second.clone()), Err(CaptureError::OperationUnavailable));
+    assert_eq!(state.select_system_recording(CaptureStartOptions::default()).unwrap(), picker);
+
+    let state = CaptureState::default();
+    let incumbent = state.clone();
+    let completed = state.start_portal(root.path(), first.clone(), None, || None, |_| {
+        assert_eq!(incumbent.start_portal(root.path(), second, None, || None, |_| panic!("duplicate portal")),
+            Err(CaptureError::OperationUnavailable));
+        RgbaFrame { width: 1, height: 1, rgba: vec![13, 29, 47, 255] }.png()
+    }).unwrap();
+    assert!(matches!(completed, CaptureSnapshot::Completed { target_session, .. } if target_session == first.target_session));
+}
+
+#[test]
 fn settled_capture_keeps_source_and_prepared_files_and_can_be_reopened_without_acquisition() {
     let state = CaptureState::default();
     let publications = Arc::new(Mutex::new(Vec::new()));

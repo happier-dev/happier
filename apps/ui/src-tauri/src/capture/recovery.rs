@@ -97,7 +97,7 @@ pub async fn desktop_capture_retry(app: tauri::AppHandle, state: tauri::State<'_
     } else { worker.prepare_retry() }).await? {
         CaptureRetry::Settled(snapshot) => Ok(snapshot),
         CaptureRetry::Start(request) => super::commands::start_capture(app, state, request.mode, request.target,
-            request.options.target_session, Some(request.options.present_capture_window), None).await,
+            request.options.target_session, Some(request.options.present_capture_window), false, None).await,
     }
 }
 

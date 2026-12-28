@@ -181,12 +181,13 @@ export const readCaptureDeliveryState = (captureRef: string): Promise<NativeCapt
     invoke('desktop_capture_read_delivery_state', { captureRef });
 export async function startNativeCapture(input: { mode: NativeCaptureMode; target?: NativeCaptureTarget;
     targetSession?: NativeCaptureSessionTarget; presentCaptureWindow?: boolean;
-    onHandoffAdmitted?: (operationRef: number) => void }): Promise<NativeCaptureSnapshot> {
+    exclusive?: boolean; onHandoffAdmitted?: (operationRef: number) => void }): Promise<NativeCaptureSnapshot> {
     const args: Record<string, unknown> = {
         mode: input.mode,
         target: input.target ?? null,
         ...(input.targetSession ? { targetSession: input.targetSession } : {}),
         ...(input.presentCaptureWindow === false ? { presentCaptureWindow: false } : {}),
+        ...(input.exclusive ? { exclusive: true } : {}),
     };
     if (input.onHandoffAdmitted) {
         requireTauri();

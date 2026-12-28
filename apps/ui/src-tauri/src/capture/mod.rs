@@ -50,9 +50,10 @@ pub struct CaptureStartOptions {
     pub target_session: Option<CaptureSessionTarget>,
     pub present_capture_window: bool,
     pub include_window_shadow: bool,
+    pub exclusive: bool,
 }
 impl Default for CaptureStartOptions {
-    fn default() -> Self { Self { target_session: None, present_capture_window: true, include_window_shadow: false } }
+    fn default() -> Self { Self { target_session: None, present_capture_window: true, include_window_shadow: false, exclusive: false } }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -447,7 +448,8 @@ impl CaptureState {
         make_backend: impl FnOnce() -> Result<Arc<dyn CaptureBackend>, CaptureError>, folder: &Path,
         hide_selection: impl FnOnce() -> Result<(), CaptureError>,
         show_selection: impl FnOnce(u64, &Inventory) -> Result<(), CaptureError>) -> Result<CaptureSnapshot, CaptureError> {
-        let (snapshot, started) = self.begin_once(mode, target.as_ref(), options, on_admitted.is_some(), make_backend)?;
+        let exclusive = options.exclusive || on_admitted.is_some();
+        let (snapshot, started) = self.begin_once(mode, target.as_ref(), options, exclusive, make_backend)?;
         if !started { return Ok(snapshot); }
         let CaptureSnapshot::Selecting { operation_ref, inventory, .. } = &snapshot else { return Ok(snapshot); };
         if let Some(target) = target { return self.commit(*operation_ref, target, folder, hide_selection); }
@@ -464,13 +466,13 @@ impl CaptureState {
         request: impl FnOnce(&CancelSignal) -> Result<Vec<u8>, CaptureError>) -> Result<CaptureSnapshot, CaptureError> {
         let (id, cancel) = {
             let mut op = self.0.operation.lock().unwrap();
-            if let Some(snapshot) = op.reuse_active_start(on_admitted.is_some())? { return Ok(snapshot); }
+            if let Some(snapshot) = op.reuse_active_start(options.exclusive || on_admitted.is_some())? { return Ok(snapshot); }
             let id = op.next_id + 1;
             if let Some(notify) = on_admitted {
                 // The caller can cancel this id once the lock is released, while consent is pending.
                 notify(id)?;
-                op.last_start = Some(CaptureStartRequest { mode: CaptureMode::Still, target: None, options: options.clone() });
             }
+            op.last_start = Some(CaptureStartRequest { mode: CaptureMode::Still, target: None, options: options.clone() });
             op.next_id = id;
             op.assign_window(id);
             let cancel = CancelSignal::default();

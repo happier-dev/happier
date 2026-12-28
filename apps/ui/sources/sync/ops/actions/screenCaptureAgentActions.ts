@@ -73,7 +73,7 @@ export async function executeInteractiveScreenCapture(input: StartInput, context
         context.signal?.addEventListener('abort', onAbort, { once: true });
         context.signal?.throwIfAborted();
         const admission = await Promise.race([
-            startNativeCapture(nativeInput).then(snapshot => ({ snapshot })),
+            startNativeCapture({ ...nativeInput, exclusive: true }).then(snapshot => ({ snapshot })),
             result.then(outcome => ({ outcome })),
         ]);
         if ('outcome' in admission) return admission.outcome;

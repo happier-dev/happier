@@ -30,12 +30,15 @@ describe('agent capture settlement through native state and the existing window 
         readActionsSettings: () => settings } as ActionExecutorDeps);
     let starts: Array<Record<string, unknown> | undefined>;
     let holdStart: Promise<unknown> | undefined;
+    let pickerTarget: unknown;
     beforeEach(() => {
-        events.clear(); starts = []; holdStart = undefined;
+        events.clear(); starts = []; holdStart = undefined; pickerTarget = undefined;
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Record<string, unknown>) => {
             if (command === 'desktop_capture_start') {
                 starts.push(args);
                 if (holdStart) return holdStart;
+                if (pickerTarget && args?.exclusive === true) throw 'operation_unavailable';
+                pickerTarget ??= args?.targetSession;
                 return { status: 'selecting', operationRef: 7, mode: args?.mode, inventory: { displays: [], windows: [] } };
             }
             if (command === 'desktop_recording_resume') return { phase: 'recording', timing: { durationMs: 1000, activeSinceMs: 10_000 },
@@ -82,6 +85,20 @@ describe('agent capture settlement through native state and the existing window 
         expect(await result).toEqual({ ok: true, result: { captureRef: capture.captureRef, messageRef: 'accepted-message' } });
         expect([...events.values()].every(handlers => handlers.size === 0)).toBe(true);
         expect(starts).toHaveLength(1);
+    });
+
+    it.each(['screenshot', 'recording'] as const)('keeps an overlapping %s request from another Session from following the open picker', async mode => {
+        const first = executor().execute('screenCapture.start', { mode }, context);
+        await vi.waitFor(() => expect(starts).toHaveLength(1));
+        const otherSession = { ...target, sessionId: 'other-session' };
+        const second = executor().execute('screenCapture.start', { mode, targetSession: otherSession },
+            { ...context, defaultSessionId: otherSession.sessionId });
+        await vi.waitFor(() => expect(starts).toHaveLength(2));
+        emit('desktopCapture://state', { status: 'completed', operationRef: 7, result: capture, targetSession: pickerTarget });
+        const delivered = { captureRef: capture.captureRef, imageNumber: 1, waiting: false };
+        emit('desktopWindow://action-result', { windowLabel: 'capture', requestId: 'add', phase: 'settled', ok: true, result: delivered });
+        expect(await first).toEqual({ ok: true, result: delivered });
+        expect(await second).toMatchObject({ ok: false, errorCode: 'operation_unavailable' });
     });
 
     it.each(['discard', 'cancel', 'failure'] as const)('settles %s and releases its native listeners', async outcome => {

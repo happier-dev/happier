@@ -67,7 +67,7 @@ impl CaptureState {
     /// The existing selection commit continues this admitted start; no extra grant.
     pub fn select_system_recording(&self, options: CaptureStartOptions) -> Result<CaptureSnapshot, CaptureError> {
         let mut op = self.0.operation.lock().unwrap();
-        if op.active.is_some() { return Ok(op.snapshot.clone()); }
+        if let Some(snapshot) = op.reuse_active_start(options.exclusive)? { return Ok(snapshot); }
         op.last_start = Some(CaptureStartRequest { mode: CaptureMode::Recording, target: None, options: options.clone() });
         op.next_id += 1;
         let id = op.next_id;
