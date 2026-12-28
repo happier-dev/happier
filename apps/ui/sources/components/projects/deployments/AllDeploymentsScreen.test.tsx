@@ -857,7 +857,14 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
     const { buildDeploymentEnvironmentHref, deploymentEnvironmentRoute } = await import('./deploymentNavigation');
     const shop = createDeploymentEnvironmentHeaderV1({ id: 'env-shop', projectSourceId: 'source-shop' });
     const base = createDeploymentEnvironmentDetailV1().content;
-    const content = { ...base, template: { ...base.template!, data: [{ service: 'shop-db', engine: 'postgres' as const }] } };
+    const content = {
+      ...base,
+      definition: {
+        kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`, profiles: [], services: [],
+        document: 'services:\n  shop-db:\n    image: postgres:16\n',
+      },
+      template: { ...base.template!, data: [{ service: 'shop-db', engine: 'postgres' as const }] },
+    };
     const navigate = vi.fn();
     let measured = false;
     const { controller } = controllerFor(() => page([]), {
@@ -876,7 +883,7 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
       : <Page controller={controller} view="databases" />);
     const target = { serverId: 'home', projectSourceId: 'source-shop', environmentId: 'env-shop', database: 'shop-db' };
     try {
-      await vi.waitFor(() => expect(screen.findByTestId(row)).not.toBeNull());
+      await vi.waitFor(() => expect(screen.findAllHostsByTestId(row)).toHaveLength(1));
       await screen.pressByTestIdAsync(row);
       if (byType) {
         expect(navigate).toHaveBeenCalledWith(buildDeploymentEnvironmentHref(target));
@@ -888,6 +895,54 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toMatch(/1\.\d+ GB/));
         await screen.pressByTestIdAsync(row);
         expect(routerMock.spies.push).toHaveBeenCalledWith(deploymentEnvironmentRoute(target));
+      }
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it.each(['by type', 'Databases tab'] as const)('lists databases declared in raw Compose in %s', async (surface) => {
+    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { ServicesColumnTypeSections } = await import('./ServicesColumnTypeSections');
+    const { buildDeploymentEnvironmentHref, deploymentEnvironmentRoute } = await import('./deploymentNavigation');
+    const shop = createDeploymentEnvironmentHeaderV1({ id: 'env-shop', projectSourceId: 'source-shop' });
+    const base = createDeploymentEnvironmentDetailV1().content;
+    const content = {
+      ...base,
+      template: undefined,
+      definition: {
+        kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`, profiles: [], services: [],
+        document: 'services:\n  shop-db:\n    image: postgres:16\n  cache:\n    image: redis:7\n  web:\n    image: shop/web:1\n',
+      },
+    };
+    const byType = surface === 'by type';
+    const rowId = (service: string) => byType ? `services-column:database:env-shop/${service}` : `services.databases.row.env-shop.${service}`;
+    const navigate = vi.fn();
+    let measured = false;
+    const { controller } = controllerFor(() => page([]), {
+      listDataServicePage: async (_scope, query) => ({ ok: true, value: { nextCursor: null, items: [{
+        environment: shop, title: 'Production', content,
+        ...(measured && query.operationalFacts !== false ? { databaseSizes: [{
+          service: 'shop-db', size: { status: 'available', bytes: 1288490188, measurement: 'database_bytes', observedAtMs: 1 },
+          growth: { status: 'unavailable', reason: 'no_previous_measurement' },
+        }] } : {}),
+      }] } }),
+    });
+    const screen = await renderScreen(byType
+      ? <ServicesColumnTypeSections controller={controller} demand={shown} scope={null} serverId="home" needle="" onNavigate={navigate} />
+      : <Page controller={controller} view="databases" />);
+    const overview = { serverId: 'home', projectSourceId: 'source-shop', environmentId: 'env-shop' };
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId(rowId('shop-db'))).not.toBeNull());
+      expect(screen.findAllHostsByTestId(rowId('cache'))).toHaveLength(1);
+      expect(screen.findByTestId(rowId('web'))).toBeNull();
+      await screen.pressByTestIdAsync(rowId('shop-db'));
+      if (byType) {
+        expect(navigate).toHaveBeenCalledWith(buildDeploymentEnvironmentHref(overview));
+      } else {
+        expect(routerMock.spies.push).toHaveBeenCalledWith(deploymentEnvironmentRoute(overview));
+        measured = true;
+        await act(async () => { await controller.refreshDemanded(); });
+        expect(screen.getTextContent()).toMatch(/1\.\d+ GB/);
+        expect(screen.findAllHostsByTestId(rowId('shop-db'))).toHaveLength(1);
       }
     } finally { await screen.unmount(); controller.retire(); }
   });

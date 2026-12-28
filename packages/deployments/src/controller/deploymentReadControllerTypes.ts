@@ -1,3 +1,4 @@
+import type { DeploymentDatabaseDeclarationV1 } from '../projection/deploymentComposeDatabases.js';
 import type { DeploymentEnvironmentDetailV1, DeploymentEnvironmentHeaderV1, DeploymentEnvironmentContentV1, DeploymentEnvironmentCollectionV1, DeploymentReceiptHistoryV1, DeploymentReceiptPresentationV1, DeploymentReceiptHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentHealthStatusV1, DeploymentEnvironmentHealthAggregateV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
@@ -129,6 +130,8 @@ export type DeploymentDataServiceReadItemV1<TDetail extends DeploymentSelectedDa
     projectSourceName?: string | null;
     /** One exact Database route. A null address means the Environment no longer holds that database. */
     selected?: Readonly<{ detail: TDetail; address: DeploymentSelectedDatabaseV1 | null }>;
+    /** Declared services on the Account database page. Size observations only supplement these rows. */
+    databaseDeclarations?: readonly DeploymentDatabaseDeclarationV1[];
     databaseSizes?: readonly DeploymentDatabaseSizeV1[];
     /** Keys are the incumbent database page's service or data-link address. */
     databaseSubjects?: Readonly<Record<string, AutomationDatabaseSubjectReadV1>>;

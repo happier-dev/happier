@@ -48,6 +48,7 @@ export { buildDeploymentFleetWorkflowDefinition, canRemoveDeploymentFleetMemberV
 
 export { resolvePublishTargetRecommendation, type PublishTargetRecommendationInput } from './targets/resolvePublishTargetRecommendation.js';
 
+export { projectComposeDatabases, readImageDatabaseEngine, readStoredComposeDatabases } from './projection/deploymentComposeDatabases.js';
 export { readDeploymentDatabaseSizesV1 } from './projection/deploymentDatabaseSize.js';
 export * from './actions/contentRecipients.js';
 export * from './actions/projectSourceTeamMove.js';

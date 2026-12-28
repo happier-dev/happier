@@ -64,9 +64,9 @@ export function ServicesColumnTypeSections(props: TypeSectionsProps) {
   const sections = React.useMemo(() => {
     const matches = (row: TypeRow) =>
       !needle || row.title.toLocaleLowerCase().includes(needle);
-    // A database ends with its engine (lab monC "PostgreSQL 16") and opens on its Environment's page.
+    // A database ends with its engine (lab monC "PostgreSQL 16"). A raw Compose service opens its Environment.
     const databaseRows: TypeRow[] = (databaseItems ?? []).flatMap((item) =>
-      (item.content?.template?.data ?? []).map((database) => ({
+      (item.databaseDeclarations ?? []).map((database) => ({
         key: `${item.environment.id}/${database.service}`,
         kind: 'database' as const,
         title: database.service,
@@ -78,7 +78,7 @@ export function ServicesColumnTypeSections(props: TypeSectionsProps) {
               serverId,
               projectSourceId: item.environment.projectSourceId,
               environmentId: item.environment.id,
-              database: database.service,
+              ...(database.source === 'template' ? { database: database.service } : {}),
             })
           : null,
       })),

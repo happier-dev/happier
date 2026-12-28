@@ -123,6 +123,7 @@ type DatabaseRow = Readonly<{
   /** The Environment that holds it (lab svcDb Environment column). */
   environmentTitle: string;
   service: string;
+  opensDatabase: boolean;
   engine: string | null;
   growth: string | null;
   /** Under the Size column's head. */
@@ -138,7 +139,7 @@ const NO_DATABASES: readonly DatabaseRow[] = Object.freeze([]);
 /**
  * Databases (lab svcDb): every Environment's data services with the size DB-SIZE-1113's read reports and the
  * Environment's backup coverage from its owner, on one sheet through the one Services band rule (deploymentProjectBands);
- * a row says its Environment and opens its database page.
+ * a row opens the database page when the template supplies a connection, or the Compose service’s Environment.
  */
 export function ServicesDatabasesView(
   props: Readonly<{
@@ -164,7 +165,7 @@ export function ServicesDatabasesView(
   const rows = React.useMemo<readonly DatabaseRow[]>(() => items.length === 0 ? NO_DATABASES : items.flatMap((item) => {
     const sizes = new Map(item.databaseSizes?.map((measurement) => [measurement.service, measurement]));
     const backup = item.content?.backup;
-    return (item.content?.template?.data ?? []).map((database) => {
+    return (item.databaseDeclarations ?? []).map((database) => {
       const measurement = sizes.get(database.service);
       return {
         key: `${item.environment.id}:${database.service}`,
@@ -173,6 +174,7 @@ export function ServicesDatabasesView(
         projectName: item.projectSourceName ?? null,
         environmentTitle: item.title,
         service: database.service,
+        opensDatabase: database.source === 'template',
         engine: databaseEngineTitle(database),
         growth: measurement ? describeDatabaseGrowth(measurement.growth) : null,
         size: describeDatabaseSize(measurement?.size ?? null, 'labelled'),
@@ -192,7 +194,7 @@ export function ServicesDatabasesView(
     const row = key === null ? undefined : rows.find((candidate) => candidate.key === String(key));
     if (!row) return;
     router.push(deploymentEnvironmentRoute({ serverId, projectSourceId: row.projectSourceId,
-      environmentId: row.environmentId, database: row.service }));
+      environmentId: row.environmentId, ...(row.opensDatabase ? { database: row.service } : {}) }));
   }, [router, rows, serverId]);
   const model = useHappierCollection<DatabaseRow>({ items: rows, keyOf: keyOfDatabase, groups, openKey: null, onOpenChange: open });
   const anatomy = React.useMemo<CollectionAnatomy<DatabaseRow>>(() => {

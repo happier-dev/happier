@@ -1,9 +1,8 @@
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { readImageDatabaseEngine, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { isMap, isSeq, parseDocument } from 'yaml';
 import { DeploymentEnvironmentContentPatchV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
 import { DeploymentServiceExportV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
-import { readImageDatabaseEngine } from './databasePresentation';
 import type { readDeploymentComposeServiceFacts } from './deploymentPreflightWarnings';
 import { isPrivateServiceExport } from './privateServiceExportFacts';
 import { storedComposeDocumentText } from './storedComposeDocumentText';

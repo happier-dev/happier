@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isCurrentManagedDataLinkV1, readPlatformResourceName, type DeploymentDataServiceReadItemV1, type DeploymentEnvironmentReadDetailV1, type DeploymentReadControllerV1 } from '@happier-dev/deployments';
+import { isCurrentManagedDataLinkV1, projectComposeDatabases, readPlatformResourceName, readStoredComposeDatabases, type DeploymentDataServiceReadItemV1, type DeploymentEnvironmentReadDetailV1, type DeploymentReadControllerV1 } from '@happier-dev/deployments';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { Item } from '@/components/ui/lists/Item';
@@ -10,8 +10,7 @@ import { t } from '@/text';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import type { DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
-import { databaseEngineTitle, readImageDatabaseEngine } from './databasePresentation';
-import { readDeploymentComposeServiceFacts } from './deploymentPreflightWarnings';
+import { databaseEngineTitle } from './databasePresentation';
 import { useDeploymentTargetLinkChoices } from './useDeploymentTargetLinkChoices';
 import { projectDeploymentEnvironmentTabResult, useDeploymentCollection } from './useDeploymentReads';
 
@@ -27,31 +26,33 @@ function useComposeDatabases(
   discovered: DeploymentDataServiceReadItemV1['databaseTargets'] | undefined,
 ) {
   const definition = content?.definition;
-  const document = definition?.kind === 'stored' ? definition.document : null;
-  const [read, setRead] = React.useState<Readonly<{ document: string; images: ReadonlyMap<string, string> }> | null>(null);
+  const stored = definition?.kind === 'stored' ? definition : null;
+  const [read, setRead] = React.useState<Readonly<{
+    definition: NonNullable<typeof stored>;
+    databases: Awaited<ReturnType<typeof readStoredComposeDatabases>>;
+  }> | null>(null);
   React.useEffect(() => {
-    if (document === null) return;
+    if (!stored) return;
     let current = true;
-    void readDeploymentComposeServiceFacts(document).then(facts => facts.serviceImages, () => new Map<string, string>())
-      .then(serviceImages => { if (current) setRead({ document, images: serviceImages }); });
+    void readStoredComposeDatabases(stored).then(databases => {
+      if (current) setRead({ definition: stored, databases });
+    });
     return () => { current = false; };
-  }, [document]);
+  }, [stored]);
   return React.useMemo(() => {
     if (definition && definition.kind !== 'stored' && !definition.compose) return [];
-    const running: ReadonlyMap<string, string> | null = definition?.kind === 'stored' ? read?.document === document ? read.images : null
-      : images ? new Map(images.map(image => [image.service, image.registryReference ?? image.requestedReference ?? ''])) : null;
-    if (!running) return null;
+    const declared = stored ? (read?.definition === stored ? read.databases : null)
+      : images ? projectComposeDatabases(
+        images.map(image => [image.service, image.registryReference ?? image.requestedReference ?? ''] as const), [],
+      ) : null;
+    if (!declared) return null;
     const known = new Set(content?.template?.data?.map(data => data.service));
     for (const { target } of discovered ?? []) {
       if (target.kind === 'deployment_service') known.add(target.serviceId);
     }
-    const selected = definition?.kind === 'stored' ? definition.services : [];
-    const rows = [...running].flatMap(([service, image]) => {
-      const engine = readImageDatabaseEngine(image);
-      return engine && !known.has(service) && (!selected.length || selected.includes(service)) ? [{ service, engine }] : [];
-    });
+    const rows = declared.filter(({ service }) => !known.has(service));
     return content === null && rows.length === 0 ? null : rows;
-  }, [content, definition, discovered, document, images, read]);
+  }, [content, definition, discovered, images, read, stored]);
 }
 
 /** Cross-Environment references name an export, which identifies the underlying service. */

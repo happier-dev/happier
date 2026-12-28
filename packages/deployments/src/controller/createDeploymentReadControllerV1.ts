@@ -1,6 +1,7 @@
 import type { DeploymentCollectionQueryV1, DeploymentHistoryQueryV1 } from './deploymentReadControllerTypes.js';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { DeploymentEnvironmentHeaderV1, DeploymentEnvironmentDetailV1, DeploymentEnvironmentCollectionV1, DeploymentReceiptDetailV1, DeploymentReceiptHistoryV1, DeploymentReceiptPresentationV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
+import { projectDeploymentDatabaseDeclarations, readStoredComposeDatabases } from '../projection/deploymentComposeDatabases.js';
 import { createDeploymentProjectionV1 } from '../projection/deploymentStore.js';
 import { deriveDeploymentMemberVersionsV1 } from '../projection/deploymentStepProjection.js';
 import { selectDeploymentRuntimeTargetLinkV1 } from '../projection/deploymentSelectors.js';
@@ -560,7 +561,6 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         };
     }
     /** An Environment holds databases when its definition declares data services (the Databases page's rows). */
-    const holdsDatabases = (item: DeploymentDataServiceReadItemV1) => (item.content?.template?.data?.length ?? 0) > 0;
     function acquireAccountPage<T extends DeploymentAccountDomainReadPageV1 | DeploymentDataServiceReadPageV1>(
         kind: 'domainPage' | 'dataServicePage', query: DeploymentAccountDomainPageQueryV1 & DeploymentDataServiceQueryV1, demand: DeploymentReadDemandV1,
     ) {
@@ -610,19 +610,36 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                     // empty only when no Environment after it holds one (owner D3, 11-16).
                     let at = cursor;
                     let partial = false;
-                    function project(page: DeploymentAccountReadPageV1<DeploymentDataServiceReadItemV1>) {
-                        return { ...page, items: page.items.filter(holdsDatabases),
-                            ...(partial ? { coverage: 'partial' as const } : {}) };
-                    }
                     for (;;) {
+                        // The early page and its measurements carry the same opened definitions.
+                        const storedReads = new Map<Parameters<typeof readStoredComposeDatabases>[0], ReturnType<typeof readStoredComposeDatabases>>();
+                        async function project(page: DeploymentAccountReadPageV1<DeploymentDataServiceReadItemV1>) {
+                            const items = await Promise.all(page.items.map(async item => {
+                                const definition = item.content?.definition;
+                                let storedRead;
+                                if (definition?.kind === 'stored') {
+                                    storedRead = storedReads.get(definition);
+                                    if (!storedRead) {
+                                        storedRead = readStoredComposeDatabases(definition);
+                                        storedReads.set(definition, storedRead);
+                                    }
+                                }
+                                return { ...item, databaseDeclarations: projectDeploymentDatabaseDeclarations(item.content, storedRead ? await storedRead : []) };
+                            }));
+                            return { ...page, items: items.filter(item => item.databaseDeclarations.length > 0),
+                                ...(partial ? { coverage: 'partial' as const } : {}) };
+                        }
+                        let admitted: Promise<void> | undefined;
                         const result = await read(scope, { ...query, cursor: at }, { signal,
                             ...(prior ? { previousItems: prior.items } : { onAdmittedPage: page => {
-                                const projected = project(page);
-                                if (projected.items.length > 0) publishInitial(projected);
+                                admitted = project(page).then(projected => {
+                                    if (projected.items.length > 0) publishInitial(projected);
+                                });
                             } }),
                         });
+                        await admitted;
                         if (!result.ok) return result;
-                        const value = project(result.value);
+                        const value = await project(result.value);
                         if (value.items.length > 0 || value.nextCursor === null) return { ok: true, value };
                         partial ||= value.coverage === 'partial';
                         at = value.nextCursor;
