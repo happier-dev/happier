@@ -11141,7 +11141,7 @@ const homeSetupTranslations = { ja: {
         phoneAddMachineAction: '追加',
         pairingPhoneStepInstall: 'スマートフォンに Happier をインストールします',
         pairingPhoneStepScan: 'Happier アプリでこのコードをスキャン',
-        pairingPhoneStepInstallDetail: 'すでに入っていればスキップしてください。',
+        pairingPhoneStepInstallDetail: 'すでに入っている場合は、最新版か確認してください。',
         codeExpiredTitle: 'このコードは期限切れです',
         phoneJoinedBody: 'スマートフォンで Happier を開いてください。Sessions はもう届いています。',
         pairingComputerTitle: '別のマシンから参加',

@@ -11102,7 +11102,7 @@ const homeSetupTranslations = { 'zh-Hant': {
         phoneAddMachineAction: '新增',
         pairingPhoneStepInstall: '在手機上安裝 Happier',
         pairingPhoneStepScan: '用 Happier 應用程式掃描此 QR 碼',
-        pairingPhoneStepInstallDetail: '如果已經安裝，可略過這一步。',
+        pairingPhoneStepInstallDetail: '如果已經安裝，請確認是最新版本。',
         codeExpiredTitle: '此 QR 碼已過期',
         phoneJoinedBody: '在手機上開啟 Happier，你的 Sessions 已經在那裡。',
         pairingComputerTitle: '從另一台機器加入',

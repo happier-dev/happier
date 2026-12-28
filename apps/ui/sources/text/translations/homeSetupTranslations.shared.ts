@@ -86,7 +86,7 @@ export const homeSetupTranslationsEnglish = { en: {
         phoneAddMachineAction: 'Add',
         pairingPhoneStepInstall: 'Get Happier on your phone',
         pairingPhoneStepScan: 'Scan this with the Happier app',
-        pairingPhoneStepInstallDetail: 'Skip this if it’s already there.',
+        pairingPhoneStepInstallDetail: 'Already there? Make sure it’s up to date.',
         codeExpiredTitle: 'This code expired',
         phoneJoinedBody: 'Open Happier on it; your Sessions are already there.',
         pairingComputerTitle: 'Join from another machine',

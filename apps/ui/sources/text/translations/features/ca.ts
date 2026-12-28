@@ -11184,7 +11184,7 @@ const homeSetupTranslations = { ca: {
         phoneAddMachineAction: 'Afegeix',
         pairingPhoneStepInstall: 'Instal·la Happier al telèfon',
         pairingPhoneStepScan: 'Escaneja aquest codi amb l’app Happier',
-        pairingPhoneStepInstallDetail: 'Omet-ho si ja hi és.',
+        pairingPhoneStepInstallDetail: 'Ja hi és? Comprova que estigui actualitzada.',
         codeExpiredTitle: 'Aquest codi ha caducat',
         phoneJoinedBody: 'Obre Happier al telèfon; les teves Sessions ja hi són.',
         pairingComputerTitle: 'Uneix-te des d’una altra màquina',

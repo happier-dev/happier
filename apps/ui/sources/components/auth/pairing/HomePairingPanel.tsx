@@ -349,7 +349,7 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
                     </View>
                 ) : null}
                 {page && link ? (
-                    <PairingLinkDisclosure testIDPrefix={`${prefix}-pairing-link`} link={link} />
+                    <PairingLinkDisclosure testIDPrefix={`${prefix}-pairing-link`} link={link} homeProfileId={props.targetProfileId ?? undefined} />
                 ) : null}
             </View>
         );
@@ -416,7 +416,7 @@ export const HomePairingPanel = React.memo(function HomePairingPanel(props: Read
                         ) : null}
                     </View>
                     {props.layout === 'page' && link ? (
-                        <PairingLinkDisclosure testIDPrefix={`${prefix}-pairing-link`} link={link} />
+                        <PairingLinkDisclosure testIDPrefix={`${prefix}-pairing-link`} link={link} homeProfileId={props.targetProfileId ?? undefined} />
                     ) : null}
                 </View>
             </View>

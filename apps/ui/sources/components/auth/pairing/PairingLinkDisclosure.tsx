@@ -61,6 +61,8 @@ const readOnly = () => {};
 export const PairingLinkDisclosure = React.memo(function PairingLinkDisclosure(props: Readonly<{
     testIDPrefix: string;
     link?: string;
+    /** The Home this link belongs to; copying follows its Account. Left out where no Home is chosen yet. */
+    homeProfileId?: string;
     children?: React.ReactNode;
     /** Opened from elsewhere (Approve's ways row): the body only, without its own Details header. */
     open?: boolean;
@@ -69,7 +71,7 @@ export const PairingLinkDisclosure = React.memo(function PairingLinkDisclosure(p
     const [ownExpanded, setExpanded] = React.useState(false);
     const controlled = props.open !== undefined;
     const expanded = controlled ? props.open === true : ownExpanded;
-    const writeClipboard = useClipboardWrite(undefined, { enabled: expanded });
+    const writeClipboard = useClipboardWrite(props.homeProfileId, { enabled: expanded });
     const copyFeedback = useHappierCopyFeedback();
 
     return (

@@ -322,7 +322,7 @@ export function AccountServiceContinuation(props: Readonly<{
                         title={home.label}
                         subtitle={home.preferred ? `${address} · ${t('settingsAccount.accountServicePreferredHome')}` : address}
                         iconName="house"
-                        onPress={() => requestStep({ operation: 'choose', homeServerIdentityId: home.homeServerIdentityId })} />;
+                        onPress={async () => { await requestStep({ operation: 'choose', homeServerIdentityId: home.homeServerIdentityId }); }} />;
                 })}
                 {shellBack ? null : <WelcomeActionCard testID="account-service-choose-home-back" title={t('common.back')}
                     iconName="arrow-left" presentation="pill" escape onPress={back} />}

@@ -127,6 +127,7 @@ const request: NonNullable<Parameters<typeof setRuntimeFetch>[0]> = async (input
 
 async function saveHome(options: Readonly<{
     name?: string; local?: boolean; boundQrV2?: boolean; descriptor?: HomeConnectionDescriptorV1;
+    settings?: Readonly<Record<string, unknown>>;
 }> = {}): Promise<SavedHome> {
     const sequence = ++fixtureSequence;
     const serverUrl = options.descriptor?.canonicalServerUrl
@@ -139,7 +140,7 @@ async function saveHome(options: Readonly<{
     const savedId = await homes.addHome({ name: options.name ?? 'Focused Home', serverUrl,
         serverIdentityId: homeServerIdentityId, accountId: 'phone-account', currentAccount: true, active: false });
     // Pairing observes the static QR; its real Account settings read must retain that preference.
-    homes.answer(savedId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: accountSettings } } });
+    homes.answer(savedId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: { ...accountSettings, ...options.settings } } } });
     const profile = descriptor ? await profiles.adoptHomeProfile({ descriptor, source: 'qr',
         descriptorAuthority: 'current_connection_observation' }) : profiles.getServerProfileById(savedId);
     if (!profile) throw new Error('Add Phone fixture Home was not saved');
@@ -392,6 +393,35 @@ describe('AddPhoneSettingsView', () => {
         expect(parseHomeQrInviteDeepLink(String(writeClipboard.mock.calls[0]?.[0]))?.invite.v === 2).toBe(true);
         expect(modalMocks.alertAsync).not.toHaveBeenCalledWith('common.success', 'common.copied');
         expect(screen.findByTestId('add-phone-pairing-link-copy-feedback') !== null).toBe(true);
+    });
+
+    it('copies the link from its details under the selected Home when the focused Home has copying turned off', async () => {
+        // Only a phone or desktop copy asks the Home's Action settings; a browser copies in the press itself.
+        const { Platform } = await import('react-native');
+        const nativeClipboard = await import('expo-clipboard');
+        const copied = vi.spyOn(nativeClipboard, 'setStringAsync').mockResolvedValue(true);
+        await focusHome({ settings: { actionsSettingsV1: { v: 1, actions: { 'clipboard.write': { disabledSurfaces: ['ui'] } } } } });
+        const background = await saveHome({ name: 'Home B' });
+        const screen = await renderPhone();
+        const copyDetails = async () => {
+            if (screen.findByTestId('add-phone-pairing-link-copy') === null) {
+                await screen.pressByTestIdAsync('add-phone-pairing-link-details');
+            }
+            const os = Platform.OS;
+            Platform.OS = 'ios';
+            try { await screen.pressByTestIdAsync('add-phone-pairing-link-copy'); } finally { Platform.OS = os; }
+        };
+        await copyDetails();
+        expect(copied).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync(`add-phone-home-profile-${background.profileId}`);
+        await waitForHomeGovernance(() => {
+            expect(readInvite(screen).home.homeServerIdentityId).toBe(background.serverIdentityId);
+        });
+        await copyDetails();
+        expect(copied).toHaveBeenCalledOnce();
+        expect(parseHomeQrInviteDeepLink(String(copied.mock.calls[0]?.[0]))?.invite.home.homeServerIdentityId)
+            .toBe(background.serverIdentityId);
     });
 
     it('automatically completes the captured Home once with no code or direct-QR decision UI', async () => {

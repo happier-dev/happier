@@ -11193,7 +11193,7 @@ const homeSetupTranslations = { de: {
         phoneAddMachineAction: 'Hinzufügen',
         pairingPhoneStepInstall: 'Installiere Happier auf deinem Telefon',
         pairingPhoneStepScan: 'Scanne diesen Code mit der Happier-App',
-        pairingPhoneStepInstallDetail: 'Überspring das, wenn sie schon da ist.',
+        pairingPhoneStepInstallDetail: 'Schon da? Achte darauf, dass sie aktuell ist.',
         codeExpiredTitle: 'Dieser Code ist abgelaufen',
         phoneJoinedBody: 'Öffne dort Happier; deine Sessions sind schon da.',
         pairingComputerTitle: 'Von einem anderen Rechner beitreten',
