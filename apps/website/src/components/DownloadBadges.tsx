@@ -150,6 +150,7 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
     const [arch, setArch] = useState<Arch>('unknown');
     const [mounted, setMounted] = useState(false);
     const [popoverOpen, setPopoverOpen] = useState(false);
+    const desktopOpenerRef = useRef<HTMLButtonElement>(null);
     const desktopWrapperRef = useRef<HTMLDivElement | null>(null);
     /*
      * The Android menu holds ONE item, so unlike the desktop one it does not
@@ -163,6 +164,11 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
     const [androidOpen, setAndroidOpen] = useState(false);
     const popoverRef = useRef<HTMLDivElement | null>(null);
     const [popoverPos, setPopoverPos] = useState<{ left: number; top: number } | null>(null);
+    const popoverPositioned = popoverPos !== null;
+
+    useLayoutEffect(() => {
+        if (popoverPositioned) popoverRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    }, [popoverPositioned]);
 
     useEffect(() => {
         setOs(detectOs());
@@ -193,7 +199,10 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
             }
         }
         function handleEscape(event: KeyboardEvent) {
-            if (event.key === 'Escape') setPopoverOpen(false);
+            if (event.key === 'Escape') {
+                setPopoverOpen(false);
+                desktopOpenerRef.current?.focus();
+            }
         }
         document.addEventListener('mousedown', handleClickOutside);
         document.addEventListener('keydown', handleEscape);
@@ -387,7 +396,10 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
                     {mounted && !detectedPlatform ? (
                         <button
                             type="button"
-                            onClick={() => setPopoverOpen(true)}
+                            onClick={(event) => {
+                                desktopOpenerRef.current = event.currentTarget;
+                                setPopoverOpen(true);
+                            }}
                             className={desktopClass}
                             style={{ color: 'var(--fg)' }}
                             aria-label={PAGE_PROSE.downloadBadges.p9}
@@ -418,7 +430,10 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
                     />
 
                     <button
-                        onClick={() => setPopoverOpen((prev) => !prev)}
+                        onClick={(event) => {
+                            desktopOpenerRef.current = event.currentTarget;
+                            setPopoverOpen((prev) => !prev);
+                        }}
                         className="grid place-items-center px-2.5 transition-opacity hover:opacity-80"
                         style={{ color: 'var(--fg)' }}
                         aria-label={PAGE_PROSE.downloadBadges.p1}

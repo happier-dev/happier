@@ -219,7 +219,7 @@ export function R11AlphaDialog({
           ? '.wl-github'
           : discordError
             ? '.wl-discord'
-            : 'input[type="email"]';
+            : emailDone ? '.wl-close' : 'input[type="email"]';
     if (dialog) return keepDialogFocus(dialog, focusTarget);
     // Runs once per opening; the initial target depends only on how the dialog was opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps

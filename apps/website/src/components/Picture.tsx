@@ -19,6 +19,7 @@ type PictureProps = {
     imgRef?: React.Ref<HTMLImageElement>;
     onLoad?: React.ReactEventHandler<HTMLImageElement>;
     'aria-hidden'?: boolean;
+    'data-reveal'?: boolean;
     onError?: React.ReactEventHandler<HTMLImageElement>;
 };
 
@@ -54,6 +55,7 @@ export function Picture({
     onLoad,
     onError,
     'aria-hidden': ariaHidden,
+    'data-reveal': reveal,
 }: PictureProps) {
     const img = IMAGES[id];
     const resolvedSizes = sizes ?? img.sizes;
@@ -76,6 +78,7 @@ export function Picture({
                 decoding={priority ? 'sync' : 'async'}
                 draggable={draggable}
                 aria-hidden={ariaHidden}
+                data-reveal={reveal ? '' : undefined}
                 onError={onError}
                 onLoad={onLoad}
             />

@@ -74,9 +74,6 @@ export const ISLANDS: IslandMap = {
     ),
     'hero-stage': lazyIsland(() => import('../sections/HeroStage').then((m) => m.HeroStage)),
     'hero-showcase': lazyIsland(() => import('../sections/HeroShowcase').then((m) => m.HeroShowcase)),
-    'tabbed-explorer': lazyIsland(() =>
-        import('../sections/TabbedExplorer').then((m) => m.TabbedExplorer),
-    ),
     'self-host': lazyIsland(() => import('../sections/SelfHost').then((m) => m.SelfHost)),
     'call-to-action': lazyIsland(() => import('../sections/CallToAction').then((m) => m.CallToAction)),
 

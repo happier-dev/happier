@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { DESKTOP_PLATFORMS } from '../data/downloads';
 import { LocaleProvider } from '../i18n';
+import { InstallCommand } from './InstallCommand';
 import { DownloadBadges } from './DownloadBadges';
 import { DownloadHub } from './DownloadHub';
 
@@ -40,10 +41,33 @@ describe('desktop download links', () => {
                 expect(container.querySelectorAll('#download-badges a[href$=".AppImage"]')).toHaveLength(0);
                 expect(container.querySelector('#download-badges button[aria-haspopup="menu"]')).toBeInstanceOf(HTMLButtonElement);
             });
+            if (userAgent.includes('aarch64')) {
+                const openers = container.querySelectorAll<HTMLButtonElement>('#download-badges button[aria-haspopup="menu"]');
+                const [desktopBadge, desktopChevron] = [...openers].slice(-2);
+                for (const opener of [desktopBadge, desktopChevron]) {
+                    opener.focus();
+                    await act(async () => opener.click());
+                    const firstPackage = document.querySelector<HTMLAnchorElement>('[role="menuitem"]');
+                    expect(firstPackage).toBeTruthy();
+                    expect.soft(document.activeElement === firstPackage).toBe(true);
+                    await act(async () => firstPackage?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' })));
+                    expect.soft(document.activeElement === opener).toBe(true);
+                }
+            }
         } finally {
             await act(async () => root.unmount());
             container.remove();
         }
+    });
+
+    it('includes both installer verification recipes before platform detection', () => {
+        const container = document.createElement('div');
+        container.innerHTML = renderToStaticMarkup(<InstallCommand showVerification />);
+        const disclosure = container.querySelector('details');
+        expect.soft(disclosure?.textContent).toContain('Bash');
+        expect.soft(disclosure?.textContent).toContain('PowerShell');
+        expect.soft(disclosure?.textContent).toContain('bash happier-install.sh');
+        expect(disclosure?.textContent).toContain('iwr ');
     });
 
     it('renders the complete desktop inventory without opening an empty download tab', () => {
@@ -103,12 +127,17 @@ describe('desktop download links', () => {
             expect(menuLinks.filter((link) => link.href.startsWith('https://github.com/')).map((link) => link.href)).toEqual(DESKTOP_PLATFORMS.map((platform) => platform.href));
             expect(menuLinks.every((link) => link.target !== '_blank')).toBe(true);
             expect(menuLinks.some((link) => link.href === 'https://docs.happier.dev/getting-started/get-the-apps#linux-appimage-prerequisites')).toBe(true);
+            expect.soft(document.activeElement === menuLinks[0]).toBe(true);
             const menu = menuLinks[0]?.closest<HTMLElement>('[role="menu"]');
             expect(menu).not.toBeNull();
             expect(Number.parseFloat(menu?.style.top ?? '') + 293).toBeLessThanOrEqual(window.innerHeight);
             Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 });
             await act(async () => window.dispatchEvent(new Event('resize')));
             expect(Number.parseFloat(menu?.style.left ?? '') + 260).toBeLessThanOrEqual(window.innerWidth);
+            menuLinks[0]?.focus();
+            await act(async () => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' })));
+            expect(document.querySelector('[role="menu"]')).toBeNull();
+            expect(document.activeElement === button).toBe(true);
         } finally {
             await act(async () => root.unmount());
             container.remove();

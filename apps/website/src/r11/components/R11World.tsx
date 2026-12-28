@@ -1,5 +1,5 @@
 import { useEffect, useRef, type Ref } from 'react';
-import { useTheme } from '../../islands/themeStore';
+import { getTheme, useTheme } from '../../islands/themeStore';
 
 export type R11WorldProps = {
     mood?: string;
@@ -15,8 +15,8 @@ export function R11World({ mood = 'daybreak', pattern = 'horizon' }: R11WorldPro
     const skyRef = useRef<HTMLCanvasElement>(null);
     const fieldRef = useRef<HTMLCanvasElement>(null);
     const handlesRef = useRef<{
-        sky?: { setTheme?(t: 'dark' | 'light'): void; stop?(): void; destroy?(): void };
-        field?: { setTheme?(t: 'dark' | 'light'): void; stop(): void; destroy?(): void };
+        sky?: { set(options: { theme: 'dark' | 'light' }): void; stop?(): void; destroy?(): void };
+        field?: { set(options: { theme: 'dark' | 'light' }): void; stop(): void; destroy?(): void };
     }>({});
 
     useEffect(() => {
@@ -36,12 +36,13 @@ export function R11World({ mood = 'daybreak', pattern = 'horizon' }: R11WorldPro
             import('../engines/calm.js'),
         ]).then(([{ createSky }, { createField }, calmMod]) => {
             if (cancelled) return;
+            const initialTheme = getTheme();
             const { fieldOptions, skyOptions } = calmMod as unknown as {
                 fieldOptions: (earlier?: number) => Record<string, unknown>;
                 skyOptions: () => Record<string, unknown>;
             };
             try {
-                const sky = createSky(skyEl, { theme, motion: !reduced, ...skyOptions() });
+                const sky = createSky(skyEl, { theme: initialTheme, motion: !reduced, ...skyOptions() });
                 sky?.setMood?.(mood);
                 sky?.start?.();
                 handlesRef.current.sky = sky;
@@ -49,7 +50,7 @@ export function R11World({ mood = 'daybreak', pattern = 'horizon' }: R11WorldPro
                 // Canvas fallback is simply --bg
             }
             try {
-                const field = createField(fieldEl, { theme, pattern, motion: !reduced, ...fieldOptions() });
+                const field = createField(fieldEl, { theme: initialTheme, pattern, motion: !reduced, ...fieldOptions() });
                 field?.start?.();
                 handlesRef.current.field = field;
             } catch {
@@ -68,8 +69,8 @@ export function R11World({ mood = 'daybreak', pattern = 'horizon' }: R11WorldPro
     }, [mood, pattern]);
 
     useEffect(() => {
-        handlesRef.current.sky?.setTheme?.(theme);
-        handlesRef.current.field?.setTheme?.(theme);
+        handlesRef.current.sky?.set({ theme });
+        handlesRef.current.field?.set({ theme });
     }, [theme]);
 
     return <R11WorldCanvases skyRef={skyRef} fieldRef={fieldRef} />;

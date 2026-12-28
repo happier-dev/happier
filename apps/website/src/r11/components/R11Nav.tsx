@@ -136,6 +136,11 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
         setWaitlistOpen(true);
     }, []);
 
+    function dismissAlpha() {
+        setWaitlistOpen(false);
+        setAlphaReturn((result) => (result?.source === 'discord' && result.state === 'joined' ? result : null));
+    }
+
     // Global [data-open-waitlist] click delegation so any CTA on any page opens the modal
     useEffect(() => {
         const onClick = (e: MouseEvent) => {
@@ -148,7 +153,7 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
             if (e.key === 'Escape') {
                 setMenu(null);
                 setSheetOpen(false);
-                setWaitlistOpen(false);
+                dismissAlpha();
             }
         };
         document.addEventListener('click', onClick);
@@ -707,10 +712,7 @@ export function R11Nav({ activeSlug = '', plusPrice, storeLinks, useCases }: R11
                 <R11AlphaDialog
                     result={alphaReturn}
                     downloadLink={linkProps('/download')}
-                    onClose={() => {
-                        setWaitlistOpen(false);
-                        setAlphaReturn((result) => (result?.source === 'discord' && result.state === 'joined' ? result : null));
-                    }}
+                    onClose={dismissAlpha}
                 />
             ) : null}
         </>

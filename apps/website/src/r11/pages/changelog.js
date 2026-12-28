@@ -153,7 +153,17 @@ function queryRe() {
 }
 function hi(html, re) {
   if (!re) return html;
-  return html.replace(/(<[^>]+>)|([^<]+)/g, (m, tag, text) => (tag ? tag : text.replace(re, (x) => `<mark>${x}</mark>`)));
+  return html.replace(/(<[^>]+>)|([^<]+)/g, (_, tag, escaped) => {
+    if (tag) return tag;
+    const text = escaped.replace(/&(amp|lt|gt|quot);/g, (_, name) => ({ amp: '&', lt: '<', gt: '>', quot: '"' }[name]));
+    re.lastIndex = 0;
+    let offset = 0, highlighted = '';
+    for (const match of text.matchAll(re)) {
+      highlighted += esc(text.slice(offset, match.index)) + `<mark>${esc(match[0])}</mark>`;
+      offset = match.index + match[0].length;
+    }
+    return highlighted + esc(text.slice(offset));
+  });
 }
 function matchesQuery(r, re) {
   const hit = (s) => { re.lastIndex = 0; return re.test(s); };
@@ -350,8 +360,7 @@ function render() {
   $('[data-timeline]').innerHTML = html;
   const status = $('[data-status]');
   if (re) {
-    const n = $$('mark', $('[data-timeline]')).length;
-    status.textContent = n ? `${n} match${n > 1 ? 'es' : ''} in ${matchedRels} release${matchedRels > 1 ? 's' : ''}` : `Nothing matches “${state.q.trim()}”. Try a feature, an Agent or a command.`;
+    status.textContent = matchedRels ? `${matchedRels} matching release${matchedRels === 1 ? '' : 's'}` : `Nothing matches “${state.q.trim()}”. Try a feature, an Agent or a command.`;
   } else status.textContent = '';
   armReveals($('[data-timeline]'));
   armCovers();

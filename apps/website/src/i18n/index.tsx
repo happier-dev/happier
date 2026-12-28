@@ -1,18 +1,43 @@
-import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 
 import { DEFAULT_LOCALE, LOCALES, LOCALE_META, localeFromPathname, localePath, type Locale } from './locales';
-import { en } from './messages/en';
-import { messagesFor, type Messages } from './messages/registry';
 
 export { DEFAULT_LOCALE, LOCALES, LOCALE_META, localeFromPathname, localePath, localeRoutes, localeUrl, suggestLocale } from './locales';
 export type { Locale, LocaleMeta } from './locales';
-export { messagesFor } from './messages/registry';
-export type { Messages } from './messages/en';
-export { buildHeadTags, htmlLangFor } from './head';
+
+const CHOSEN_LOCALE_KEY = 'happier.locale.chosen';
+
+export function rememberLocaleChoice(locale: Locale): void {
+    try {
+        localStorage.setItem(CHOSEN_LOCALE_KEY, locale);
+    } catch {
+        // Language links still work when storage is disabled.
+    }
+}
+
+export function hasChosenLocale(): boolean {
+    try {
+        return Boolean(localStorage.getItem(CHOSEN_LOCALE_KEY));
+    } catch {
+        return false;
+    }
+}
+
+function subscribeToHash(listener: () => void): () => void {
+    window.addEventListener('hashchange', listener);
+    return () => window.removeEventListener('hashchange', listener);
+}
+
+function getLocationHash(): string {
+    return typeof window === 'undefined' ? '' : window.location.hash;
+}
+
+export function useLocationHash(): string {
+    return useSyncExternalStore(subscribeToHash, getLocationHash, () => '');
+}
 
 type LocaleContextValue = {
     locale: Locale;
-    t: Messages;
     /** Published alternatives for this route, supplied by its rendering entry. */
     availableLocales: readonly Locale[];
     /**
@@ -30,7 +55,6 @@ type LocaleContextValue = {
 
 const LocaleContext = createContext<LocaleContextValue>({
     locale: DEFAULT_LOCALE,
-    t: en,
     availableLocales: LOCALES,
     path: '/',
 });
@@ -66,14 +90,13 @@ export function LocaleProvider({
     children: ReactNode;
 }) {
     const value = useMemo<LocaleContextValue>(
-        () => ({ locale, t: messagesFor(locale), path, availableLocales }),
+        () => ({ locale, path, availableLocales }),
         [locale, path, availableLocales],
     );
 
     return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
 }
 
-/** `const { t } = useI18n()` then `t.hero.subhead`. Typed end to end. */
 export function useI18n(): LocaleContextValue {
     return useContext(LocaleContext);
 }
@@ -91,13 +114,8 @@ export function useLocalePath(): (href: string) => string {
     return (href: string) => localePath(locale, href);
 }
 
-/** Shorthand for the common case. */
-export function useT(): Messages {
-    return useContext(LocaleContext).t;
-}
-
 /**
- * Swap the locale for the CURRENT route, preserving hash and query.
+ * Swap the locale for the current route, preserving its fragment.
  * Used by the switcher and the suggestion banner.
  */
 export function pathForLocale(target: Locale, currentPathname: string, currentHash = ''): string {

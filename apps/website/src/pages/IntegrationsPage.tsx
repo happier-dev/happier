@@ -1,4 +1,5 @@
 import { Island } from '../islands';
+import { agentHref, CUSTOM_ACP_AGENT } from '../r11/agentRoster';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11PageBootIsland } from '../r11/components/R11PageBootIsland';
 import { R11PageClose } from '../r11/components/R11PageClose';
@@ -87,7 +88,7 @@ export function IntegrationsPage() {
                         <h2>Not on the list yet</h2>
                         <p>
                             It may still work. Add it as an <a href="/features/plugins">MCP server</a>, bring it as an{' '}
-                            <a href="/agents#agent-customAcp">ACP agent</a>, or <a href="/features/extensibility">build a plugin</a> for it.
+                            <a href={agentHref(CUSTOM_ACP_AGENT)}>ACP agent</a>, or <a href="/features/extensibility">build a plugin</a> for it.
                         </p>
                     </div>
                 </div>

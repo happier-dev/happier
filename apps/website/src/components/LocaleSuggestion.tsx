@@ -1,9 +1,8 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 
-import { LOCALE_META, pathForLocale, suggestLocale, useI18n, type Locale } from '../i18n';
+import { hasChosenLocale, LOCALE_META, pathForLocale, rememberLocaleChoice, suggestLocale, useI18n, useLocationHash, type Locale } from '../i18n';
 
 const DISMISSED_KEY = 'happier.locale.dismissed';
-const CHOSEN_KEY = 'happier.locale.chosen';
 
 /**
  * "This page is also in your language" — a dismissible offer, never a redirect.
@@ -36,6 +35,7 @@ const CHOSEN_KEY = 'happier.locale.chosen';
  */
 export function LocaleSuggestion() {
     const { locale: current, path, availableLocales } = useI18n();
+    const hash = useLocationHash();
     const [suggested, setSuggested] = useState<Locale | null>(null);
 
     useEffect(() => {
@@ -43,12 +43,13 @@ export function LocaleSuggestion() {
             // An explicit choice, in either direction, ends the conversation.
             // Dismissing is a choice; so is having used the switcher.
             if (localStorage.getItem(DISMISSED_KEY) === '1') return;
-            if (localStorage.getItem(CHOSEN_KEY)) return;
         } catch {
             // Safari in private mode throws on localStorage. A reader who
             // cannot be remembered should still not be nagged into a redirect,
             // so the banner simply shows and dismissal lasts the session.
         }
+
+        if (hasChosenLocale()) return;
 
         const languages = navigator.languages?.length
             ? [...navigator.languages]
@@ -96,10 +97,10 @@ export function LocaleSuggestion() {
                         {meta.suggestion.offer}
                     </p>
                     <a
-                        href={pathForLocale(suggested, path)}
+                        href={pathForLocale(suggested, path, hash)}
                         hrefLang={meta.htmlLang}
                         lang={meta.htmlLang}
-                        onClick={() => remember(CHOSEN_KEY, suggested)}
+                        onClick={() => rememberLocaleChoice(suggested)}
                         className="py-1 font-medium"
                         // Inline: the shell's own `a` rule clears a decoration set by a utility class.
                         style={{ textDecoration: 'underline', textUnderlineOffset: '3px' }}

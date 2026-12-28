@@ -1,3 +1,5 @@
+import { planFactAllowance } from '@happier-dev/protocol/plans/planFactIds';
+
 import { PLANS_COPY } from '../../../data/plansCopy';
 import { localePath, type Locale } from '../../../i18n/locales';
 import { substitute } from '../../../i18n/rich';
@@ -61,7 +63,7 @@ export function renderPlans(
     const monitorPack = CATALOG.addOns.extraServerMonitors;
     const teamSeatCopy = team ? copy.teamSeats : '';
     const voicePlans = CLOUD_PLAN_COLUMNS.filter(c => c.voiceIncluded).map(c => c.id === 'team' ? copy.paidTeam : c.id === 'pro' ? PRO_PLAN_NAME : c.name);
-    const teamAnalytics = CATALOG.analytics.team;
+    const teamAnalytics = team ? analytics.team : null;
 
     /* ── The plan ladder uses the app's order and rows. ── */
     const BLURB: Record<CloudPlanColumn['id'], string> = {
@@ -147,9 +149,11 @@ export function renderPlans(
     const plusPrice = planTeaserPrice('plus', locale);
     const proPrice = planTeaserPrice('pro', locale);
     const onPro = proPrice ? substitute(copy.aMonthOn, { plan: PRO_PLAN_NAME }) : PRO_PLAN_NAME;
+    const proAnalytics = pro && planFactAllowance(analytics.pro.eventsPerMonth) > 0;
+    const pooledEvents = planFactAllowance(teamAnalytics?.eventsPerMonthPooled);
     const analyticsValues = {
-        events: number.format(CATALOG.analytics.pro.eventsPerMonth),
-        retention: retention(CATALOG.analytics.pro.retentionDays),
+        events: number.format(analytics.pro.eventsPerMonth),
+        retention: retention(analytics.pro.retentionDays),
         plan: PRO_PLAN_NAME,
     };
     const RUNS = [
@@ -163,11 +167,18 @@ export function renderPlans(
             cloud: esc(substitute(copy.webhooksChatEmailAndSchedules, { servers: proServers })),
             self: esc(copy.runYourOwnAlwaysOn),
         }] : []),
-        ...(pro ? [{
-            name: esc(copy.hostedProductAnalytics), href: '/features/insights', price: proPrice, per: esc(onPro),
-            cloud: esc(teamAnalytics && teamAnalytics.eventsPerMonthPooled > 0
-                ? substitute(copy.teamAnalytics, { ...analyticsValues, pooled: number.format(teamAnalytics.eventsPerMonthPooled) })
-                : substitute(copy.proAnalytics, analyticsValues)),
+        ...(proAnalytics || (teamAnalytics && pooledEvents > 0) ? [{
+            name: esc(copy.hostedProductAnalytics), href: '/features/insights',
+            price: proAnalytics ? proPrice : null,
+            per: esc(proAnalytics ? onPro : copy.paidTeam),
+            cloud: esc(proAnalytics
+                ? (pooledEvents > 0
+                    ? substitute(copy.teamAnalytics, { ...analyticsValues, pooled: number.format(pooledEvents) })
+                    : substitute(copy.proAnalytics, analyticsValues))
+                : [
+                    substitute(copy.analyticsPooledEvents, { count: number.format(pooledEvents) }),
+                    substitute(copy.retentionDetail, { retention: retention(teamAnalytics!.retentionDays) }),
+                ].join(' · ')),
             self: esc(copy.runProductAnalyticsOnYour),
         }] : []),
         ...(voicePlans.length ? [{

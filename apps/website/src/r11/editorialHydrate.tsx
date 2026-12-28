@@ -6,7 +6,7 @@
  */
 import { useEffect } from 'react';
 import { useTheme } from '../islands/themeStore';
-import { labTag, BARS_SAY } from './editorialRenderer';
+import { BARS_SAY } from './editorialRenderer';
 import { armStepRail, armWalk } from './engines/step-rail.js';
 import { armCopy } from './engines/lab-shim.js';
 
@@ -132,7 +132,6 @@ function armLedger(el: HTMLElement, rowsData: AnyRec[]) {
     const rows = [...el.querySelectorAll<HTMLElement>('.ed-lg__row')];
     const layers = [...el.querySelectorAll<HTMLElement>('[data-lp]')];
     const cap = el.querySelector<HTMLElement>('[data-lp-cap]');
-    const tag = el.querySelector<HTMLElement>('[data-lp-tag]');
     const narrowQ = window.matchMedia('(max-width: 899px)');
     const open = (i: number) => {
         rows.forEach((r, k) => {
@@ -145,7 +144,6 @@ function armLedger(el: HTMLElement, rowsData: AnyRec[]) {
         if (i < 0 || !rowsData[i]) return;
         layers.forEach((l, k) => l.toggleAttribute('data-on', k === i));
         if (cap) cap.textContent = rowsData[i].cap || '';
-        if (tag) tag.innerHTML = labTag(rowsData[i].pic);
     };
     open(0);
     rows.forEach((r, i) => {
@@ -370,18 +368,6 @@ export function R11EditorialIsland({ slug }: { slug: string }) {
             marksMod.paintMarks(main, t);
 
             armCopy(main);
-
-            // Smooth hash jump links
-            const onJump = (e: MouseEvent) => {
-                const a = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>('a.ed-bn__link[href^="#"], a.ed-gets__row[href^="#"]');
-                if (!a) return;
-                const target = document.getElementById(a.getAttribute('href')!.slice(1));
-                if (!target) return;
-                e.preventDefault();
-                target.scrollIntoView({ behavior: isReduced() ? 'auto' : 'smooth', block: 'start' });
-            };
-            main.addEventListener('click', onJump);
-            cleanups.push(() => main.removeEventListener('click', onJump));
 
             // Standard interactive widgets
             main.querySelectorAll<HTMLElement>('[data-tabs]').forEach(armTabs);
