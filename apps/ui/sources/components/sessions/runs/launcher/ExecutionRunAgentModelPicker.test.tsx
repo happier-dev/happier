@@ -191,21 +191,35 @@ it('authors a native runner account through the same controlled account picker a
 });
 
 
-it('offers an account-only engine its declared purpose without a model picker', async () => {
+it('lists CodeRabbit accounts for the Review Home and addresses Connect to the same Account', async () => {
     const service = { pluginId: 'happier.review.coderabbit', localId: 'coderabbit-account' };
-    const profile = AccountProfileSchema.parse({ id: 'account-a', connectedAccountsV4: [{
-        revisionSemantics: 'legacy_unfenced', ref: { service, accountId: 'work' },
-        status: 'connected', authenticationModeId: null, configurationReady: true, configurationRevision: null,
-        credentialRevision: null, kind: 'oauth', expiresAt: null, lastUsedAt: null, providerIdentity: {},
+    const profile = (id: string, accountId: string, displayName: string) => AccountProfileSchema.parse({ id, connectedAccountsV4: [{
+        revisionSemantics: 'revisioned', ref: { service, accountId },
+        status: 'connected', authenticationModeId: 'native-login', configurationReady: true, configurationRevision: null,
+        credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', kind: 'oauth', expiresAt: null, lastUsedAt: null, displayName, providerIdentity: {},
     }] });
-    const { serverId } = await account.restore({ waivedActions: ['providers.models.refresh'],
-        httpAnswers: { '/v1/account/profile': { body: profile } } });
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const features = (serverIdentityId: string) => createRootLayoutFeaturesResponse({
+        features: { connectedServices: { enabled: true }, providers: { enabled: true } },
+        capabilities: { serverIdentity: { serverIdentityId }, connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+    });
+    await account.restore({
+        features: features('srv_review_focused'), serverIdentityId: 'srv_review_focused',
+        httpAnswers: { '/v1/account/profile': { body: profile('account-a', 'focused', 'Focused CodeRabbit') } },
+    });
+    const serverId = await account.addHome({
+        name: 'Review Home', serverUrl: 'https://review-target.test', serverIdentityId: 'srv_review_target',
+        accountId: 'review-account', active: false, features: features('srv_review_target'),
+    });
+    account.home.answer(serverId, '/v1/account/profile', { body: profile('review-account', 'work', 'Work CodeRabbit') });
     const choice = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['coderabbit'], executionRunsBackends: {},
         reviewEngines: [{ engineId: 'coderabbit', value: 'agent:happier.review.coderabbit/coderabbit', label: 'CodeRabbit', enabled: true,
             available: true, capabilities: { structuredNarration: false } }] })[0];
     if (!choice) throw new Error('Expected the declared CodeRabbit engine');
-    const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
     const { ExactModelChoicePicker } = await import('@/components/sessions/modelPicker/useExactModelChoice');
+    const { ConnectSheetContent } = await import('@/components/settings/connectedServices/setup/ConnectSheetContent');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     let current: Record<string, unknown> = {};
     function Host() {
         const [input, setInput] = React.useState<Record<string, unknown>>({});
@@ -217,17 +231,41 @@ it('offers an account-only engine its declared purpose without a model picker', 
     const token = account.home.findByServerUrl('https://provider-settings-account.test')?.token;
     if (!token) throw new Error('Expected synthetic Account credentials');
     const screen = await renderScreen(<InjectedAuthProvider credentials={{ token }}><ModalProvider><Host /></ModalProvider></InjectedAuthProvider>);
-    const chooser = screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0];
-    expect(chooser).toBeDefined();
+    const field = 'execution-run-account:coderabbit';
+    const openMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${field}:menu` && node.props.open);
+    const open = async () => {
+        await waitForHomeGovernance(() => expect(screen.findByTestId(field)).not.toBeNull());
+        await screen.pressByTestIdAsync(field);
+        await waitForHomeGovernance(() => expect(openMenu()).toBeDefined());
+    };
     expect(screen.findAllByType(ExactModelChoicePicker)).toHaveLength(0);
-    const declaration = choice.agentCatalogEntry!.connectedAccounts[0]!;
-    expect(chooser!.props.declaration).toMatchObject(declaration);
-    expect(screen.getTextContent()).toContain('CodeRabbit’s own sign-in');
-    await act(async () => chooser!.props.onChange({ kind: 'account', account: { service: declaration.service, accountId: 'work' } }, null));
+    expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: 'srv_review_focused', accountId: 'account-a' });
+    await open();
+    const items = openMenu()!.props.items;
+    expect(items.map(item => item.title)).toContain('Work CodeRabbit');
+    expect(items.map(item => item.title)).not.toContain('Focused CodeRabbit');
+    const work = items.find(item => item.title === 'Work CodeRabbit')!;
+    expect(work.disabled).not.toBe(true);
+    await act(async () => {
+        const menu = openMenu()!;
+        menu.props.onOpenChange(false);
+        menu.props.onSelect(work.id);
+    });
     expect(current.connectedServices).toMatchObject({ v: 2, bindingsByServiceId: {
-        [declaration.service.pluginId + '/' + declaration.service.localId]: { source: 'connected', selection: 'profile', profileId: 'work' },
+        [service.pluginId + '/' + service.localId]: { source: 'connected', selection: 'profile', profileId: 'work' },
     } });
     expect(current.modelSelection).toBeUndefined();
+
+    await open();
+    const add = openMenu()!.props.items.find(item => item.testID === `${field}:add-account`)!;
+    await act(async () => openMenu()!.props.onSelect(add.id));
+    await waitForHomeGovernance(() => {
+        expect(screen.findAllByType(ConnectSheetContent)[0]?.props.request.scope).toEqual({
+            serverId: 'srv_review_target', accountId: 'review-account',
+        });
+        expect(screen.findByTestId('connect-sheet:unavailable')).not.toBeNull();
+    });
+    expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: 'srv_review_focused', accountId: 'account-a' });
 });
 
 

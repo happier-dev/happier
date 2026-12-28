@@ -18,6 +18,10 @@ import type { SessionModelPickerProps } from '@/components/sessions/modelPicker/
 import type { ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { SessionAuthoringConnectedServicesField } from '@/components/sessions/authoring/controls/SessionAuthoringConnectedServicesField';
 import { t } from '@/text';
+import { useScopedConnectedAccounts } from '@/hooks/server/connectedServices/useScopedConnectedAccounts';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import { useExecutionRunTeamCredentialModel } from './useExecutionRunTeamCredentialModel';
 import { applyExecutionRunChildSelection, clearExecutionRunChildSelection, readExecutionRunOptionValues, setExecutionRunOptionValue } from './executionRunChildChoice';
@@ -64,12 +68,24 @@ export function ExecutionRunAgentModelPicker(props: AgentModelPickerProps) {
 /** Account-only engines consume their Agent declaration, with no model catalog demand. */
 function ExecutionRunAccountPurposePicker(props: AgentModelPickerProps) {
     const catalog = props.choice.agentCatalogEntry;
+    const { binding: accountLifetime, resolution } = useServerCredentialAccountScopeBinding(props.serverId);
+    const scope = accountLifetime?.scope ?? null;
+    const addressed = useStorage(state => props.serverId !== null && !areServerAccountScopesEqual(state.profileScope, scope),
+        { profileScope: true });
+    const inventory = useScopedConnectedAccounts(scope, addressed && Boolean(catalog?.connectedAccounts.length));
+    const addressedAccounts = addressed ? {
+        lifetime: accountLifetime,
+        status: accountLifetime ? inventory.status : resolution.kind === 'resolving' ? 'loading' as const : 'failed' as const,
+        accounts: inventory.status === 'ready' ? inventory.accounts : undefined,
+        retry: inventory.retry,
+    } : undefined;
     if (!catalog?.identity) return null;
     const consumer = catalog.identity;
     const serverIdentityId = props.serverId ? getServerProfileById(props.serverId)?.serverIdentityId : null;
     const initialMachineTarget = serverIdentityId && props.machineId ? { serverIdentityId, machineId: props.machineId } : null;
     return <>{catalog.connectedAccounts.map(declaration => <ExecutionRunAccountPurposeField key={declaration.purpose}
         declaration={declaration} consumer={consumer} agentTitle={props.choice.title} signInNeeded={props.signInNeeded} initialMachineTarget={initialMachineTarget}
+        accountLifetime={accountLifetime} addressedAccounts={addressedAccounts}
         bindings={props.connectedServices} setActionInput={props.setActionInput} />)}</>;
 }
 
@@ -79,6 +95,9 @@ function ExecutionRunAccountPurposeField(props: Readonly<{
     agentTitle: string;
     signInNeeded?: string;
     initialMachineTarget: ConnectSheetAccountRequest['initialMachineTarget'];
+    accountLifetime: ServerAccountScopeLifetime | null;
+    addressedAccounts?: NonNullable<React.ComponentProps<typeof ConnectedAccountPurposeTargetChooser>['addressedAccounts']>
+        & Pick<ReturnType<typeof useScopedConnectedAccounts>, 'status' | 'retry'>;
     bindings: SessionModelPickerProps['connectedServices'];
     setActionInput: AgentModelPickerProps['setActionInput'];
 }>) {
@@ -95,19 +114,23 @@ function ExecutionRunAccountPurposeField(props: Readonly<{
                 purpose: { consumer, purpose: declaration.purpose }, service: declaration.service, target, teamResource,
             }]),
         }));
-    const connection = useFirstConnection(null, declaration.service, account => select({ kind: 'account', account }, null), props.initialMachineTarget);
+    const { addressedAccounts, accountLifetime } = props;
+    const connection = useFirstConnection(accountLifetime, declaration.service, account => select({ kind: 'account', account }, null),
+        props.initialMachineTarget, undefined, addressedAccounts);
     const testID = `execution-run-account:${declaration.purpose}`;
     const ownSignIn = t('connectedServices.purposeTargets.ownSignIn', { agent: props.agentTitle });
-    if (connection.pending) return <SurfaceStateCard testID={`${testID}:pending`} size="line" kind="loading" title={t('common.loading')} />;
-    if (connection.unavailable) return <SurfaceStateCard testID={`${testID}:unavailable`} size="line" kind="unavailable"
+    if (connection.pending || addressedAccounts?.status === 'loading') return <SurfaceStateCard testID={`${testID}:pending`} size="line" kind="loading" title={t('common.loading')} />;
+    if (connection.unavailable || addressedAccounts?.status === 'failed') return <SurfaceStateCard testID={`${testID}:unavailable`} size="line" kind="unavailable"
         title={t('settings.connectedAccounts')} reason={t('errors.connectedAccountsUnavailable')}
-        action={{ label: t('common.retry'), onPress: connection.retry }} />;
+        action={connection.unavailable || accountLifetime
+            ? { label: t('common.retry'), onPress: addressedAccounts?.retry ?? connection.retry } : undefined} />;
     if (value === null && connection.missing) return <SurfaceStateCard testID={`${testID}:missing`} size="line" kind="unavailable"
         title={ownSignIn} reason={props.signInNeeded ?? t('connectedServices.authModal.nativeAuthSubtitle')}
         action={{ label: t('settings.connectAccount'), onPress: connection.connect, testID: `${testID}:connect` }} />;
     return <ConnectedAccountPurposeTargetChooser testID={testID} declaration={declaration}
         localizedTextPluginId={consumer.pluginId} accountsOnly value={value}
         noneLabel={ownSignIn} description={props.signInNeeded} onChange={select}
+        addressedAccounts={addressedAccounts} onReload={addressedAccounts?.retry}
         addAccount={{ label: t('settings.connectAccount'), onPress: connection.connect }} />;
 }
 
