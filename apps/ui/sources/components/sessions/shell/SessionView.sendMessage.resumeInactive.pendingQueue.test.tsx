@@ -628,7 +628,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     }> = {}) {
         return (
             <DestinationInstanceHost tabId="queue-session" ref={{ kind: 'session', params: {
-                id: 's1', ...(props.routeServerId ? { serverId: props.routeServerId } : {}),
+                id: 's1', serverId: props.routeServerId ?? runtime.serverId,
             } }} pathname="/session/s1" focused visible navigation={{
                 push: routerPushSpy, pushRetainingCurrent: routerPushSpy, replace: vi.fn(), back: vi.fn(),
             }}>

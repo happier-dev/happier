@@ -271,18 +271,15 @@ describe('bare Session Details address', () => {
         vi.stubGlobal('window', Object.assign(new EventTarget(), { history, location,
             sessionStorage: { getItem: () => 'details-sign-in' } }));
 
-        const requestRouteReplacement = vi.fn();
         function ActiveWorkspace() {
             const workspace = useOptionalWorkspaceNavigation();
             if (!workspace?.active) return null;
             const group = workspace.state.groups[workspace.state.focusedGroupId];
             const tab = workspace.state.tabs[group.activeTabId];
             if (tab.target.kind !== 'session') return null;
-            // Hold the navigation acknowledgement. The export displayed the
-            // admitted bare destination after the exact Session read had settled.
             return <DestinationInstanceHost tabId={tab.id} ref={tab.target}
                 pathname={tab.target.params.workspacePathname ?? parentPath} focused visible
-                navigation={{ ...workspace.navigationForTab(tab.id), replace: requestRouteReplacement }}>
+                navigation={workspace.navigationForTab(tab.id)}>
                 <SessionDestinationBody />
             </DestinationInstanceHost>;
         }
@@ -323,10 +320,11 @@ describe('bare Session Details address', () => {
                     await vi.waitFor(() => {
                         const view = screen.findAllByType(SessionView)[0];
                         expect(view?.props.routeHydrationState).toMatchObject({ kind: 'available', serverId });
-                        expect(view?.props.routeServerId).toBeUndefined();
+                        expect(view?.props.routeServerId).toBe(serverId);
                     });
                     const details = screen.findHostByTestId('multi-pane-details-docked');
-                    expect({ pathname: location.pathname, docked: details !== null }).toEqual({ pathname: href, docked: true });
+                    expect({ pathname: location.pathname, serverId: location.searchParams.get('serverId'), docked: details !== null })
+                        .toEqual({ pathname: href, serverId, docked: true });
                     const selected = details!.findAll(node => typeof node.type === 'string'
                         && node.props.accessibilityRole === 'tab' && node.props.accessibilityState?.selected);
                     expect(selected.map(tab => tab.props.accessibilityLabel))
