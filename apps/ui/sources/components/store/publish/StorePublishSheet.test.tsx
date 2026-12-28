@@ -678,7 +678,9 @@ describe('Publish to Store', () => {
     const { screen, posts } = await open(() => Response.json({ error: 'slug_taken' }, { status: 409 }), undefined, 'Public Creator');
     try {
       async function submitTitle(title: string, count: number) {
-        screen.changeTextByTestId('store.publish.title', title);
+        await React.act(async () => {
+          screen.changeTextByTestId('store.publish.title', title);
+        });
         await vi.waitFor(() => {
           expect(screen.findByTestId('store.publish.title')?.props.value).toBe(title);
           expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
