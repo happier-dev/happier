@@ -20,7 +20,6 @@ import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemo
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { fetchAccountId } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
 
@@ -180,9 +179,7 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
   const launched = SessionSpawnNewActionResultV1Schema.parse(started.result);
   if (launched.type !== 'success') throw new Error(`Team Session launch returned ${launched.type}`);
   const { sessionId } = launched;
-  const { token, accountMachineKey } = member.auth;
-  const crypto = await readDecryptedSessionMetadataV2({ baseUrl, token, sessionId, machineKeys: [accountMachineKey] });
-  expect(crypto.metadata.modelSelectionIntentV2).toMatchObject({
+  expect((await member.readSessionMetadata(sessionId)).modelSelectionIntentV2).toMatchObject({
     ref: { source: 'team_resource', resourceId: resource.id, deliveryMode: 'direct', modelId },
   });
   const incompatible = await share(ProviderConnectionIdSchema.parse('pc_incompatible_team_direct'), 'anthropic');

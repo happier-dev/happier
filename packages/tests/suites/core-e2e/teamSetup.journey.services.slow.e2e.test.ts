@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_RESOURCE_REF_V1,
   DatabaseCaptureConfigureResultV1Schema, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
@@ -25,6 +25,7 @@ import { waitFor } from '../../src/testkit/timing';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { applyTrustedLocalPluginFixture } from '../../src/testkit/externalSessionLiveLifecycleFixture';
 import { repoRootDir } from '../../src/testkit/paths';
+import { ensureProductionIrohNodeAddon, stageProductionIrohNodeAddonForConsumer } from '../../src/testkit/iroh/productionIrohNodeAddon';
 
 const run = createRunDirs({ runLabel: 'core' });
 let fixture: ProjectDaemonFixture | undefined;
@@ -66,8 +67,13 @@ async function prepareWorkerService() {
   fixture = await startProjectDaemonFixture({ testDir, serverEnv: { DATABASE_URL: databaseUrl,
     HAPPIER_E2E_PROVIDER_SKIP_SERVER_GENERATE: '1' } });
   account = await fixture.createAccount('service-owner');
-  const source = await fixture.enrollDaemon(account);
-  const worker = await fixture.enrollDaemon({ ...account, name: 'service-worker' });
+  // Folders are kept in sync over the native carrier, so both computers need its addon.
+  const beforeDaemonSpawn = async () => {
+    const { addonPath } = await ensureProductionIrohNodeAddon({ testDir, packageRoot: process.env.HAPPIER_IROH_TEST_PACKAGE_ROOT });
+    stageProductionIrohNodeAddonForConsumer({ sourceAddonPath: addonPath, consumerDir: resolve(repoRootDir(), 'apps/cli') });
+  };
+  const source = await fixture.enrollDaemon(account, { beforeDaemonSpawn });
+  const worker = await fixture.enrollDaemon({ ...account, name: 'service-worker' }, { beforeDaemonSpawn });
   const root = join(source.workspaceDir, 'python-project');
   const targetRoot = join(worker.workspaceDir, 'python-copy');
   await initGitRepo({ repoDir: root });
@@ -211,7 +217,7 @@ http.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_fo
 let service: Awaited<ReturnType<typeof prepareWorkerService>>;
 beforeAll(async () => { if (process.platform !== 'win32') service = await prepareWorkerService(); }, 0);
 
-it.skipIf(process.platform === 'win32')('TS.J.services: cold Worker capture starts the native marker and releases a partially bound listener', async () => {
+it.skipIf(process.platform === 'win32')('TS.J.services: cold Worker capture starts the native marker and keeps its database listener when the other port is taken', async () => {
   const { opened, review, start, upstreamPort, worker } = service;
   await start((await review()).reviewedEffectDigest, 'first-worker', (response, listeners) => {
     expect(listeners).toEqual([]);
@@ -249,18 +255,19 @@ it.skipIf(process.platform === 'win32')('TS.J.services: cold Worker capture star
     expect(listeners).toHaveLength(2);
     expect(response.headers.get('X-Collector-Status')).toBe('200');
   });
-  // Retain the assignment while forcing the second bind to fail. The native app still runs
-  // with its original input, and the first listener must already be gone while the app is live.
+  // Retain the assignment while forcing the second bind to fail. The app keeps the listener
+  // that opened, goes without the other, and its Stop releases the one it had.
   const closeCollector = await bindLoopback(collectorPort);
   try {
     const occupiedReview = await review();
-    await start(occupiedReview.reviewedEffectDigest, 'first-worker', async (response, listeners) => {
+    await start(occupiedReview.reviewedEffectDigest, 'first-worker', (response, listeners) => {
       expect(listeners).toHaveLength(2);
-      expect(response.headers.get('X-Database-Port')).toBe(String(upstreamPort));
+      expect(response.headers.get('X-Database-Port')).toBe(String(proxyPort));
       expect(response.headers.get('X-Collector-Port')).toBeNull();
-      const closeProxy = await bindLoopback(proxyPort);
-      await closeProxy();
     });
+    await waitFor(async () => {
+      try { await (await bindLoopback(proxyPort))(); return true; } catch { return false; }
+    }, { context: 'the stopped Service releases its database listener' });
   } finally { await closeCollector(); }
   await configureCapture(false);
 });

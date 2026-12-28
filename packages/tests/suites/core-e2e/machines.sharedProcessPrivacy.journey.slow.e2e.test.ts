@@ -35,7 +35,11 @@ import { waitFor } from '../../src/testkit/timing';
 let fixture: ProjectDaemonFixture | undefined;
 let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
 afterEach(async () => {
-  try { await fixture?.stop(); } finally { await postgres?.stop(); }
+  // The second case starts no database, so it must not find the first one's here.
+  const [home, database] = [fixture, postgres];
+  fixture = undefined;
+  postgres = undefined;
+  try { await home?.stop(); } finally { await database?.stop(); }
 }, 0);
 
 async function holdResourcesTurn(
@@ -346,7 +350,11 @@ it.skipIf(process.platform === 'win32')('scoped detail returns only the selected
     credentials: account.credentials, serverUrl: actionServerApiUrl, machineId: machine.target.machineId,
     method: scopedMethod, signal, request: { ...machine.target, kind: 'detail', sessionId,
       ...(ref ? { process: { ref } } : {}), ...(cursor ? { cursor } : {}) },
-  }).then(value => MachineProcessesScopedWatchResultV1Schema.parse(value));
+  }).then(value => {
+    const refusal = readRpcErrorCode(value);
+    if (refusal) throw new Error(`Scoped watch refused (${refusal})`);
+    return MachineProcessesScopedWatchResultV1Schema.parse(value);
+  });
   // The Person Action client uses the one active Account connection in this
   // worker. The provider turns stay held while each signed client closes.
   const custodianPid = await holdResourcesTurn(owner, otherSessionId, provider.logPath, 'SCOPED_CUSTODIAN', signal);
