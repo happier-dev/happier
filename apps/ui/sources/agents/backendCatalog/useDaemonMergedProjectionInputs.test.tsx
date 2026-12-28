@@ -7,7 +7,7 @@ import { formatQualifiedPluginActionId} from '@happier-dev/protocol/plugins/acti
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createDeferred, createSessionFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
-import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
@@ -530,9 +530,10 @@ describe('useDaemonMergedProjectionInputs', () => {
         const declared = authored.manifest.contributes.actions?.find(action => action.id === 'inspect');
         if (!declared) throw new Error('missing_external_inspect_declaration');
         const actionId = `${authored.manifest.id}/${declared.id}`;
-        // captureBoundMachineRpcContent now reuses Sync's admitted mode;
-        // match the Plain row produced by fetchAndApplyMachines.
-        const machine = createAnsweredMachineFixture({ storageMode: 'plain' });
+        // Match the access and stored key on the Plain row Sync publishes during this read.
+        const machine = createHydratedPlainMachineFixture({
+            id: 'machine-1', accountId: 'account-a', machine: createAnsweredMachineFixture(),
+        });
         const serverIdentityId = await adoptRowActionHome();
         const executionOrigin = { serverIdentityId, sourceRef: { pluginId: authored.manifest.id, machineId: machine.id,
             sourceCustody: { kind: 'managed' as const, immutableGenerationId: 'release-source', installSource: 'localPath' as const } } };
