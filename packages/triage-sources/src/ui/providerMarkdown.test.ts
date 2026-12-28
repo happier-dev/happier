@@ -83,6 +83,54 @@ describe('provider Markdown display projection', () => {
     expect(markdown).toContain(indented);
   });
 
+  it('hides attachments inside comments and preserves visible prose, attachments and literal code', () => {
+    const hiddenAsset = 'https://github.com/user-attachments/assets/hidden';
+    const hiddenVideo = '<video src="https://media.example.test/hidden.mp4"></video>';
+    const input = [
+      'Before <!-- opening note',
+      hiddenAsset,
+      hiddenVideo,
+      'closing note --> after.',
+      'A literal `<!--` stays visible.',
+      'A literal `` `<!-- `` stays visible as well.',
+      '~~~html',
+      '<!--',
+      '~~~',
+      '    <!--',
+      ASSET,
+      VIDEO_BLOCK,
+      'Trailing prose.',
+    ].join('\n');
+
+    expect(projectProviderMarkdownForDisplay(input)).toEqual([
+      { kind: 'markdown', value: [
+        'Before ',
+        ' after.',
+        'A literal `<!--` stays visible.',
+        'A literal `` `<!-- `` stays visible as well.',
+        '~~~html',
+        '<!--',
+        '~~~',
+        '    <!--',
+        '',
+      ].join('\n') },
+      { kind: 'attachment', media: 'asset', url: ASSET },
+      { kind: 'attachment', media: 'video', url: VIDEO_SOURCE },
+      { kind: 'markdown', value: 'Trailing prose.' },
+    ]);
+  });
+
+  it('keeps prose and attachments after an unclosed mid-line comment opener', () => {
+    const prose = 'Start hidden notes with <!-- in the template';
+    expect(projectProviderMarkdownForDisplay([prose, ASSET, 'Trailing prose.'].join('\n'))).toEqual([
+      { kind: 'markdown', value: prose + '\n' },
+      { kind: 'attachment', media: 'asset', url: ASSET },
+      { kind: 'markdown', value: 'Trailing prose.' },
+    ]);
+
+    expect(projectProviderMarkdownForDisplay(['  <!-- notes', ASSET].join('\n'))).toEqual([]);
+  });
+
   it('keeps unclosed and mismatched GitHub Markdown fences verbatim', () => {
     const input = [
       '````html',
