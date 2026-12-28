@@ -172,6 +172,8 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
     initialConnectPurpose?: string;
     /** A retained creation flow keeps the admitted resource here rather than opening the Machine route. */
     onCreated?: (machine: Readonly<{ serverId: string; managedId: string }>) => void;
+    /** Closes the window this form stands in once the machine's own page opens; the page behind it stays mounted. */
+    onMachineOpened?: () => void;
     /** The host's Back shares the receipt's busy lifecycle, so acquisition cannot lose its result. */
     onCancel?: () => void;
     /** Composer review returns intent; its creation owner admits any requested acquisition. */
@@ -308,7 +310,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : presetControllerRow && isMachineOnline(presetControllerRow, presetControllerNowMs) === false ? t('managedMachines.controller.requiredUnnamed') : null;
     const [delegatedName, setDelegatedName] = React.useState<string | null>(null);
     const presetDraftBase = React.useRef<OpenedManagedMachinePresetV1 | null>(null);
-    const [busy, setBusy] = React.useState(false);
+    const [work, setBusy] = React.useState<boolean | 'creating'>(false);
+    const busy = work !== false;
     const [prewarm, setPrewarm] = React.useState(false);
     // What happens to a machine created for this Session once it is archived: one more Keep it choice (owner ruling
     // 2026-12-05). The reviewed selection carries it into acquisition; Edit settings brings it back.
@@ -986,7 +989,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         && !creationPreset && requiredCredentialPurposes && requiredCredentialPurposes.length > 0;
     // A page asks for that account in its form before it asks for a machine; a flow step asks for the machine first.
     const asksForMachine = needsMachine && (!!props.flowHeading || !(accountCredentialFirst && credentialStep));
-    const creationReadiness = busy ? blockedCreation('busy', t('common.loading'))
+    const creationReadiness = busy ? blockedCreation('busy', work === 'creating' && draft
+            ? t('managedMachines.creation.starting', { name: draft.name }) : t('common.loading'))
         : !activeBinding?.isCurrent() ? blockedCreation('homeUnavailable', t('common.unavailable'))
         // Delegated review consumes its saved facts; authoring consumes the current options scope.
         : (!delegatedPreset && !catalogCurrent) || !catalogProvisioner ? blockedCreation('provisionerUnavailable', t('managedMachines.providers.unavailable'))
@@ -1123,7 +1127,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         if (!saveLaunch || !catalog.homeId || !activeBinding?.isCurrent() || !presetClient || !maySave) return;
         let cloudRunsPin = cloudRuns ? savedCloudRuns : null;
         if (cloudRunsAsked && cloudRunsAccount) {
-            setBusy(true); setError(null); setCloudRunsFailure(null);
+            setBusy(then ? 'creating' : true); setError(null); setCloudRunsFailure(null);
             const abort = new AbortController(); mutationAbort.current = abort;
             // A Save tried again finds the key the last one made, so there is never a second.
             const allowed = await allowMachinePresetCloudRuns({ lifetime: activeBinding, account: cloudRunsAccount, accountName: cloudRunsAccountName,
@@ -1149,7 +1153,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // The one Save: the edited draft goes to the existing Preset CRUD owner (update of this preset, or a new one).
     const submitDraft = async (saveDraft: MachinePresetEditDraft, then?: (saved: OpenedManagedMachinePresetV1) => void) => {
         if (!catalog.homeId || !activeBinding?.isCurrent() || !presetClient) return;
-        setBusy(true); setError(null);
+        setBusy(then ? 'creating' : true); setError(null);
         const abort = new AbortController(); mutationAbort.current = abort;
         const completed = (value: PresetMutationResultV1) => {
             if (abort.signal.aborted) return;
@@ -1184,7 +1188,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const completeCreation = (managedId: string) => {
         if (!activeBinding?.isCurrent()) return;
         if (props.onCreated) props.onCreated({ serverId: activeBinding.serverId, managedId });
-        else router.replace(`/settings/machines/managed/${encodeURIComponent(managedId)}?serverId=${encodeURIComponent(activeBinding.serverId)}&arrival=1` as never);
+        else {
+            router.replace(`/settings/machines/managed/${encodeURIComponent(managedId)}?serverId=${encodeURIComponent(activeBinding.serverId)}&arrival=1` as never);
+            props.onMachineOpened?.();
+        }
     };
     const continueCreation = async (selected: ManagedMachineSelectionDraft,
         value: ManagedMachineActionOutputV1<'machines.managed.acquire'>, abort: AbortController) => {
@@ -1194,17 +1201,16 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             const lifetime = readServerAccountScopeOwnerLifetime(activeBinding);
             if (mutationAbort.current === abort) mutationAbort.current = null;
             const retirement = lifetime.onRetire(() => abort.abort());
+            // The record exists, so its own page opens now: it shows the stages, a failure with its repair, and Cancel.
+            completeCreation(value.managedId);
             try {
                 await runManagedMachineCreation({ draft: selected,
                     acquisition: { requestId: randomUUID(), selection: selected.selection, managedId: value.managedId, operation: value.operation },
                     scope: { serverId: activeBinding.serverId, accountId: activeBinding.accountId },
                     signal: abort.signal, isCurrent: () => lifetime.isCurrent(), onApprovalPending,
-                    onAcquisitionChange: () => {}, onProgress: progress => {
-                        if (progress.kind === 'failed' && activeBinding.isCurrent()) failed(progress.code, 'create', progress.diagnosticDetail);
-                    } });
+                    onAcquisitionChange: () => {}, onProgress: () => {} });
             } finally { retirement.dispose(); }
-        }
-        if (!abort.signal.aborted) completeCreation(value.managedId);
+        } else completeCreation(value.managedId);
     };
     // A correlated waiting admission opens its managed row; it is not a completed native Action.
     const admitted = (receipt: ExternalActionManagedAdmissionReceiptV1) => completeCreation(receipt.managedId);
@@ -1251,7 +1257,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const create = async () => {
         const input = await reviewedAcquireInput();
         if (!input || !activeBinding?.isCurrent() || !catalog.client) return;
-        setBusy(true); setError(null);
+        setBusy('creating'); setError(null);
         const abort = new AbortController(); mutationAbort.current = abort;
         const selected = reviewedSelection(input);
         if (!selected) return;
@@ -1301,7 +1307,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         void save(savedPreset => {
             flowSavedPreset.current = savedPreset;
             if (!createsFromSavedPreset || !hasOpenedManagedMachinePresetCreationV1(savedPreset)) { begin(); return; }
-            setBusy(true);
+            setBusy('creating');
             const abort = new AbortController(); mutationAbort.current = abort;
             void createFromPreset(savedPreset, savedPreset.name, abort)
                 .catch(() => { if (!abort.signal.aborted) failed('unavailable', 'create'); })

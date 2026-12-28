@@ -4852,7 +4852,9 @@ describe('mounted managed configurator', () => {
       localFailure ? { location: 'local', stoppedBilling: 'not-billed' } : undefined);
     const serverId = route.params.serverId!;
     await initial.unmount();
-    harness.answer(serverId, 'POST /v1/actions/machines.managed.acquire', { select: value => {
+    const answer = createDeferred<void>();
+    harness.answer(serverId, 'POST /v1/actions/machines.managed.acquire', { select: async value => {
+      await answer.promise;
       const authorization = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
       const request = readProvisionerRequest(authorization.envelope);
       return { body: { v: 1, actionId: 'machines.managed.acquire', requestId: request.requestId,
@@ -4892,7 +4894,13 @@ describe('mounted managed configurator', () => {
         .find(node => node.props.label === t('managedMachines.config.size'))!.props.onChange('small'));
       await waitForHomeGovernance(() => expect(createDisabled(screen), screen.getTextContent()).toBe(false));
       expect(onClose).not.toHaveBeenCalled();
+      const { ModalCardFooterActions } = await import('@/modal/components/card/ModalCardFooterActions');
       await screen.pressByTestIdAsync('managed-config.create');
+      await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1));
+      // Until the Home answers, the sheet says what is happening.
+      expect(screen.tree.findAllByType(ModalCardFooterActions).map(node => node.props.note))
+        .toContain(t('managedMachines.creation.starting', { name: 'Virtual machine' }));
+      answer.resolve();
       if (outcome === 'created') await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledOnce());
       else if (localFailure) {
         await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.error')).not.toBeNull());
@@ -4964,8 +4972,16 @@ describe('mounted managed configurator', () => {
       },
     });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
-    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
-      provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} presetId={saved.id} />);
+    const { ManagedOneOffMachineFlow } = await import('./ManagedOneOffMachineFlow');
+    const { hasOpenedManagedMachinePresetCreationV1 } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+    const preset = createPlainManagedMachinePresetFixture({ id: saved.id, homeId: 'srv_add_server', revision: 0, name: 'Shared machine',
+      owner: { kind: 'team', teamId: 'team-1' }, controller: defaultController,
+      launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Shared machine', choices: { cpu: 2 } } }).opened;
+    if (!hasOpenedManagedMachinePresetCreationV1(preset)) throw new Error('Expected a preset that creates a machine');
+    const onClose = vi.fn();
+    const screen = await renderScreen(visibility === 'mounted' ? <ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} presetId={saved.id} />
+      : <ManagedOneOffMachineFlow serverId={serverId} accountId="owner" startsSession={false} preset={preset} onClose={onClose} />);
     let unmounted = false;
     try {
       await waitForHomeGovernance(() => expect(createDisabled(screen)).toBe(false));
@@ -4973,6 +4989,9 @@ describe('mounted managed configurator', () => {
       await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/actions/machines.managed.acquire'), JSON.stringify({ paths: harness.requests.map(request => request.path), errors: screen.tree.findAll(node => node.props.testID === 'managed-config.error').map(node => ({ code: node.props.diagnosticCode, detail: node.props.diagnosticDetail })) })).toHaveLength(1));
       if (visibility === 'unmounted') {
         await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/actions/action.operations.get')).toHaveLength(1));
+        // The machine's record exists: its page opens and the window closes while the creation still runs there.
+        expect(route.replace).toHaveBeenCalledWith(expect.stringContaining(`/settings/machines/managed/${machine.id}?`));
+        expect(onClose).toHaveBeenCalledOnce();
         await screen.unmount(); unmounted = true;
         promptArrival.resolve();
       }
