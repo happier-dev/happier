@@ -326,7 +326,8 @@ export async function searchConversations(input: Readonly<{
                     // must not hold already indexed conversations behind that separate IO.
                     const includesDocuments = corpora.includes('documents');
                     const separateDocuments = includesDocuments && corpora.some(corpus => corpus !== 'documents');
-                    const documentSearch = separateDocuments && !continuation && !cursor
+                    // A computer too old to say its status can't search documents either: it needs an update, not half an answer.
+                    const documentSearch = separateDocuments && !continuation && !cursor && statusFailure !== 'outdated'
                         ? searchDaemonMemory({ ...query, ...target, status, corpora: ['documents'], cursor: undefined }).catch(() => null)
                         : null;
                     if (documentSearch) documents = 'pending';
