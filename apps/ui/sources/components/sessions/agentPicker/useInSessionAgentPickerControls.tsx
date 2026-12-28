@@ -492,7 +492,15 @@ function resolveTargetRowUnavailableText(
 export function useInSessionAgentPickerControls(
     params: UseInSessionAgentPickerControlsParams,
 ): InSessionAgentPickerControls {
-    const { accountScope, currentAgentId, currentAgentLabel, entries, sessionId, source } = params;
+    const { accountScope, currentAgentLabel, entries, sessionId, source } = params;
+    const { currentBackendTargetKey } = source;
+    const currentAgentId = React.useMemo(() => {
+        if (!currentBackendTargetKey) return params.currentAgentId;
+        // The running row's presentation id can be shared by several configured Agents.
+        const target = parseBackendTargetKeyV2(currentBackendTargetKey);
+        const definitionId = target.kind === 'agent' ? target.definitionId : target.configuredBackendId;
+        return definitionId ? formatLegacyConfiguredAcpAgentId(definitionId) : params.currentAgentId;
+    }, [currentBackendTargetKey, params.currentAgentId]);
     const accountScopeIsCurrent = params.accountScopeIsCurrent ?? ACCOUNT_SCOPE_ALWAYS_CURRENT;
     const featureEnabled = params.featureDecision?.state === 'enabled';
     const featureDefinitelyDisabled = params.featureDecision?.state === 'disabled';

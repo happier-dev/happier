@@ -89,14 +89,16 @@ afterEach(async () => {
     storage.setState(initialStorage, true);
 });
 
-async function mountPicker(currentAgentId = 'claude') {
+async function mountPicker(
+    currentAgentId = 'claude',
+    entries = getResolvedBackendCatalogEntries({ enabledAgentIds: ['claude', 'codex'] }),
+    currentBackendTargetKey = getResolvedBackendCatalogEntries({ enabledAgentIds: [currentAgentId] })
+        .find(entry => entry.agentId === currentAgentId)!.backendTargetKey,
+) {
     return await renderHook((accountScope: ServerAccountScope | null) => {
         const picker = useInSessionAgentPickerControls({ sessionId: 'session-1', accountScope,
             currentAgentId, currentAgentLabel: 'Claude Code', projectionCurrent: true,
-            entries: getResolvedBackendCatalogEntries({ enabledAgentIds: ['claude', 'codex'] }),
-            featureDecision: { state: 'enabled' }, source: { ...source,
-                currentBackendTargetKey: getResolvedBackendCatalogEntries({ enabledAgentIds: [currentAgentId] })
-                    .find(entry => entry.agentId === currentAgentId)!.backendTargetKey },
+            entries, featureDecision: { state: 'enabled' }, source: { ...source, currentBackendTargetKey },
             machine: { machineId: 'machine-1', serverId: scope.serverId, connectionGeneration: 1, daemonGeneration: 'daemon-1' },
             detail: { capabilityServerId: scope.serverId, machineId: 'machine-1', cwd: '/repo' } });
         useSessionDraftPickerPresentation(picker, accountScope, 'session-1');
@@ -131,6 +133,33 @@ describe('mounted Session draft Actions', () => {
             intent: { sourceAgentId: 'claude', selection: { agentId: 'codex', modelId: 'second-model' } },
         });
         expect(inspect).toHaveBeenCalledTimes(2);
+    });
+
+    it('arms a switch from the exact running configured Agent when both rows share an Agent contribution', async () => {
+        const entries = getResolvedBackendCatalogEntries({
+            enabledAgentIds: [],
+            acpCatalogSnapshot: { status: 'ready', revision: 1, record: {
+                v: 1,
+                definitions: ['review-a', 'review-b'].map(id => ({
+                    id, name: id, title: id, description: '', launch: { kind: 'command', command: 'acp-stand-in', args: [] },
+                    env: {}, capabilities: { supportsLoadSession: true, supportsModes: 'unknown',
+                        supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'unknown' },
+                    createdAt: 1, updatedAt: 1,
+                })),
+            } },
+        });
+        const running = entries.find(entry => entry.backendId === 'review-a')!;
+        const target = entries.find(entry => entry.backendId === 'review-b')!;
+        const hook = await mountPicker(running.agentId, entries, running.backendTargetKey);
+        await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(true));
+        const otherAgent = () => hook.getCurrent().composeAgentPickerOptions([])
+            .find(option => option.id === target.backendTargetKey);
+        await vi.waitFor(() => expect(otherAgent()?.disabled).toBe(false));
+        await act(async () => { await otherAgent()!.onSelectImmediate?.(); });
+
+        expect(hook.getCurrent().armedContinuation).toMatchObject({
+            sourceAgentId: 'acp:review-a', selection: { agentId: 'acp:review-b' },
+        });
     });
 
     it('says on the row that the Account turned the inspection off, and asks again on reopen', async () => {
