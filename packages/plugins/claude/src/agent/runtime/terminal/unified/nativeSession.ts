@@ -14,7 +14,7 @@ import {
   normalizeClaudeUnifiedTerminalWorkspaceTrustPolicy,
 } from '../../../../protocol/remoteSettings.js';
 
-import { isolateClaudeRuntimeAuthEnv } from '../../../auth/services/runtime/env.js';
+import { isolateClaudeRuntimeAuthCredentials } from '../../../auth/services/runtime/env.js';
 import {
   createClaudeNativeAgentSdkContext,
   createClaudeNativeGoalWorkStatePublisher,
@@ -116,7 +116,7 @@ export async function openClaudeNativeUnifiedTerminalSession(
   ]);
   const launchSettings = await resolveClaudeNativeLaunchSettings({
     settings: input.context.services.settings.forScope({ kind: 'account' }),
-    launchEnv: isolateClaudeRuntimeAuthEnv(resolveClaudeNativeBaseLaunchEnvironment({
+    launchEnv: isolateClaudeRuntimeAuthCredentials(resolveClaudeNativeBaseLaunchEnvironment({
       launchEnvironment: input.request.launchEnvironment,
       exec: input.context.services.exec,
     })),

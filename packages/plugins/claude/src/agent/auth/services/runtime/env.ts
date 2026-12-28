@@ -269,9 +269,10 @@ export function readClaudeLaunchAuth(env: Readonly<Record<string, string | undef
   return { serviceId, selection, materialized };
 }
 
-function stripConnectedServiceRuntimeMetadata(env: Record<string, string | undefined>): void {
+export function stripConnectedServiceRuntimeMetadata<T extends Record<string, string | undefined>>(env: T): T {
   delete env[CONNECTED_SERVICE_SELECTIONS_ENV_KEY];
   delete env[CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY];
+  return env;
 }
 
 function resolveAllowedConnectedAuthEnvKeys(
@@ -309,7 +310,7 @@ export function resolveClaudeRuntimeAuthEnvDiagnostic(
   };
 }
 
-export function isolateClaudeRuntimeAuthEnv<T extends Record<string, string | undefined>>(env: T): T {
+export function isolateClaudeRuntimeAuthCredentials<T extends Record<string, string | undefined>>(env: T): T {
   const allowedConnectedAuthKeys = resolveAllowedConnectedAuthEnvKeys(env);
   const blockedKeys: readonly string[] = allowedConnectedAuthKeys
     ? CLAUDE_AUTH_ISOLATION_ENV_KEYS.filter((key) => !allowedConnectedAuthKeys.has(key))
@@ -322,6 +323,9 @@ export function isolateClaudeRuntimeAuthEnv<T extends Record<string, string | un
   } else {
     for (const key of blockedKeys) delete env[key];
   }
-  stripConnectedServiceRuntimeMetadata(env);
   return env;
+}
+
+export function isolateClaudeRuntimeAuthEnv<T extends Record<string, string | undefined>>(env: T): T {
+  return stripConnectedServiceRuntimeMetadata(isolateClaudeRuntimeAuthCredentials(env));
 }

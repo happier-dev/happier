@@ -1,9 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
+import {
+  HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV, HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV,
+} from '@happier-dev/plugin-sdk/connected-accounts';
+import { createAgentNativeHomeReadService } from '@/agent/runtime/nativeHomeFileService';
+import { createNativeAgentAccountUsageService } from '@/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
 
+import {
+  buildClaudeCodeNativeAuthProvenance, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME,
+} from '../../../../../packages/plugins/claude/src/agent/auth/services/native/provenance';
+import { claudeAuthStateSharingDescriptor } from '../../../../../packages/plugins/claude/src/agent/auth/services/stateSharing';
 import {
   createEventsFixture, createManualTranscriptFollowFixture, createPluginContextFixture, createTerminalHostFixture,
 } from '../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
@@ -23,6 +32,7 @@ import { describeEngine } from './engineContract';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 type TerminalVendor = SimulatedVendor & {
+  stopFailure(error: string, lastAssistantMessage: string): Promise<void>;
   readPermissionMode(): string;
   readModeCaptures(): number;
   readModeChanges(): readonly string[];
@@ -192,6 +202,10 @@ const withTerminal = (
         await row({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'end_turn' } });
       },
       async finishTurn() { await hook({ hook_event_name: 'Stop', stop_hook_active: false }); },
+      async stopFailure(error, lastAssistantMessage) {
+        await input;
+        await hook({ hook_event_name: 'StopFailure', error, last_assistant_message: lastAssistantMessage });
+      },
       readPermissionMode: () => permissionMode,
       readModeCaptures: control.captureCount,
       readModeChanges: () => modeChanges.slice(),
@@ -213,6 +227,126 @@ const withTerminal = (
     },
   });
 }, true);
+
+const poolSelection = {
+  kind: 'group', serviceId: 'happier.agent.claude/claude-subscription', groupId: 'team-pool',
+  activeProfileId: 'workspace-member', fallbackProfileId: 'fallback-member', generation: 7,
+  credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+} as const;
+
+it.each([
+  { preference: true, expected: true },
+  { preference: false, expected: false },
+  { preference: undefined, expected: false },
+  { preference: null, expected: undefined },
+])('launches Claude with the pool waiting preference $preference and a private child environment', ({ preference, expected }) =>
+  withTerminal(async engine => {
+    const session = await openSession({ ...engine, env: { ...engine.env,
+      ...(preference === null ? {} : {
+        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV]: JSON.stringify([{
+          ...poolSelection, policy: preference === undefined ? { v: 2 } : { v: 2, nativeUsageLimitContinuation: preference },
+        }]),
+        [HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV]: JSON.stringify(['CLAUDE_CODE_OAUTH_TOKEN']),
+        CLAUDE_CODE_OAUTH_TOKEN: 'test-launch-token',
+        CLAUDE_CODE_OAUTH_REFRESH_TOKEN: 'test-refresh-token',
+        ANTHROPIC_API_KEY: 'test-unrelated-api-key',
+      }),
+    } }, 'Start Claude.');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const createHost = vi.mocked(engine.sessionOwners!.terminalHost!.createOrAttachHost);
+      const launch = createHost.mock.calls[0]![0].launch!;
+      expect(launch.env).not.toHaveProperty(HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV);
+      expect(launch.env).not.toHaveProperty(HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV);
+      if (preference !== null) {
+        expect(launch.env).toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN', 'test-launch-token');
+        expect(launch.env).not.toHaveProperty('CLAUDE_CODE_OAUTH_REFRESH_TOKEN');
+        expect(launch.env).not.toHaveProperty('ANTHROPIC_API_KEY');
+      }
+      const args = launch.args ?? [];
+      const settings = args.includes('--settings') ? JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8')) : {};
+      if (expected === undefined) expect(settings).not.toHaveProperty('autoContinueAtUsageLimit');
+      else expect(settings).toHaveProperty('autoContinueAtUsageLimit', expected);
+    } finally {
+      await session.dispose();
+    }
+  }));
+
+it.each([
+  { error: 'rate_limit', message: "You've hit your session limit", refresh: false },
+  { error: 'authentication_failed', message: 'API Error: 401 OAuth access token has expired. Re-authenticate to continue.', refresh: true },
+])('uses the admitted pool for terminal StopFailure $error', ({ error, message, refresh }) =>
+  withTerminal(async engine => {
+    const configDir = join(engine.cwd, '.claude');
+    await writeFile(join(configDir, '.claude.json'), JSON.stringify({
+      oauthAccount: { accountUuid: 'vendor-account', organizationUuid: 'vendor-organization' },
+    }));
+    const credential = {
+      claudeAiOauth: { accessToken: 'test-native-token', scopes: ['user:inference'] },
+    };
+    await writeFile(join(configDir, '.credentials.json'), JSON.stringify(credential));
+    await writeFile(join(configDir, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME), JSON.stringify(
+      buildClaudeCodeNativeAuthProvenance({
+        record: { profileId: poolSelection.activeProfileId, createdAt: 1 },
+        payload: credential,
+        groupId: poolSelection.groupId,
+        generation: poolSelection.generation,
+        credentialRevision: poolSelection.credentialRevision,
+      }),
+    ));
+    const nativeHome = createAgentNativeHomeReadService({
+      root: configDir, declaredFileIds: claudeAuthStateSharingDescriptor.authIsolation.secretEntries,
+    });
+    if (!nativeHome) throw new Error('Claude declares no native home files');
+    const refreshRuntimeAuth = vi.fn(async () => ({ status: 'unavailable' as const, reason: 'runtime_auth_selection_unavailable' as const }));
+    const recordSnapshot = vi.fn(async () => ({ status: 'recorded' as const }));
+    const usage = createNativeAgentAccountUsageService({
+      pluginId: 'happier.agent.claude', sessionId: 'engine-session',
+      session: { getMetadataSnapshot: () => null }, signal: new AbortController().signal,
+    });
+    const resolveSourceContext = vi.fn(usage.resolveSourceContext);
+    const selection = JSON.stringify([poolSelection]);
+    const sessions = engine.runtime.sessions!;
+    const session = await openSession({ ...engine,
+      env: { ...engine.env, CLAUDE_CONFIG_DIR: configDir, [HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV]: selection },
+      sessionOwners: { ...engine.sessionOwners, accountUsage: {
+        ...createSessionHostServiceOwners().accountUsage, resolveSourceContext, recordSnapshot,
+      } },
+      runtime: { ...engine.runtime, sessions: { ...sessions, open(request, context) {
+        // The daemon supplies the isolated home and the runtime auth service.
+        return sessions.open(request, { ...context, session: { ...context.session, services: {
+          ...context.session.services, nativeHome, auth: { services: { refreshRuntimeAuth } },
+        } } });
+      } } },
+    }, 'First request.');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.stopFailure(error, message);
+      if (refresh) {
+        await vi.waitFor(() => expect(refreshRuntimeAuth).toHaveBeenCalledTimes(1));
+        expect(refreshRuntimeAuth).toHaveBeenCalledWith(expect.objectContaining({
+          selection: expect.objectContaining({
+            groupId: poolSelection.groupId, activeProfileId: poolSelection.activeProfileId, generation: poolSelection.generation,
+          }),
+          expectedCredentialRevision: poolSelection.credentialRevision,
+          classification: expect.objectContaining({ kind: 'auth_expired', limitCategory: 'auth_invalid' }),
+        }), undefined);
+      } else {
+        await vi.waitFor(() => expect(resolveSourceContext).toHaveBeenCalled());
+        await expect(resolveSourceContext.mock.results[0]?.value).resolves.toMatchObject({
+          bindingKind: 'group_member', groupId: poolSelection.groupId, profileId: poolSelection.activeProfileId,
+        });
+        await vi.waitFor(() => expect(recordSnapshot).toHaveBeenCalledWith(expect.objectContaining({
+          policyDisposition: 'evidence_only',
+          source: { serviceId: 'claude-subscription', env: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV]: selection } },
+          credentialProof: expect.objectContaining({ providerAccountId: 'vendor-account' }),
+        }), expect.anything()));
+        expect(refreshRuntimeAuth).not.toHaveBeenCalled();
+      }
+    } finally {
+      await session.dispose();
+    }
+  }));
 
 describeEngine('Claude unified terminal', withTerminal, undefined, withTerminal, {
   name: 'sends, stops, continues, refuses a tool and reopens the same terminal conversation',

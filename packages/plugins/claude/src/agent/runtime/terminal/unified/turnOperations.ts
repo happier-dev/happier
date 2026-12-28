@@ -74,6 +74,7 @@ import { completeClaudePlanModeBestEffort, type ClaudePermissionContext } from '
 import { CLAUDE_ASK_FIRST_MODE_ID, CLAUDE_NATIVE_PERMISSION_MODES } from '../../../permissionModes.js';
 import type { ClaudeRuntimeLogger } from '../../dependencies.js';
 import { createClaudeTaskCauseLedger, readNotifiedClaudeTasks, type ClaudeTaskCauseEvent, type ClaudeTurnCause } from '../../taskCauseLedger.js';
+import { stripConnectedServiceRuntimeMetadata } from '../../../auth/services/runtime/env.js';
 import {
   readClaudeSignInFailure,
   createClaudeConnectedServiceRuntimeAuthAdapter,
@@ -2155,7 +2156,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           requiredFiles: [...mcpConfigForSpawn.requiredFiles, ...launchArgsForSpawn.requiredFiles, ...(startupInstructionsFile?.requiredFiles ?? [])],
           args: launchArgsForSpawn.args,
           cwd: params.directory,
-          env: params.launchEnv,
+          env: stripConnectedServiceRuntimeMetadata({ ...params.launchEnv }),
         },
       });
       if (state.disposed) {
