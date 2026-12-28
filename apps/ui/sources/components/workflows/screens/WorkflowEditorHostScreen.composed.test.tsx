@@ -2838,6 +2838,10 @@ describe('WorkflowEditorHostScreen composition', () => {
         </DestinationInstanceHost>;
         const screen = await renderScreen(renderDestination(true));
         await vi.waitFor(() => expect(readBodyProps()?.draftStore.get()?.name).toBe('Saved workflow'));
+        // Let the first shared-trigger summary settle before hiding this editor.
+        await vi.waitFor(() => expect(boundary.requests.some(request => request.path === '/v3/automations/query'
+            && request.body && typeof request.body === 'object' && 'workflowSummaries' in request.body)).toBe(true));
+        await flushHookEffects({ frames: 1 });
         const originalDraft = readBodyProps()!.draftStore.get();
         await screen.update(renderDestination(false));
         const from = boundary.requests.length;
@@ -2845,11 +2849,16 @@ describe('WorkflowEditorHostScreen composition', () => {
         const artifactReads = () => boundary.requests.slice(from).filter(request =>
             request.method === 'GET' && request.path === `/v1/artifacts/${SAVED_TRIGGER_WORKFLOW_ID}`
             || request.method === 'POST' && request.path === '/v1/artifacts/read');
-        await vi.waitFor(() => expect(artifactReads()).toHaveLength(1));
-        expect(artifactReads().map(({ method, path, body }) => ({ method, path, body }))).toEqual([{
-            method: 'POST', path: '/v1/artifacts/read',
-            body: { projection: 'headers', artifactIds: [SAVED_TRIGGER_WORKFLOW_ID] },
-        }]);
+        await vi.waitFor(() => expect(artifactReads()).toHaveLength(2));
+        await flushHookEffects({ frames: 1 });
+        // The editor compares headers only. The trigger section opens its own row again, because nothing
+        // follows the Home for it while it is closed. A third read would be the editor's saved body.
+        const reads = artifactReads().map(({ method, path, body }) => ({ method, path, body }));
+        expect(reads).toHaveLength(2);
+        expect(reads).toEqual(expect.arrayContaining([
+            { method: 'POST', path: '/v1/artifacts/read', body: { projection: 'headers', artifactIds: [SAVED_TRIGGER_WORKFLOW_ID] } },
+            { method: 'POST', path: '/v1/artifacts/read', body: { artifactIds: [SAVED_TRIGGER_WORKFLOW_ID] } },
+        ]));
         expect(readBodyProps()!.draftStore.get()).toBe(originalDraft);
     });
 
