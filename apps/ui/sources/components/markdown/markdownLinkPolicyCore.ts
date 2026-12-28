@@ -17,7 +17,12 @@ export const portableMarkdownLinkPolicy: MarkdownLinkPolicy = {
 };
 
 export const markdownLinkTrailingPunctuation = /[.,}]/;
-export const markdownExternalLinkPrefix = /https?:\/\/|www\.|mailto:/i;
+const markdownExternalLinkPrefix = /(?:https?:\/\/|www\.|mailto:)/i;
+const inlineCodeLinkCandidate = new RegExp('`\\s*' + markdownExternalLinkPrefix.source, 'i');
+
+export function mayContainInlineCodeMarkdownLink(markdown: string, options: MarkdownLinkNormalizationOptions): boolean {
+    return options.workspaceFileLinks === true ? markdown.includes('`') : inlineCodeLinkCandidate.test(markdown);
+}
 
 export function indexClosingMarkdownDelimiters(value: string): ReadonlyMap<number, number> {
     const closingByOpening = new Map<number, number>();

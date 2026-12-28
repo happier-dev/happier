@@ -8,7 +8,7 @@ import {
     isExternallyOpenableMarkdownLink as isExternallyOpenableMarkdownLinkCore,
     isMarkdownAppLinkUrl as isMarkdownAppLinkUrlCore,
     normalizeMarkdownLinkUrl as normalizeMarkdownLinkUrlCore,
-    markdownExternalLinkPrefix,
+    mayContainInlineCodeMarkdownLink,
     indexClosingMarkdownDelimiters,
     extractMarkdownLinkDestination,
     readInlineCodeMarkdownLink,
@@ -71,6 +71,22 @@ function resolveInlineReferenceLink(
     return `[${label}](${href})`;
 }
 
+function readMarkdownCodeRanges(markdown: string, options: MarkdownLinkNormalizationOptions = {}, linkInlineCode = false) {
+    if (!/[`\t]|~{3,}| {4}/.test(markdown)) return [];
+    const codeRanges: { start: number; end: number; target: string | null }[] = [];
+    let linkEnd = 0;
+    parseMarkdownSyntax(markdown).iterate({ enter(node) {
+        if (node.name === 'Link' || node.name === 'Image') linkEnd = node.to;
+        if (node.name !== 'InlineCode' && node.name !== 'FencedCode' && node.name !== 'CodeBlock') return;
+        const target = linkInlineCode && node.name === 'InlineCode' && node.from >= linkEnd
+            ? readInlineCodeMarkdownLink(markdown.slice(node.node.firstChild?.to ?? node.to, node.node.lastChild?.from ?? node.to), options, markdownUiLinkPolicy)
+            : null;
+        codeRanges.push({ start: node.from, end: node.to, target });
+        return false;
+    } });
+    return codeRanges;
+}
+
 function normalizeExplicitMarkdownLinks(
     markdown: string,
     references?: MarkdownInlineReferences,
@@ -78,22 +94,12 @@ function normalizeExplicitMarkdownLinks(
     options: MarkdownLinkNormalizationOptions = {},
 ): string {
     const hasExplicitLinks = markdown.includes('](');
-    const linkInlineCode = markdown.includes('`') && (options.workspaceFileLinks === true || markdownExternalLinkPrefix.test(markdown));
+    const linkInlineCode = mayContainInlineCodeMarkdownLink(markdown, options);
     if (!hasExplicitLinks && !linkInlineCode) return markdown;
     const closingDelimiters = hasExplicitLinks ? indexClosingMarkdownDelimiters(markdown) : undefined;
-    const codeRanges: { start: number; end: number; target: string | null }[] = [];
-    if (linkInlineCode || references || markdown.includes(INLINE_REFERENCE_HREF_PREFIX_V1)) {
-        let linkEnd = 0;
-        parseMarkdownSyntax(markdown).iterate({ enter(node) {
-            if (node.name === 'Link' || node.name === 'Image') linkEnd = node.to;
-            if (node.name !== 'InlineCode' && node.name !== 'FencedCode' && node.name !== 'CodeBlock') return;
-            const target = linkInlineCode && node.name === 'InlineCode' && node.from >= linkEnd
-                ? readInlineCodeMarkdownLink(markdown.slice(node.node.firstChild?.to ?? node.to, node.node.lastChild?.from ?? node.to), options, markdownUiLinkPolicy)
-                : null;
-            codeRanges.push({ start: node.from, end: node.to, target });
-            return false;
-        } });
-    }
+    let codeRanges = linkInlineCode || references || markdown.includes(INLINE_REFERENCE_HREF_PREFIX_V1)
+        ? readMarkdownCodeRanges(markdown, options, linkInlineCode)
+        : undefined;
 
     const chunks: string[] = [];
     let emitCursor = 0;
@@ -104,7 +110,7 @@ function normalizeExplicitMarkdownLinks(
 
     while (index < len) {
         if (nextBracket >= 0 && nextBracket < index) nextBracket = markdown.indexOf('[', index);
-        const code = codeRanges[codeIndex];
+        const code = codeRanges?.[codeIndex];
         if (nextBracket === -1 && !code) break;
 
         if (code && (nextBracket === -1 || code.start <= nextBracket)) {
@@ -165,6 +171,17 @@ function normalizeExplicitMarkdownLinks(
                 ? `[${label}](${normalizedDestination}${extracted.suffix})`
                 : label;
         }
+        // Plain links left byte-for-byte intact need no code lookup. A rewrite or a
+        // token that can cross a code boundary needs the grammar's code ranges.
+        if (!codeRanges && (replacement !== rawLink || /[`\n]/.test(rawLink))) {
+            codeRanges = readMarkdownCodeRanges(markdown);
+            while (codeRanges[codeIndex] && codeRanges[codeIndex]!.end <= index) codeIndex += 1;
+            const containingCode = codeRanges[codeIndex];
+            if (containingCode && containingCode.start <= index) {
+                index = containingCode.end;
+                continue;
+            }
+        }
         if (replacement !== rawLink) {
             if (index > emitCursor) chunks.push(markdown.slice(emitCursor, index));
             chunks.push(replacement);
@@ -196,6 +213,8 @@ export function applyEnrichedMarkdownImagePolicy(markdown: string, options: Read
         return applyEnrichedMarkdownImagePolicy(withoutStandaloneImages + markdown.slice(cursor));
     }
     const closingDelimiters = indexClosingMarkdownDelimiters(markdown);
+    let codeRanges: ReturnType<typeof readMarkdownCodeRanges> | undefined;
+    let codeIndex = 0;
     const chunks: string[] = [];
     const frames: Array<{
         cursor: number;
@@ -250,6 +269,17 @@ export function applyEnrichedMarkdownImagePolicy(markdown: string, options: Read
             }
         }
 
+        // Alt text frames are traversed in source order. Literal examples stay in the code span.
+        codeRanges ??= readMarkdownCodeRanges(markdown);
+        while (codeRanges[codeIndex] && codeRanges[codeIndex]!.end <= imageStart) codeIndex += 1;
+        const code = codeRanges[codeIndex];
+        if (code && code.start <= imageStart) {
+            const end = Math.min(code.end, frame.end);
+            chunks.push(markdown.slice(imageStart, end));
+            frame.cursor = end;
+            continue;
+        }
+
         // Shortcut reference images can resolve through a later definition.
         frame.cursor = imageEnd + 1;
         frames.push({
@@ -265,8 +295,14 @@ const autolinkTargetPattern = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|www\.)/;
 
 function normalizeMarkdownAutolinks(markdown: string, options: MarkdownLinkNormalizationOptions): string {
     if (!markdown.includes('<')) return markdown;
-    return markdown.replace(/<([^>\n]+)>/g, (fullMatch, rawTarget: string) => {
+    let codeRanges: ReturnType<typeof readMarkdownCodeRanges> | undefined;
+    let codeIndex = 0;
+    return markdown.replace(/<([^>\n]+)>/g, (fullMatch, rawTarget: string, start: number) => {
         if (!autolinkTargetPattern.test(rawTarget)) return fullMatch;
+        codeRanges ??= readMarkdownCodeRanges(markdown);
+        while (codeRanges[codeIndex] && codeRanges[codeIndex]!.end <= start) codeIndex += 1;
+        const code = codeRanges[codeIndex];
+        if (code && code.start <= start) return fullMatch;
         const normalized = normalizeMarkdownLinkUrl(rawTarget, options);
         return normalized ? `<${normalized}>` : rawTarget;
     });
@@ -305,7 +341,7 @@ export function sanitizeEnrichedMarkdownWithInlineReferences(markdown: string, r
     references: ReadonlyMap<string, MarkdownInlineReference>;
 }> {
     const source = String(markdown ?? '');
-    if (!source.includes('[') && !source.includes('<') && !(source.includes('`') && (options.workspaceFileLinks || markdownExternalLinkPrefix.test(source)))) {
+    if (!source.includes('[') && !source.includes('<') && !mayContainInlineCodeMarkdownLink(source, options)) {
         return { markdown: source, references: EMPTY_INLINE_REFERENCES };
     }
     const resolved = new Map<string, MarkdownInlineReference>();

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { parseMarkdown } from 'react-native-enriched-markdown/src/web/parseMarkdown';
 import type { ASTNode } from 'react-native-enriched-markdown/src/web/types';
-import { applyEnrichedMarkdownImagePolicy } from './enrichedMarkdownLinkHandling';
+import { applyEnrichedMarkdownImagePolicy, sanitizeEnrichedMarkdownLinkTargets } from './enrichedMarkdownLinkHandling';
 
 function collectNodes(root: ASTNode): ASTNode[] {
     return [
@@ -38,6 +38,16 @@ const nestedImageCases = [
 ] as const;
 
 describe('applyEnrichedMarkdownImagePolicy against installed MD4C', () => {
+    it('preserves Markdown examples inside single and double backticks beside parsed links and images', async () => {
+        const examples = '`![sample](https://example.com/sample.png)` and ``<javascript:example>``';
+        const markdown = `${examples} [guide](https://example.com/guide) ![photo](https://example.com/photo.png)`;
+        const result = sanitizeEnrichedMarkdownLinkTargets(applyEnrichedMarkdownImagePolicy(markdown));
+        expect(result).toBe(`${examples} [guide](https://example.com/guide) photo`);
+        const nodes = collectNodes(await parseMarkdown(result));
+        expect(nodes.filter(node => node.type === 'Link')).toHaveLength(1);
+        expect(nodes.some(node => node.type === 'Image')).toBe(false);
+    });
+
     it.each(nestedImageCases)('removes nested $name images at every depth', async ({ markdown, expectedText }) => {
         const unsafeAst = await parseMarkdown(markdown);
         expect(collectNodes(unsafeAst).some((node) => node.type === 'Image')).toBe(true);
