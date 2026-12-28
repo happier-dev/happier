@@ -4,6 +4,7 @@ import { canCancelExternalSessionOperationV1, isRetryableExternalLinkedAdmission
 import { resolveExternalHistoryImportV1FromMetadata, readNonAuthoritativeLinkedExternalSessionV1FromMetadata, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1, ExternalSessionDestructiveQuiescenceResultV1, ExternalSessionsAgentId } from '@happier-dev/protocol';
+import type { ExternalSessionOperationStatusResponseV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -214,8 +215,8 @@ const EXTERNAL_LINKED_ADMISSION_ACK_AMBIGUOUS =
   'external_linked_takeover_admission_ack_ambiguous';
 
 export type ExternalSessionExternalLinkedTakeoverPhaseRunner = Readonly<{
-  resume(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationActionResponseV1>;
-  retry(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationActionResponseV1>;
+  resume(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationStatusResponseV1>;
+  retry(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationStatusResponseV1>;
   cancel(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationActionResponseV1>;
 }>;
 
@@ -241,7 +242,7 @@ function operationSuccess(
 export function replayCompletedExternalLinkedTakeover(
   receipt: ExternalSessionOperationTerminalReceiptV1,
   raw: unknown,
-): ExternalSessionOperationActionResponseV1 | undefined {
+): ExternalSessionOperationStatusResponseV1 | undefined {
   if (
     receipt.presentation.kind !== 'takeover_external_linked'
     || receipt.presentation.status !== 'completed'
@@ -542,7 +543,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
     raw: unknown,
     intent: 'resume' | 'retry',
     captured?: ExternalSessionOperationAccountAdmission,
-  ): Promise<ExternalSessionOperationActionResponseV1> => {
+  ): Promise<ExternalSessionOperationStatusResponseV1> => {
     const parsed = ExternalSessionOperationResumeInputV1Schema.safeParse(raw);
     if (!parsed.success) {
       return operationFailure(

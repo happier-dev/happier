@@ -128,4 +128,63 @@ describe('origin Session input control', () => {
     expect(offers).toEqual(timing === 'before' ? [original, original] : [original]);
     expect(submissions).toEqual([original]);
   });
+
+  it.each(['before Home took it', 'after Home answered it'] as const)('sends an offered input once more when the daemon ended %s', async end => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const sent: Array<Readonly<{ invocationRecordId: string; text: string }>> = [];
+    let ended = () => {};
+    const firstDaemonEnded = new Promise<void>(resolve => { ended = resolve; });
+    // Home keeps one input per step, however often this computer offers it.
+    const homeInputs = new Map<string, string>();
+    const daemon = (generation: 'first' | 'next') => createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: createWorkflowSessionStepExecutor({
+        credentials: { token: 'test', encryption: null },
+        prepareConversation: async () => ({ kind: 'workflow_session_conversation', inputPath: 'origin_session', homeOriginSessionId: 'origin' }),
+        materializeConversation: async () => { throw new Error('a Home Session is not opened here'); },
+        homeOrigin: async input => {
+          if (!input) return { kind: 'home', sessionId: 'origin' };
+          sent.push({ invocationRecordId: input.invocationRecordId, text: input.text });
+          if (generation === 'first') {
+            if (end === 'after Home answered it') homeInputs.set(input.invocationRecordId, input.text);
+            ended();
+            return await new Promise<never>(() => {});
+          }
+          homeInputs.set(input.invocationRecordId, input.text);
+          return { kind: 'input', sessionId: 'origin', result: { status: 'accepted', localId: 'accepted-by-home' } };
+        },
+        sessionInput: {
+          enqueue: async () => { throw new Error('Home sends its own input'); },
+          observe: async ({ localId, sessionId, onInputMaterialized }) => {
+            expect([...homeInputs.values()]).toEqual(['workflow text']);
+            await onInputMaterialized?.(123);
+            return { ok: true, sessionId, localId, result: { kind: 'final_text', text: 'workflow result' } };
+          },
+        },
+      }),
+    });
+    const run = {
+      runId: 'home-origin',
+      definition: {
+        version: 1, inputs: [], defaults: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+        },
+        blocks: [{ kind: 'step', id: 'work', document: { text: 'workflow text', references: [], attachments: [] },
+          input: [], result: { kind: 'text' }, execution: { conversation: { kind: 'origin_session' } } }],
+      },
+      inputs: {}, executionTarget: { kind: 'session' }, authorization: {
+        admittedPermissionCeiling: 'default', principal: { kind: 'host' },
+      },
+      originSessionId: 'origin',
+    } satisfies Parameters<ReturnType<typeof daemon>['run']>[0];
+
+    void daemon('first').run(run);
+    await firstDaemonEnded;
+    await expect(daemon('next').run(run)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(homeInputs.size).toBe(1);
+  });
 });

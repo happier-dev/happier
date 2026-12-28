@@ -962,6 +962,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (sent?.kind !== 'input' || sent.sessionId !== sessionId) return { kind: 'failed', code: 'workflow_execution_target_mismatch' };
       if (sent.result.status === 'rejected') return { kind: 'failed', code: sent.result.code };
       if (sent.result.status === 'outcomeUnknown') return { kind: 'outcome_uncertain', code: sent.result.code };
+      return undefined;
     };
     if (params.invocation.execution && !(params.invocation.execution.kind === 'action'
       && (params.invocation.execution.actionId === 'session.spawn_new' || params.invocation.execution.actionId === 'discussion.invite'))) {
@@ -978,11 +979,10 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         return { kind: 'failed', code: 'workflow_execution_target_mismatch' };
       }
       const observingHomeOrigin = resumedOrigin?.kind === 'home';
-      if (observingHomeOrigin && params.invocation.lifecycle === 'admitting' && !params.observationOnly
-        && params.invocation.input?.renderedText !== undefined) {
+      if (observingHomeOrigin && params.offeredOriginText !== undefined) {
         await params.beforeInputAdmission();
         assertWorkflowAdmissionSignal(params.signal);
-        const failure = await sendHomeOriginInput(resumedOrigin.sessionId, params.invocation.input.renderedText);
+        const failure = await sendHomeOriginInput(resumedOrigin.sessionId, params.offeredOriginText);
         if (failure) return failure;
       }
       const observed = originInput && !observingHomeOrigin

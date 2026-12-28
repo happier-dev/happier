@@ -308,6 +308,8 @@ export type WorkflowStepExecutor = (params: Readonly<{
   authorization: WorkflowAcceptedAuthorizationV1;
   /** Reconstructed admission has no durable correspondence and may only locate/observe prior effects. */
   observationOnly?: boolean;
+  /** An earlier attempt recorded this origin input but not its acceptance; sending it again names the same input. */
+  offeredOriginText?: string;
   item?: Readonly<{ value: WorkflowJsonValue; index: number; position: number; count: number }>;
   iteration?: Readonly<{ index: number; position: number; count: number; stopReason: WorkflowJsonValue | null }>;
   onInputAccepted: (execution: Exclude<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'session_ready' }>, acceptedAtMs?: number) => Promise<void>;
@@ -4650,6 +4652,8 @@ async function executeStepBlock(
         : {}),
       authorization: context.authorization,
       ...(rejoining && !admitted.execution ? { observationOnly: true } : {}),
+      ...(rejoining && isOriginInput && admitted.lifecycle === 'admitting' && admitted.input?.renderedText !== undefined
+        ? { offeredOriginText: admitted.input.renderedText } : {}),
       ...(frame.item ? { item: frame.item } : {}),
       ...(frame.iteration ? { iteration: frame.iteration } : {}),
       beforeInputAdmission: async (renderedText) => {

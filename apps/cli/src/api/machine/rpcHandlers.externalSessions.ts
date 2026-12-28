@@ -13,6 +13,7 @@ import { PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID } from '@happier-dev/protocol
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { ActionExecuteResult, ActionId, ExternalSessionTranscriptInvalidationV1, ExternalSessionSourceUnavailableOccurrenceV1, ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
+import type { ExternalSessionOperationStatusResponseV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 
 import { createExternalSessionFollowLeaseManager } from '@/api/session/external/leases/createExternalSessionFollowLeaseManager';
 import { writeExternalSessionFollowStatus } from '@/api/session/external/backgroundFollow/externalSessionBackgroundFollowMetadata';
@@ -177,7 +178,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
   accountAdmission?: ExternalSessionOperationAccountAdmission;
   executionContext?: Parameters<ExternalSessionTakeoverAdmissionActionExecutor['resume']>[2];
 }>): Promise<
-  | { ok: true; result: ExternalSessionOperationActionResponseV1 }
+  | { ok: true; result: ExternalSessionOperationStatusResponseV1 }
   | Extract<ActionExecuteResult, { ok: false }>
 > {
   // Import continuations outlive their RPC, just like materialize Start. Only
@@ -1190,7 +1191,8 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
           externalLinkedTakeoverPhaseRunner,
           takeoverAdmission: takeoverAdmissionActionExecutor,
         });
-        return response.ok ? response.result : {
+        // Resume of a live record answers with its progress, never with a finished receipt.
+        return response.ok && (!response.result.ok || 'progress' in response.result) ? response.result : {
           ok: false,
           error: {
             code: 'upgrade_required',
