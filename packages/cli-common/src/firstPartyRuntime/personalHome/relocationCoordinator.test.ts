@@ -110,6 +110,14 @@ async function fixture(sourceInitiallyRunning = true) {
 }
 
 describe('Personal Home source relocation coordinator', () => {
+  it.each(['finish_move', 'return_to_source'] as const)('refuses %s without a source reservation', async (recoveryAction) => {
+    const { params } = await fixture();
+
+    await expect(coordinatePersonalHomeRelocation({ ...params, recoveryAction })).rejects.toThrow();
+    expect(params.stopSource).not.toHaveBeenCalled();
+    await expect(inspectPersonalHomeRelocationSourceRecovery(params.sourceDataDir)).resolves.toEqual({ status: 'none' });
+  });
+
   it('cancels after destination staging while the source descriptor is still authoritative', async () => {
     const { params, destination } = await fixture();
     const controller = new AbortController();

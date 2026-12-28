@@ -489,6 +489,9 @@ export async function coordinatePersonalHomeRelocation(
   let createdReservation = false;
   let staged: PersonalHomeRelocationDestinationFacts;
   if (!marker) {
+    if (params.recoveryAction) {
+      throw new Error('No matching Personal Home relocation is available to recover.');
+    }
     params.progress?.('preflight');
     throwIfRelocationCancelled(params);
     const destinationPreflight = await params.destination.status(params.operationId);
