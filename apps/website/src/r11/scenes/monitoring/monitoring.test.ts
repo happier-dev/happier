@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import monitoring from '../../data/monitoring.js';
 import { renderEditorialHtml } from '../../editorialRenderer';
+import { mount as mountClocks } from './clocks.js';
 import { mount as mountShelf } from './shelf.js';
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = ''; });
@@ -28,4 +29,18 @@ it('shows how a check fails, and what it asks, when you press it', () => {
     expect(port.getAttribute('aria-pressed')).toBe('true');
     expect(port.textContent).toContain('Refuses to connect');
     expect(section.querySelector('.sf__c [data-on]')!.textContent).toContain('Can anything get through?');
+});
+
+it('wakes exactly the places you leave on, and nobody when all are off', () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+    document.body.innerHTML = renderEditorialHtml('monitoring', monitoring);
+    const section = document.getElementById('alerts')!, says = () => section.querySelector('.ac__s > span')!.textContent;
+    mountClocks(section);
+    const place = (name: string) => [...section.querySelectorAll('button')].find((b) => b.textContent === name)!;
+    place('Slack').click();
+    expect(place('Slack').getAttribute('aria-pressed')).toBe('false');
+    expect(says()).toContain('Your phone and Email heard it once');
+    place('Your phone').click();
+    place('Email').click();
+    expect(says()).toContain('nobody was woken');
 });
