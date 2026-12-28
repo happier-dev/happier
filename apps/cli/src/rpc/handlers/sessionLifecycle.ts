@@ -59,7 +59,9 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import type { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import type { SessionHandoffPrepareTargetResultGetSuccessResponse } from '@happier-dev/protocol';
-import { readKeptWorkflowRefusal } from '@/daemon/workflows/keptWorkflowSession';
+import { openRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
+import { readKeptWorkflowSessionRefusal } from '@/daemon/workflows/keptWorkflowSession';
 import { createWorkflowRequesterCustody, retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
 import { sessionControlUnavailable, sessionControlThrownFailure } from '@/session/shared/sessionControlFailure';
 import { isScopedHandoffSessionContinuationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -566,15 +568,28 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
                 if (parsed.data.input.operation === 'retain') {
                     const { scopeId: triggerId, automationId } = parsed.data.input;
                     const { accountId, machineId, installationId } = admitted.attribution;
-                    const refusal = !armedWorkflow ? null : !automationId || !homeServerIdentityId || !openedBy ? 'target_unavailable'
-                        : await readKeptWorkflowRefusal({ sealedStart: armedWorkflow, installation: openedBy,
-                            holder: { homeId: homeServerIdentityId, accountId, automationId, triggerId, machineId, installationId } });
-                    if (refusal) return { ok: false, errorCode: refusal, error: refusal };
-                    await retainWorkflowRequesterCredentials({ scopeId: parsed.data.input.scopeId,
-                        automationId: parsed.data.input.automationId, ...(armedWorkflow ? { armedWorkflow } : {}),
-                        happyHomeDir: boundary.happyHomeDir, credentials: admitted.credentials,
-                        attribution: admitted.attribution, homeServerIdentityId: admitted.homeServerIdentityId,
-                        machineAdmission: context.machineAdmission });
+                    const requester = { scopeId: triggerId, automationId, happyHomeDir: boundary.happyHomeDir,
+                        credentials: admitted.credentials, attribution: admitted.attribution, homeServerIdentityId,
+                        machineAdmission: context.machineAdmission };
+                    if (!armedWorkflow) await retainWorkflowRequesterCredentials(requester);
+                    else {
+                        if (!automationId || !homeServerIdentityId || !openedBy) return {
+                            ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+                        };
+                        const holder = { homeId: homeServerIdentityId, accountId, automationId, triggerId, machineId, installationId };
+                        const installationXWingSeed = await readOrCreateInstallationXWingSeed(openedBy);
+                        try {
+                            const open = (sealedStart: string) => openRetainedArmedWorkflowV1({ sealedStart, holder, installationXWingSeed });
+                            const material = await open(armedWorkflow);
+                            if (!material) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+                            const refusal = material.session && await readKeptWorkflowSessionRefusal(material.session, holder);
+                            if (refusal) return { ok: false, errorCode: refusal, error: refusal };
+                            await retainWorkflowRequesterCredentials({ ...requester, armedWorkflow }, {
+                                templateVersion: material.scope.templateVersion,
+                                readTemplateVersion: async sealedStart => (await open(sealedStart))?.scope.templateVersion,
+                            });
+                        } finally { installationXWingSeed.fill(0); }
+                    }
                 } else {
                     await retireWorkflowRequesterCredentials({ scopeId: parsed.data.input.scopeId,
                         happyHomeDir: boundary.happyHomeDir, ...admitted.attribution,

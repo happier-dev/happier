@@ -65,7 +65,8 @@ function createCliTriggerRequesterCustody(params: Readonly<{
     code: 'requester_custody_unavailable',
     failureCause: projectActionFailureCauseV1({ code: cause }, 'workflow.trigger.add', { allowUnknownErrorCode: true }) }); };
   return {
-    retain: async ({ scopeId, machineId, automationId, machineInstallationId }, { signal, readKeptWorkflow }: NonNullable<Parameters<WorkflowRequesterCustody['retain']>[1]> = {}) => {
+    retain: async ({ scopeId, machineId, automationId, machineInstallationId },
+      { signal, readKeptWorkflow, publishKeptWorkflowAfterCommit }: NonNullable<Parameters<WorkflowRequesterCustody['retain']>[1]> = {}) => {
       const serverUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
       const observed = await runWithServerHttpBaseUrl(serverUrl,
         () => readPublishedMachineRowWithLegacyOwnerProof(machineId, credentials, { signal, includeAccessClass: true }));
@@ -101,7 +102,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
       const seal = prepareInstalledRequestSealerV1({ ...recipient, machineId, executorKeyPin, randomBytes: getRandomBytes });
       // The receiving Machine has its own saved profile id for this Home; only the Home identity is shared.
       const serverId = options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(options.serverId) ?? options.serverId;
-      const armedWorkflow = encrypted && readKeptWorkflow ? await runWithServerHttpBaseUrl(serverUrl, async () => {
+      const sealArmedWorkflow = encrypted && readKeptWorkflow ? await runWithServerHttpBaseUrl(serverUrl, async () => {
         const { readKeptWorkflowSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
         const readSessionKey = async (sessionId: string): Promise<Uint8Array | null> => {
           const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
@@ -130,17 +131,21 @@ function createCliTriggerRequesterCustody(params: Readonly<{
         ]);
         const contentRoot = isAvailableE2eeAutomationAccountEncryptionV1(encryption) ? encryption.material.material.contentRoot : undefined;
         if (!contentRoot) return refuse('content_unavailable');
-        return await sealKeptWorkflowStartV1({ start, settings, contentRoot, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
+        const runKeyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse(census);
+        return (templateVersion = start.templateVersion) => sealKeptWorkflowStartV1({
+          start: { ...start, templateVersion }, settings, contentRoot, runKeyCensus,
           computer: { homeId: serverId, accountId, machineId, installationId, installationXWingPublicKey },
           armingGrantId: randomUUID(), randomBytes: getRandomBytes });
       }) : undefined;
-      const deliver = async (operation: 'retain' | 'retire', requestSignal?: AbortSignal) => {
+      const prepareBootstrap = async (requestSignal?: AbortSignal) => await prepareRequesterCredentials(credentials,
+        { machineId, ownMachine: false, serverHttpBaseUrl: serverUrl, signal: requestSignal });
+      const deliver = async (operation: 'retain' | 'retire', requesterCredentials: Awaited<ReturnType<typeof prepareBootstrap>>,
+        requestSignal?: AbortSignal, armedWorkflow?: string) => {
         const request = seal({ kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
             input: { executionTarget: { serverId, machineId }, scopeId,
               ...(automationId ? { automationId } : {}), operation },
-            ...(armedWorkflow && operation === 'retain' ? { armedWorkflow } : {}),
-            requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await prepareRequesterCredentials(credentials,
-              { machineId, ownMachine: false, serverHttpBaseUrl: serverUrl, signal: requestSignal }) } });
+            ...(armedWorkflow ? { armedWorkflow } : {}),
+            requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: requesterCredentials } });
         const result = await callExactMachineRpc({ credentials, serverUrl, machineId, method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
           request, requireCurrentMachine: true, requiredMachineKind: 'persistent', timeoutMs: null,
           waitForResultOnCancel: true, signal: requestSignal });
@@ -149,8 +154,15 @@ function createCliTriggerRequesterCustody(params: Readonly<{
           return unavailable(typeof receiverCode === 'string' ? receiverCode : 'target_unavailable');
         }
       };
-      await deliver('retain', signal);
-      return () => deliver('retire');
+      if (sealArmedWorkflow && publishKeptWorkflowAfterCommit) {
+        const bootstrap = await prepareBootstrap(signal);
+        publishKeptWorkflowAfterCommit(async templateVersion =>
+          await deliver('retain', bootstrap, signal, await sealArmedWorkflow(templateVersion)));
+        return;
+      }
+      const armedWorkflow = await sealArmedWorkflow?.();
+      await deliver('retain', await prepareBootstrap(signal), signal, armedWorkflow);
+      return async () => await deliver('retire', await prepareBootstrap());
     },
     // The receiving daemon retires its own scope from the Account change stream
     // and reconnect reconciliation. Removal never sends the sign-in again.

@@ -301,7 +301,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const directory = resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath: metadata?.path?.trim() ?? '' }).machinePath;
         return directory ? { machineId, directory } : undefined;
     };
-    const sealKeptWorkflow = async ({ id: machineId, access }: MachinePublishedRowV1,
+    const prepareKeptWorkflow = async ({ id: machineId, access }: MachinePublishedRowV1,
         { installationId, installationXWingPublicKey }: NonNullable<Awaited<ReturnType<typeof loadMachineRowRecipientV1>>>,
         readKeptWorkflow: NonNullable<NonNullable<Parameters<typeof deliverRequesterCustody>[1]>['readKeptWorkflow']>) => {
         const homeId = account.serverIdentityId;
@@ -338,7 +338,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         account.assertCurrent();
         const contentRoot = isAvailableE2eeAutomationAccountEncryptionV1(encryption) ? encryption.material.material.contentRoot : undefined;
         if (!contentRoot) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
-        return await sealKeptWorkflowStartV1({ start, settings, contentRoot, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
+        const runKeyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse(census);
+        return (templateVersion = start.templateVersion) => sealKeptWorkflowStartV1({
+            start: { ...start, templateVersion }, settings, contentRoot, runKeyCensus,
             computer: { homeId, accountId: account.accountId, machineId, installationId, installationXWingPublicKey },
             armingGrantId: randomUUID(), randomBytes: getRandomBytes });
     };
@@ -365,23 +367,32 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const seal = prepareInstalledRequestSealerV1({ ...recipient, machineId: input.machineId, randomBytes: getRandomBytes,
             executorKeyPin: accountMode === 'e2ee' ? readOpenedExecutorKeyPin(account, input.machineId) : undefined });
         const requesterBootstrap = await prepareRequesterSessionForSpawn(account, input.machineId, account.invocationSignal);
-        const armedWorkflow = readKeptWorkflow && accountMode === 'e2ee'
-            ? await sealKeptWorkflow(machine, recipient, readKeptWorkflow) : undefined;
-        const payload = seal({
-            kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
-            input: { executionTarget: { serverId: account.serverId, machineId: input.machineId },
-                scopeId: input.scopeId, ...(input.automationId ? { automationId: input.automationId } : {}), operation: 'retain' }, requesterBootstrap,
-            ...(armedWorkflow ? { armedWorkflow } : {}),
-        });
-        const response = await machineRpcWithServerScope<unknown, typeof payload>({
-            machineId: input.machineId, serverId: account.serverId, accountId: account.accountId,
-            method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY, payload, requireEncryptedPayload: true,
-            signal: account.invocationSignal, operationTimeoutMs: null,
-        });
-        account.assertCurrent();
-        const refusal = ActionExecuteFailureSchema.safeParse(response);
-        if (refusal.success) throw createActionExecuteFailureError(refusal.data);
-        if (!response || typeof response !== 'object' || !('ok' in response) || response.ok !== true) targetUnavailable();
+        const sealArmedWorkflow = readKeptWorkflow && accountMode === 'e2ee'
+            ? await prepareKeptWorkflow(machine, recipient, readKeptWorkflow) : undefined;
+        const deliver = async (armedWorkflow?: string) => {
+            account.assertCurrent();
+            const payload = seal({
+                kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
+                input: { executionTarget: { serverId: account.serverId, machineId: input.machineId },
+                    scopeId: input.scopeId, ...(input.automationId ? { automationId: input.automationId } : {}), operation: 'retain' }, requesterBootstrap,
+                ...(armedWorkflow ? { armedWorkflow } : {}),
+            });
+            const response = await machineRpcWithServerScope<unknown, typeof payload>({
+                machineId: input.machineId, serverId: account.serverId, accountId: account.accountId,
+                method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY, payload, requireEncryptedPayload: true,
+                signal: account.invocationSignal, operationTimeoutMs: null,
+            });
+            account.assertCurrent();
+            const refusal = ActionExecuteFailureSchema.safeParse(response);
+            if (refusal.success) throw createActionExecuteFailureError(refusal.data);
+            if (!response || typeof response !== 'object' || !('ok' in response) || response.ok !== true) targetUnavailable();
+        };
+        if (sealArmedWorkflow && options?.publishKeptWorkflowAfterCommit) {
+            options.publishKeptWorkflowAfterCommit(async templateVersion =>
+                await deliver(await sealArmedWorkflow(templateVersion)));
+            return;
+        }
+        await deliver(await sealArmedWorkflow?.());
     };
     const workflowRequesterCustody: NonNullable<WorkflowAccountRunActionDeps['workflowRequesterCustody']> = {
         retain: deliverRequesterCustody,

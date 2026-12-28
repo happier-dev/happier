@@ -92,12 +92,17 @@ type RetainedWorkflowRequester = Readonly<{
   armedWorkflow?: string;
 }>;
 
-async function retainWorkflowRequesterCredentialsLocked(input: RetainedWorkflowRequester): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
+type RetainedRequesterCredentials = Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>;
+const readRetainedWorkflowRequesterBinding = (input: RetainedWorkflowRequester) =>
+  readBinding({ ...input.attribution, happyHomeDir: input.happyHomeDir,
+    scopeId: input.scopeId, homeServerIdentityId: input.homeServerIdentityId });
+
+async function retainWorkflowRequesterCredentialsLocked(
+  input: RetainedWorkflowRequester, original: Awaited<ReturnType<typeof readRetainedWorkflowRequesterBinding>>,
+): Promise<RetainedRequesterCredentials> {
   if (input.machineAdmission && input.machineAdmission.actorAccountId !== input.attribution.accountId) {
     throw new Error('requester_session_custody_mismatch');
   }
-  const original = await readBinding({ ...input.attribution, happyHomeDir: input.happyHomeDir,
-    scopeId: input.scopeId, homeServerIdentityId: input.homeServerIdentityId });
   const alreadyPublished = original && original.stored.automationId === input.automationId
     && !original.stored.automationScopePending && !original.stored.retireWhenIdle;
   // The receiving Action seeds custody before admission. Only an exact
@@ -111,20 +116,32 @@ async function retainWorkflowRequesterCredentialsLocked(input: RetainedWorkflowR
   return record;
 }
 
-async function retainWorkflowRequesterCredentialsCore(input: RetainedWorkflowRequester, options?: Readonly<{ notify?: boolean }>): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
+type ArmedWorkflowOrder = Readonly<{
+  templateVersion: number;
+  readTemplateVersion: (sealedStart: string) => Promise<number | undefined>;
+}>;
+
+export function retainWorkflowRequesterCredentials(input: RetainedWorkflowRequester): Promise<RetainedRequesterCredentials>;
+export function retainWorkflowRequesterCredentials(input: RetainedWorkflowRequester, order: ArmedWorkflowOrder): Promise<RetainedRequesterCredentials | undefined>;
+export async function retainWorkflowRequesterCredentials(input: RetainedWorkflowRequester, order?: ArmedWorkflowOrder): Promise<RetainedRequesterCredentials | undefined> {
   if (input.machineAdmission && input.machineAdmission.actorAccountId !== input.attribution.accountId) {
     throw new Error('requester_session_custody_mismatch');
   }
-  const retained = await custodyMutation.inLock(async () => await retainWorkflowRequesterCredentialsLocked(input));
-  if (options?.notify !== false) notifyCustodyChange(input.attribution.accountId);
+  const retained = await custodyMutation.inLock(async () => {
+    const original = await readRetainedWorkflowRequesterBinding(input);
+    if (order && original?.stored.armedWorkflow && original.stored.automationId === input.automationId) {
+      // The Home's commit order survives a slow delivery to the same scope.
+      const currentVersion = await order.readTemplateVersion(original.stored.armedWorkflow);
+      if (currentVersion !== undefined && currentVersion > order.templateVersion) return;
+    }
+    return await retainWorkflowRequesterCredentialsLocked(input, original);
+  });
+  if (!retained) return;
+  notifyCustodyChange(input.attribution.accountId);
   return { ...retained, cleanup: async () => {
     await custodyMutation.inLock(retained.cleanup);
     notifyCustodyChange(input.attribution.accountId);
   } };
-}
-
-export async function retainWorkflowRequesterCredentials(input: RetainedWorkflowRequester): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
-  return await retainWorkflowRequesterCredentialsCore(input);
 }
 
 /** Action owners know only their admitted requester and the execution target. */
@@ -187,11 +204,8 @@ export async function retainWorkflowInitialTriggerCredentials(input: Omit<Parame
       const bucketCleanups: (() => Promise<void>)[] = [];
       try {
         for (const target of bucket) {
-          const retained = await retainWorkflowRequesterCredentialsLocked({
-            ...input,
-            scopeId: target.scopeId,
-            automationId: target.automationId,
-          });
+          const requester = { ...input, ...target };
+          const retained = await retainWorkflowRequesterCredentialsLocked(requester, await readRetainedWorkflowRequesterBinding(requester));
           bucketCleanups.push(retained.cleanup);
         }
         return bucketCleanups;

@@ -1520,6 +1520,50 @@ it('gives another person’s computer only a Provider connection that is on ther
   }
 });
 
+it('finishes every schedule delivery and retires the old scopes before it reports the first failure', async () => {
+  const f = fixture();
+  const custody = new Map<string, number>();
+  let refusing: string | undefined;
+  const host = createAccountWorkflowTriggerActions({
+    automations: f.deps.automations, resolveWorkflow: f.deps.resolveWorkflow, resolveWorkflowTeamIds: async () => [],
+    resolveSession: async () => ({ project, nativeGoalOwner: false }),
+    newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
+    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(9) } }),
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) }),
+    // Stands for the computers that keep the start, each reached over the network.
+    workflowRequesterCustody: {
+      retain: async ({ scopeId, machineId }, options) => {
+        if (!options?.readKeptWorkflow) throw new Error('Expected a schedule');
+        const start = await options.readKeptWorkflow({ accountId: 'friend', installationId: machineId, installationXWingPublicKey: 'friend-key' },
+          async () => ({ accounts: [] }), async () => null);
+        const deliver = async (templateVersion: number) => {
+          if (machineId === refusing) throw Object.assign(new Error('refused'), { code: 'requester_custody_unavailable' });
+          custody.set(`${scopeId}/${machineId}`, templateVersion);
+        };
+        if (options.publishKeptWorkflowAfterCommit) options.publishKeptWorkflowAfterCommit(deliver);
+        else await deliver(start.templateVersion);
+      },
+      retire: async ({ scopeId, machineId }) => { custody.delete(`${scopeId}/${machineId}`); },
+    },
+  });
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const { set, triggerId } = await host.add({ target: { kind: 'inline', definition }, project, trigger }, caller);
+  const added = f.rows.get(set.automationId)!;
+  const second = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+  f.rows.set(added.id, { ...added, triggers: [...added.triggers, { ...added.triggers[0]!, id: second }],
+    assignments: ['machine-one', 'machine-two'].map(machineId => ({ ...added.assignments[0]!, machineId })) });
+  for (const scopeId of [triggerId!, second]) for (const machineId of ['machine-one', 'machine-two']) custody.set(`${scopeId}/${machineId}`, 1);
+
+  // Turning off the second schedule also sends the first one again, and the first computer refuses it.
+  refusing = 'machine-one';
+  await expect(host.update({ automationId: set.automationId, triggerId: second, expectedRevision: 1, patch: { enabled: false } }, caller))
+    .rejects.toMatchObject({ code: 'requester_custody_unavailable' });
+  expect(f.rows.get(set.automationId)).toMatchObject({ templateVersion: 2 });
+  expect(Object.fromEntries(custody)).toEqual({ [`${triggerId}/machine-one`]: 1, [`${triggerId}/machine-two`]: 2 });
+});
+
 it.each([
   { role: 'manager', reachesOthers: true },
   { role: 'view-only', reachesOthers: false },

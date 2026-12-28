@@ -1325,7 +1325,14 @@ there: an access token without what renews it, or an API key. No other saved sec
 is in it, and never an account of the Machine's owner. The box opens only for that
 Home, Account, Automation, trigger, Machine and installation, and it is kept in the
 trigger's own requester custody, so turning the trigger off or losing access
-deletes both. A step such a start always refuses is named at the save
+deletes both. For an edit, the device prepares the replacement before saving and
+sends it to a Machine that already keeps one only after the Home confirms the save.
+A Machine that is new to the trigger gets it before the save, so its refusal stops
+the edit. The Machine compares the Home's
+committed template version in the sealed start with the one it has and keeps
+the newer version when deliveries arrive out of order. If delivery fails after
+the save, the device reports the failure and the Machine can still have the
+earlier copy. A step such a start always refuses is named at the save
 (`readWorkflowSessionContentPlacementRefusalV1`). For each due start, and for "Run now", the Machine derives one Run
 key from its installation key, bound to the Account, trigger, Run and due time, and
 seals it to the person. A step whose account's token has ended stops and names that

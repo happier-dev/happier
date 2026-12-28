@@ -754,6 +754,8 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   workflowRequesterCustody?: Readonly<{
     retain: (input: Readonly<{ scopeId: string; machineId: string; automationId?: string; machineInstallationId?: string }>,
       options?: Readonly<{ signal?: AbortSignal;
+        /** Present when this computer already holds the schedule: retain prepares the private start, and it is published after the Home accepts the edit. */
+        publishKeptWorkflowAfterCommit?: (publish: (templateVersion: number) => Promise<void>) => void;
         /** Present for a schedule. Read only for a computer that can't open the person's Library: it keeps this start. */
         readKeptWorkflow?: (computer: Readonly<{ accountId: string; installationId: string; installationXWingPublicKey: string }>,
           readSignIns: ReadKeptWorkflowSignInsV1,

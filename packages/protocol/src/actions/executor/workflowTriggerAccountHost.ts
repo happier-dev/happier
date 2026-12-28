@@ -1191,11 +1191,15 @@ if (trigger.kind === 'sessionLifecycle') {
     kept?: KeptDefinition,
   ) => {
     let armedWorkflow: ArmedWorkflowVersionsV1 | undefined;
+    // A scope with an earlier kept version gets the new one after the commit; a new scope still refuses before it.
+    const keptBefore = new Set(previous.map(requesterScopeKey));
+    const publications: Array<(templateVersion: number) => Promise<void>> = [];
     const rollback = new Map<string, () => Promise<void>>();
     try {
       for (const scope of next) {
         const readKeptWorkflow = keptWorkflowReader(kept, scope, versions => { armedWorkflow = versions; }, signal);
-        const undo = await params.workflowRequesterCustody?.retain(scope, { signal, ...(readKeptWorkflow ? { readKeptWorkflow } : {}) });
+        const undo = await params.workflowRequesterCustody?.retain(scope, { signal, ...(readKeptWorkflow ? { readKeptWorkflow,
+          ...(keptBefore.has(requesterScopeKey(scope)) ? { publishKeptWorkflowAfterCommit: publish => { publications.push(publish); } } : {}) } : {}) });
         if (undo) rollback.set(requesterScopeKey(scope), undo);
       }
       await beforeWrite?.();
@@ -1206,7 +1210,10 @@ if (trigger.kind === 'sessionLifecycle') {
       if (isConfirmedActionWriteRefusal(error)) await retireRequesterScopes(next, previous, signal, rollback);
       throw error;
     }
-    await retireRequesterScopes(previous, requesterScopes(committed), signal);
+    const failures: unknown[] = [];
+    for (const publish of publications) await publish(committed.templateVersion).catch(error => { failures.push(error); });
+    await retireRequesterScopes(previous, requesterScopes(committed), signal).catch(error => { failures.push(error); });
+    if (failures.length > 0) throw failures[0];
     return armedWorkflow ? { ...committed, savedArmedWorkflow: armedWorkflow } : committed;
   };
   const pause = params.automations.pause;

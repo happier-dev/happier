@@ -20,7 +20,7 @@ import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/acco
 import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import tweetnacl from 'tweetnacl';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -502,9 +502,11 @@ describe('CLI workflow trigger Account codec', () => {
     app.get(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, async () => ({ status: 'present', revision: 1,
       content: sealProviderConnectionsContentV1({ ...sealing, mode: 'e2ee', catalog: providerCatalog }) }));
     app.post('/v3/automations/runs/workflow-storage', readRunKeyCensus);
-    app.post('/v1/machines/read-batch', async request => ({ results: [await network.preparedMachine(request.headers.accept)] }));
-    app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
-      machineId: row.id, custodianAccountId: 'machine-owner', effectiveAccessClass: 'full' }));
+    app.post<{ Body: { machineIds: string[] } }>('/v1/machines/read-batch', async request => ({
+      results: await Promise.all(request.body.machineIds.map(id => network.preparedMachine(request.headers.accept, id))),
+    }));
+    app.get<{ Params: { machineId: string } }>('/v1/machines/:machineId/access', async request => createMachineAccessReadFixture({
+      machineId: request.params.machineId, custodianAccountId: 'machine-owner', effectiveAccessClass: 'full' }));
     registerOtherComputerSignInRoute(app);
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin });
@@ -645,7 +647,9 @@ describe('CLI workflow trigger Account codec', () => {
       nextRunAt: 2, triggerDefinitionEnvelope: null, schedule: trigger.schedule }] };
     network.list.mockImplementation(async () => ({ automations: [stored], nextCursor: null }));
     network.reconcile.mockImplementation(async ({ input }: { input: AutomationDefinitionReconcileRequest }) => stored = { ...stored,
-      templateVersion: stored.templateVersion + 1, ...(input.executionRecipe ? { executionRecipe: input.executionRecipe } : {}) });
+      templateVersion: stored.templateVersion + 1, ...(input.executionRecipe ? { executionRecipe: input.executionRecipe } : {}),
+      assignments: input.assignments.map(assignment => ({ ...assignment, enabled: assignment.enabled ?? true,
+        priority: assignment.priority ?? 0, updatedAt: 1 })) });
     const own = { resolveServerFeaturesSnapshot: async () => ({ status: 'ready' as const, provenance: 'public' as const,
         features: FeaturesResponseSchema.parse({ features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }) }),
       machineId: 'own-computer', serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: origin,
@@ -832,14 +836,16 @@ describe('CLI workflow trigger Account codec', () => {
       nextRunAt: 2000, triggerDefinitionEnvelope: null, schedule: trigger.schedule }] };
     network.list.mockImplementation(schedules);
     const listedRoleSchedule = async () => (await actions.list({ scope: 'account_inline' })).sets[0];
-    const dueRole = async () => {
-      const requester = await acquireWorkflowRequesterCredentials({ scopeId: roleTriggerId, happyHomeDir, serverId: 'owner-profile',
-        machineId: row.id, installationId: 'installation', serverHttpBaseUrl: origin });
+    const dueRole = async ({ machineId, installationId, seed, custodyDir } = {
+      machineId: row.id, installationId: row.installationId, seed: computerSeed, custodyDir: happyHomeDir,
+    }) => {
+      const requester = await acquireWorkflowRequesterCredentials({ scopeId: roleTriggerId, happyHomeDir: custodyDir, serverId: 'owner-profile',
+        machineId, installationId, serverHttpBaseUrl: origin });
       if (!requester?.armedWorkflow) throw new Error('Expected the saved Role start');
       try {
         return await runRetainedArmedWorkflow({ homeId: 'srv_home', home: { token: 'computer', serverId: 'owner-profile', serverHttpBaseUrl: origin },
-          happyHomeDir, installationXWingSeed: computerSeed, requester: { ...requester, armedWorkflow: requester.armedWorkflow },
-          claim: { runId: '33333333-3333-4333-8333-333333333333', automationId: roleSchedule.set.automationId, attempt: 1, expectedRevision: 1,
+          happyHomeDir: custodyDir, installationXWingSeed: seed, requester: { ...requester, armedWorkflow: requester.armedWorkflow },
+          claim: { runId: randomUUID(), automationId: roleSchedule.set.automationId, attempt: 1, expectedRevision: stored.templateVersion,
             definitionEnvelope: 'sealed-for-the-guest', accountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint },
             automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: roleTriggerId, triggerRevision: 1, triggerKind: 'schedule',
               occurrenceKey: Buffer.alloc(32, 8).toString('base64url'), occurredAt: 2000, evidence: { scheduledFor: 2000 } }) },
@@ -851,7 +857,7 @@ describe('CLI workflow trigger Account codec', () => {
             const selected = resolveWorkflowStepSelectionV1({ defaults: authored.defaults, step: block.execution,
               roleSelection: readRequesterWorkflowRoleSelectionV1(birth.roles) });
             return { instructions: selected.role?.instructions, encryption: credentials.encryption,
-              provider: selectWorkflowStepProviderV1(birth.signIns, selected.selection.modelSelection, { machineId: row.id, own: false }) };
+              provider: selectWorkflowStepProviderV1(birth.signIns, selected.selection.modelSelection, { machineId, own: false }) };
           } });
       } finally { await requester.release(); }
     };
@@ -876,19 +882,130 @@ describe('CLI workflow trigger Account codec', () => {
     const resaveRoleSchedule = () => actions.update({ automationId: stored.id, triggerId: roleTriggerId,
       expectedRevision: stored.templateVersion, patch: { trigger: { kind: 'schedule', schedule: trigger.schedule }, enabled: true } },
     { surface: 'cli', authority: 'present_user' });
+    const reconcileRole = network.reconcile.getMockImplementation()!;
+    const conflict = Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict', status: 409 });
+    network.reconcile.mockImplementation(async (request: { input: AutomationDefinitionReconcileRequest }) => {
+      if (request.input.expectedTemplateVersion !== stored.templateVersion) throw conflict;
+      return reconcileRole(request);
+    });
     roleText = 'Updated harbor directions';
     bodyVersion++;
     expect(await listedRoleSchedule()).toMatchObject({ armedRolesOutdated: true });
-    await expectDueRole('First harbor directions');
+    network.reconcile.mockRejectedValueOnce(conflict);
+    await expect(resaveRoleSchedule()).rejects.toMatchObject({ code: 'currentness_conflict' });
+    expect.soft(await dueRole(), 'the Home refused the edit').toMatchObject({
+      instructions: roleInstructionsFromTextV1('First harbor directions'),
+    });
     await resaveRoleSchedule();
     const resaved = await listedRoleSchedule();
     expect(resaved?.armedRolesOutdated).toBeUndefined();
     expect(resaved?.context?.armedWorkflow?.rolesDigest).not.toBe(savedCopy?.rolesDigest);
     await expectDueRole(roleText);
 
+    const deliverRole = network.machineRpc.getMockImplementation()!;
+    const deliveryStarted = Promise.withResolvers<void>();
+    const releaseDelivery = Promise.withResolvers<void>();
+    network.machineRpc.mockImplementationOnce(async request => {
+      deliveryStarted.resolve();
+      await releaseDelivery.promise;
+      return deliverRole(request);
+    });
+    roleText = 'Delayed harbor directions';
+    bodyVersion++;
+    const delayed = resaveRoleSchedule().then(() => undefined, error => error);
+    try {
+      await Promise.race([deliveryStarted.promise, delayed.then(error => { throw error ?? new Error('Expected a delivery'); })]);
+      roleText = 'Latest harbor directions';
+      bodyVersion++;
+      await resaveRoleSchedule();
+      await expectDueRole(roleText);
+    } finally {
+      releaseDelivery.resolve();
+    }
+    expect.soft(await delayed, 'the earlier save committed before its delivery was delayed').toBeUndefined();
+    expect.soft(await dueRole(), 'the earlier delivery finished last').toMatchObject({
+      instructions: roleInstructionsFromTextV1('Latest harbor directions'),
+    });
+
+    const versionBeforeDeliveryFailure = stored.templateVersion;
+    roleText = 'Updated harbor directions';
+    bodyVersion++;
+    network.machineRpc.mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable' });
+    await expect(resaveRoleSchedule()).rejects.toMatchObject({ code: 'requester_custody_unavailable' });
+    expect.soft(stored.templateVersion, 'the Home accepted the edit before delivery failed').toBe(versionBeforeDeliveryFailure + 1);
+    await resaveRoleSchedule();
+    await expectDueRole(roleText);
+
+    const otherInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
+    const otherSeed = installationXWingSeedFixture(otherInstallation.publicKey);
+    const otherMachine = { machineId: 'other-shared-machine', installationId: 'other-installation',
+      seed: otherSeed, custodyDir: join(happyHomeDir, 'other-machine') };
+    const otherRow = { ...row, id: otherMachine.machineId, installationId: otherMachine.installationId,
+      ...machineRowKeysFixture(otherInstallation) };
+    const otherMachinePublicKey = Buffer.from((await createXWingDraft11Recipient(otherSeed)).publicKey).toString('base64url');
+    network.publishedMachine.mockImplementation(async (id: string) => ({
+      row: id === otherMachine.machineId ? otherRow : row, legacyOwnerOnly: false,
+    }));
+    const firstMachinePreparation = network.preparedMachine.getMockImplementation()!;
+    network.preparedMachine.mockImplementation(async (accept, id) => {
+      const prepared = await firstMachinePreparation(accept);
+      return id !== otherMachine.machineId ? prepared : { ...prepared, machineId: id,
+        machine: { ...prepared.machine, ...otherRow, installationXWingPublicKey: otherMachinePublicKey } };
+    });
+    const otherReceiver = new RpcHandlerManager({ scopePrefix: otherMachine.machineId, encryptionMode: 'plain',
+      logger: () => {}, authorizeRequest: async () => ({ ok: true }) });
+    registerSessionSpawnNewRpcHandlers({ rpcHandlerManager: otherReceiver, requesterBootstrapBoundary: {
+      serverId: 'owner-profile', serverHttpBaseUrl: origin, happyHomeDir: otherMachine.custodyDir, getObservedServerIdentityId: () => 'srv_home',
+      readInstallation: async () => ({ machineId: otherMachine.machineId, identity: {
+        installationId: otherMachine.installationId, version: 1, createdAt: 1,
+        publicKey: Buffer.from(otherInstallation.publicKey).toString('base64url'),
+        privateKey: Buffer.from(otherInstallation.secretKey).toString('base64url') } }),
+      spawnLifecycleHandler: async () => { throw new Error('trigger custody never launches a Session'); } } });
+    network.machineRpc.mockImplementation(async call => call.machineId !== otherMachine.machineId ? deliverRole(call)
+      : otherReceiver.invokeLocal(call.method, call.request, { rpcContext: {
+        callerAuthority: 'present_user', verifyMachineAdmissionCurrent: async () => true,
+        machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'machine-owner', machineId: otherMachine.machineId,
+          installationId: otherMachine.installationId, role: 'use', encryptionMode: 'plain' } } }));
+    const firstComputerSchedule = stored;
+    providerCatalog = { ...withGrant, machineGrants: [...withGrant.machineGrants,
+      { ...withGrant.machineGrants[0]!, machineId: otherMachine.machineId }] };
+    await refreshProviders();
+    roleText = 'Directions for the other harbor';
+    bodyVersion++;
+    network.machineRpc.mockClear().mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable' });
+    await expect(actions.update({ automationId: stored.id, triggerId: roleTriggerId, expectedRevision: stored.templateVersion,
+      patch: { project: { machineId: otherMachine.machineId, directory: '/work' } } }, { surface: 'cli', authority: 'present_user' }))
+      .rejects.toMatchObject({ code: 'requester_custody_unavailable', failureCause: { errorCode: 'target_unavailable' } });
+    expect(network.machineRpc).toHaveBeenCalledWith(expect.objectContaining({ machineId: otherMachine.machineId }));
+    expect.soft(stored.templateVersion, 'a refusal from the new Machine leaves the Home revision unchanged')
+      .toBe(firstComputerSchedule.templateVersion);
+    expect.soft(await dueRole(), 'the original Machine still starts the saved Workflow').toMatchObject({
+      instructions: roleInstructionsFromTextV1('Updated harbor directions'),
+    });
+    stored = { ...firstComputerSchedule, assignments: [...firstComputerSchedule.assignments,
+      { machineId: otherMachine.machineId, enabled: true, priority: 1, updatedAt: 1 }] };
+    const resaveBothMachines = (priority: 'normal' | 'high') => actions.update({ automationId: stored.id, triggerId: roleTriggerId,
+      expectedRevision: stored.templateVersion, patch: { priority } },
+    { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+    await resaveBothMachines('high');
+    expect(await dueRole(otherMachine)).toMatchObject({ instructions: roleInstructionsFromTextV1(roleText) });
+    roleText = 'New directions for both harbors';
+    bodyVersion++;
+    network.machineRpc.mockClear().mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable' });
+    await expect(resaveBothMachines('normal')).rejects.toMatchObject({
+      code: 'requester_custody_unavailable', failureCause: { errorCode: 'target_unavailable' },
+    });
+    expect(network.machineRpc.mock.calls[0]?.[0]).toMatchObject({ machineId: row.id });
+    expect.soft(await dueRole(otherMachine), 'the second Machine gets the new Workflow despite the first refusal').toMatchObject({
+      instructions: roleInstructionsFromTextV1(roleText),
+    });
+    stored = { ...stored, assignments: firstComputerSchedule.assignments };
+    await resaveRoleSchedule();
+    await expectDueRole(roleText);
+
     roleText = undefined;
     expect(await listedRoleSchedule()).toMatchObject({ armedRolesOutdated: true, triggers: [{ enabled: true, nextRunAt: 2000 }] });
-    await expectDueRole('Updated harbor directions');
+    await expectDueRole('New directions for both harbors');
     await resaveRoleSchedule();
     const deleted = await listedRoleSchedule();
     expect(deleted?.armedRolesOutdated).toBeUndefined();
