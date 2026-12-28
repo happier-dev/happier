@@ -19,11 +19,11 @@ export { useLayoutPresentationActive as useRetainedPresentationSlotVisible } fro
 
 export type RetainedPresentationRect = Readonly<{ x: number; y: number; width: number; height: number }>;
 /** A scroll owner supplies its existing native viewport, without adding another measuring view. */
-export const RetainedPresentationViewportContext = React.createContext<Readonly<{
+type RetainedPresentationViewport = Readonly<{
     measure: (publish: (rect: RetainedPresentationRect | null) => void) => void;
-}> | null>(null);
-/** Geometry only: this does not redirect unrelated browser sources into a Session's store. */
-export const RetainedPresentationGeometryRefreshContext = React.createContext<(() => void) | null>(null);
+}>;
+export const RetainedPresentationViewportContext = React.createContext<RetainedPresentationViewport | null>(null);
+type RetainedPresentationGeometryRefresh = (target?: EventTarget | null, viewport?: RetainedPresentationViewport) => void;
 
 /**
  * The app's floating layer: a presentation that floats over the whole app (the Session viewer's frame)
@@ -144,7 +144,7 @@ export type RetainedPresentationSlotEntry = Readonly<{
      */
     placed?: boolean;
     clipGeometry?: RetainedPresentationRect | null;
-    refreshGeometry?: (target?: EventTarget | null) => void;
+    refreshGeometry?: RetainedPresentationGeometryRefresh;
     /** Whether the panel placeholder is currently on-screen (hidden ⇒ kept mounted off-screen). */
     visible: boolean;
     transition?: RetainedPresentationGeometryTransition | null;
@@ -178,7 +178,7 @@ export type RetainedPresentationSlotsStore = Readonly<{
     /** Explicit close; a retiring rendered owner must not remove a newer binding of the same slot. */
     removePortalEntry: (slotId: string, expected?: Readonly<{ node: React.ReactNode }>) => void;
     /** Refresh only presented entries; parked sources have no active geometry owner. */
-    refreshPortalGeometry: (target?: EventTarget | null) => void;
+    refreshPortalGeometry: RetainedPresentationGeometryRefresh;
     /** Referentially-stable snapshot of the registered portal entries (for `useSyncExternalStore`). */
     getPortalSnapshot: () => readonly RetainedPresentationSlotEntry[];
     /** Subscribe to portal-registry mutations. */
@@ -270,9 +270,9 @@ export function createRetainedPresentationSlotsStore(): RetainedPresentationSlot
         },
         parkPortalEntry,
         removePortalEntry,
-        refreshPortalGeometry(target) {
+        refreshPortalGeometry(target, viewport) {
             for (const entry of portalSnapshot) {
-                if (entry.visible) entry.refreshGeometry?.(target);
+                if (entry.visible) entry.refreshGeometry?.(target, viewport);
             }
         },
         getPortalSnapshot() {
@@ -579,7 +579,7 @@ export type UseRetainedPresentationSlotInput = Readonly<{
     node: React.ReactNode;
     geometry?: RetainedPresentationRect | null;
     clipGeometry?: RetainedPresentationRect | null;
-    refreshGeometry?: (target?: EventTarget | null) => void;
+    refreshGeometry?: RetainedPresentationGeometryRefresh;
     visible?: boolean;
     transition?: RetainedPresentationGeometryTransition | null;
     inputPassthrough?: boolean;
@@ -716,9 +716,10 @@ export function RetainedPresentationSlotBinder(props: RetainedPresentationSlotBi
     const updateGeometry = React.useCallback((next: RetainedPresentationRect | null) => {
         setGeometry((prev) => (rectsEqual(prev, next) ? prev : next));
     }, []);
-    const measure = React.useCallback((target?: EventTarget | null) => {
+    const measure = React.useCallback<RetainedPresentationGeometryRefresh>((target, scrollViewport) => {
         const node = placeholderRef.current;
-        if (!node || typeof node.measureInWindow !== 'function') return;
+        const viewport = measurement.current;
+        if (!node || typeof node.measureInWindow !== 'function' || (scrollViewport && viewport !== scrollViewport)) return;
         if (typeof Node !== 'undefined' && node instanceof Node && target instanceof Node && !target.contains(node)) return;
         const web = Platform.OS === 'web' ? readWebRetainedPresentationGeometry(node) : null;
         if (web) {
@@ -731,7 +732,7 @@ export function RetainedPresentationSlotBinder(props: RetainedPresentationSlotBi
             if (!Number.isFinite(width) || !Number.isFinite(height)) return;
             updateGeometry({ x, y, width, height });
         });
-        if (measurement.current) measurement.current.measure(next => setClipGeometry(previous => rectsEqual(previous, next) ? previous : next));
+        if (viewport) viewport.measure(next => setClipGeometry(previous => rectsEqual(previous, next) ? previous : next));
         else setClipGeometry(previous => previous === null ? previous : null);
     }, [updateGeometry]);
     // A layout observer delivery places the body before the browser paints that layout, so the body never

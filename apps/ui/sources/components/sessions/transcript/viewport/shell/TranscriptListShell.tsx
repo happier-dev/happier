@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { measureWindowBounds, type WindowBounds } from '@/components/ui/treeDragDrop';
-import { RetainedPresentationGeometryRefreshContext, RetainedPresentationViewportContext } from '@/components/ui/presentation/retainedPresentationSlots';
+import { RetainedPresentationViewportContext, useOptionalRetainedPresentationSlotsStore } from '@/components/ui/presentation/retainedPresentationSlots';
 
 import { MarkdownCodeBlockWrapStateProvider } from '@/components/markdown/MarkdownCodeBlockWrapState';
 import { useTranscriptCornerClearance } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
@@ -54,7 +54,7 @@ function TranscriptListShellInner<TItem>(
     const Renderer = renderer.Component;
     const rendererRef = React.useRef<TranscriptListShellRef<TItem> | null>(null);
     const viewportRef = React.useRef<View | null>(null);
-    const refreshRetainedGeometry = React.useContext(RetainedPresentationGeometryRefreshContext);
+    const refreshRetainedGeometry = useOptionalRetainedPresentationSlotsStore()?.refreshPortalGeometry;
     const retainedViewport = React.useMemo(() => ({
         measure: (publish: (rect: WindowBounds | null) => void) => {
             void measureWindowBounds(viewportRef.current).then(publish);
@@ -63,13 +63,13 @@ function TranscriptListShellInner<TItem>(
     const hostOnScroll = props.onScroll;
     const onScroll = React.useCallback<NonNullable<typeof hostOnScroll>>((event, movement) => {
         hostOnScroll?.(event, movement);
-        if (Platform.OS !== 'web') refreshRetainedGeometry?.();
-    }, [hostOnScroll, refreshRetainedGeometry]);
+        if (Platform.OS !== 'web') refreshRetainedGeometry?.(undefined, retainedViewport);
+    }, [hostOnScroll, refreshRetainedGeometry, retainedViewport]);
     const hostOnLayout = props.onLayout;
     const onLayout = React.useCallback<NonNullable<typeof hostOnLayout>>((event) => {
         hostOnLayout?.(event);
-        if (Platform.OS !== 'web') refreshRetainedGeometry?.();
-    }, [hostOnLayout, refreshRetainedGeometry]);
+        if (Platform.OS !== 'web') refreshRetainedGeometry?.(undefined, retainedViewport);
+    }, [hostOnLayout, refreshRetainedGeometry, retainedViewport]);
     const commitRendererRef = React.useCallback((node: TranscriptListShellRef<TItem> | null) => {
         rendererRef.current = node;
         if (typeof ref === 'function') ref(node);

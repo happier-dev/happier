@@ -6,7 +6,6 @@ import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { createWebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
 import {
     createRetainedPresentationSlotsStore,
-    RetainedPresentationGeometryRefreshContext,
     RetainedPresentationSlotBinder,
     RetainedPresentationSlotsProvider,
 } from '@/components/ui/presentation/retainedPresentationSlots';
@@ -42,44 +41,74 @@ describe('native transcript retained presentation geometry', () => {
         const viewport = { x: 10, y: 50, width: 300, height: 200 };
         let bodyY = 100;
         let mounts = 0;
+        let bodyMeasurements = 0;
+        let unrelatedMeasurements = 0;
         function Source() {
             React.useEffect(() => { mounts += 1; }, []);
             return React.createElement('PhysicalSource');
         }
-        const screen = await renderScreen(<RetainedPresentationSlotsProvider store={store}>
-            <RetainedPresentationGeometryRefreshContext.Provider value={store.refreshPortalGeometry}>
+        const observation = createWebDomScrollObservation();
+        const render = (visibility: 'absent' | 'shown' | 'parked') => (
+            <RetainedPresentationSlotsProvider store={store}>
                 <TranscriptListShell
                     data={[{ id: 'visual' }]} dataKey="native-visual"
                     keyExtractor={item => item.id}
-                    webDomObservation={createWebDomScrollObservation()}
+                    webDomObservation={observation}
                     frame={resolveMainTranscriptListShellFrame({ platformOS: 'ios' })}
-                    renderItem={() => <RetainedPresentationSlotBinder slotId="native-visual" enabled>
-                        <Source />
-                    </RetainedPresentationSlotBinder>}
+                    renderItem={() => visibility === 'absent' ? null : (
+                        <RetainedPresentationSlotBinder slotId="native-visual" enabled visible={visibility === 'shown'}>
+                            <Source />
+                        </RetainedPresentationSlotBinder>
+                    )}
                 />
-            </RetainedPresentationGeometryRefreshContext.Provider>
-        </RetainedPresentationSlotsProvider>, {
+                <RetainedPresentationSlotBinder slotId="unrelated" enabled>
+                    <React.Fragment />
+                </RetainedPresentationSlotBinder>
+            </RetainedPresentationSlotsProvider>
+        );
+        const screen = await renderScreen(render('absent'), {
             createNodeMock: element => ({ measureInWindow: (publish: (x: number, y: number, width: number, height: number) => void) => {
-                const rect = element.props.testID === 'browser-keepalive-placeholder-native-visual'
-                    ? { x: 10, y: bodyY, width: 300, height: 300 } : viewport;
-                publish(rect.x, rect.y, rect.width, rect.height);
+                if (element.props.testID === 'browser-keepalive-placeholder-native-visual') {
+                    bodyMeasurements += 1;
+                    publish(10, bodyY, 300, 300);
+                } else {
+                    if (element.props.testID === 'browser-keepalive-placeholder-unrelated') unrelatedMeasurements += 1;
+                    publish(viewport.x, viewport.y, viewport.width, viewport.height);
+                }
             } }),
         });
+        const scroll = (offset: number) => act(async () => {
+            invokeTestInstanceHandler(screen.findByType('LegendList'), 'onScroll', { nativeEvent: {
+                contentOffset: { x: 0, y: offset }, contentSize: { width: 300, height: 600 },
+                layoutMeasurement: { width: 300, height: 200 },
+            } });
+        });
+        const inlineSlot = () => store.getPortalSnapshot().find(entry => entry.slotId === 'native-visual');
         try {
+            await scroll(20);
+            expect(bodyMeasurements).toBe(0);
+            expect(unrelatedMeasurements).toBe(0);
+            expect(mounts).toBe(0);
+
+            await screen.update(render('shown'));
             await act(async () => {
                 invokeTestInstanceHandler(screen.findByTestId('browser-keepalive-placeholder-native-visual'), 'onLayout', {});
             });
-            expect(store.getPortalSnapshot()[0]?.geometry?.y).toBe(100);
-            expect(store.getPortalSnapshot()[0]?.clipGeometry).toEqual(viewport);
+            expect(inlineSlot()?.geometry?.y).toBe(100);
+            expect(inlineSlot()?.clipGeometry).toEqual(viewport);
+            const initialMeasurements = bodyMeasurements;
             bodyY = -100;
-            await act(async () => {
-                invokeTestInstanceHandler(screen.findByType('LegendList'), 'onScroll', { nativeEvent: {
-                    contentOffset: { x: 0, y: 200 }, contentSize: { width: 300, height: 600 },
-                    layoutMeasurement: { width: 300, height: 200 },
-                } });
-            });
-            expect(store.getPortalSnapshot()[0]?.geometry?.y).toBe(-100);
-            expect(store.getPortalSnapshot()[0]?.clipGeometry).toEqual(viewport);
+            await scroll(220);
+            expect(inlineSlot()?.geometry?.y).toBe(-100);
+            expect(inlineSlot()?.clipGeometry).toEqual(viewport);
+            expect(bodyMeasurements).toBe(initialMeasurements + 1);
+
+            await screen.update(render('parked'));
+            expect(inlineSlot()?.visible).toBe(false);
+            bodyY = -120;
+            await scroll(240);
+            expect(bodyMeasurements).toBe(initialMeasurements + 1);
+            expect(unrelatedMeasurements).toBe(0);
             expect(mounts).toBe(1);
         } finally { await screen.unmount(); }
     });
