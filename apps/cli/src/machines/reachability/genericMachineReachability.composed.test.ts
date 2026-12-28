@@ -707,9 +707,9 @@ describe.each([
       expect(fixture.hostNative.networkMutations()).toBe(0);
       if (incumbent) {
         if (result.ok) throw new Error('Expected native admission refusal');
-        expect(result.details).toEqual({ actionOperationId: 'held-public-compose' });
+        expect(result.details).toEqual({ actionOperationId: 'held-public-compose', blockingOperationKind: 'fixture' });
         expect(readApprovalExecutionFailure(request)).toMatchObject({ errorCode: 'effect_in_progress',
-          details: { actionOperationId: 'held-public-compose' } });
+          details: { actionOperationId: 'held-public-compose', blockingOperationKind: 'fixture' } });
       }
       expect(fixture.home.approvalRequests().map(request => request.actionId)).toEqual(['machines.reachability.configure']);
       expect(await fixture.home.readConnectorGrantCount()).toBe(0);
@@ -735,7 +735,7 @@ describe('independent Generic join', () => {
   }, 120_000);
 
   it.each(['disabled', 'applying', 'unavailable', 'unseparated'] as const)(
-    'reports the isolation prerequisite before Saved Secret acquisition when isolation is %s', async state => {
+    'applies the isolation policy before Saved Secret acquisition when isolation is %s', async state => {
     try {
       if (state === 'disabled') {
         await api.client.updateMachineMetadata(metadata => {
@@ -755,8 +755,15 @@ describe('independent Generic join', () => {
       const result = await api.invoke('machines.reachability.inspect', {
         serverId: 'generic-home', machineId, change: { kind: 'privateNetwork', intent: 'join', selection: selected },
       });
-      expect(result).toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
-      expect(result).not.toHaveProperty('result.plan');
+      if (state === 'disabled') {
+        expect(parseReachabilityInspectResult(result).plan?.basis).toMatchObject({
+          change: { kind: 'privateNetwork', intent: 'join', selection: selected },
+          credentialFileReview: { path: expect.any(String) },
+        });
+      } else {
+        expect(result).toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
+        expect(result).not.toHaveProperty('result.plan');
+      }
       expect(fixture.home.secretMaterialReads).toHaveLength(materialReads);
       expect(fixture.hostNative.networkMutations()).toBe(0);
       expect(fixture.elevation.launches).toHaveLength(0);
@@ -855,11 +862,11 @@ describe('native busy producer through the public caller', () => {
         dockerReads: fixture.hostNative.engineReads(), dockerUnitMutations: fixture.hostNative.dockerUnitMutations,
         grants: await fixture.home.readConnectorGrantCount(), rootLaunches: fixture.elevation.launches.length, metadataWrites: fixture.metadata.writes.length });
       expect(result).toMatchObject({ ok: false, errorCode: 'effect_in_progress', effectAttempted: false,
-        details: { actionOperationId: 'held-owner-compose' } });
+        details: { actionOperationId: 'held-owner-compose', blockingOperationKind: 'fixture' } });
       expect(request.execution).toMatchObject({ ok: false, errorCode: 'effect_in_progress', effectAttempted: false,
-        details: { actionOperationId: 'held-owner-compose' } });
+        details: { actionOperationId: 'held-owner-compose', blockingOperationKind: 'fixture' } });
       expect(readApprovalExecutionFailure(request)).toMatchObject({ ok: false, errorCode: 'effect_in_progress',
-        details: { actionOperationId: 'held-owner-compose' } });
+        details: { actionOperationId: 'held-owner-compose', blockingOperationKind: 'fixture' } });
       expect(fixture.hostNative.dockerUnitMutations).toEqual([]);
       expect(await fixture.home.readConnectorGrantCount()).toBe(0);
       expect(fixture.elevation.launches).toHaveLength(0);

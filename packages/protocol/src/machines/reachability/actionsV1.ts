@@ -119,9 +119,10 @@ export function readMachineReachabilityResultWarnings(result: MachineReachabilit
 export const MachineReachabilityConfigureFailureDetailsV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ setupOutcome: z.literal('applied') }), MachineReachabilityNativeFailureDetailsV1Schema,
 ]));
-/** Only the incumbent operation link, never native keys or credentials. */
+/** The incumbent operation link and kind. */
 export const MachineReachabilityBusyFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   actionOperationId: ActionOperationIdentifierV1Schema,
+  blockingOperationKind: z.optional(z.string().check(z.minLength(1))),
 }));
 export const MACHINE_REACHABILITY_ACTION_INPUT_SCHEMAS_V1 = {
   'machines.reachability.inspect': MachineReachabilityInspectInputV1Schema,

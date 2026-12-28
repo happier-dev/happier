@@ -960,9 +960,12 @@ describe('ApprovalRequestV1Schema', () => {
   });
 
   it.each([
-    { code: 'effect_in_progress', details: { actionOperationId: 'held-owner-compose' }, effectAttempted: false },
-    { code: 'plan_changed', details: { setupOutcome: 'applied' }, effectAttempted: true },
-  ] as const)('retains only request-bound Machine reachability $code failure facts', ({ code, details, effectAttempted }) => {
+    { scenario: 'busy reply from an older daemon', code: 'effect_in_progress',
+      details: { actionOperationId: 'held-owner-compose' }, effectAttempted: false },
+    { scenario: 'busy reply naming the incumbent', code: 'effect_in_progress',
+      details: { actionOperationId: 'held-owner-compose', blockingOperationKind: 'deployments.backups.restore' }, effectAttempted: false },
+    { scenario: 'plan change after setup', code: 'plan_changed', details: { setupOutcome: 'applied' }, effectAttempted: true },
+  ] as const)('retains only request-bound Machine reachability failure facts for $scenario', ({ code, details, effectAttempted }) => {
     const actionId = 'machines.reachability.configure';
     const selected = { provider: { kind: 'builtin', id: 'tailscale' }, config: {}, credentialRefs: [] } as const;
     const change = { kind: 'privateNetwork', intent: 'leave', selection: selected } as const;

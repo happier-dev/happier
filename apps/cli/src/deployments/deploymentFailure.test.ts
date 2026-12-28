@@ -277,7 +277,7 @@ describe('deployment failure diagnostics', () => {
                 });
             } catch (error) { failure = projectDeploymentFailure('effect_in_progress', error); }
             expect(ActionExecuteFailureSchema.parse(JSON.parse(JSON.stringify(failure)))).toMatchObject({
-                ok: false, errorCode: 'effect_in_progress', details: { actionOperationId: 'incumbent-remove' },
+                ok: false, errorCode: 'effect_in_progress', details: { actionOperationId: 'incumbent-remove', blockingOperationKind: 'machine_setup' },
             });
         });
     });
