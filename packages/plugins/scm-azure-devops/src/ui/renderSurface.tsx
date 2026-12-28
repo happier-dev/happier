@@ -959,10 +959,11 @@ function ActivityStreamPanel({
             onOpenReply={openReply}
           />
           {openThreadId !== row.id ? null : (
-            <AzureThreadStatusControl input={input} thread={row} onClose={() => setOpenThreadId(null)} />
+            <AzureThreadStatusControl input={input} thread={row}
+              onStatusApplied={threads.applyStatus} onClose={() => setOpenThreadId(null)} />
           )}
           {openReplyThreadId !== row.id ? null : (
-            <AzureThreadReplyPublicationControl input={input} thread={row} />
+            <AzureThreadReplyPublicationControl input={input} thread={row} onReplyPublished={threads.refresh} />
           )}
         </Stack>
       ),

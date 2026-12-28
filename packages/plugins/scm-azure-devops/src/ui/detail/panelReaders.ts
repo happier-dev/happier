@@ -105,7 +105,7 @@ function useAzureSettledRead<T>(
   active: boolean,
   activeSignal: AbortSignal,
   retain = false,
-): Readonly<{ state: AzureReadStateV1<T>; refresh: () => void }> {
+) {
   const [state, setState] = useState<AzureReadStateV1<T>>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const settled = useRef<Readonly<{ read: typeof read; attempt: number }> | null>(null);
@@ -162,7 +162,14 @@ function useAzureSettledRead<T>(
     setAttempt((current) => current + 1);
   }, []);
 
-  return useMemo(() => ({ state, refresh }), [refresh, state]);
+  const updateValue = useCallback((update: (value: T) => T) => {
+    if (activeSignal.aborted || previousRead.current !== read) return;
+    setState((current) => current.kind === 'ready'
+      ? { ...current, value: update(current.value) }
+      : current);
+  }, [activeSignal, read]);
+
+  return useMemo(() => ({ state, refresh, updateValue }), [refresh, state, updateValue]);
 }
 
 /* ---------------------------------------------------------------- iterations */
@@ -581,7 +588,7 @@ export type AzureThreadsViewV1 = Readonly<{
  */
 export function useAzureThreads(
   input: TriageDetailSurfaceInputV1,
-): Readonly<{ state: AzureReadStateV1<AzureThreadsViewV1>; refresh: () => void }> {
+) {
   const action = useMemo(
     () => ({
       pluginId: AZURE_DEVOPS_PLUGIN_ID,
@@ -610,5 +617,12 @@ export function useAzureThreads(
     return { kind: 'ready' as const, value: { rows, omittedRowCount, projectionTruncated } };
   }, [entry, execute]);
 
-  return useAzureSettledRead(read, active, activeSignal);
+  const { state, refresh, updateValue } = useAzureSettledRead<AzureThreadsViewV1>(read, active, activeSignal);
+  const applyStatus = useCallback((threadId: string, status: string) => {
+    updateValue((value) => ({
+      ...value,
+      rows: value.rows.map((row) => row.id === threadId ? { ...row, status } : row),
+    }));
+  }, [updateValue]);
+  return { state, refresh, applyStatus };
 }
