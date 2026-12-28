@@ -557,7 +557,10 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
 
     it('shows the signed-in Home’s Project title when moving a Session from its header', async () => {
         organizationEditorsEnabled = true;
-        const serverId = homes.homes.focused!.id;
+        const home = homes.homes.projection!;
+        const serverId = home.id;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!;
         const accountScope = { serverId, accountId: 'header-account' };
         const session = createSessionFixture({ ...storage.getState().sessions.sess_1!, serverId, projectKey: 'release-project' });
         const sessionKey = buildSessionOrganizationSessionKey(serverId, session.id);
@@ -570,7 +573,9 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             sessions: { [session.id]: session },
             sessionOrganizationFolderAssignmentsBySessionKey: { [sessionKey]: { sessionId: session.id, folderId: 'work' } },
         });
-        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const screen = await renderOpenMenu(<InjectedAuthProvider credentials={credentials}>
+            <SessionHeaderActionMenu sessionId={session.id} session={session} />
+        </InjectedAuthProvider>);
         const menu = screen.findByType(DropdownMenu);
         await vi.waitFor(() => expect(screen.findByType(DropdownMenu).props.items)
             .toContainEqual(expect.objectContaining({ id: SESSION_ACTION_MOVE_TO_FOLDER_ID })));

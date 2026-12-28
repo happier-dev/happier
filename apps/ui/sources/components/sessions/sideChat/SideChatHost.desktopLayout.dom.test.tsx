@@ -448,6 +448,7 @@ describe('SideChatHost on a desktop window', () => {
     getPersistenceStorage().set(deviceKey, JSON.stringify({
       recents: [{ serverId: 'home', sessionId: 'previous' }], rects: {}, dockWidth: 414,
     }));
+    const sessionsBefore = storage.getState().sessions;
     const host = await renderDesktopHost(<CaptureContext />);
     try {
       expect(context!.presentation!.readDevice().recents).toEqual([{ serverId: 'home', sessionId: 'previous' }]);
@@ -506,7 +507,17 @@ describe('SideChatHost on a desktop window', () => {
       expect(input.value).toBe('Unsaved wording');
       expect(draft.dataset.record).toBe('editor-1');
 
-      await act(async () => { namedButton(draft, 'First send').click(); });
+      await act(async () => {
+        // The draft double issues the callback. The real create also publishes the saved Session record.
+        storage.setState(state => ({ sessions: { ...state.sessions, created: createSessionFixture({
+          id: 'created', serverId: scope.serverId, metadata: {
+            host: 'runner', path: '/workspace', sideChatUiRouteV1: {
+              rendererId: null, recordPin: { kind: 'workflow-definition', id: 'editor-1' },
+            },
+          },
+        }) } }));
+        namedButton(draft, 'First send').click();
+      });
       await act(async () => { await vi.dynamicImportSettled(); });
       expect(host.container.querySelector('[data-testid="transcript-created"]')).not.toBeNull();
       const after = floatingFrame(host.container);
@@ -528,6 +539,7 @@ describe('SideChatHost on a desktop window', () => {
       expect(savedDevice.rects.created).toMatchObject({ width: Number.parseFloat(geometry[1]!), height: Number.parseFloat(geometry[2]!) });
     } finally {
       await host.dispose();
+      storage.setState({ sessions: sessionsBefore });
     }
   });
 

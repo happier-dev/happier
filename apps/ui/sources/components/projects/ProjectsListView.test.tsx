@@ -83,7 +83,7 @@ vi.mock('react-native', async () => {
     });
 });
 
-vi.mock('@/components/ui/popover', async (importOriginal) =>
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
 vi.mock('react-native-unistyles', async () => {

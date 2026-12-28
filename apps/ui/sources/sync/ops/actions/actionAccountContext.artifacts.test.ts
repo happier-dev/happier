@@ -1093,10 +1093,11 @@ describe('scoped Account workflow Artifact operations', () => {
         { scenario: 'unset', name: 'preserves visible unset when restoring a scalar with no default' },
     ])('$name', async ({ scenario }) => {
         const previous = storage.getState();
-        const home = await upsertAndActivateServer({ serverUrl: 'https://settings-reversal.test', scope: 'tab' });
+        const home = await upsertAndActivateServer({ serverUrl: `https://${scenario.toLowerCase()}.settings-reversal.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'settings-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
         let raw: Record<string, unknown> = { futureSibling: { retained: true } };
+        if (scenario === 'coach') raw.showLineNumbers = true;
         if (scenario === 'coach' || scenario === 'coachPreferences') raw.actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1,
             approvalWaivedSurfaces: { 'usage.coach.apply': ['ui'], 'usage.coach.undo': ['ui'], 'usage.coach.dismiss': ['ui'],
                 'usage.coach.snooze': ['ui'], 'settings.set': ['ui'] } });
@@ -1294,8 +1295,6 @@ describe('scoped Account workflow Artifact operations', () => {
                 .toEqual({ anchor: 'usage.coachPreferences', value: { v: 1, disabledChecks: [], modelSuggestion: 'suggest_with_estimates' }, settingsVersion: 10 });
                 return;
             }
-            await action({ actionId: 'settings.set', input: { anchor: 'sourceControl.showLineNumbersInDiffs', value: true } });
-            const beforeVersion = version;
             const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, timeZoneOffsetMinutes: 0,
                 ...(scenario === 'coachPreferences' ? { session: 'coach-session' } : {}) });
             // Undo deliberately needs no surviving finding. Its proof is the real
@@ -1374,6 +1373,8 @@ describe('scoped Account workflow Artifact operations', () => {
                 if (!('value' in receipt) || !receipt.reversal) throw new Error('Expected real setting owner capture');
                 return UsageCoachReversalSchema.parse({ kind: 'setting', anchor: receipt.anchor, appliedValue: receipt.value, owner: receipt.reversal });
             };
+            // The first write rebases over the fixture’s concurrent sibling update.
+            const beforeVersion = version + 1;
             const reversal = await capture();
             expect(reversal).toMatchObject({ kind: 'setting', owner: { beforeVersion, appliedVersion: beforeVersion + 1,
                 before: { value: true }, applied: { value: false } } });

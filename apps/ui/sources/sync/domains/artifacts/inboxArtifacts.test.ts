@@ -164,7 +164,7 @@ describe('admitted Inbox Artifact projection', () => {
         const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
         store.getState().addArtifact(open);
         const select = () => projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a').count;
-        const admit = vi.spyOn(admission, 'approvalArtifactBodyMatchesHeaderV1');
+        const admit = vi.spyOn(admission, 'readApprovalArtifactAdmissionV1');
         try {
             expect(select()).toBe(1);
             const entries = store.getState().artifactInboxEntries;

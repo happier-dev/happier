@@ -104,7 +104,11 @@ vi.mock('../../../../server/sources/storage/db', () => ({
     },
     account: { findUnique: async () => ({ id: 'owner', status: 'active', encryptionMode: 'plain', tokenEpoch: 1 }) },
     simpleCache: { findUnique: async () => ({ value: 'srv_home' }) },
-    $queryRawUnsafe: async () => [{ revision: null, values: null, encryptedSecrets: null, authenticationPolicy: null }],
+    $queryRawUnsafe: async () => [{
+      revision: null, values: null, encryptedSecrets: null, policyRevision: null, teamCreationPolicy: null,
+      teamsVisibleToMembers: null, authenticationPolicy: null, teamProviderPolicy: null, identityNetworkPolicy: null,
+      sessionDefaults: null,
+    }],
     // The Home reads the requester's Machine access class in a read snapshot over the same rows.
     $transaction: (...args: Parameters<NonNullable<typeof homeDb.current>['db']['$transaction']>) =>
       homeDb.current!.db.$transaction(...args),
@@ -447,6 +451,7 @@ describe('Account Run Start Automation admission', () => {
     // The computer is signed in as the same person who starts the Run.
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     vi.stubEnv('HANDY_MASTER_SECRET', 'signed-run-admission-test');
+    vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
     vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', undefined);
     vi.stubEnv('HAPPIER_STACK_SHARED_DB_SOURCE_STACK', undefined);
     homeDb.current = createInstalledMachineRpcDatabaseBoundary({ machineId: target.machineId, ownerAccountId: 'owner',

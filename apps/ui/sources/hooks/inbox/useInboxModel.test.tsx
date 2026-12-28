@@ -2914,8 +2914,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const screen = await renderModel();
         await expect.poll(() => model?.openApprovals.map(artifact => artifact.id).sort()).toEqual(['automation-ask', 'delete-ask']);
         await expect.poll(() => model?.workGroups.map(group => [group.key, group.items.map(item => item.key)])).toEqual([
-            [`automation:${serverId}:automation-1`, ['approval:automation-ask']],
-            ['other', ['approval:delete-ask']],
+            [`automation:${serverId}:automation-1`, [`approval:${JSON.stringify([serverId, automation.id])}`]],
+            ['other', [`approval:${JSON.stringify([serverId, plain.id])}`]],
         ]);
         expect(model?.items.filter(item => item.source.kind === 'approval')).toHaveLength(2);
         const bodyReads = artifactReadBoundary.request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))

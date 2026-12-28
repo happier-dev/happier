@@ -4,6 +4,8 @@ import { Platform } from 'react-native';
 import { createReactNativeNativeMock } from '@/dev/testkit/mocks/reactNative';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -252,7 +254,10 @@ describe('deployment UI Action callbacks', () => {
             serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
-        const environment = createDeploymentEnvironmentHeaderV1({ serverId });
+        const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+            serverId: homeId, contentArtifactId: 'backup-environment-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+        }) });
+        const { environment } = detail;
         homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, {
             body: { ok: true, environment, targetLinks: [] },
         });
@@ -264,6 +269,12 @@ describe('deployment UI Action callbacks', () => {
             destinationRef: { pluginId: 'example.backups', localId: 's3' }, config: { bucket: 'backups' }, credentialBindings: [],
             retention: { kind: 'keepEverything' }, sources: [{ kind: 'dump', sourceId: 'db', service: 'db', consistency: 'logical' }],
             ownership: { environmentId: environment.id, prefix: '' } });
+        homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+            id: 'backup-environment-content', isDecrypted: true, title: detail.content.name,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name },
+            body: JSON.stringify({ ...detail.content, backup: configuration }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, account.accountId));
         const effects: string[] = [];
         const agentRequests: string[] = [];
         // The controller's own policy and consent binding stay real; only its deployment owner answers here.
