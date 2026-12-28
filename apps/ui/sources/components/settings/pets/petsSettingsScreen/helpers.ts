@@ -45,15 +45,6 @@ export function isLocalPetImportFailure(
     return 'ok' in response && response.ok === false;
 }
 
-export function upsertByKey<T>(rows: readonly T[], next: T, readKey: (row: T) => string): T[] {
-    const nextKey = readKey(next);
-    const existingIndex = rows.findIndex((row) => readKey(row) === nextKey);
-    if (existingIndex < 0) return [...rows, next];
-    const copy = rows.slice();
-    copy[existingIndex] = next;
-    return copy;
-}
-
 export const isManagedLocalPet = (pet: ImportedLocalPetPackageV1 | DiscoveredPetPackageV1): pet is ManagedLocalPet =>
     pet.kind === 'happierManagedLocal';
 export const isDetectedPet = (pet: DiscoveredPetPackageV1): pet is DetectedPet => pet.kind === 'detectedCodexHome';

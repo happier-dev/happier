@@ -19,6 +19,7 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { getCurrentAuth, setCurrentAuth } from '@/auth/context/currentAuth';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { PET_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsPetsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AccountPetLibraryEntryV1Schema } from '@happier-dev/protocol/pets/accountLibrary';
 import { PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 } from '@happier-dev/protocol/pets/constants';
@@ -127,6 +128,51 @@ describe('pet selection through the canonical Action', () => {
                 .toEqual(['pet-machine']);
             expect(selected.getCurrent().source).toMatchObject({ daemonTarget: { machineId: 'pet-machine' } });
         } finally { rpc.mockRestore(); standardCleanup(); await account.dispose(); }
+    });
+
+    it('publishes a same-Home import once and persists it as the selected Account pet', async () => {
+        const account = await setup('allowed');
+        const preferences = bindMachineAdministrationTargetPreferencesFixture(account.scope);
+        const accountPetRef = { kind: 'accountPet', accountPetId: accountPet.accountPetId };
+        const rpc = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async ({ method }) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) {
+                return { ok: true, pets: [{ ...localPet, kind: 'detectedCodexHome', packageFormat: PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 }] };
+            }
+            if (method === PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE) {
+                return { ok: true, target: 'account', account: { ok: true, pet: accountPet } };
+            }
+            return null;
+        });
+        storage.getState().removeAccountPet(accountPet.accountPetId);
+        const publications: unknown[] = [];
+        const unsubscribe = storage.subscribe((state, previous) => {
+            if (state.accountPetsById !== previous.accountPetsById) publications.push(state.accountPetsById);
+        });
+        try {
+            account.replaceSettings(settingsParse({ ...account.persistedSettings,
+                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
+                    'ui.pet.choose': ['ui'],
+                    [PET_IMPORT_ACTION_ID_V1]: ['ui'],
+                } },
+            }));
+            storage.getState().applyMachines(
+                [createMachineFixture({ id: 'pet-machine', activeAt: Date.now() })],
+                true, { sourceServerId: account.scope.serverId },
+            );
+            preferences.replace({ [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.pets]: {
+                serverIdentityId: 'srv_pet_selection', machineId: 'pet-machine',
+            } });
+            const screen = await renderScreen(<PetsSettingsScreen />);
+            await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+            await screen.pressByTestIdAsync('settings-pets-import-to-account-local-cat');
+
+            expect(rpc.mock.calls.filter(([call]) => call.method === PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE))
+                .toEqual([[expect.objectContaining({ machineId: 'pet-machine', payload: { sourceKey: localPet.sourceKey } })]]);
+            expect(account.persistedSettings.petsSelectedPetRef).toEqual(accountPetRef);
+            expect(account.settingsWrites).toHaveLength(1);
+            expect(publications).toEqual([{ [accountPet.accountPetId]: accountPet }]);
+            expect(screen.findByTestId('settings-pets-select-source-account-local-cat')).not.toBeNull();
+        } finally { unsubscribe(); rpc.mockRestore(); standardCleanup(); await account.dispose(); }
     });
 
     it('admits mounted account selection under Off, rejected Ask, approved Ask and Allowed', async () => {

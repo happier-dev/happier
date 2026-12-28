@@ -58,11 +58,17 @@ const petPreviewCredentials = vi.hoisted(() => ({ accountId: '', token: '' }));
 const accountPetsState = vi.hoisted(() => ({
     current: {} as Record<string, AccountPetLibraryEntryV1>,
 }));
+const accountPetListeners = vi.hoisted(() => new Set<() => void>());
+function subscribeToAccountPets(listener: () => void): () => void {
+    accountPetListeners.add(listener);
+    return () => { accountPetListeners.delete(listener); };
+}
 const upsertAccountPetSpy = vi.hoisted(() => vi.fn((pet: AccountPetLibraryEntryV1) => {
     accountPetsState.current = {
         ...accountPetsState.current,
         [pet.accountPetId]: pet,
     };
+    for (const listener of accountPetListeners) listener();
 }));
 const localPetSourcesState = vi.hoisted(() => ({
     current: {} as Record<string, LocalPetSourceMetadata>,
@@ -127,7 +133,7 @@ const administrationTargetState = vi.hoisted(() => {
         } | null;
     } = {
         current: {
-            target: { serverIdentityId: 'identity-pets', machineId: 'machine-pets' },
+            target: { serverIdentityId: 'server-pets', machineId: 'machine-pets' },
             serverId: 'server-pets',
             machine: { id: 'machine-pets' },
         },
@@ -273,16 +279,24 @@ vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
     useActiveServerSnapshot: () => activeServerSnapshotState.current,
 }));
 
-vi.mock('@/sync/domains/machines/administration/useTargetSelection', () => ({
-    useMachineAdministrationTargetSelection: () => {
-        const target = administrationTargetState.current;
-        return {
-            selectedTarget: target?.target ?? null,
-            canExecute: target !== null,
-            resolveExecutionTarget: administrationTargetState.resolveExecutionTarget,
-        };
-    },
-}));
+vi.mock('@/sync/domains/machines/administration/useTargetSelection', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/domains/machines/administration/useTargetSelection')>();
+    return {
+        ...actual,
+        useMachineAdministrationTargetSelection: () => {
+            const target = administrationTargetState.current;
+            return {
+                selectedTarget: target?.target ?? null,
+                selectedTargetServerMatchesActiveAccount: actual.doesMachineAdministrationTargetMatchActiveAccount({
+                    target: target?.target ?? null,
+                    activeAccountServerId: activeServerSnapshotState.current.serverId,
+                }),
+                canExecute: target !== null,
+                resolveExecutionTarget: administrationTargetState.resolveExecutionTarget,
+            };
+        },
+    };
+});
 
 vi.mock('@/components/settings/machines/MachineAdministrationTargetSelector', () => ({
     MachineAdministrationTargetSelector: (props: Record<string, unknown>) => (
@@ -345,6 +359,7 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
     function usePetsStorage(): StorageState;
     function usePetsStorage<U>(selector: (state: StorageState) => U): U;
     function usePetsStorage<U>(selector?: (state: StorageState) => U): StorageState | U {
+        React.useSyncExternalStore(subscribeToAccountPets, () => accountPetsState.current);
         React.useSyncExternalStore(subscribeToLocalPetSources, () => localPetSourcesState.current);
         return selector ? storage(selector) : storage();
     }
@@ -526,7 +541,7 @@ describe('PetsSettingsScreen', () => {
             generation: 1,
         };
         administrationTargetState.current = {
-            target: { serverIdentityId: 'identity-pets', machineId: 'machine-pets' },
+            target: { serverIdentityId: 'server-pets', machineId: 'machine-pets' },
             serverId: 'server-pets',
             machine: { id: 'machine-pets' },
         };
@@ -1660,6 +1675,53 @@ describe('PetsSettingsScreen', () => {
         expect(upsertAccountPetSpy).not.toHaveBeenCalled();
     });
 
+    it('keeps discovery and local use on a foreign Home while blocking Account imports', async () => {
+        featureState.syncEnabled = true;
+        const sameHomeTarget = administrationTargetState.current!;
+        const { screen, PetsSettingsScreen } = await renderAccountPetImport();
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) return { ok: true, pets: [detectedPet] };
+            if (method === PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE) {
+                return { ok: true, target: 'account', account: { ok: true, pet: accountPet } };
+            }
+            if (method === PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE) return { importedPet: importedLocalPet };
+            return null;
+        });
+        const importId = 'settings-pets-import-to-account-blink-e2e-fixture';
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        const importFromPreviousTarget = screen.findByTestId(importId)?.props.onPress;
+        expect(importFromPreviousTarget).toBeTypeOf('function');
+
+        administrationTargetState.current = {
+            ...sameHomeTarget,
+            target: { ...sameHomeTarget.target, serverIdentityId: 'identity-other' },
+            serverId: 'server-other',
+        };
+        await act(async () => { await importFromPreviousTarget(); });
+        await flushHookEffects();
+        expect.soft(machineRpcWithServerScopeMock.mock.calls.some(([request]) =>
+            request.method === PET_DAEMON_RPC_METHODS.IMPORT_ACCOUNT_PACKAGE)).toBe(false);
+
+        await act(async () => { screen.update(<PetsSettingsScreen />); });
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
+            serverId: 'server-other',
+            method: PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES,
+        }));
+        await screen.pressByTestIdAsync('settings-pets-use-on-this-device-blink-e2e-fixture');
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
+            serverId: 'server-other',
+            method: PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE,
+        }));
+        expect.soft(screen.findByTestId(importId)).toBeNull();
+        expect.soft(screen.findByTestId('settings-pets-select-source-account-blink-e2e-fixture')).toBeNull();
+
+        administrationTargetState.current = sameHomeTarget;
+        await act(async () => { screen.update(<PetsSettingsScreen />); });
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        expect(screen.findByTestId(importId)).not.toBeNull();
+    });
+
     it('uses only the scoped account import action test id for one detected pet', async () => {
         featureState.syncEnabled = true;
         machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) => {
@@ -1694,6 +1756,12 @@ describe('PetsSettingsScreen', () => {
         });
         const { Modal } = await import('@/modal');
         expect(vi.mocked(Modal.alert).mock.lastCall).toBeUndefined();
+        expect(upsertAccountPetSpy).toHaveBeenCalledTimes(1);
+        expect(screen.findByTestId('settings-pets-select-source-account-blink-e2e-fixture')).not.toBeNull();
+
+        accountPetsState.current = {};
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        expect(screen.findByTestId('settings-pets-select-source-account-blink-e2e-fixture')).toBeNull();
     });
 
     it('persists explicit account enablement and local device override actions', async () => {
