@@ -148,9 +148,14 @@ export async function readPileFacts(ref: PileItemRefV1, deps: PileReviewDeps) {
         }
         // SCM renames main/common authorities whole, with descendants in that same payload.
         const separateChildren = resolved.item.retirementKind === 'main' || resolved.item.retirementKind === 'common' ? [] : children;
+        // A container can stay collectable while a child it retires first is not; Apply would refuse it there.
+        const refusedChild = separateChildren.find(child => !child.item.collectable);
+        const refusal = classification.verdict === 'forbidden' ? undefined
+            : !classification.collectable ? new PileFactError('facts_unavailable', classification.verdict === 'check' ? classification.reason : undefined)
+                : refusedChild ? new PileFactError('facts_unavailable', { code: 'facts_unavailable', detail: { itemId: refusedChild.ref.itemId } }) : undefined;
         const trashAvailable = resolved.item.trashAvailable !== false && separateChildren.every(child => child.item.trashAvailable !== false);
         const facts = { ref: freshRef, item: resolved.item, identity, classification, ownVerdict, ownClassification, ownFingerprint,
-            children, separateChildren, trashAvailable };
+            children, separateChildren, trashAvailable, refusal };
         return { ...facts, expect: pileFactsExpect(facts) };
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new PileFactError('missing');
@@ -161,7 +166,11 @@ export async function reviewPile(refs: readonly PileItemRefV1[], deps: PileRevie
     const review: PileReviewV1 = { items: [], staying: [], countedOnceBytes: 0, totalFreesBytes: 0, trashVolumes: [] };
     const facts: Awaited<ReturnType<typeof readPileFacts>>[] = [];
     for (const ref of refs) {
-        try { facts.push(await readPileFacts(ref, deps)); }
+        try {
+            const fact = await readPileFacts(ref, deps);
+            if (fact.refusal) throw fact.refusal;
+            facts.push(fact);
+        }
         catch (error) {
             if (error !== null && typeof error === 'object' && 'code' in error && error.code === 'policy_unavailable') throw error;
             review.staying.push({ item: { itemId: ref.itemId, path: ref.path, ...(ref.title === undefined ? {} : { title: ref.title }) },

@@ -2148,6 +2148,63 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         } finally { service.dispose(); resourceSummary.stop(); await sampler.stop(); }
     });
 
+    it('excludes a withdrawn model pack from review totals and skips its earlier approval', async () => {
+        const home = join(scratch, 'pack-review');
+        const group = join(home, 'cache', 'group');
+        const server = join(group, 'server');
+        const pack = join(server, 'voiceInference', 'packs', 'sample');
+        const cache = join(home, 'cache', 'sample');
+        await mkdir(pack, { recursive: true });
+        await mkdir(cache, { recursive: true });
+        await writeFile(join(pack, 'weights'), Buffer.alloc(65536, 1));
+        await writeFile(join(cache, 'data'), Buffer.alloc(4096, 2));
+        const installedPack = { key: 'fixture.voice/sample', identity: { pluginId: 'fixture.voice', packId: 'sample' },
+            directoryKey: 'sample', descriptor: null, installedMetadata: null, installedManifest: null,
+            runtimeDescriptor: null, supportArtifacts: [], lastUsedAt: 1 };
+        let available = true;
+        const actor: StorageOperationActor = { accountId: 'owner', kind: 'person', custodianAccountId: 'owner',
+            assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+        const activityLog = await createActivityLog({ activeServerDir: home, resourceSummary: { reportAutomaticAction() {} } });
+        const service = createStorageService({ machineId: 'machine', homeDir: home, activityLog,
+            resourcesPolicy: await createStoragePolicyFixture({ wholeDiskEnabled: true }),
+            scmRegistry: createScmBackendRegistry([]),
+            catalog: { happyHomeDir: home, activeServerDir: server, tempRoot: join(home, 'tmp'),
+                readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [] }),
+                readModelPacks: async () => available ? [installedPack] : [] },
+            readVolumes: () => [{ id: 'fixture', label: 'Fixture', mount: scratch, totalBytes: 1_000_000, availableBytes: 500_000 }] });
+        try {
+            await service.refresh();
+            const packItem = (await service.categoryList('modelPacks')).items.find(item => item.path === pack)!;
+            const cacheItem = (await service.categoryList('caches')).items.find(item => item.path === cache)!;
+            const { items } = await service.pileSet({ machineId: 'machine', add: [
+                { itemId: packItem.itemId, path: pack }, { itemId: cacheItem.itemId, path: cache },
+            ] }, { actor });
+            const before = await service.itemsCheck(items, { actor });
+            expect(before.items.map(item => item.ref.path)).toEqual(expect.arrayContaining([pack, cache]));
+            const groupItem = (await service.categoryList('caches')).items.find(item => item.path === group)!;
+            const parent = { itemId: groupItem.itemId, path: group };
+            expect((await service.itemsCheck([...items, parent], { actor })).items)
+                .toContainEqual(expect.objectContaining({ ref: expect.objectContaining({ path: group }), verdict: 'forbidden', absorbs: expect.arrayContaining([packItem.itemId]) }));
+
+            available = false;
+            const review = await service.itemsCheck(items, { actor });
+            expect(review.staying).toMatchObject([{ item: { itemId: packItem.itemId }, reason: { code: 'facts_unavailable' } }]);
+            expect(review.items.map(item => item.ref.path)).toEqual([cache]);
+            expect(review.totalFreesBytes).toBe((await measureNativeDisk({ paths: [cache], measureSharedExtents: true })).totalExclusiveBytes);
+            const withParent = await service.itemsCheck([...items, parent], { actor });
+            expect(withParent.staying.map(item => item.item.path)).toEqual(expect.arrayContaining([pack, group]));
+            expect(withParent.totalFreesBytes).toBe(review.totalFreesBytes);
+            const applied = await service.trashMove({ machineId: 'machine', items: before.items.map(item => ({
+                ref: item.ref, expect: item.expect, claimedVerdict: item.verdict,
+            })) }, { actor });
+            expect(applied.outcomes).toEqual(expect.arrayContaining([
+                { itemId: packItem.itemId, status: 'skipped', reason: { code: 'facts_unavailable' } },
+                { itemId: cacheItem.itemId, status: 'moved' },
+            ]));
+            expect((await lstat(pack)).isDirectory()).toBe(true);
+        } finally { service.dispose(); }
+    });
+
     it('reviews an exact scanned Keep container, rejects changed and Forbidden children, and restores nested SCM owners on batch Undo', async () => {
         let catalogInventories = 0;
         const home = join(scratch, 'keep-container-home'); const repo = join(scratch, 'keep-container-repo');

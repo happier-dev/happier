@@ -479,6 +479,27 @@ describe.skipIf(process.platform === 'win32' && process.arch !== 'x64')('canonic
         for (const path of [f.parent, f.child, f.grandchild]) expect(await readFile(join(path, 'content'), 'utf8')).toBe(path);
     });
 
+    it('leaves a kept parent out of the review while one of its children cannot be collected', async () => {
+        const f = await nestedFixture('nested-unreadable');
+        const deps: PileReviewDeps = { ...f.deps,
+            classify: async (path, item) => path === f.parent
+                ? { verdict: 'keep', reason: { code: 'contains' }, collectable: true, loses: [] } : f.deps.classify(path, item),
+            resolve: async reference => {
+                const resolved = await f.deps.resolve(reference);
+                return resolved && { ...resolved, retirementChildren: resolved.retirementChildren?.map(item => item.path === f.child
+                    ? { ...item, verdict: 'check' as const, reason: { code: 'facts_unavailable' as const }, collectable: false } : item) };
+            } };
+        const reference = await ref(f.parent);
+        const reason = { code: 'facts_unavailable', detail: { itemId: f.child } };
+        const review = await reviewPile([reference], deps);
+        expect(review).toMatchObject({ items: [], staying: [{ item: { itemId: f.parent }, reason }], totalFreesBytes: 0 });
+        const earlier = await reviewPile([reference], f.deps);
+        const result = await applyPile({ items: earlier.items, mode: 'trash', actor, custodianAccountId: 'owner', assertCurrentAuthority: async () => {} },
+            { ...deps, trashStore: f.trash, resolveAdapter: f.adapter });
+        expect(result.outcomes).toEqual([{ itemId: f.parent, status: 'skipped', reason }]);
+        expect(await readFile(join(f.child, 'content'), 'utf8')).toBe(f.child);
+    });
+
     it('rejects an edited nested child before any effect on its reviewed parent', async () => {
         const f = await nestedFixture('nested-changed');
         const review = await reviewPile([await ref(f.parent)], f.deps);

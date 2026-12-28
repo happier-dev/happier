@@ -37,8 +37,7 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             if (!preloadedFacts) await input.assertCurrent?.();
             const reviewedFacts = preloadedFacts ?? await readPileFacts(checked.ref, deps);
             if (reviewedFacts.classification.verdict === 'forbidden') throw new PileFactError('storage_forbidden', reviewedFacts.classification.reason);
-            if (!reviewedFacts.classification.collectable) throw new PileFactError('facts_unavailable',
-                reviewedFacts.classification.verdict === 'check' ? reviewedFacts.classification.reason : undefined);
+            if (reviewedFacts.refusal) throw reviewedFacts.refusal;
             if (reviewedFacts.expect !== checked.expect) throw new PileFactError('changed_since_review');
             const assertTrashAvailable = (facts: typeof reviewedFacts) => {
                 if (input.mode === 'trash' && !facts.trashAvailable) throw new PileFactError('storage_forbidden',
@@ -60,6 +59,7 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
                     throw new PileFactError('changed_since_review', paths.length
                         ? { code: 'changed_since_review', detail: { paths: paths.join('\n') } } : undefined);
                 }
+                if (facts.refusal) throw facts.refusal;
                 assertTrashAvailable(facts);
                 return facts;
             };
