@@ -225,7 +225,6 @@ import { joinStreamedAnswersToTranscript, writeTranscriptAnswerByHost } from '@h
 import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnds, endExecutionRunHomeDeliveryWait, isExecutionRunTranscriptCustodyError, readExecutionRunAnswerAdmission } from './executionRunTranscriptPublisher';
 import { logger } from '@/ui/logger';
 import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
-import { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/runPermissionModePromptLoop';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { hasRestingExecutionRunInputTurn, projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, type ExecutionRunPublicStateUpdateOptions } from './publicState';
@@ -1523,9 +1522,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           ? {
               composerAttachments: {
                 scope: { kind: 'session' as const, sessionId: host.session.sessionId },
-                resolve: async (input) => await host.resolveComposerAttachmentForDispatch!(
-                  projectSessionComposerAttachmentDispatchInput(input, host.session.sessionId),
-                ),
+                resolve: async (input) => {
+                  const { projectSessionComposerAttachmentDispatchInput } = await import('@/agent/runtime/runPermissionModePromptLoop');
+                  return host.resolveComposerAttachmentForDispatch!(
+                    projectSessionComposerAttachmentDispatchInput(input, host.session.sessionId),
+                  );
+                },
                 signal: controller.backend.getRuntimeLifetimeSignal(),
               },
             }

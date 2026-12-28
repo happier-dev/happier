@@ -59,7 +59,6 @@ import { assertMcpStdioExecutionSupported, refuseMcpExecutionSource } from '@/mc
 import { applyAttachedPluginMcpTransport } from '@/mcp/runtime/applyAttachedPluginMcpTransport';
 import { prepareRequesterMcpTestOperation, type RequesterMcpTestOperation } from '@/mcp/servers/prepareRequesterMcpTestOperation';
 import type { MachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEventServer';
-import { discoverMcpEventsForTest } from '@/mcp/events/mcpTestEventDiscovery';
 import { logger } from '@/ui/logger';
 import { createMcpClientSep3415Transport, mcpServerAdvertisesEventsExtension } from '@/mcp/events/sep3415EventObserver';
 import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
@@ -125,7 +124,9 @@ async function probeMcpRemoteServerTools(params: Readonly<{
     const transportProtocolVersion = (client.transport as { protocolVersion?: string } | undefined)?.protocolVersion;
     const eventDiscovery = !params.discoverEvents ? undefined : !mcpServerAdvertisesEventsExtension(client)
       ? { events: { v: 1 as const, configUpdatedAt: 0, descriptors: [] } }
-      : await discoverMcpEventsForTest({ transport: createMcpClientSep3415Transport(client, outputRedaction), signal: params.signal });
+      : await (await import('@/mcp/events/mcpTestEventDiscovery')).discoverMcpEventsForTest({
+          transport: createMcpClientSep3415Transport(client, outputRedaction), signal: params.signal,
+        });
     await client.close().catch(() => undefined);
     client = undefined;
     params.signal?.throwIfAborted();

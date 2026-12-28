@@ -11,7 +11,7 @@ import { isSessionAccountWithheld } from '@/agent/runtime/lifecycle/withheldSess
 import type { McpServerConfig } from '@/agent';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { sessionMcpAgentLaunchContextFile } from '@/daemon/agentIsolation/agentLaunchMaterials';
-import { prepareHostMcpStdioTransport, type AdmittedMcpStdioRuntime, type PrepareMcpStdioTransport } from './supervisedStdioTransport';
+import type { AdmittedMcpStdioRuntime, PrepareMcpStdioTransport } from './supervisedStdioTransport';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from './sessionMcpLocalTransport';
 import { resolveSessionAgentMcpContextFile } from '@/subprocess/supervision/sessionTargetRelay';
 import type { createSessionMcpCustomToolsBridge, ManagedSessionMcpToolsBridge, SessionMcpCustomToolsBridge, SessionCustomMcpServer } from './sessionMcpToolsBridge';
@@ -1113,10 +1113,13 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
   const { createSessionMcpCustomToolsBridge } = await import('./sessionMcpToolsBridge');
   const prepareTransport: PrepareMcpStdioTransport | undefined = params.admittedStdio && !admittedManagedMcp
     ? (config, signal) => params.admittedStdio!.prepareTransport({ config, selectedMaterials, signal })
-    : reviewedMcpEnvironment ? (config, signal) => prepareHostMcpStdioTransport({
-      command: config.command, args: config.args, cwd: params.directory, inheritDefaultEnvironment: false,
-      environment: buildScopedProcessEnv({ baseEnv: reviewedMcpEnvironment, explicitEnv: config.env }), signal,
-    }) : undefined;
+    : reviewedMcpEnvironment ? async (config, signal) => {
+      const { prepareHostMcpStdioTransport } = await import('./supervisedStdioTransport');
+      return prepareHostMcpStdioTransport({
+        command: config.command, args: config.args, cwd: params.directory, inheritDefaultEnvironment: false,
+        environment: buildScopedProcessEnv({ baseEnv: reviewedMcpEnvironment, explicitEnv: config.env }), signal,
+      });
+    } : undefined;
   const pool = createSessionCustomMcpClientPool({
     processEnv: params.admittedStdio?.environment ?? env,
     signal: sourceSignal,

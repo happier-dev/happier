@@ -295,7 +295,6 @@ import { logger } from '@/ui/logger';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { readDeclaredCatalogConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
-import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import { classifySelectedConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { bindHostedSessionActiveRuns, bindHostedSessionId, bindHostedSessionLiveWork, bindHostedSessionProjectFilesSource, bindHostedSessionWorkingDirectory, readHostedSessionScope, runInHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { bindPlacedSessionWorkspaceSource } from '@/workspaces/source/placedSessionWorkspaceSource';
@@ -2611,6 +2610,7 @@ async function runHostedSessionRuntime(
         // The daemon may await this runner's retirement.
         void (async () => {
           await markerRetirement;
+          const { reportConnectedServiceRuntimeAuthFailureToDaemon } = await import('@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon');
           await reportConnectedServiceRuntimeAuthFailureToDaemon({
             sessionId,
             resumePromptMode: 'off',

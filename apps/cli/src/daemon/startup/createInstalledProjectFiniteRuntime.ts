@@ -25,7 +25,6 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { readKeptScopedSession } from '../sessionRegistry';
 import { startProjectMissing } from '../spawn/readRestrictedDaemonSessionEnvironment';
-import { projectScopedSessionAccountRows, readScopedSessionStartProject } from '../spawn/readScopedSessionStartProject';
 
 /** Installed composition shared by the daemon and its real ingress harness. */
 export function createInstalledProjectFiniteRuntime(params: Readonly<{
@@ -129,6 +128,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
         || start.machineId !== registeredMachineId || start.installationId !== subject.installationId
         || start.serverIdentityId !== subject.homeId || requester.homeServerIdentityId !== subject.homeId) throw unavailable();
       if (normalizeWorkspaceRootPathV1(kept.respawn.directory) !== normalizeWorkspaceRootPathV1(request.workspace.rootPath)) throw wrongWorkspace();
+      const { projectScopedSessionAccountRows, readScopedSessionStartProject } = await import('../spawn/readScopedSessionStartProject');
       const scoped = await readScopedSessionStartProject({ token: credentials.token, serverId: finiteServerId,
         serverHttpBaseUrl: subject.serverHttpBaseUrl }, subject.sessionId, requester, signal).catch(error => {
         signal.throwIfAborted();

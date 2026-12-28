@@ -9,7 +9,8 @@ import {
 } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { logger } from '@/ui/logger';
-import { markPermissionRefusalByPerson, type PermissionResult } from '@/agent/permissions/BasePermissionHandler';
+import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
+import { markPermissionRefusalByPerson } from '@/agent/permissions/markPermissionRefusalByPerson';
 import { SessionPermissionDecisionActorV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { resolveNativePermissionChoice } from '@/agent/permissions/nativePermissionChoice';
 import { StructuredQuestionAnswersV1Schema, StructuredQuestionAnswerDetailsV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';

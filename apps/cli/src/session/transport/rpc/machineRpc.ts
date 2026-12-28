@@ -54,7 +54,6 @@ import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureErr
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readSessionCreationAgentTools } from '@/session/creation/cliManagedSessionDefaultsContext';
 import { readHostReviewedChildOperationV1, readHostAdmittedReviewedChildV1, readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec, isActionAboutSessionV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -256,6 +255,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     || params.context?.actionCaller !== undefined && params.context.actionCaller.kind !== 'host'
     || Boolean(params.context?.causalPermissionAuthority);
   const before = await readRestrictedSpawnBeforeActionSelectionV1(params.context);
+  const { readSessionCreationAgentTools } = await import('@/session/creation/cliManagedSessionDefaultsContext');
   const requestId = params.context?.actionRequestId ?? randomUUID();
   const approvedAsk = params.context?.approvedActionReplay?.artifactId;
   const invocation = params.context ? readExternalActionRequesterInvocation(params.context) : undefined;

@@ -65,6 +65,7 @@ import { admitManagerQuestionAnswer, resolveInitialQuestionHandler, resolveOffli
 import { normalizeStructuredQuestionPermissionAnswers } from './structuredQuestionAnswers';
 import { admitPermissionResponseMode, nativePermissionResult, projectNativePermissionChoiceAvailability, resolveMediatedNativePermissionChoice, resolveNativePermissionChoice, resolvePlainNativePermissionChoice } from './nativePermissionChoice';
 import { AgentStateRequestStore } from './agentStateRequestStore';
+import { markPermissionRefusalByPerson } from './markPermissionRefusalByPerson';
 import type {
     AgentStateRequestResponseTarget,
     PermissionResponseClaim,
@@ -194,16 +195,6 @@ export interface PermissionResult {
     };
     answers?: StructuredQuestionAnswersV1;
     answerDetails?: StructuredQuestionAnswerDetailsV1;
-}
-
-export function markPermissionRefusalByPerson(
-    result: PermissionResult,
-    actor: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1 | undefined,
-): PermissionResult {
-    return (actor?.kind === 'accountUser' || actor?.kind === 'externalHuman')
-        && (result.decision === 'denied' || result.decision === 'abort')
-        ? { ...result, personRefused: true }
-        : result;
 }
 
 /**
