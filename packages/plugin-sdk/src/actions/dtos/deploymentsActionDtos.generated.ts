@@ -1746,6 +1746,7 @@ export type DeploymentsActionResultById = {
                 }[];
                 since: number;
                 until: number;
+                lastEntryAt?: number | undefined;
                 hasMorePosts?: true | undefined;
             };
         } & {
