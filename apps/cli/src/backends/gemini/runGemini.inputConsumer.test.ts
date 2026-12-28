@@ -9,6 +9,7 @@ import type {
 import type { SessionProviderInputConsumerOptions } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 import type { MaterializeNextPendingResult } from '@/api/session/sessionClientPort';
+import type { RuntimeActivitySnapshotTail } from '@/api/session/mutations/createSessionMutationOutbox';
 import { resetConnectedServiceRuntimeAuthFailureReportDedupeForTests } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import type { Credentials } from '@/persistence';
 import { FakePermissionSession } from '@/testkit/backends/permissionHandler';
@@ -38,6 +39,7 @@ type FakeSession = {
   waitForMetadataUpdate: ReturnType<typeof vi.fn>;
   waitForPendingEligibilityUpdate: ReturnType<typeof vi.fn>;
   materializeNextPendingMessageSafely: ReturnType<typeof vi.fn>;
+  readRuntimeActivitySnapshotTail?: ReturnType<typeof vi.fn>;
   popPendingMessage: ReturnType<typeof vi.fn>;
   shouldAttemptPendingMaterialization: ReturnType<typeof vi.fn>;
   reconcilePendingQueueState: ReturnType<typeof vi.fn>;
@@ -739,6 +741,44 @@ describe('runGemini input consumer migration', () => {
     );
     expect(sendGeminiPromptWithRetryMock.mock.calls[0]?.[0]).not.toHaveProperty('waitForResponseTimeoutMs');
     expect(emitReadyIfIdleMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('delivers a first prompt that arrives before the idle activity state is known', async () => {
+    const { runGemini } = await import('./runGemini');
+    await runGemini({ credentials });
+    const [consumerOptions] = createSessionProviderInputConsumerMock.mock.calls[0]!;
+    const committedIdle: RuntimeActivitySnapshotTail = {
+      sequence: 1,
+      custody: null,
+      settlement: {
+        identity: { mutationKey: 'activity-1', admissionOrder: 1 },
+        desiredValue: { state: 'idle', activeCount: 0 },
+        result: 'applied',
+        committedProjection: { state: 'idle', activeCount: 0, observedAt: 1, revision: 7 },
+        committedRevision: 7,
+      },
+    };
+    const session = getFakeSession();
+    session.readRuntimeActivitySnapshotTail = vi.fn(() => committedIdle);
+    session.waitForPendingEligibilityUpdate.mockImplementation(() => new Promise<boolean>(() => {}));
+    session.waitForMetadataUpdate.mockImplementation(() => new Promise<boolean>(() => {}));
+    session.materializeNextPendingMessageSafely.mockImplementation(
+      async (opts?: { expectedRuntimeActivityRevision?: number }): Promise<MaterializeNextPendingResult> => {
+        if (opts?.expectedRuntimeActivityRevision !== 7) return { type: 'deferred', reason: 'runtime_activity_unknown' };
+        consumerOptions.messageQueue.push('first prompt', {
+          permissionMode: 'default', originalUserMessage: 'first prompt', appendSystemPrompt: null,
+          localId: 'first', replaySeedAllowed: true,
+        });
+        return { type: 'materialized', localId: 'first', seq: null, content: null };
+      },
+    );
+    const { createSessionProviderInputConsumer } = await vi.importActual<
+      typeof import('@/agent/runtime/sessionInput/SessionProviderInputConsumer')
+    >('@/agent/runtime/sessionInput/SessionProviderInputConsumer');
+
+    await expect(createSessionProviderInputConsumer(consumerOptions).waitForNextInput({
+      abortSignal: AbortSignal.timeout(2_000),
+    })).resolves.toMatchObject({ message: 'first prompt' });
   });
 
   it('exposes the current Gemini permission mode to the Happier MCP bridge', async () => {

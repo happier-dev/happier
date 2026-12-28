@@ -829,6 +829,9 @@ export async function runGemini(opts: {
 	        shouldAttemptPendingMaterialization: () => session.shouldAttemptPendingMaterialization?.() ?? true,
 	        reconcilePendingQueueState: (reconcileOpts) => session.reconcilePendingQueueState?.(reconcileOpts),
 	        waitForPendingEligibilityUpdate: (signal) => session.waitForPendingEligibilityUpdate(signal),
+	        readRuntimeActivitySnapshotTail: () => session.readRuntimeActivitySnapshotTail?.(),
+	        waitForRuntimeActivitySnapshotTailChange: async (sequence, signal) =>
+	          await session.waitForRuntimeActivitySnapshotTailChange?.(sequence, signal) ?? false,
 	        ...(typeof session.waitForMetadataUpdate === 'function'
 	          ? { waitForMetadataUpdate: (signal?: AbortSignal) => session.waitForMetadataUpdate(signal) }
 	          : {}),
