@@ -2,6 +2,7 @@ import { hasUnsupportedParticipantTeamMessageContentV1, readParticipantRecipient
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { ObservedEarlierBlockedPendingMessage } from '@/session/services/sendSessionMessage';
 import { openSessionInputWaitDeadline } from './sessionInputWaitDeadline';
+import { describeUncertainInputChoices } from './transcript/uncertainInputItems';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
@@ -61,9 +62,12 @@ type LifecycleHookSessionContext = Readonly<{
   }>;
 /** Home refused this sign-in, in general or because a Team requires another one. */
 const isSignInRefusal = (code: string) => code === 'not_authenticated' || code === 'team_authentication_required';
-function describeReplyTimeout(earlier: ObservedEarlierBlockedPendingMessage | null): string {
+function describeReplyTimeout(sessionId: string, earlier: ObservedEarlierBlockedPendingMessage | null): string {
   if (!earlier) return 'Your message was accepted. No reply was received before the wait ended.';
   const location = `Your message is queued. Action required for earlier message ${earlier.localId}.`;
+  if (earlier.reason === 'delivery_outcome_uncertain') {
+    return [location, describeUncertainInputChoices({ sessionId, ...earlier })].join('\n');
+  }
   if (earlier.runtimeIssueV1?.failureCause?.phase === 'client_start') {
     const cause = earlier.startupFailureMessage ?? "The Agent couldn't start.";
     return [location, cause, 'Open the session in the App and choose Remove on that message.'].join(' ');
@@ -722,7 +726,7 @@ export function createCliMessageActionDeps(
           const error = errorCode === 'permission_mode_not_granted'
             ? 'Choose an allowed permission mode or ask the session owner for permission to approve prompts.'
             : errorCode === 'not_authenticated' ? NOT_AUTHENTICATED_MESSAGE
-              : errorCode === 'session_reply_timeout' ? describeReplyTimeout(earlierBlocked)
+              : errorCode === 'session_reply_timeout' ? describeReplyTimeout(sessionId, earlierBlocked)
                 : startupFailureMessage ?? errorCode;
           return { ok: false as const, errorCode, error, ...(failureCause ? { failureCause } : {}),
             details: { admission, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) } };

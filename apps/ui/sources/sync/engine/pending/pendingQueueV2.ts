@@ -1342,19 +1342,10 @@ function collectCommittedTranscriptLocalIdsAboveSeq(sessionId: string, aboveSeq:
  * Each refresh owns its server read and capture point. Overlapping callers share the complete
  * refresh only while the Pending version and transcript are unchanged and it has not been invalidated.
  *
- * The discriminator is the server's own monotone per-session `seq`, NOT membership in the loaded
- * transcript. A pending row and a committed message for one localId can coexist PERMANENTLY: the
- * server writes exactly that when a provider claim goes stale after the utterance was committed
- * (`apps/server/sources/app/session/pending/providerDeliveryClaimStaleness.ts`), and the sibling
- * deployment's live database carries 7 such rows, 3 of them
- * `queued`/`blocked`/`delivery_outcome_uncertain`. Asking "is this localId in my loaded transcript
- * now but not at capture?" conflates *the twin did not exist yet* (flap — withhold) with *I had not
- * loaded the twin yet* (durable coexistence — withholding is message loss, which is strictly worse
- * than the flap). Asking "was this commit SEQUENCED above everything I could already have
- * observed?" separates them: the settlement writes the twin inside the transaction that deletes the
- * row, so a flap twin is always above the mark, while a durable twin never is (measured on all 7
- * live rows: `twin.seq <= Session.seq`, and `Session.seq == max(SessionMessage.seq)` on each of
- * their sessions).
+ * `delivery_outcome_uncertain` records a decision the person still has to make, even when the
+ * committed user message arrives while the pending read is in flight. For other rows, compare the
+ * committed twin's per-Session sequence with the mark. An older transcript page can reveal a
+ * preexisting twin; it does not establish a newer settlement.
  *
  * A `null` mark means the client held no loaded committed message when the request was issued and
  * therefore no basis to call anything newer than its read — session open has no warm transcript
@@ -1379,6 +1370,9 @@ function withholdPendingRowsCommittedAfterSnapshotCapture(
     const committedAfterCapture = collectCommittedTranscriptLocalIdsAboveSeq(sessionId, seqAtCapture);
     if (committedAfterCapture.size === 0) return reconciled;
     const messages = reconciled.messages.filter((message) => {
+        // A committed user row can coexist with an unresolved provider delivery.
+        if (message.pendingDeliveryStatus === 'blocked'
+            && message.pendingDeliveryBlockedReason === 'delivery_outcome_uncertain') return true;
         const localId = message.localId ?? message.id;
         if (!localId) return true;
         return !committedAfterCapture.has(localId);

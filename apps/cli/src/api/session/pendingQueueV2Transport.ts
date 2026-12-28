@@ -1270,6 +1270,7 @@ export async function listPendingQueueV2ProviderDeliveryLocalIdsFromServer(param
 export type EarlierBlockedPendingMessage = Readonly<{
     localId: string;
     reason: PendingQueueDeliveryBlockedReason;
+    canSendAsNew?: true;
     runtimeIssueV1?: SessionRuntimeIssueV1;
 }>;
 
@@ -1294,6 +1295,7 @@ export async function readPendingQueueV2DeliveryEntryByLocalIdFromServer(params:
             : undefined;
         await params.observeEarlierBlocked(earlier?.deliveryStatus.status === 'blocked'
             ? { localId: earlier.localId, reason: earlier.deliveryStatus.reason,
+                ...(earlier.canSendAsNew ? { canSendAsNew: true } : {}),
                 runtimeIssueV1: earlier.deliveryStatus.runtimeIssueV1 } : null);
     }
     return entry ?? null;

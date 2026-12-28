@@ -43,6 +43,8 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     { target: 'session', reason: 'local command settled', uncertain: false, providerRefusal: true, startupRefusal: true,
       materializedBeforeRefusal: true, localCommand: true },
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, earlierBlocked: true },
+    { target: 'session', reason: 'delivery_outcome_uncertain', uncertain: true, earlierBlocked: true, canSendAsNew: true },
+    { target: 'session', reason: 'delivery_outcome_uncertain', uncertain: true, earlierBlocked: true, canSendAsNew: false },
     { target: 'session', reason: 'provider_unavailable_before_acceptance', uncertain: false, earlierBlocked: true,
       providerRefusal: true, startupRefusal: true },
     { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true },
@@ -129,6 +131,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       if ('earlierBlocked' in row) return { pending: [
         { localId: earlierId, status: 'queued', position: 0, messageRole: 'user', personMessageAt: 1,
           requestedAction: { v: 1, kind: 'steer_if_active' }, deliveryState: 'blocked', deliveryBlockedReason: reason,
+          ...('canSendAsNew' in row ? { recovery: { canSendAsNew: row.canSendAsNew } } : {}),
           ...(providerIssue ? { deliveryStatus: { status: 'blocked', reason, runtimeIssueV1: providerIssue } } : {}) },
         { localId, status: 'queued', position: 1, messageRole: 'user', personMessageAt: 2,
           requestedAction: { v: 1, kind: 'steer_if_active' } },
@@ -196,7 +199,15 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
         } else if ('earlierBlocked' in row) {
           expect(action).toMatchObject({ ok: false, errorCode: 'session_reply_timeout',
             error: expect.stringContaining(earlierId), details: { admission: { status: 'accepted', localId } } });
-          expect(action).toMatchObject({ error: expect.stringContaining('Remove') });
+          if ('canSendAsNew' in row) {
+            const command = (name: string) => `happier session pending ${name} --session-id ${sessionId} --local-id ${earlierId}`;
+            expect(action).toMatchObject({ error: expect.stringContaining(command('mark-handled')) });
+            expect(action).toMatchObject({ error: expect.stringContaining(command('dismiss')) });
+            if (row.canSendAsNew) expect(action).toMatchObject({ error: expect.stringContaining(command('send-as-new')) });
+            else expect(action).not.toMatchObject({ error: expect.stringContaining(command('send-as-new')) });
+          } else {
+            expect(action).toMatchObject({ error: expect.stringContaining('Remove') });
+          }
           if ('startupRefusal' in row) expect(action).toMatchObject({ error: expect.stringContaining(startupReason) });
         } else if ('runtimeConfigBlock' in row) {
           expect(action, JSON.stringify(action)).toMatchObject({ ok: false, errorCode: reason,

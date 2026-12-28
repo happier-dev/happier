@@ -245,7 +245,7 @@ describe('pendingQueueV2 durable pending/committed coexistence', () => {
      * one utterance settles while the GET is outstanding (its twin is the new session tail) while a
      * durable blocked row for an older utterance coexists.
      */
-    it('withholds only the freshly settled row and keeps the durable one in the same snapshot', async () => {
+    it.each([4, LOADED_HEAD_SEQ + 1])('withholds only the freshly settled row when the blocked twin is at seq %s', async (blockedSeq) => {
         const scope = await armSession();
         loadTranscript([LOADED_HEAD_SEQ]);
         const settledLocalId = 'durable-coexistence-settled';
@@ -277,10 +277,9 @@ describe('pendingQueueV2 durable pending/committed coexistence', () => {
             isOutboxScopeCurrent: () => true,
             request: async () => { await responseGate; return twoRowResponse(); },
         });
-        // The durable twin is old news; the settled twin is the session's new tail.
         storage.getState().applyMessages(SESSION_ID, [
-            committedMessage({ localId: LOCAL_ID, seq: 4 }),
-            committedMessage({ localId: settledLocalId, seq: LOADED_HEAD_SEQ + 1 }),
+            committedMessage({ localId: LOCAL_ID, seq: blockedSeq }),
+            committedMessage({ localId: settledLocalId, seq: LOADED_HEAD_SEQ + 2 }),
         ]);
         releaseResponse();
         await refresh;
