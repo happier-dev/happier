@@ -199,8 +199,9 @@ async function mount(
   });
   await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine(overrides)]);
   let pile: Array<Record<string, unknown>> = [];
+  let pileRevision = 2;
   const pileResult = () => ({
-    revision: 2,
+    revision: pileRevision,
     items: pile,
     summary: { count: pile.length, freesBytes: 0, droppedSinceLastView: [] },
   });
@@ -220,9 +221,12 @@ async function mount(
         return pileResult();
       case RPC_METHODS.DAEMON_STORAGE_PILE_SET: {
         const remove = (input.remove as string[] | undefined) ?? [];
+        pileRevision += 1;
         pile = [
           ...pile.filter((entry) => !remove.includes(entry.itemId as string)),
-          ...((input.add as Array<Record<string, unknown>> | undefined) ?? []),
+          ...((input.add as Array<Record<string, unknown>> | undefined) ?? []).map((ref) => ({
+            ...ref, identity: { dev: '1', ino: '1', kind: 'directory' }, collectedAt: 1, collectedBy: { kind: 'person', accountId: 'owner' },
+          })),
         ];
         return pileResult();
       }
@@ -468,6 +472,20 @@ describe('Machine storage widgets', () => {
     expect(sized.screen.findByTestId('widget.review')).toBeNull();
     expect(sized.screen.getTextContent()).toContain('412 GB free');
     expect(sized.screen.getTextContent()).not.toContain(t('machineStorage.breakdown.canGo'));
+  });
+
+  it.each(['worktrees', 'storage', 'suggestion'] as const)('%s: a second Review leaves what is already collected in the pile', async (kind) => {
+    const { screen, pileSets } = await mount(kind, 'medium');
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('widget.review')).not.toBeNull()); });
+    await act(async () => { screen.pressByTestId('widget.review'); });
+    await act(async () => { await vi.waitFor(() => expect(pileSets()).toHaveLength(1)); });
+    await act(async () => { await flushHookEffects({ cycles: 20 }); });
+    const opened = routerPush.mock.calls.length;
+    await act(async () => { screen.pressByTestId('widget.review'); });
+    await vi.waitFor(() => expect(routerPush.mock.calls.length).toBeGreaterThan(opened));
+    // A removal would be sent after the page opens.
+    await act(async () => { await flushHookEffects({ cycles: 20 }); });
+    expect(pileSets().flatMap((call) => call.payload?.remove ?? [])).toEqual([]);
   });
 
   it.each([false, true])('Suggestion waits for resources policy and restores Review (cached: %s)', async cached => {

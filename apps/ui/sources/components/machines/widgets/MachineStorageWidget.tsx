@@ -793,7 +793,7 @@ function StorageReviewAction(
     // Add only: a second press must never take back what is already collected.
     // The top suggestions carry no volume: collect them only for the volume that holds Happier's share; another
     // volume's Review opens Storage there to pick from its own items.
-    if (props.view.headline && safe.length > 0 && collect.groupOf(safe) !== 'checked')
+    if (props.view.headline && safe.length > 0 && collect.groupOf(safe)?.state !== 'checked')
       collect.collectAll(safe);
     props.open({ id: 'storage', volumeId: props.view.volume.volume.volumeId });
   }, [collect, props, safe]);

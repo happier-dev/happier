@@ -300,7 +300,7 @@ function WorktreesReviewAction(
   });
   const { rows, open } = props;
   const review = React.useCallback(() => {
-    if (collect.groupOf(rows) !== 'checked') collect.collectAll(rows);
+    if (collect.groupOf(rows)?.state !== 'checked') collect.collectAll(rows);
     open(WORKTREES_TAB);
   }, [collect, open, rows]);
   const note = props.note ? t('machines.widgets.body.storage.trashFirst') : null;

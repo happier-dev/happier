@@ -804,7 +804,7 @@ function SuggestionsReviewAction(
   });
   const { items, open } = props;
   const review = React.useCallback(() => {
-    if (collect.groupOf(items) !== 'checked') collect.collectAll(items);
+    if (collect.groupOf(items)?.state !== 'checked') collect.collectAll(items);
     open(SUGGESTIONS_TAB);
   }, [collect, items, open]);
   return (
