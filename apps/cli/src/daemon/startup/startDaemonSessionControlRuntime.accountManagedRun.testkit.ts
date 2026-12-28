@@ -2,7 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { onTestFailed, vi } from 'vitest';
 import axios from 'axios';
@@ -337,6 +338,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
           access: { custodian: { accountId: 'account', displayName: 'Fixture custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
         }) } };
         if (path === '/v1/artifacts') return { status: 200, data: [] };
+        if (path.startsWith('/v1/account/plugin-settings/')) return { status: 200, data: { status: 'absent' } };
         if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
           status: 'present', revision: 1, content: { t: 'plain', v: catalog?.status === 'ready' ? catalog.catalog : null },
         } };
@@ -415,7 +417,12 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
     preparationPhase = 'ready';
     if (!service) throw new Error('Expected genuine private service dispatcher');
     const signal = new AbortController().signal;
-    const runner = { pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'fixture-runner' };
+    const runner = {
+      pid: process.pid,
+      processStartTimeMs: 1,
+      processCommandHash: 'a'.repeat(64),
+      snapshotIdentity: `path:${resolve(fileURLToPath(new URL('../../../', import.meta.url)))}`,
+    };
     const context: Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1] = { sessionId: 'parent-session', runner, retainedAgent,
       invocationContext: tracked.runnerAgentInvocationContext!, trackedSession: tracked,
       isCurrent: async () => trackedSessionsByKey.get(tracked.trackingKey) === tracked, signal };
@@ -462,7 +469,7 @@ export async function createAttachedManagedRunControlTransport(
   const authority = {
     happyHomeDir: fixture.fixture.happyHomeDir, publicReleaseRing: 'stable' as const,
     path: await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: fixture.fixture.happyHomeDir, publicReleaseRing: 'stable' }),
-    sessionId: 'parent-session', runner: { ...fixture.context.runner, snapshotIdentity: 'fixture-runner' },
+    sessionId: 'parent-session', runner: fixture.context.runner,
     retainedAgent: fixture.context.retainedAgent,
   };
   type Binding = Extract<Extract<AgentRuntimeDaemonServiceResponseV1, { ok: true }>['result'], { kind: 'provider_managed.binding' }>;
