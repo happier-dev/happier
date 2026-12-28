@@ -757,7 +757,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       const sourceFixture = createDeploymentReceiptDetailV1().content.sourceIntent;
       if (sourceFixture.kind !== 'repository') throw new Error('Repository source fixture required');
       const accountId = scenario === 'foreign' ? 'member' : 'owner';
-      const sourceAllowed = scenario === 'custodian' || scenario === 'nested-custodian';
+      const sourceAllowed = scenario === 'custodian' || scenario === 'nested-custodian' || scenario === 'agent';
       const checkout = sourceAllowed
         ? createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'reviewed-action-checkout-' })
         : undefined;
@@ -852,7 +852,14 @@ describe('createDaemonExternalActionContributedInvoker', () => {
             ...(scenario.startsWith('cloned') ? { remediation: { kind: 'retry' } } : {}) },
         });
         expect(acquiredSource).toBe(sourceAllowed);
-        if (!sourceAllowed) { expect(rows).not.toHaveBeenCalled(); expect(sourceReads).not.toHaveBeenCalled(); }
+        if (sourceAllowed) {
+          expect(sourceReads).toHaveBeenCalledWith(expect.objectContaining({
+            headers: expect.objectContaining({ 'x-requester-proof': 'fixture' }),
+          }));
+        } else {
+          expect(rows).not.toHaveBeenCalled();
+          expect(sourceReads).not.toHaveBeenCalled();
+        }
       } finally { withdrawActiveProjectAccountRowsSnapshot(); vi.restoreAllMocks(); }
     });
   afterEach(() => { vi.restoreAllMocks(); });
