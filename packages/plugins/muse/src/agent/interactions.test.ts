@@ -97,8 +97,11 @@ it.each(['single', 'staged'] as const)('applies the offered abort to a %s shell 
         const after = await fixture.waitForAudit(audit => audit.decisionCount === 1);
         expect(after.released).toBe(true);
         await events.until('turn-complete');
-        expect(Object.keys(fixture.host.getAgentStateSnapshot()?.requests ?? {})).toEqual([]);
-        expect(fixture.host.getAgentStateSnapshot()?.completedRequests?.[requestId]).toMatchObject({ decision: 'abort' });
+        await vi.waitFor(() => {
+            const state = fixture.host.getAgentStateSnapshot();
+            expect(Object.keys(state?.requests ?? {})).toEqual([]);
+            expect(state?.completedRequests?.[requestId]).toMatchObject({ decision: 'abort' });
+        });
         events.expectExactlyOneTerminalEvent({ turnId: 'approval-turn' });
         await fixture.closeSession();
         const audit = await fixture.readAudit();
@@ -246,9 +249,9 @@ it.each([
             requirementId: pending.nativeChoices.requirementId, choiceId: selectedChoice,
         } });
         await events.until('turn-complete');
-        expect(fixture.host.getAgentStateSnapshot()?.completedRequests?.[id]).toMatchObject({
+        await vi.waitFor(() => expect(fixture.host.getAgentStateSnapshot()?.completedRequests?.[id]).toMatchObject({
             nativeChoice: { choiceId: selectedChoice },
-        });
+        }));
         const audit = await fixture.readAudit();
         expect(audit.methods.filter(method => method === 'approval/decide')).toHaveLength(1);
         if (selectedChoice === 'allow_local_mcp_tool') {
@@ -831,8 +834,11 @@ it.each(['shell stages', 'shell then network', 'three shell stages'] as const)(
         const audit = await fixture.waitForAudit(audit => audit.released);
         expect(audit.decisionCount).toBe(descriptions.length);
         expect(audit.methods.filter(method => method === 'approval/decide')).toHaveLength(descriptions.length);
-        expect((await readStatus()).pendingRequests).toEqual([]);
-        expect(Object.keys(fixture.host.getAgentStateSnapshot()?.completedRequests ?? {})).toEqual(expect.arrayContaining(seenIds));
+        await vi.waitFor(async () => {
+            expect((await readStatus()).pendingRequests).toEqual([]);
+            expect(Object.keys(fixture.host.getAgentStateSnapshot()?.completedRequests ?? {}))
+                .toEqual(expect.arrayContaining(seenIds));
+        });
         events.expectExactlyOneTerminalEvent({ turnId: 'staged-shell-turn' });
         await fixture.closeSession();
     } finally { events.dispose(); await fixture.dispose(); await rm(scratch, { recursive: true, force: true }); }
