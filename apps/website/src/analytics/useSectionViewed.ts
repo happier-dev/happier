@@ -1,5 +1,7 @@
 import { useEffect } from 'react';
 
+import { getAnalyticsStatus, subscribeAnalyticsStatus } from './analytics';
+
 import {
     SECTION_NAMES,
     trackComparisonViewed,
@@ -65,7 +67,26 @@ export function useSectionViewed(): void {
             { threshold: 0.01, rootMargin: '0px 0px -15% 0px' },
         );
 
-        for (const node of nodes) observer.observe(node);
-        return () => observer.disconnect();
+        function stopObserving() {
+            observer.disconnect();
+            observer.takeRecords();
+        }
+
+        function syncObservation() {
+            if (getAnalyticsStatus() !== 'active') {
+                stopObserving();
+                return;
+            }
+            for (const node of nodes) {
+                if (!seen.has(node.dataset.section ?? '')) observer.observe(node);
+            }
+        }
+
+        const unsubscribe = subscribeAnalyticsStatus(syncObservation);
+        syncObservation();
+        return () => {
+            unsubscribe();
+            stopObserving();
+        };
     }, []);
 }

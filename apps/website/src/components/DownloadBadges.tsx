@@ -27,7 +27,6 @@ import {
     DESKTOP_PLATFORMS,
     DESKTOP_RELEASES_PAGE,
     LINUX_APPIMAGE_REQUIREMENTS_URL,
-    type DesktopPlatformId,
 } from '../data/downloads';
 import { rich } from '../i18n/rich';
 import { useSiteData } from '../i18n/siteData';
@@ -55,14 +54,6 @@ function detectOs(): Os {
     if (ua.includes('win') || platform.includes('win')) return 'win';
     if (ua.includes('linux') || ua.includes('x11')) return 'linux';
     return 'unknown';
-}
-
-function buildDesktopHref(os: Os, arch: Arch): string {
-    if (os === 'unknown') return DESKTOP_RELEASES_PAGE;
-    const resolvedArch = arch !== 'unknown' ? arch : os === 'mac' ? 'arm64' : 'x86_64';
-    const key = `${os}-${resolvedArch}` as DesktopPlatformId;
-    const platform = PLATFORM_OPTIONS.find((p) => p.id === key);
-    return platform ? platform.href : DESKTOP_RELEASES_PAGE;
 }
 
 type BadgeSpec = {
@@ -157,7 +148,7 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
 
     const [os, setOs] = useState<Os>('unknown');
     const [arch, setArch] = useState<Arch>('unknown');
-    const [archDetected, setArchDetected] = useState(false);
+    const [mounted, setMounted] = useState(false);
     const [popoverOpen, setPopoverOpen] = useState(false);
     const desktopWrapperRef = useRef<HTMLDivElement | null>(null);
     /*
@@ -175,17 +166,16 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
 
     useEffect(() => {
         setOs(detectOs());
+        setMounted(true);
 
         const syncArch = detectDesktopArchitecture();
         if (syncArch !== 'unknown') {
             setArch(syncArch);
-            setArchDetected(true);
         }
 
         void readDesktopArchitectureHint().then((hint) => {
             if (hint !== 'unknown') {
                 setArch(hint);
-                setArchDetected(true);
             }
         });
     }, []);
@@ -260,20 +250,23 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
         };
     }, [popoverOpen]);
 
-    const resolvedArch: Arch = arch !== 'unknown' ? arch : os === 'mac' ? 'arm64' : 'x86_64';
-    const detectedHref = buildDesktopHref(os, resolvedArch);
-    // macOS / Windows / Linux are platform names; the fallback is the only one
-    // of the four that is copy, so it comes from the catalogue.
+    const detectedPlatform = PLATFORM_OPTIONS.find((platform) => platform.id === `${os}-${arch}`);
     const desktopLabel = os === 'unknown' ? PAGE_PROSE.downloadBadges.p7 : DESKTOP_LABEL[os];
-    const detectedId = `${os}-${resolvedArch}`;
-    const canDetectPrecisely = os !== 'unknown' && archDetected;
-
-    function handleMainClick(event: React.MouseEvent<HTMLAnchorElement>) {
-        if (!canDetectPrecisely) {
-            event.preventDefault();
-            setPopoverOpen(true);
-        }
-    }
+    const desktopClass = 'group flex items-center gap-2.5 px-3.5 py-2 transition-transform hover:-translate-y-[1px]';
+    const desktopContent = (
+        <>
+            <span className="shrink-0" aria-hidden>
+                {DesktopIcon}
+            </span>
+            <span className="flex flex-col leading-[1.1]">
+                <span
+                    className="text-[9.5px] font-medium uppercase tracking-[0.12em]"
+                    style={{ color: 'var(--muted)' }}
+                >{rich(PAGE_PROSE.downloadBadges.p0)}</span>
+                <span className="text-[14px] font-semibold tracking-tight">{desktopLabel}</span>
+            </span>
+        </>
+    );
 
     const storeBadges: ReadonlyArray<BadgeSpec> = [
         {
@@ -391,29 +384,32 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
                     className="inline-flex items-stretch overflow-hidden rounded-2xl border"
                     style={BADGE_STYLE}
                 >
-                    <a
-                        href={detectedHref}
-                        rel="noreferrer"
-                        onClick={handleMainClick}
-                        className="group flex items-center gap-2.5 px-3.5 py-2 transition-transform hover:-translate-y-[1px]"
-                        style={{ color: 'var(--fg)' }}
-                        aria-label={canDetectPrecisely
-                            ? PAGE_PROSE.downloadBadges.p8.replace('{platform}', desktopLabel)
-                            : PAGE_PROSE.downloadBadges.p9}
-                    >
-                        <span className="shrink-0" aria-hidden>
-                            {DesktopIcon}
-                        </span>
-                        <span className="flex flex-col leading-[1.1]">
-                            <span
-                                className="text-[9.5px] font-medium uppercase tracking-[0.12em]"
-                                style={{ color: 'var(--muted)' }}
-                            >{rich(PAGE_PROSE.downloadBadges.p0)}</span>
-                            <span className="text-[14px] font-semibold tracking-tight">
-                                {desktopLabel}
-                            </span>
-                        </span>
-                    </a>
+                    {mounted && !detectedPlatform ? (
+                        <button
+                            type="button"
+                            onClick={() => setPopoverOpen(true)}
+                            className={desktopClass}
+                            style={{ color: 'var(--fg)' }}
+                            aria-label={PAGE_PROSE.downloadBadges.p9}
+                            aria-expanded={popoverOpen}
+                            aria-haspopup="menu"
+                        >
+                            {desktopContent}
+                        </button>
+                    ) : (
+                        <a
+                            href={detectedPlatform?.href ?? DESKTOP_RELEASES_PAGE}
+                            rel="noreferrer"
+                            data-detected={detectedPlatform ? 'true' : undefined}
+                            className={desktopClass}
+                            style={{ color: 'var(--fg)' }}
+                            aria-label={detectedPlatform
+                                ? PAGE_PROSE.downloadBadges.p8.replace('{platform}', desktopLabel)
+                                : PAGE_PROSE.downloadBadges.p9}
+                        >
+                            {desktopContent}
+                        </a>
+                    )}
 
                     <div
                         className="my-2 w-px self-stretch"
@@ -457,7 +453,7 @@ export function DownloadBadges({ webApp = false }: { webApp?: boolean } = {}) {
                         }}
                     >
                         {PLATFORM_OPTIONS.map((p) => {
-                            const isDetected = canDetectPrecisely && p.id === detectedId;
+                            const isDetected = p === detectedPlatform;
                             return (
                                 <a
                                     key={p.id}

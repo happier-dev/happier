@@ -37,7 +37,8 @@ describe('desktop download links', () => {
                 const status = container.querySelector('[role="status"]');
                 expect(Boolean(status?.textContent)).toBe(startsDownload);
                 expect(container.querySelectorAll('#download-hub a[href$=".AppImage"]')).toHaveLength(1);
-                expect(container.querySelectorAll('#download-badges a[href$=".AppImage"]')).toHaveLength(startsDownload ? 1 : 0);
+                expect(container.querySelectorAll('#download-badges a[href$=".AppImage"]')).toHaveLength(0);
+                expect(container.querySelector('#download-badges button[aria-haspopup="menu"]')).toBeInstanceOf(HTMLButtonElement);
             });
         } finally {
             await act(async () => root.unmount());

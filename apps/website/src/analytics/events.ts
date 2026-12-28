@@ -336,20 +336,7 @@ export function trackSectionViewed(args: { section: SectionName }): void {
     track('section_viewed', args);
 }
 
-/**
- * A visitor collapsed or re-expanded an FAQ entry.
- *
- * src/sections/Faq.tsx renders `<details open>` deliberately — a crawler may not
- * weigh text behind a JS-only click — so this fires rarely by design, and the
- * shape of the rare firings is itself the finding: an entry people collapse is
- * an entry that is in their way.
- *
- * `question` carries the literal question text rather than a slug, so the
- * PostHog breakdown IS the keyword report. The questions exist because the
- * demand is measured: "is claude code free" (2,900/mo), "does claude code have
- * a web interface" (1,900), "is claude code open source" (590, $38.25 CPC),
- * "how to make claude code stop asking for permission" (480).
- */
+/** Native FAQ disclosure toggled. The question is the visitor-visible text. */
 export function trackFaqOpened(args: { question: string; open: boolean }): void {
     track('faq_opened', args);
 }
