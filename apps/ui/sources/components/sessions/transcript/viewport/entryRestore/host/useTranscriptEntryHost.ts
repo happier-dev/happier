@@ -520,7 +520,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
                     if (result?.status === 'loaded' && result.targetPresent) {
                         deps.activeTargetWindowTargetRef.current = target;
                         shouldRetryRestore = true;
-                    } else if (result?.status === 'not_found') {
+                    } else if (result?.status === 'not_found' || result?.status === 'retryable_error') {
                         deps.anchorLookupExhaustedRef.current = true;
                         shouldRetryRestore = true;
                     }

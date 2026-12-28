@@ -204,7 +204,7 @@ function buildDeps(members: ReturnType<typeof createStableMembers>): EntryHostDe
 }
 
 describe('useTranscriptEntryHost fallback guard', () => {
-    it('finishes an empty web entry when the saved target is conclusively absent', async () => {
+    it.each(['not_found', 'retryable_error'] as const)('finishes an empty web entry after a saved target lookup returns %s', async (status) => {
         const originalPlatformOS = Platform.OS;
         Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
         const members = createStableMembers({
@@ -223,7 +223,7 @@ describe('useTranscriptEntryHost fallback guard', () => {
             webOpenPhaseDeadlineDelayMs: 10_000,
         });
         members.sessionOpenLatch.onInitialFillSettled({ sessionId: 's1', nowMs: Date.now() });
-        syncMockState.loadTargetWindowMessages.mockResolvedValue({ status: 'not_found', targetPresent: false });
+        syncMockState.loadTargetWindowMessages.mockResolvedValue({ status, targetPresent: false });
         try {
             const hook = await renderHook((deps: EntryHostDeps) => useTranscriptEntryHost(deps), { wrapper: TranscriptHostTestProvider,
                 initialProps: { ...buildDeps(members), isLoaded: true, listLayoutHeight: 600 },
