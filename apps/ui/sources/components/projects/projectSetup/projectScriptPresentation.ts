@@ -9,14 +9,14 @@ import type {
 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 
 import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
-import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { isProjectSetupResultUnconfirmed, type ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import {
   isActionOperationTerminal,
   resolveActionOperationObservation,
 } from '@/sync/domains/actionOperations/actionOperationStore';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { readProjectCommandStepExitCode } from '@/components/inbox/actionOperations/actionOperationPresentation';
+import { describeActionOperationStatusLabel, readProjectCommandStepExitCode, resolveActionOperationStatus } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import { t } from '@/text';
 
 type NativeTool = Extract<ProjectCommandSourceV1, { kind: 'native' }>['tool'];
@@ -334,6 +334,10 @@ export function presentProjectRun(
       'quiet',
       `${t('projects.scripts.run.stopped', { time: at })}${duration}`,
     );
+  if (isProjectSetupResultUnconfirmed(snapshot)) {
+    const status = resolveActionOperationStatus(snapshot, operation.observation);
+    return done('attention', 'attention', `${t('usage.board.howYouWork.ended')} · ${describeActionOperationStatusLabel(status.label)}`);
+  }
   // Plan 21 copy: an observed nonzero step exit reads "Exited with code N at 10:12".
   const observedStepExit = readProjectCommandStepExitCode(snapshot);
   const failed = t('projects.scripts.run.failed', { time: at });

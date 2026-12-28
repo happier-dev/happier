@@ -507,8 +507,7 @@ async function executePreparedProjectSetup(input: ProjectSetupExecutionInput): P
                 confirmedCommandCount: count, ...(completed ? { completedAtMs: Date.now() } : {}) });
             return true;
         } catch {
-            // The checkpoint is uncertain. Preserve the observed process outcome for worker admission.
-            input.operation.operationOwnerUpdate.update({ observation: { kind: 'outcome_uncertain', code: 'project_setup_success_unavailable' } });
+            // Checkpoint failure ends this setup attempt. Native process custody has its own outcome.
             return false;
         }
     };

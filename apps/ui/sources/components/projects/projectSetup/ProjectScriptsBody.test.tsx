@@ -2295,6 +2295,55 @@ describe('ProjectScriptsBody setup row', () => {
       .toMatchObject({ operationId: 'setup-1' }));
   });
 
+  it('offers Run again when the computer ended setup without confirming its result', async () => {
+    // Captured from the daemon's setup execution test with an unwritable checkpoint.
+    const published = ActionOperationSnapshotV1Schema.parse({
+      version: 1,
+      operationId: 'setup',
+      revision: 9,
+      actionId: 'projects.prepare',
+      state: 'failed',
+      scope: { accountId: 'requester-account', machineId: 'machine' },
+      title: 'Set up a project',
+      requestId: 'setup-request',
+      createdAt: 1000,
+      cancellation: 'unsupported',
+      domainRef: {
+        kind: 'projectCommand',
+        purpose: 'setup',
+        serverId: 'home',
+        machineId: 'machine',
+        workspaceRefId: 'workspace',
+        cwd: '/repo',
+        terminalId: 'setup-output',
+        sourceWorkspace: { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/repo' },
+        steps: [{ index: 0, source: { kind: 'command', command: 'echo effect' }, state: 'succeeded', terminalId: 'setup-output', exitCode: 0 }],
+        exitCode: 0,
+      },
+      startedAt: 1100,
+      progress: { kind: 'determinate', current: 1, total: 1, label: 'Running project command' },
+      settledAt: 1200,
+      error: { errorCode: 'project_setup_success_unavailable', error: 'project_setup_success_unavailable' },
+    });
+    shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [],
+      setupReadiness: { kind: 'unknown', code: 'project_setup_success_unavailable' } };
+    const screen = await render('widget', 'scripts.setup');
+    if (published.domainRef?.kind !== 'projectCommand') throw new Error('Expected the setup attachment');
+    await act(async () => {
+      actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [{
+        ...published,
+        scope: { accountId: 'account-1', machineId: workspace.machineId },
+        domainRef: { ...published.domainRef, serverId: workspace.serverId, machineId: workspace.machineId,
+          workspaceRefId: workspace.workspaceId, sourceWorkspace: workspace },
+      }] });
+    });
+    expect(screen.findByTestId('scripts.setup.stop')).toBeNull();
+    expect(textOf(screen, 'scripts.setup.run')).toContain('projects.scripts.setup.runAgain');
+    expect(textOf(screen, 'scripts.setup')).toContain('usage.board.howYouWork.ended');
+    expect(textOf(screen, 'scripts.setup')).toContain('inbox.actionOperations.status.outcomeUncertain');
+    expect(shared.calls.some(call => call.actionId === 'projects.prepare')).toBe(false);
+  });
+
   it('keeps Stop on a compact setup row that is running when its disclosure is opened', async () => {
     shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [] };
     const screen = await render('widget', 'scripts.setup');

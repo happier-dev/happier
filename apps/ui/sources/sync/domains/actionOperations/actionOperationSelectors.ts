@@ -72,10 +72,16 @@ export function readActionOperationStartedSessionId(snapshot: ActionOperationSna
     return snapshot.domainRef && 'destinationSessionId' in snapshot.domainRef ? snapshot.domainRef.destinationSessionId : undefined;
 }
 
-/** The setup itself failed, whichever start ran it: its own steps say so. */
-export function isFailedProjectSetup({ state, domainRef }: ActionOperationSnapshotV1): boolean {
+export function isProjectSetupResultUnconfirmed(snapshot: ActionOperationSnapshotV1): boolean {
+    return snapshot.state === 'failed' && snapshot.error?.errorCode === 'project_setup_success_unavailable';
+}
+
+/** The setup itself ended with a failed step or an unconfirmed checkpoint, whichever start ran it. */
+export function isFailedProjectSetup(snapshot: ActionOperationSnapshotV1): boolean {
+    const { state, domainRef } = snapshot;
     return state === 'failed' && domainRef?.kind === 'projectCommand' && domainRef.purpose === 'setup'
-        && domainRef.script === undefined && domainRef.steps?.some(step => step.state === 'failed') === true;
+        && domainRef.script === undefined
+        && (isProjectSetupResultUnconfirmed(snapshot) || domainRef.steps?.some(step => step.state === 'failed') === true);
 }
 
 /** Another operation, such as a Session start, that ended after running this setup through. Its own result isn't the setup's. */
@@ -664,7 +670,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.purpose === 'setup' && snapshot.domainRef.script === undefined
         ), (a, b) => Number(isLiveStartOf(b.snapshot, query.sessionId)) - Number(isLiveStartOf(a.snapshot, query.sessionId)) || compareOperations(a, b));
         // A setup that worked is read from the checkout's readiness, never from the start around it.
-        return latest && isEndedStartWithRunSetup(latest.snapshot) ? null : latest;
+        return latest && !isFailedProjectSetup(latest.snapshot) && isEndedStartWithRunSetup(latest.snapshot) ? null : latest;
     };
 
     /** The setup review this checkout is waiting on, whichever standalone preparation or Script run holds it. */

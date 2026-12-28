@@ -10,6 +10,7 @@ import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
+import { prepareProjectOpenReceiptPersistence } from '@/daemon/actionOperations/projectOpenReceiptPersistence';
 import type { ActionOperationOwnerUpdate } from '@/daemon/actionOperations/actionOperationTypes';
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { PtyProcess, PtyProvider, PtySpawnParams, PtyExitEvent } from '@/terminal/pty/provider';
@@ -396,13 +397,15 @@ describe('finite Project setup execution', () => {
         expect(retriedCommand).toEqual(['-c', 'echo second']);
     });
 
-    it('keeps the tracked Action uncertain after checkpoint failure and releases its physically settled worker slot', async () => {
+    it('settles a tracked setup when its process exits but the checkpoint cannot be confirmed', async () => {
         const f = await fixture(['echo effect']);
         const admission = createProjectWorkerAdmission({ machineId: f.target.machineId, admissionDrain: createDaemonAdmissionDrain(),
             readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: 1 }, metadataVersion: 1, source: 'stored' }),
         });
         const scope = { accountId: 'requester-account', machineId: f.target.machineId };
-        const operations = createActionOperationStore();
+        const persistence = { directory: join(f.root, 'receipts'), keyPath: join(f.root, 'receipt-key'),
+            accountId: scope.accountId, machineId: scope.machineId };
+        const operations = createActionOperationStore({ projectOpenReceiptPersistence: await prepareProjectOpenReceiptPersistence(persistence) });
         const spec = getActionSpec('projects.prepare');
         const runner = createActionOperationRunner({ store: operations, generateOperationId: () => 'setup',
             resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation }),
@@ -411,10 +414,12 @@ describe('finite Project setup execution', () => {
         const request = { workspaceRefId: f.target.workspaceRefId, signal: new AbortController().signal, accept() {} };
         const first = runner.observe({ actionId: spec.id, scope, requestId: 'setup-request', response: 'terminal',
             execute: context => admission.execute({ ...request, operationId: 'setup', signal: context.signal, run: () => {
-                const run = f.start({}, { operation: { actionRequestId: context.actionRequestId, signal: context.signal,
-                    operationProgress: { update: context.updateProgress }, operationOwnerUpdate: { update: context.publishOwnerUpdate },
-                    operationAcceptance: context.operationAcceptance,
-                } });
+                const run = f.start({}, { sourceWorkspace: { serverId: f.target.serverId, machineId: scope.machineId,
+                    workspaceId: f.target.workspaceRefId, rootPath: f.root },
+                    operation: { actionRequestId: context.actionRequestId, signal: context.signal,
+                        operationProgress: { update: context.updateProgress }, operationOwnerUpdate: { update: context.publishOwnerUpdate },
+                        operationAcceptance: context.operationAcceptance,
+                    } });
                 setupStarted.resolve(run);
                 return run.execution;
             } }),
@@ -443,12 +448,18 @@ describe('finite Project setup execution', () => {
         expect(f.spawned).toHaveLength(1);
         await expect.poll(() => nextStarted).toBe(true);
         await expect(first).resolves.toEqual(settled.result);
-        expect(operations.get(scope, 'setup')).toMatchObject({
-            domainRef: { kind: 'projectCommand', purpose: 'setup' },
-            observation: { kind: 'outcome_uncertain', code: 'project_setup_success_unavailable' },
+        const published = operations.get(scope, 'setup');
+        const cancel = runner.cancel(scope, 'setup');
+        const reopened = createActionOperationStore({ projectOpenReceiptPersistence: await prepareProjectOpenReceiptPersistence(persistence) });
+        const recovered = reopened.get(scope, 'setup');
+        expect(published?.state).toBe('failed');
+        expect(published?.settledAt).toEqual(expect.any(Number));
+        expect(published).toMatchObject({
+            domainRef: { kind: 'projectCommand', purpose: 'setup', steps: [expect.objectContaining({ state: 'succeeded' })] },
             error: { errorCode: 'project_setup_success_unavailable' },
         });
-        expect(operations.get(scope, 'setup')).not.toHaveProperty('settledAt');
+        expect(cancel.kind).toBe('already_settled');
+        expect(recovered).toEqual(published);
         await expect(next).resolves.toEqual({ ok: true, result: 'next worker ran' });
         expect(await admission.load()).toMatchObject({ running: 0, queued: 0 });
     });

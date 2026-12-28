@@ -45,6 +45,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useLayoutMaxWidth, useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { renderPageHeaderText } from '@/components/ui/layout/PageHeader';
+import { isProjectSetupResultUnconfirmed } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { projectSetupReadinessLine } from './projectSetupReadinessLine';
 import { describeScriptToolchainRefusal, nativeToolchainNameFor } from './projectToolchainPresentation';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -982,6 +983,7 @@ function SetupRow(
   );
   const reviewing = review.reviewing;
   const failed = props.operation?.snapshot.state === 'failed';
+  const unconfirmed = props.operation && isProjectSetupResultUnconfirmed(props.operation.snapshot);
   const stopping = stop.pending || stop.stopRequested;
   const stepCount = t('projects.scripts.setup.steps', { count: steps });
   // The review is the approval prompt: while it is on screen, held or opened by the person, Setup waits for them.
@@ -998,7 +1000,7 @@ function SetupRow(
     : stopping
       ? t('projects.scripts.run.stopping')
       : failed
-        ? t('projects.scripts.setup.failed')
+        ? unconfirmed ? presentation.text : t('projects.scripts.setup.failed')
         : props.readiness?.kind === 'current'
           ? `${projectSetupReadinessLine(props.readiness)} · ${stepCount}`
           // Setup states once what the script rows below wait for; the rows themselves stay quiet.
