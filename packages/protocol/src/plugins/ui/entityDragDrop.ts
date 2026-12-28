@@ -45,7 +45,7 @@ export const EntityDragItemV1Schema = lazyZodSchema(() => z.discriminatedUnion('
     z.strictObject({ kind: z.literal('navigation-item'), scope, surfaceId: Id, itemId: Id }),
     // A saved space is carried only within its own entity's strip or Manage spaces list.
     z.strictObject({ kind: z.literal('collection-space'), scope, entityKind: CollectionEntityKindV1Schema, spaceId: Id }),
-    z.strictObject({ kind: z.literal('repository-file'), scope, machineId: Id, workspaceId: z.optional(Id), path: FilePath, entryKind: z.optional(z.enum(['file', 'directory'])) }),
+    z.strictObject({ kind: z.literal('repository-file'), scope, machineId: Id, workspaceId: z.optional(Id), rootPath: z.optional(FilePath), path: FilePath, entryKind: z.optional(z.enum(['file', 'directory'])) }),
     z.strictObject({ kind: z.literal('workflow'), scope, workflowId: Id }),
     // A step on an open editor draft is carried only within that draft's own Canvas.
     z.strictObject({ kind: z.literal('workflow-block'), scope, draftId: Id, blockId: Id }),

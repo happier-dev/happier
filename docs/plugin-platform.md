@@ -10483,6 +10483,13 @@ existing contributor admission and custody checks.
 
 Protocol owns the [portable entity contracts](../packages/protocol/src/plugins/ui/entityDragDrop.ts) and [declaration admission](../packages/protocol/src/plugins/contributions/entityDragDrop.ts). The mounted UI's [treeDragDrop runtime](../apps/ui/sources/components/ui/treeDragDrop/entityDragDropRuntime.ts) owns carry, current geometry, target selection, release revalidation and cancellation. The plugin binding validates custom references and Action allowlists against the current occurrence; it supplies host-built identity for built-in references. A reference selects an item and grants neither access nor execution authority.
 
+In 0.3 development, the `repository-file` carry can include an optional
+`rootPath` for the selected Machine checkout. Workspace pane drops use the
+saved Project root when the field is absent. Managed Projects resolve their
+root from the managed Workspace reference. Earlier strict development parsers
+reject items carrying the new field. The carry is transient within the mounted
+App.
+
 Public Plugin UI `DragSource` and `DropTarget`, declarative `dragSource`/`dropTarget` nodes, and SDK hosted DOM bindings join that same runtime. Authors supply declared local ids, JSON references and target-local input. The host supplies scope, measurements, currentness and caller provenance. Hosted methods `readEntityDragItem`, `updateEntityDragDrop` and `watchEntityDragDrop` are negotiated through the existing Host API; frame coordinates are converted at the host boundary. Retired or hidden mounts cannot begin an effect.
 
 Real mounted targets, including plugin targets, retain an exact Home/Account scope. A host-owned collection catchall may explicitly use the admitted source's scope when its geometry spans several Homes, as the Session list does. Its domain resolver still refuses foreign-Home destinations, and dispatch uses that source's captured credential lifetime through the ordinary mounted Action owner. This host-private geometry mode is not an SDK authoring option and grants no cross-Home mutation authority.

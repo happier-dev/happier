@@ -13,7 +13,7 @@ export function buildRepositoryFileDragItem(input: Readonly<{
     return {
         kind: 'repository-file', scope, machineId: workspace.machineId, path,
         ...(entryKind ? { entryKind } : {}),
-        ...(workspace.workspace ? { workspaceId: workspace.workspace.workspaceId } : {}),
+        ...(workspace.workspace ? { workspaceId: workspace.workspace.workspaceId } : { rootPath: workspace.rootPath }),
     };
 }
 
