@@ -47,12 +47,9 @@ export function createDetachedRunTeamCredentialProviderBindingPreparer(
         ? { providerSettingsOperationContext: request.providerSettingsOperationContext } : {}),
       signal: lifetime.signal,
     });
-    let closed = false;
     return Object.freeze({
       ...opened,
       async cleanup() {
-        if (closed) return;
-        closed = true;
         lifetime.abort();
         await opened.cleanup();
       },

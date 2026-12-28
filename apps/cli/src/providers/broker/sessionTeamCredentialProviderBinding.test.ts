@@ -12,6 +12,7 @@ import { createProviderBrokerEndpointDiscovery } from './providerBrokerEndpointD
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
+import { createDetachedRunTeamCredentialProviderBindingPreparer } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import Anthropic from '@anthropic-ai/sdk';
@@ -1318,70 +1319,59 @@ describe('Session Team credential Provider binding', () => {
     await opened?.cleanup();
   });
 
-  it('retains the native transport when the target retirement acknowledgement is lost, so a retry can still reach it', async () => {
+  it.each(['retirement', 'native close'] as const)('closes the detached Run tunnel after a failed %s', async failure => {
     const order: string[] = [];
-    let retireAttempt = 0;
-    const retire = vi.fn(async () => {
-      retireAttempt += 1;
-      order.push('retire-attempt');
-      if (retireAttempt === 1) throw new Error('lost close acknowledgement');
-    });
+    const firstError = new Error(failure === 'retirement' ? 'lost close acknowledgement' : 'native close failed');
+    const retire = vi.fn(async () => { order.push('retire-attempt'); });
     const close = vi.fn(async () => { order.push('transport-close'); });
-    const brokerOpened = {
-      ok: true as const,
-      authority,
-      target: {
-        custodianAccountId: 'account-2',
-        brokerMachineId: 'broker-1',
-        endpointId: 'b'.repeat(64),
-        endpointRevision: 1,
-        endpoint: { endpointId: 'b'.repeat(64) },
-      },
-    };
-    const adapter: ProviderAdapter = {
-      v: 1,
-      adapterVersion: 1,
-      prepare: vi.fn(prepareSpawnEnv),
-      materialize: vi.fn(materializeBrokerAuthoritySpawnEnv),
-    };
-    const opened = await openExactSessionTeamCredentialProviderBinding({
-      sessionId: 'session-1',
-      machineId: 'worker-1',
-      agentId: 'codex',
-      selection: {
-        resourceId: row.selection.resourceId,
-        brokerMachineId: 'broker-1',
-        expectedResourceRevision: row.selection.expectedResourceRevision,
-        agentTargetKey: row.selection.agentTargetKey,
-        modelId: row.selection.modelId,
-        descriptor: row.descriptor,
-        sourceFacts: row.sourceFacts,
-        application: row.application,
-        sourceRevision: row.sourceRevision,
-      },
-      lease: lease(adapter),
-      materializationBaseDir: '/tmp/happier-team-broker-test',
-      signal: new AbortController().signal,
-      openBroker: async () => brokerOpened,
-      openTunnel: async () => ({
-        localPort: 43123,
-        localCapability: 'c'.repeat(64),
-        observedPath: 'relay',
-        retire,
-        close,
-      }),
+    if (failure === 'retirement') {
+      retire.mockImplementationOnce(async () => {
+        order.push('retire-attempt');
+        throw firstError;
+      });
+    } else {
+      close.mockImplementationOnce(async () => {
+        order.push('transport-close-attempt');
+        throw firstError;
+      });
+    }
+    const retained: Array<() => void | Promise<void>> = [];
+    const prepareBinding = createDetachedRunTeamCredentialProviderBindingPreparer(async input =>
+      openExactSessionTeamCredentialProviderBinding({
+        consumer: input.consumer, machineId: 'worker-1', agentId: input.agentId, signal: input.signal,
+        selection: {
+          resourceId: input.resourceId,
+          brokerMachineId: 'broker-1',
+          expectedResourceRevision: input.expectedResourceRevision,
+          agentTargetKey: input.agentTargetKey,
+          modelId: input.modelId,
+          descriptor: row.descriptor,
+          sourceFacts: row.sourceFacts,
+          application: row.application,
+          sourceRevision: row.sourceRevision,
+        },
+        lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
+        materializationBaseDir: '/tmp/happier-team-broker-test',
+        openBroker: async request => ({
+          ok: true, authority: { ...authority, payload: { ...authority.payload, consumer: request.consumer } },
+          target: { custodianAccountId: 'account-2', brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64),
+            endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } },
+        }),
+        openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'relay', retire, close }),
+      }), () => 'worker-1');
+    const launch = await prepareExecutionRunRuntimeProviderLaunch({
+      scope: 'detached', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      agentId: 'codex', runId: 'run-1', machineId: 'worker-1', happyHomeDir: '/tmp/happier-team-broker-test',
+      teamCredentialModel: row.selection, prepareTeamCredentialProviderBinding: prepareBinding,
+      retainCleanup: cleanup => { retained.push(cleanup); },
     });
-
-    // The retirement DELETE travels over this transport, so closing it on a
-    // failed retirement would destroy the only way to release the target's
-    // operation. The failure is reported and the transport survives for the
-    // retry that acknowledges it.
-    await expect(opened.cleanup()).rejects.toThrow('lost close acknowledgement');
-    expect(order).toEqual(['retire-attempt']);
-    expect(close).not.toHaveBeenCalled();
-    await expect(opened.cleanup()).resolves.toBeUndefined();
-    expect(order).toEqual(['retire-attempt', 'retire-attempt', 'transport-close']);
-    expect(close).toHaveBeenCalledOnce();
+    if (!launch.cleanupOnExit || !retained[0]) throw new Error('Expected Run and retained cleanup');
+    await expect(launch.cleanupOnExit()).rejects.toBe(firstError);
+    const firstAttempt = failure === 'retirement' ? ['retire-attempt'] : ['retire-attempt', 'transport-close-attempt'];
+    expect(order).toEqual(firstAttempt);
+    await retained[0]();
+    await launch.cleanupOnExit();
+    expect(order).toEqual([...firstAttempt, 'retire-attempt', 'transport-close']);
   });
 
   it('refuses a withdrawn catalog selection at the next open before acquiring the carrier or materializing the Agent', async () => {
