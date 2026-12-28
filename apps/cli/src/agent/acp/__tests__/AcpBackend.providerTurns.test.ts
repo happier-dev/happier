@@ -798,3 +798,20 @@ it('bounds a stalled cancellation reload with the existing session startup deadl
         }
     }, 500);
 });
+
+it('clears active providerTurn when waitForResponseComplete times out so subsequent prompts can proceed', async () => {
+    await fixture(async ({ backend, host }) => {
+        await backend.sendPrompt('owned', 'start background');
+        await backend.waitForResponseComplete();
+        expect(host().registerContinuation({ id: 'task', parentToolCallId: '0:background' })).toBe(true);
+        const sink = host().beginContinuation({ id: 'task', turnId: 'native-timeout-clear' });
+        expect(sink).not.toBeNull();
+        expect(backend.hasActiveProviderTurn()).toBe(true);
+
+        await expect(backend.waitForResponseComplete(50)).rejects.toThrow(/Timeout waiting for response/i);
+        expect(backend.hasActiveProviderTurn()).toBe(false);
+
+        await backend.sendPrompt('owned', 'after provider timeout');
+        await backend.waitForResponseComplete();
+    });
+});
