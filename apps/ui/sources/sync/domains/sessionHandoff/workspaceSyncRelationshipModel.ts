@@ -10,6 +10,7 @@ import {
 } from '@/sync/domains/workspaces/workspaceScope';
 import { getPathRemainderWithinBase } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
 import { leafFolderName } from '@/utils/path/pathUtils';
+import { shortenPathsToDistinctEndings } from '@/utils/worktree/workspaceHandles';
 import { resolveWorkspaceRefById, workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 
 export type WorkspaceSyncRelationshipModel = Readonly<{
@@ -118,6 +119,25 @@ export function describeWorkspaceSyncEndpoint(
         name: workspaceRef?.label?.trim() || leafFolderName(workspaceRef?.rootPath) || workspaceRefId,
         machineName: machineName?.trim() || null,
     };
+}
+
+/**
+ * How each folder of a link set reads where its sides are compared, by workspace ref id: its own label, else the end
+ * of its path that no other folder of the set shares. A label that two folders of one computer share tells nothing.
+ */
+export function nameWorkspaceSyncFoldersApart(
+    summaries: readonly WorkspaceSyncRelationshipSummary[],
+): ReadonlyMap<string, string> {
+    const endpoints = summaries.flatMap((summary) => [summary.alpha, summary.beta]);
+    const refs = workspaceRefsForSummaries(summaries);
+    const endings = shortenPathsToDistinctEndings(refs.map((ref) => ref.rootPath));
+    return new Map(endpoints.map(({ workspaceRefId, workspaceRef, label }) => {
+        const ownLabel = workspaceRef?.label?.trim();
+        const shared = ownLabel && refs.some((ref) => ref.machineId === workspaceRef?.machineId
+            && ref.rootPath !== workspaceRef?.rootPath && ref.label?.trim() === ownLabel);
+        return [workspaceRefId, workspaceRef && (!ownLabel || shared)
+            ? endings.get(workspaceRef.rootPath.trim()) ?? label : label] as const;
+    }));
 }
 
 const EMPTY_ENDPOINT_REFS: ReadonlyMap<string, WorkspaceRefV1 | null> = new Map();
