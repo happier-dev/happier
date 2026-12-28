@@ -84,6 +84,12 @@ export const madeByScript = path => owned.some(start => path.startsWith(start))
 
 const nameOf = ({ name, run }) => name ?? (typeof run === 'function' ? run() : run)[0].split('/').at(-1);
 
+/** What a failed writer said. Node prints the line of code that threw before the error itself. */
+export function whyFailed(output, signal, code) {
+  const lines = output.split('\n').map(line => line.trim()).filter(Boolean);
+  return (signal ?? lines.find(line => /^(?:Uncaught )?\w*Error(?: \[\w+\])?: /u.test(line)) ?? lines.find(line => /Error\b|stale|failed|"failures":\[\{/u.test(line)) ?? lines.at(-1) ?? `exit ${code}`).slice(-1000);
+}
+
 /** Runs the writers, or only the first groups. Returns the generated files that changed and the writers that failed. */
 export async function writeGenerated({ log = () => {}, groups = generators.length } = {}) {
   const failed = [];
@@ -99,8 +105,7 @@ export async function writeGenerated({ log = () => {}, groups = generators.lengt
     for (const stream of [child.stderr, child.stdout]) stream.setEncoding('utf8').on('data', text => { output += text; });
     child.on('error', error => { output += error; });
     child.on('close', (code, signal) => {
-      const lines = output.split('\n').map(line => line.trim()).filter(Boolean);
-      if (code !== 0) failed.push({ name, writes: generator.writes, reason: (signal ?? lines.find(line => /Error\b|stale|failed|"failures":\[\{/u.test(line)) ?? lines.at(-1) ?? `exit ${code}`).slice(-400) });
+      if (code !== 0) failed.push({ name, writes: generator.writes, reason: whyFailed(output, signal, code) });
       log(`${code === 0 ? 'ok    ' : 'FAILED'} ${((Date.now() - started) / 1000).toFixed(1)} s  ${name}`);
       done();
     });

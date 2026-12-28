@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const source = dirname(fileURLToPath(import.meta.url));
 const tooling = join(source, '../..');
 const { diagnostics, importersOf, packagesToCheck, render, untried } = await import('./check.mjs');
+const { whyFailed } = await import('./generated.mjs');
 
 const skip = spawnSync('systemctl', ['--user', 'show-environment']).status !== 0 && 'needs systemd';
 
@@ -442,6 +443,31 @@ test('keeps the failed generated landing visible at the same revision', async t 
   assert.equal(git('show', 'origin/v0.3:made.json'), 'made\n');
   assert.match(recovered, /generated\*\*: green/u);
   assert.doesNotMatch(recovered, /standing still|delivery refused/u);
+
+  // A generator that fails is named with its message. After a quarter of an hour the line asks the coordinator.
+  const note = join(out, 'NOW.md');
+  writeFileSync(note, '# Now\n');
+  writeFileSync(join(worker, 'repo/scripts/landed/generated.mjs'), `
+    export const writeGenerated = () => ({ changed: [], failed: [{ name: 'plugins.ts', writes: ['made.json'], reason: "Error: Plugin 'notes' changed 'list'" }] });`);
+  write('source.txt', 'newer source\n');
+  push('fix: change the source again');
+  writeFileSync(join(worker, 'repo/made.json'), 'old\n');
+  git('-C', join(worker, 'repo'), 'pull', '--ff-only');
+  await round();
+  assert.match(readFileSync(note, 'utf8'), /generated files: standing still[^\n]*plugins\.ts: Error: Plugin 'notes' changed 'list'/u);
+  const stateFile = join(out, 'landed-state.json');
+  const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+  state.still.since -= 16 * 60_000;
+  writeFileSync(stateFile, JSON.stringify(state));
+  await round();
+  assert.match(readFileSync(note, 'utf8'), /generated files: NEEDS P03: standing still[^\n]*plugins\.ts/u);
+});
+
+test('names a failed generator by its error, not by the line of code that threw it', () => {
+  const output = "/x/manifestAssets.ts:82\n      throw new Error(`Plugin '${id}' changed '${name}' `\n            ^\n\nError: Plugin 'notes' changed 'list' at its published version 3\n    at check (/x/manifestAssets.ts:82:13)\n\nNode.js v24\n";
+  assert.equal(whyFailed(output, null, 1), "Error: Plugin 'notes' changed 'list' at its published version 3");
+  assert.equal(whyFailed('2 files are stale\ndone\n', null, 1), '2 files are stale');
+  assert.equal(whyFailed('', 'SIGKILL', null), 'SIGKILL');
 });
 
 test('the types of the small packages do not hold up the ordinary tests', async t => {

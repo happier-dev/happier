@@ -1000,13 +1000,14 @@ async function follow(folder) {
           delete state[name].notLanded;
         }
         appendFileSync(join(folder, 'LANDED.log'), `${clock(Date.now())} ${landing}\n`);
-        if (/NOT landed|stays: /u.test(landing)) still = landing.replace(/\s*\n\s*/gu, ' | ');
+        if (/NOT landed|stays: /u.test(landing)) still = [landing, ...Object.values(state[name].failures).map(({ text }) => text)].join(' | ').replace(/\s*\n\s*/gu, ' | ');
       }
       // Everybody builds from these files, so the page begins with it, counted from the end of the last good round.
-      // A repeated worker report can have no patches. It cannot resolve a failed landing.
-      if (still) state.still = { since: state.still?.since ?? state.lastGood ?? started, reason: still.slice(0, 1000) };
-      else if (patches || !state[name]?.notLanded) { delete state.still; state.lastGood = Date.now(); }
-      writeOwnLine(join(folder, 'NOW.md'), OWN_LINE, state.still && standsStill(state.still)); // gone after a good round
+      // A repeated worker report can have no patches. It cannot resolve a failed landing or a failed generator.
+      if (still) state.still = { since: state.still?.since ?? state.lastGood ?? started, reason: still.slice(0, 2000) };
+      else if (patches || !(state[name]?.notLanded || Object.keys(state[name]?.failures ?? {}).length)) { delete state.still; state.lastGood = Date.now(); }
+      // Gone after a good round. No Stack starts anew without these files, so after a quarter of an hour the coordinator is asked.
+      writeOwnLine(join(folder, 'NOW.md'), OWN_LINE, state.still && `${Date.now() - state.still.since > 15 * MINUTE ? 'NEEDS P03: ' : ''}${standsStill(state.still)}`);
       publish();
       await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
     }
