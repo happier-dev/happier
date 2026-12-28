@@ -190,6 +190,7 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
     buildHostActions: (host: RemoteHost) => ItemAction[];
     saveHost: (input: Readonly<{
         remoteHost: RemoteHost;
+        expectedRevision: number | 'absent' | null;
         localOverrides: RemoteHostLocalOverrides | null;
         credentialChanges?: RemoteHostCredentialChanges;
         accountDirty?: boolean;
@@ -397,6 +398,7 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
 
 
     const saveHost = React.useCallback(async (input: Readonly<{ remoteHost: RemoteHost;
+        expectedRevision: number | 'absent' | null;
         localOverrides: RemoteHostLocalOverrides | null; credentialChanges?: RemoteHostCredentialChanges;
         accountDirty?: boolean }>): Promise<RemoteHostSaveReceipt> => {
         if (!scope || !canMutate || catalogRevision === null) return { ok: false };
@@ -421,8 +423,12 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
                         return { ok: true, revision: current.revision, host, localOverrides: 'pending' };
                     }
                 }
+                if (input.expectedRevision === null) {
+                    Modal.alert(t('common.error'), t('approvals.conflictFailure'));
+                    return { ok: false };
+                }
                 const prepared = await prepareRemoteHostSaveInContext(account, { host: input.remoteHost,
-                    expectedRevision: catalogRevision, credentialChanges: input.credentialChanges });
+                    expectedRevision: input.expectedRevision, credentialChanges: input.credentialChanges });
                 try {
                     account.assertCurrent();
                     const result = await executeAction('remote_hosts.save', prepared.input);

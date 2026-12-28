@@ -66,6 +66,7 @@ const RemoteHostEditorPage = React.memo(function RemoteHostEditorPage(props: Rea
     const localOverrides = React.useMemo(() => (host ? getRemoteHostLocalOverrides(host.id) : null), [host]);
     const editor = useRemoteHostEditor({
         remoteHost: host,
+        catalogRevision: collection.catalogRevision,
         localOverrides,
         secretMaterialAllowed: collection.secretMaterialAllowed,
     });
@@ -95,7 +96,7 @@ const RemoteHostEditorPage = React.memo(function RemoteHostEditorPage(props: Rea
             const receipt = await collection.saveHost({ ...payload, accountDirty: editor.accountDirty });
             if (!receipt.ok || receipt.localOverrides === 'retired') return false;
             const localOverridesSaved = receipt.localOverrides === 'saved';
-            editor.markSaved({ localOverridesSaved, remoteHost: receipt.host });
+            editor.markSaved({ localOverridesSaved, account: editor.accountDirty ? receipt : undefined });
             if (isNew && localOverridesSaved) setPendingHref(remoteHostHref(payload.remoteHost.id));
             return localOverridesSaved;
         } finally { setSaving(false); }

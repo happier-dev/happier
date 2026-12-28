@@ -777,7 +777,7 @@ await import('./collection/remoteHostsCollectionController');
             id: 'host-b',
             name: 'Build box',
         };
-        await act(async () => { await controller.saveHost({ remoteHost: addedHost, localOverrides: null }); });
+        await act(async () => { await controller.saveHost({ remoteHost: addedHost, expectedRevision: controller.catalogRevision, localOverrides: null }); });
 
         const afterUpsert = remoteHostsState.value;
         expect(afterUpsert).toHaveLength(3);

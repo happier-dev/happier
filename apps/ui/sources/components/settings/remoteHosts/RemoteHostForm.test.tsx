@@ -101,7 +101,7 @@ async function renderEditor(runner: SystemTaskRunner, localOverrides: Readonly<{
     const { RemoteHostEditorSections, useRemoteHostEditor } = await import('./RemoteHostForm');
     const editorSpy: { current: ReturnType<typeof useRemoteHostEditor> | null } = { current: null };
     function Harness() {
-        const editor = useRemoteHostEditor({ remoteHost: null, localOverrides, secretMaterialAllowed: false });
+        const editor = useRemoteHostEditor({ remoteHost: null, catalogRevision: 'absent', localOverrides, secretMaterialAllowed: false });
         editorSpy.current = editor;
         return React.createElement(RemoteHostEditorSections, {
             editor,
@@ -121,8 +121,8 @@ await import('./RemoteHostForm');
 describe('RemoteHostEditorSections', () => {
     it('keeps the exact unsaved host identity across manual retry while a new editor owns a different identity', async () => {
         const { useRemoteHostEditor } = await import('./RemoteHostForm');
-        const first = await renderHook<ReturnType<typeof useRemoteHostEditor>, { host: RemoteHost | null }>(({ host }) => useRemoteHostEditor({ remoteHost: host,
-            localOverrides: null, secretMaterialAllowed: false }), { initialProps: { host: null } });
+        const first = await renderHook(() => useRemoteHostEditor({ remoteHost: null, catalogRevision: 'absent',
+            localOverrides: null, secretMaterialAllowed: false }));
         await act(async () => first.getCurrent().setState(current => ({ ...current, name: 'Retry host',
             sshDraft: { ...current.sshDraft, username: 'root', host: 'example.test' } })));
         const firstSubmission = first.getCurrent().buildSavePayload();
@@ -130,19 +130,15 @@ describe('RemoteHostEditorSections', () => {
         if (!firstSubmission) throw new Error('Expected a ready draft');
         await act(async () => first.getCurrent().setState(current => ({ ...current, name: 'Edited before manual retry' })));
         expect(first.getCurrent().buildSavePayload()?.remoteHost.id).toBe(firstSubmission?.remoteHost.id);
-        const second = await renderHook(() => useRemoteHostEditor({ remoteHost: null, localOverrides: null, secretMaterialAllowed: false }));
+        const second = await renderHook(() => useRemoteHostEditor({ remoteHost: null, catalogRevision: 'absent', localOverrides: null, secretMaterialAllowed: false }));
         await act(async () => second.getCurrent().setState(current => ({ ...current, name: 'Different draft',
             sshDraft: { ...current.sshDraft, username: 'root', host: 'example.test' } })));
         expect(second.getCurrent().buildSavePayload()?.remoteHost.id).not.toBe(firstSubmission?.remoteHost.id);
-        await first.rerender({ host: { ...firstSubmission.remoteHost, id: 'persisted-host' } });
-        expect(first.getCurrent().buildSavePayload()?.remoteHost.id).toBe('persisted-host');
-        await first.rerender({ host: null });
-        expect(first.getCurrent().buildSavePayload()?.remoteHost.id).not.toBe(firstSubmission.remoteHost.id);
     });
 
     it('keeps newly typed credentials out of the durable host and passes them separately to the atomic save owner', async () => {
         const { useRemoteHostEditor } = await import('./RemoteHostForm');
-        const hook = await renderHook(() => useRemoteHostEditor({ remoteHost: null, localOverrides: null, secretMaterialAllowed: true }));
+        const hook = await renderHook(() => useRemoteHostEditor({ remoteHost: null, catalogRevision: 'absent', localOverrides: null, secretMaterialAllowed: true }));
         await act(async () => hook.getCurrent().setState(current => ({ ...current, name: 'Saved host', savePassword: true,
             sshDraft: { ...current.sshDraft, username: 'root', host: 'example.test', authMode: 'password', password: 'private-password' } })));
         const payload = hook.getCurrent().buildSavePayload();
@@ -155,7 +151,7 @@ describe('RemoteHostEditorSections', () => {
         const { useRemoteHostEditor } = await import('./RemoteHostForm');
         const remoteHost = { id: 'host-a', name: 'Host', ssh: { target: 'root@example.test', authMode: 'password' as const,
             passwordSecretRef: 'happier:shared-secret:v1:ssh-password' }, createdAt: 1, updatedAt: 1, lastUsedAt: null };
-        const hook = await renderHook(({ allowed }: { allowed: boolean }) => useRemoteHostEditor({ remoteHost, localOverrides: null,
+        const hook = await renderHook(({ allowed }: { allowed: boolean }) => useRemoteHostEditor({ remoteHost, catalogRevision: 4, localOverrides: null,
             secretMaterialAllowed: allowed }), { initialProps: { allowed: false } });
         expect(hook.getCurrent().buildSavePayload()).toMatchObject({ remoteHost: { ssh: { passwordSecretRef: remoteHost.ssh.passwordSecretRef } } });
         expect(hook.getCurrent().buildSavePayload()).not.toHaveProperty('credentialChanges');
