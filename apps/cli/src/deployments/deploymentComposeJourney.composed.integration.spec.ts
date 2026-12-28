@@ -3835,7 +3835,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             try { for (const dispose of cleanup.reverse()) await dispose(); }
             finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
         }
-    // The real multi-hop body measured 120.6s before B/rollback; leave headroom
-    // for those native/process hops within this test's budget.
-    }, 300_000);
+    // The whole body measured 317 s on a worker: real deploys, a rollback, then
+    // two more apps. The rest is headroom for a slower computer.
+    }, 600_000);
 });
