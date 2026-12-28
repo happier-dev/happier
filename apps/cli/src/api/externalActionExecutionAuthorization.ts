@@ -2068,7 +2068,9 @@ async function prepareOriginalAccountAction(
         }
       } catch (error) {
         input.signal?.throwIfAborted();
-        return parseActionExecuteFailure(error) ?? unavailableAccountRead(error) ?? fail('content_unavailable');
+        return parseActionExecuteFailure(error)
+          ?? parseActionExecuteFailure(error instanceof Error ? error.cause : undefined)
+          ?? unavailableAccountRead(error) ?? fail('content_unavailable');
       }
     }
   }

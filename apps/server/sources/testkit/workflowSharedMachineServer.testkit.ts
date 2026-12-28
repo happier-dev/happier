@@ -1,12 +1,13 @@
 import { installationXWingSeedFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol';
+import { decodeBase64, type WorkflowDefinitionV1 } from '@happier-dev/protocol';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { setMachineAccessGrantInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { makeShareEligibleForTest } from './shareEligibility.testkit';
-import { createEnrolledE2eeFixtureAccount } from './accountEncryption';
+import { createEnrolledE2eeFixtureAccount, sealResourceRecipientEnvelopeFixture } from './accountEncryption';
+import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { materializeWorkflowAcceptedSnapshotFixture } from './workflowAcceptedSnapshot';
@@ -14,8 +15,14 @@ import { fetchOtherComputerSignIn } from './otherComputerSignIn.testkit';
 import { startWorkflowApprovedOperationServer } from './workflowApprovedOperationServer.testkit';
 
 /** Existing real HTTP/auth/storage fixture, with the grant owned by Machine access. */
-export async function startWorkflowSharedMachineServer(input: Readonly<{ encryptedGuest?: true }> = {}) {
-    const server = await startWorkflowApprovedOperationServer({ workflowSessions: true });
+export type WorkflowSharedMachineServerInput = Readonly<{
+    encryptedGuest?: true;
+    splitEncryptedOwners?: NonNullable<Parameters<typeof startWorkflowApprovedOperationServer>[0]>['e2ee'];
+}>;
+
+export async function startWorkflowSharedMachineServer(input: WorkflowSharedMachineServerInput = {}) {
+    const server = await startWorkflowApprovedOperationServer({ workflowSessions: true,
+        ...(input.splitEncryptedOwners ? { e2ee: input.splitEncryptedOwners, secondMachineOwner: 'e2ee' } : {}) });
     try {
         const encryptedGuest = input.encryptedGuest ? await createEnrolledE2eeFixtureAccount() : null;
         const guest = encryptedGuest ?? await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -28,11 +35,23 @@ export async function startWorkflowSharedMachineServer(input: Readonly<{ encrypt
             installationXWingSeeds.set(machine.id, installationXWingSeedFixture(machine.keys.publicKey));
         }
         const foreign = await server.createForeignAccount();
-        await makeShareEligibleForTest(server.accountId, guest.id);
+        for (const ownerId of new Set(server.machines.map(machine => machine.accountId))) {
+            await makeShareEligibleForTest(ownerId, guest.id);
+        }
         for (const machine of server.machines) {
-            const result = await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: server.accountId,
-                machineId: machine.id, principal: { kind: 'account', accountId: guest.id }, level: 'view' }));
+            const result = await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: machine.accountId,
+                machineId: machine.id, principal: { kind: 'account', accountId: guest.id },
+                level: input.splitEncryptedOwners ? 'admin' : 'view' }));
             if (result.kind !== 'saved') throw new Error('shared_workflow_fixture_grant_unavailable');
+            if (input.splitEncryptedOwners && machine.contentKey) {
+                const envelope = await sealResourceRecipientEnvelopeFixture(guest.id, 'machine', machine.contentKey);
+                const stored = await db.machine.findUniqueOrThrow({ where: { id: machine.id }, select: { dataEncryptionKey: true } });
+                if (!stored.dataEncryptionKey) throw new Error('shared_workflow_fixture_machine_key_unavailable');
+                await db.machineKeyEnvelope.create({ data: { machineId: machine.id, recipientAccountId: guest.id,
+                    encryptedDataKey: Uint8Array.from(decodeBase64(envelope.encryptedDataKey)),
+                    machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(stored.dataEncryptionKey),
+                    recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
+            }
         }
         const currentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
             where: { id: guest.id }, select: automationAccountCurrentnessSelect }));
