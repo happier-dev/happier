@@ -1332,7 +1332,8 @@ export const DeploymentEnvironmentDetail = React.memo(
           return manage && copy && deploymentCopyLatestBackupServices(detail).includes(service) ? () => copy(detail, { service, snapshotId }) : null;
         },
         onOpenServiceLogs: logsOffered ? openLogs : undefined,
-        onOpenRecovery: (destination) => openTab('settings', destination === 'backupSetup' ? 'backups' : 'registry'),
+        onOpenRecovery: (destination) => destination === 'logs' ? openTab('overview')
+          : openTab('settings', destination === 'backupSetup' ? 'backups' : 'registry'),
       });
     } : null;
     const moveEligibility = readDeploymentMoveEligibility(detail, runtime, activeReceipt, lifetime);

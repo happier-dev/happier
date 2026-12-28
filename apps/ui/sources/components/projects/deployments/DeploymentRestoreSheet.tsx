@@ -77,7 +77,7 @@ export type DeploymentRestoreSheetInput = Readonly<{
   /** A held approval continues on the page's one approval handle. */
   onApproval: (artifactId: string) => void;
   /** Existing destinations for registry and backup settings. */
-  onOpenRecovery?: (destination: 'registryCredentials' | 'backupSetup') => void;
+  onOpenRecovery?: (destination: 'registryCredentials' | 'backupSetup' | 'logs') => void;
   onRestoreInCopy?: (service: string, snapshotId?: string) => (() => void) | null;
   onOpenServiceLogs?: (service: string) => void;
   /**
