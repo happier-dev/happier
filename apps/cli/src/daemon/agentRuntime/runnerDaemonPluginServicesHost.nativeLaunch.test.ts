@@ -539,8 +539,14 @@ describe('runner native launch authority', () => {
                     resolveExecutable: async () => ({ command: process.execPath }),
                     authorizeLaunch: (request, options) => authorizeResolvedAgentNativeExecLaunchForHost(runnerServices.exec, {
                         command: process.execPath, args: ['-e', `
-                            require('node:http').createServer((req,res)=>res.end('{}')).listen(
-                                Number(process.argv[process.argv.indexOf('--port')+1]), '127.0.0.1');
+                            require('node:http').createServer((req, res) => {
+                                if (req.url !== '/api/info') {
+                                    res.writeHead(404).end();
+                                    return;
+                                }
+                                res.setHeader('content-type', 'application/json');
+                                res.end(JSON.stringify({ version: '2.6.0', pid: process.pid, urls: [], paths: {} }));
+                            }).listen(Number(process.argv[process.argv.indexOf('--port') + 1]), '127.0.0.1');
                         `, '--', ...(request.args ?? [])], cwd: root,
                         env: { REMOVE: 'old', ...request.env }, requiredFiles: request.requiredFiles,
                     }, options?.signal, undefined, 'managedService'),

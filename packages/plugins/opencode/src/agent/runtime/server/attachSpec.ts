@@ -1,7 +1,8 @@
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 import { OPEN_CODE_MANAGED_SERVER_STARTUP_TIMEOUT_MS } from './timeoutPolicy.js';
 import {
-  OPEN_CODE_V2_INFO_PATH,
+  OPEN_CODE_HEALTHY_MARKER_RESPONSE,
+  OPEN_CODE_V2_INFO_PROBE,
   openCodeServerHealthPath,
   type OpenCodeRequestedServerDialect,
 } from './dialect.js';
@@ -72,29 +73,12 @@ export function buildOpenCodeManagedServerAttachSpec(params: Readonly<{
         && params.autoReadiness === 'managedService'
         ? {
             kind: 'http',
-            alternatives: [{
-              target: {
-                kind: 'servicePath',
-                path: OPEN_CODE_V2_INFO_PATH,
-              },
-              response: {
-                kind: 'jsonObject',
-                required: {
-                  version: 'nonEmptyString',
-                  pid: 'nonNegativeInteger',
-                  urls: 'array',
-                  paths: 'object',
-                },
-              },
-            }, {
+            alternatives: [OPEN_CODE_V2_INFO_PROBE, {
               target: {
                 kind: 'servicePath',
                 path: openCodeServerHealthPath('v1'),
               },
-              response: {
-                kind: 'jsonObject',
-                required: { healthy: 'true' },
-              },
+              response: OPEN_CODE_HEALTHY_MARKER_RESPONSE,
             }],
             timeoutMs: 5_000,
           }

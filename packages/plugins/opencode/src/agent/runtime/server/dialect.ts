@@ -1,3 +1,5 @@
+import type { ManagedServiceHttpHealthAlternative, ManagedServiceHttpHealthResponse } from '@happier-dev/plugin-sdk/managed-services';
+
 import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter.js';
 import { OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '../../auth/services/requestAuth/env.js';
@@ -81,6 +83,24 @@ export const OPEN_CODE_V2_HEALTH_PATH = '/api/health';
 /** Released OpenCode 2.0.15 exposes this authenticated server identity route. */
 export const OPEN_CODE_V2_INFO_PATH = '/api/info';
 
+export const OPEN_CODE_HEALTHY_MARKER_RESPONSE = {
+  kind: 'jsonObject',
+  required: { healthy: 'true' },
+} satisfies ManagedServiceHttpHealthResponse;
+
+export const OPEN_CODE_V2_HEALTH_PROBE = {
+  target: { kind: 'servicePath', path: OPEN_CODE_V2_HEALTH_PATH },
+  response: OPEN_CODE_HEALTHY_MARKER_RESPONSE,
+} satisfies ManagedServiceHttpHealthAlternative;
+
+export const OPEN_CODE_V2_INFO_PROBE = {
+  target: { kind: 'servicePath', path: OPEN_CODE_V2_INFO_PATH },
+  response: {
+    kind: 'jsonObject',
+    required: { version: 'nonEmptyString', pid: 'nonNegativeInteger', urls: 'array', paths: 'object' },
+  },
+} satisfies ManagedServiceHttpHealthAlternative;
+
 /**
  * Each dialect probe gets its own short deadline. The managed-service request
  * owner otherwise permits a request to remain open for its general five-minute
@@ -90,13 +110,9 @@ export const OPEN_CODE_V2_INFO_PATH = '/api/info';
 const OPEN_CODE_DIALECT_PROBE_TIMEOUT_MS = 2_000;
 
 /**
- * The liveness route for a resolved owned-server executable. The preview
- * `opencode2` exposes `/api/health`; released `opencode` 2.x exposes
- * `/api/info`. The V1 route is unchanged.
- *
- * One owner for "which health path belongs to this resolved server", shared by the
- * reachable-server probe below and the managed-service readiness declaration in
- * `spawnSpec.ts`, so the two can never disagree.
+ * The first liveness route to try for a resolved executable. The historical
+ * preview name prefers `/api/health`; other V2 names prefer `/api/info`.
+ * The spawn specification tries both V2 routes within one health attempt.
  */
 export function openCodeServerHealthPath(dialect: OpenCodeServerDialect, executablePath?: string): string {
   if (dialect === 'v1') return OPEN_CODE_V1_HEALTH_PATH;

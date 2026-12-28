@@ -1141,7 +1141,7 @@ describe('OpenCode server managed-service assembly', () => {
   it('keeps explicit V2 authoritative for readiness and the first session request when released opencode exposes both surfaces', async () => {
     // Released OpenCode at the pinned comparator mounts both health surfaces.
     // Re-probing that child would select V1 from `/global/health`, despite the
-    // explicit V2 launch contract that also selected `/api/health` readiness.
+    // explicit V2 launch contract with its own readiness probes.
     const requests: string[] = [];
     const ctx = createContextFixture({
       managedServerBaseUrl: 'http://127.0.0.1:49210',
@@ -1193,9 +1193,12 @@ describe('OpenCode server managed-service assembly', () => {
       expect(vi.mocked(ctx.managedServices.supervise).mock.calls[0]?.[0]?.mode).toMatchObject({
         launch: { executable: { kind: 'systemTool', id: 'opencode-cli-v2' } },
       });
-      expect(vi.mocked(ctx.managedServices.supervise).mock.calls[0]?.[0]?.healthCheck).toEqual({
+      expect(vi.mocked(ctx.managedServices.supervise).mock.calls[0]?.[0]?.healthCheck).toMatchObject({
         kind: 'http',
-        target: { kind: 'servicePath', path: '/api/info' },
+        alternatives: [
+          { target: { kind: 'servicePath', path: '/api/info' } },
+          { target: { kind: 'servicePath', path: '/api/health' } },
+        ],
         timeoutMs: 5_000,
       });
       expect(requests[0]).toBe('/api/session');

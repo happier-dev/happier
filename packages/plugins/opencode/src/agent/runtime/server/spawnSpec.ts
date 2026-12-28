@@ -14,7 +14,13 @@ import {
 } from '../../auth/services/requestAuth/env.js';
 import type { OpenCodeSystemToolId } from '../../systemTool.js';
 import { OPEN_CODE_MANAGED_SERVER_STARTUP_TIMEOUT_MS } from './timeoutPolicy.js';
-import { openCodeServerHealthPath, type OpenCodeServerDialect } from './dialect.js';
+import {
+  OPEN_CODE_V2_HEALTH_PROBE,
+  OPEN_CODE_V2_INFO_PATH,
+  OPEN_CODE_V2_INFO_PROBE,
+  openCodeServerHealthPath,
+  type OpenCodeServerDialect,
+} from './dialect.js';
 import {
   mergeOpenCodeConfigContent,
   readOpenCodeConfigPart,
@@ -128,10 +134,8 @@ export function buildOpenCodeManagedLaunchEnvironment(
  * Session runtime and the External Sessions browse surface describe the same
  * process the same way and cannot drift apart.
  *
- * `dialect` and `healthPath` come from the same resolved executable decision.
- * Preview `opencode2` uses `/api/health`; released `opencode` 2.x uses
- * `/api/info`. Every caller — Session runtime and External Sessions browse —
- * uses the provider-owned `resolveOpenCodeManagedServerDialect` result.
+ * The executable resolution supplies the dialect and preferred health path.
+ * Both V2 response shapes are valid regardless of the executable's name.
  */
 export function buildOpenCodeManagedServerSpawnSpec(params: Readonly<{
   id: string;
@@ -167,6 +171,7 @@ export function buildOpenCodeManagedServerSpawnSpec(params: Readonly<{
       .map(provider => params.dialect === 'v1' ? resolveOpenCodeRequestAuthPluginPath(configHome, provider)
         : resolveOpenCodeRequestAuthV2PluginSourcePath(configHome, provider))
     : [];
+  const healthPath = params.healthPath ?? openCodeServerHealthPath(params.dialect);
   return {
     id: params.id,
     mode: {
@@ -195,10 +200,13 @@ export function buildOpenCodeManagedServerSpawnSpec(params: Readonly<{
     },
     healthCheck: {
       kind: 'http',
-      target: {
-        kind: 'servicePath',
-        path: params.healthPath ?? openCodeServerHealthPath(params.dialect),
-      },
+      ...(params.dialect === 'v2'
+        ? {
+            alternatives: healthPath === OPEN_CODE_V2_INFO_PATH
+              ? [OPEN_CODE_V2_INFO_PROBE, OPEN_CODE_V2_HEALTH_PROBE]
+              : [OPEN_CODE_V2_HEALTH_PROBE, OPEN_CODE_V2_INFO_PROBE],
+          }
+        : { target: { kind: 'servicePath', path: healthPath } }),
       timeoutMs: 5_000,
     },
     clientAccess: {

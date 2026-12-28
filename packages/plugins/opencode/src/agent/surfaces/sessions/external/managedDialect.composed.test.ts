@@ -131,7 +131,10 @@ describe('managed External Sessions dialect', () => {
 
     expect(spec?.healthCheck).toMatchObject({
       kind: 'http',
-      target: { kind: 'servicePath', path: '/api/health' },
+      alternatives: [
+        { target: { kind: 'servicePath', path: '/api/health' } },
+        { target: { kind: 'servicePath', path: '/api/info' } },
+      ],
     });
     expect(resolve).toHaveBeenCalledOnce();
   });

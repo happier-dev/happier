@@ -85,10 +85,8 @@ function readOwnedBrowseServer(
  * does.
  *
  * - No configured base URL — Happier spawns a data-root-scoped server and
- *   mints its own credential. Its readiness route comes from the executable the
- *   host resolves for that spawn, through the same owner the Session runtime
- *   uses, because preview `opencode2` and released `opencode` 2.x use distinct
- *   `/api` readiness routes and neither mounts the V1 `/global/*` route.
+ *   mints its own credential. The shared spawn specification uses the
+ *   resolved executable to select the generation and order the V2 readiness probes.
  * - A configured base URL — the user's own process; Happier attaches to it and
  *   the host applies the password the user recorded, if any. With no trustworthy
  *   local executable fact, readiness uses authenticated shaped responses from
@@ -135,12 +133,8 @@ export async function resolveOpenCodeExternalSessionsManagedService(
 /**
  * Which OpenCode surface the External Sessions reads for this source must speak.
  *
- * Same fact, same owner as the readiness route above: for a server Happier
- * spawns, the resolved executable decides both, so a browse-owned `opencode2`
- * child is declared healthy on `/api/health` *and* read over `/api/*`.
- *
- * A server Happier did not spawn is identified through authenticated, shaped
- * responses: released V2 exposes `/api/info`, while V1 exposes
+ * The managed endpoint reader identifies the server through authenticated,
+ * shaped responses: released V2 exposes `/api/info`, while V1 exposes
  * `/global/health`. A generic successful response is deliberately insufficient
  * because an unrelated route may answer with HTML or another contract.
  */

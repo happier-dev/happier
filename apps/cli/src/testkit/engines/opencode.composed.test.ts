@@ -20,6 +20,39 @@ const withOpenCodeV2Engine: typeof withOpenCodeEngine = run => withOpenCodeEngin
 describeEngine('OpenCode', withOpenCodeEngine, undefined, withOpenCodeEngine, { name: 'V2', withEngine: withOpenCodeV2Engine });
 describeEngineEffort('OpenCode V2', withOpenCodeV2Engine, 'default');
 
+describe.each([
+  { executable: 'opencode', shape: 'release' },
+  { executable: 'opencode2', shape: 'release' },
+  { executable: 'opencode', shape: 'preview' },
+  { executable: 'opencode2', shape: 'preview' },
+  { executable: 'opencode', shape: 'v1' },
+] as const)('managed $executable with $shape readiness', startup => {
+  const withStartup = (run: Parameters<typeof withOpenCodeEngine>[0]) =>
+    withOpenCodeEngine(run, startup.shape === 'v1' ? 'managed' : 'managed-v2', startup);
+
+  it.each([['Session', openSession], ['Run', startRun]] as const)('answers the first message in a %s', (_surface, start) =>
+    withStartup(async engine => {
+      const conversation = await start(engine, 'First message');
+      try {
+        const outcome = conversation.outcome();
+        await Promise.race([
+          outcome.then(value => expect(value).toEqual(COMPLETED)),
+          vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1)),
+        ]);
+        await engine.vendor.say('Ready to answer.');
+        await engine.vendor.finishTurn();
+        expect(await outcome).toEqual(COMPLETED);
+        expect(conversation.shown()).toContain('Ready to answer.');
+      } finally {
+        await conversation.dispose();
+      }
+    }));
+
+  it('starts the managed Browse server', () => withStartup(async ({ vendor }) => {
+    expect(await vendor.startManagedBrowse()).toMatchObject({ state: 'healthy' });
+  }));
+});
+
 it('settles an OpenCode V2 output limit with the partial result and accepts the next Run input', () => withOpenCodeV2Engine(async engine => {
   const run = await startRun(engine, 'First prompt');
   try {

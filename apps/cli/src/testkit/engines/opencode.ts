@@ -1,8 +1,15 @@
 import { createOpenCodeAgentRuntime } from '../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
+import { resolveOpenCodeExternalSessionsManagedService } from '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/managedServer';
 import { OPEN_CODE_SYSTEM_TOOL_ID } from '../../../../../packages/plugins/opencode/src/agent/systemTool';
 import { createContextFixture, managedServiceHandle, unsetAccountSettings } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
+import type { PluginProcessHandle, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { AgentExternalSessionsManagedEndpointRead } from '@happier-dev/plugin-sdk/sessions/external';
 import type { ManagedServiceHandle, ManagedServiceRequest, ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { associateSupervisedPluginProcessHandleForHost } from '@/plugins/runtime/exec/processSupervisor';
+import { createUnavailableManagedServices } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
+import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
+import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { fillRecording } from './recordings/fill';
 import { createUnreadEventReport } from './recordings/unreadEvents';
@@ -62,6 +69,7 @@ export type OpenCodeVendor = SimulatedVendor & {
   finishTurnAndDrainEvents(): Promise<void>;
   finishV2AtOutputLimit(): void;
   readHistory: AgentExternalSessionsManagedEndpointRead;
+  startManagedBrowse(): Promise<ReturnType<ManagedServiceHandle['snapshot']>>;
   dropNextPromptResponse(): void;
   failNextPromptWithServerError(): void;
   freeze(): { stopRequested: Promise<void>; release(): void };
@@ -83,9 +91,11 @@ export type OpenCodeQuestion = Readonly<{ header: string; question: string; mult
 export const withOpenCodeEngine = (
   run: (engine: SimulatedEngine & { vendor: OpenCodeVendor }) => Promise<void>,
   serverMode?: 'attached' | 'managed' | 'attached-healthy' | 'managed-v2',
+  startup?: Readonly<{ executable: 'opencode' | 'opencode2'; shape: 'release' | 'preview' | 'v1' }>,
 ) => withTempDir('happier-engine-opencode-', async cwd => {
   const v2 = serverMode === 'managed-v2';
   const v1Mode = v2 ? undefined : serverMode;
+  const version = startup?.shape === 'release' ? '2.6.0' : V2_VERSION;
   const baseUrl = 'http://127.0.0.1:4096';
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
@@ -296,7 +306,7 @@ export const withOpenCodeEngine = (
     return result();
   };
 
-  const supervise = async (spec: ManagedServiceSpec): Promise<ManagedServiceHandle> => {
+  const startVendor = async (spec: ManagedServiceSpec): Promise<ManagedServiceHandle> => {
     const streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
     let alive = true;
     let explicitlyStopped = false;
@@ -370,7 +380,10 @@ export const withOpenCodeEngine = (
       }
       if (v2) {
         const noContent = () => ({ ...answer(null, 204), body: null });
-        if (path === '/api/info') return answer({ version: V2_VERSION, pid: process.pid, urls: [baseUrl] });
+        if (path === '/api/health' && startup?.shape === 'preview') return answer({ healthy: true });
+        if (path === '/api/info' && startup?.shape !== 'preview') {
+          return answer({ version, pid: process.pid, urls: [baseUrl], paths: { config: cwd } });
+        }
         if (path === '/api/session/active') return answer({ data: turn ? { [turn.sessionID]: { type: 'running' } } : {} });
         if (path === '/api/session') return answer({ data: Array.from(conversations.keys(), id => ({ id, location })) });
         if (path === '/api/plugin') return answer({ location, data: [{ id: 'models-dev' }] });
@@ -464,7 +477,10 @@ export const withOpenCodeEngine = (
   };
 
   const unreadEvents = createUnreadEventReport('OpenCode');
-  const { exec, logger: fixtureLogger, storage } = createContextFixture({ managedServerBaseUrl: baseUrl });
+  const { exec, logger: fixtureLogger, storage } = createContextFixture({
+    managedServerBaseUrl: baseUrl,
+    ...(startup ? { systemToolExecutablePath: `/usr/local/bin/${startup.executable}` } : {}),
+  });
   const engineExec: Pick<typeof exec, 'systemTools' | 'run'> = serverMode ? {
     systemTools: { ...exec.systemTools, async resolve(request) {
       return { ...await exec.systemTools.resolve(request), executable: { kind: 'systemTool', id: OPEN_CODE_SYSTEM_TOOL_ID } };
@@ -473,13 +489,75 @@ export const withOpenCodeEngine = (
       if (spec.args?.join(' ') !== '--version') throw new Error('Expected the OpenCode version command');
       return {
         termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
-        stdout: new TextEncoder().encode(v2 ? `${V2_VERSION}\n` : '1.19.6\n'),
+        stdout: new TextEncoder().encode(v2 ? `${version}\n` : '1.19.6\n'),
         stderr: new Uint8Array(),
         stdoutTruncated: false,
         stderrTruncated: false,
       };
     },
   } : exec;
+  const hostExec = { ...createUnavailablePluginServices().exec, ...exec, ...engineExec };
+  const supervise = async (spec: ManagedServiceSpec): Promise<ManagedServiceHandle> => {
+    const vendor = await startVendor(spec);
+    if (!startup) return vendor;
+    const processExit: PluginProcessResult = {
+      termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+      stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+    };
+    const exited = Promise.withResolvers<PluginProcessResult>();
+    const child: PluginProcessHandle = {
+      write: async () => {},
+      closeStdin: async () => {},
+      wait: () => exited.promise,
+      async waitForExit() { return (await exited.promise).termination; },
+      onOutput: () => ({ dispose() {} }),
+      async dispose() {
+        await vendor.dispose();
+        exited.resolve(processExit);
+      },
+    };
+    associateSupervisedPluginProcessHandleForHost(child, { pid: 24_001 });
+    const spawnExec = { ...hostExec, spawn: async () => child };
+    const owner = createManagedServicesOwner({
+      dependencies: createUnavailableManagedServices().dependencies,
+      resolveScope: scope => scope,
+      registerRawForRedaction: () => {},
+      processSupervisorHost: createManagedServiceProcessSupervisorHost({
+        reservePort: async host => ({ host, port: 4096, release: async () => {} }),
+        fetch: async input => {
+          const url = new URL(String(input));
+          const response = await vendor.request({ pathAndQuery: url.pathname + url.search });
+          return new Response(response.body as ReadableStream<Uint8Array> | null, { status: response.status, headers: response.headers });
+        },
+      }),
+    });
+    try {
+      const handle = await owner.bindScope({
+        occurrenceId: 'engine-opencode',
+        pluginId: 'happier.agent.opencode',
+        contributionQualifiedId: 'happier.agent.opencode/agents/opencode',
+        operationId: 'engine-startup',
+        isOccurrenceCurrent: () => true,
+      }, spawnExec).supervise({
+        ...spec,
+        // All health responses are immediate. Keep the negative fixture short.
+        startupTimeoutMs: 300,
+      });
+      return {
+        ...vendor,
+        snapshot: () => handle.snapshot(),
+        waitUntilHealthy: options => handle.waitUntilHealthy(options),
+        async dispose() {
+          await owner.dispose();
+          await child.dispose();
+        },
+      };
+    } catch (error) {
+      await owner.dispose();
+      await child.dispose();
+      throw error;
+    }
+  };
   const logger = { ...fixtureLogger, debug(message: string, fields?: Readonly<Record<string, unknown>>) {
     if (message === 'Unread OpenCode server event') unreadEvents.observe(fields?.type);
   } };
@@ -500,6 +578,20 @@ export const withOpenCodeEngine = (
         return { stopRequested, release: () => server.stop() };
       },
       say,
+      async startManagedBrowse() {
+        const spec = await resolveOpenCodeExternalSessionsManagedService({
+          source: { kind: 'opencodeServer', managedEndpoint: true, directory: cwd },
+          exec: hostExec,
+        });
+        if (!spec) throw new Error('Expected a Browse-owned OpenCode service');
+        const service = await supervise(spec);
+        try {
+          await service.waitUntilHealthy();
+          return service.snapshot();
+        } finally {
+          await service.dispose();
+        }
+      },
       holdNextHistoryRead() {
         let release!: () => void;
         const held = new Promise<void>(resolve => { release = resolve; });

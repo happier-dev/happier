@@ -36,7 +36,10 @@ describe('resolveOpenCodeManagedServerDialect', () => {
       systemToolId: 'opencode-cli',
       ...result,
     });
-    expect(spec.healthCheck).toMatchObject({ target: { kind: 'servicePath', path: '/api/info' } });
+    expect(spec.healthCheck).toMatchObject({ alternatives: [
+      { target: { kind: 'servicePath', path: '/api/info' } },
+      { target: { kind: 'servicePath', path: '/api/health' } },
+    ] });
   });
 
   it.each(['2.0.15\n', 'opencode v2.0.20\n'])('uses the installed opencode version even when Stable selected that command (%s)', async (version) => {
