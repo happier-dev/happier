@@ -43,6 +43,7 @@ import type {
 import { getFallbackBoundaryRect, measureDomRectInWindow, measureInWindow, measureLayoutRelativeTo } from './measure';
 import { useReportOpenMenuRect } from '../overlays/openMenuRects';
 import { useWebPopoverContentMeasure } from './useWebPopoverContentMeasure';
+import { focusWithoutScrolling, useWebOpeningFocus, type FocusableForOpen } from './useWebOpeningFocus';
 import { resolvePortalRelativeAnchorRect } from './resolvePortalRelativeAnchor';
 import { PopoverBackdrop } from './backdrop';
 import { HOVER_CARD_PORTAL_Z_INDEX, POPOVER_PORTAL_Z_INDEX, tryRenderWebPortal, useNativeOverlayPortalNode } from './portal';
@@ -101,27 +102,6 @@ export const CONTENT_SIZED_POPOVER_WIDTH = {
     minPx: 240,
     maxPx: 360,
 } as const;
-const WEB_POPOVER_FOCUSABLE_SELECTOR = [
-    'button:not([disabled])',
-    '[href]',
-    'input:not([disabled])',
-    'select:not([disabled])',
-    'textarea:not([disabled])',
-    '[tabindex]:not([tabindex="-1"])',
-].join(',');
-
-type FocusableForOpen = { focus?: (options?: FocusOptions) => void };
-
-/**
- * Moves focus into an opening popover without scrolling. The popover is focused before it is
- * measured and placed, so a scrolling focus makes the browser scroll the page to reveal the
- * still-unplaced popover: the whole app jumps sideways for a frame and then snaps back.
- */
-function focusWithoutScrolling(target: FocusableForOpen): void {
-    if (Platform.OS === 'web') target.focus?.({ preventScroll: true });
-    else target.focus?.();
-}
-
 function readNumericStyleValue(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
@@ -968,77 +948,10 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         focusWithoutScrolling(target);
         return true;
     }, [initialFocusRefProp]);
-    const openingFocus = React.useRef({ autoFocusOnOpen, focusInitialTarget, getContentDomElement });
-    openingFocus.current = { autoFocusOnOpen, focusInitialTarget, getContentDomElement };
+    const openingFocus = React.useRef({ autoFocusOnOpen, focusInitialTarget });
+    openingFocus.current = { autoFocusOnOpen, focusInitialTarget };
 
-    // Arm cancellation in the opening commit, before the browser can deliver
-    // input to the still-focused field while the asynchronous content is empty.
-    React.useLayoutEffect(() => {
-        if (Platform.OS !== 'web' || !open || !openingFocus.current.autoFocusOnOpen || typeof document === 'undefined') {
-            return;
-        }
-
-        let pending = true;
-        const stopPendingFocus = () => {
-            pending = false;
-            observer?.disconnect();
-            document.removeEventListener('keydown', stopPendingFocus, true);
-            document.removeEventListener('pointerdown', stopPendingFocus, true);
-            document.removeEventListener('input', stopPendingFocus, true);
-            document.removeEventListener('focusin', stopPendingFocus, true);
-        };
-
-        const focusFirstInteractiveDescendant = () => {
-            if (!pending) return;
-
-            const content = openingFocus.current.getContentDomElement();
-            const activeElement = document.activeElement;
-            if (content && activeElement && content.contains(activeElement)) {
-                stopPendingFocus();
-                return;
-            }
-
-            // Menus nominate their roving row through the adapter. Prefer it
-            // over generic DOM discovery so controlled radio selection and
-            // initial keyboard focus remain one fact.
-            if (openingFocus.current.focusInitialTarget()) {
-                stopPendingFocus();
-                return;
-            }
-
-            const focusableCandidates = content
-                ? Array.from(content.querySelectorAll<HTMLElement>(WEB_POPOVER_FOCUSABLE_SELECTOR)).filter((candidate) => (
-                    candidate.getAttribute('aria-disabled') !== 'true'
-                    && !candidate.hasAttribute('disabled')
-                ))
-                : [];
-            const target = focusableCandidates.find((candidate) => (
-                candidate.getAttribute('aria-selected') === 'true'
-            )) ?? focusableCandidates[0] ?? null;
-            if (target) {
-                focusWithoutScrolling(target);
-                stopPendingFocus();
-            }
-        };
-
-        // Content may mount after an asynchronous options read, or in a portal
-        // committed after this effect. Observe readiness until the opening focus
-        // intent is fulfilled; any subsequent user input/focus cancels it.
-        const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(focusFirstInteractiveDescendant);
-        observer?.observe(openingFocus.current.getContentDomElement() ?? document.documentElement, {
-            childList: true, subtree: true, attributes: true,
-            attributeFilter: ['disabled', 'aria-disabled', 'tabindex', 'aria-selected'],
-        });
-        document.addEventListener('keydown', stopPendingFocus, true);
-        document.addEventListener('pointerdown', stopPendingFocus, true);
-        document.addEventListener('input', stopPendingFocus, true);
-        document.addEventListener('focusin', stopPendingFocus, true);
-        focusFirstInteractiveDescendant();
-        return stopPendingFocus;
-        // Rendered options and focus adapters may change while this intent is
-        // pending or cancelled. Only another opening, or a press taking over an
-        // open hover preview (`autoFocusOnOpen` turning true), may arm it again.
-    }, [autoFocusOnOpen, open]);
+    useWebOpeningFocus(open && autoFocusOnOpen ? true : null, { focusInitialTarget, getContentDomElement });
 
     React.useEffect(() => {
         if (Platform.OS === 'web' || !open || !openingFocus.current.autoFocusOnOpen) {

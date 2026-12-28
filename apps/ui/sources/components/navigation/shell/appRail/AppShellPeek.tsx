@@ -13,6 +13,7 @@ import {
     type HoverPreviewHandlers,
     type HoverPreviewScope,
 } from '@/components/ui/popover/useHoverPreviewPopover';
+import { useWebOpeningFocus } from '@/components/ui/popover/useWebOpeningFocus';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { AppShellMaterialPlane } from '../appShellMaterialPlane';
@@ -182,12 +183,9 @@ export function AppShellPeekLayer(props: Readonly<{
     const column = columnKind ? props.resolveColumn(columnKind) : null;
     // Focus moves in once the column it asked for has rendered.
     const focusReady = focus && columnKind === peek?.kind;
-    React.useEffect(() => {
-        if (!focusReady || Platform.OS !== 'web') return;
-        const node = layerRef.current as unknown as HTMLElement | null;
-        const target = node?.querySelector?.<HTMLElement>('button, [href], input, [tabindex]:not([tabindex="-1"])');
-        target?.focus();
-    }, [focusReady, peek?.kind]);
+    useWebOpeningFocus(focus ? peek?.kind ?? null : null, {
+        getContentDomElement: () => focusReady ? layerRef.current as unknown as HTMLElement | null : null,
+    });
     if (!context || !shown || !props.resolveColumn(shown.kind)) return null;
     const leaving = peek === null;
     // Not ready in the open column's place: still invisible there, so the open column keeps the pointer.
