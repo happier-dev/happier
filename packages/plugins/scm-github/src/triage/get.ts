@@ -360,7 +360,7 @@ async function readGithubNonAlertTriageGet(
       && rawSurface.observation.currentHeadSha !== read.facts.headRevision;
     const surface = headSuperseded ? undefined : rawSurface;
     const facts = buildGithubStateRowFactsV1({
-      reviewDecision: null,
+      reviewDecision: surface?.reviewDecision ?? null,
       checks: surface == null ? 'unavailable' : projectGithubChecksRowState(surface),
     });
     const baseObservation = Object.freeze({ ...read.observation, snapshot: Object.freeze({
