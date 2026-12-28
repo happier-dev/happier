@@ -15,7 +15,7 @@ import { NavigationChromeTitle } from '@/components/ui/layout/navigationTitleChr
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
-import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
+import { formatRelativeTime, formatRelativeTimeShort, formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { Text } from '@/components/ui/text/Text';
@@ -455,8 +455,8 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presenta
 
 /**
  * The comment count, and the Doc's threads behind it: each names its passage, then who started it and
- * what they wrote, so two threads on one passage read apart. Replies and a changed passage stand at the
- * right. Choosing one shows it beside its passage, or opens it.
+ * what they wrote, so two threads on one passage read apart. Replies, the newest comment's age and a
+ * changed passage stand at the right. Choosing one shows it beside its passage, or opens it.
  */
 function ArtifactThreadsMenu(props: Readonly<{ collaboration: DocCollaboration; open: boolean; onOpenChange: (open: boolean) => void }>) {
     const { theme } = useUnistyles();
@@ -472,24 +472,27 @@ function ArtifactThreadsMenu(props: Readonly<{ collaboration: DocCollaboration; 
             title: thread.quote || comment,
             subtitle: thread.quote ? comment : undefined,
             subtitleLines: 1,
-            accessibilityLabel: [thread.quote, comment, changed, replies].filter(Boolean).join(', '),
-            ...(changed || replies ? { rightElement: (
+            accessibilityLabel: [thread.quote, comment, changed, replies, formatRelativeTime(thread.lastActivityAt)].filter(Boolean).join(', '),
+            rightElement: (
                 <View style={stylesheet.threadMeta}>
                     {changed ? (
                         <Text variant="meta" emphasis="medium" numberOfLines={1} style={{ color: theme.colors.state.warning.textForeground }}>
                             {changed}
                         </Text>
                     ) : null}
-                    {replies ? <Text variant="meta" numberOfLines={1} style={stylesheet.threadReplies}>{replies}</Text> : null}
+                    <Text variant="meta" numberOfLines={1} style={stylesheet.threadReplies}>
+                        {[replies, formatShortRelativeTime(thread.lastActivityAt)].filter(Boolean).join(' · ')}
+                    </Text>
                 </View>
-            ) } : {}),
+            ),
         };
     }), ...collaboration.unreadableThreadIds.map(id => ({
         id, testID: `artifact:comments.thread:${id}`, title: t('session.collaboration.discussion.contentUnavailable'), disabled: true,
     })), ...((collaboration.threads.length > 0 || collaboration.unreadableThreadIds.length > 0) && collaboration.hasLockedGuestComments ? [{
         id: 'locked', testID: 'artifact:comments.locked', title: t('artifacts.browser.passage.threadsTitle'),
         subtitle: t('artifacts.browser.passage.commentsLocked'), subtitleLines: 3, disabled: true,
-    }] : [])], [collaboration.hasLockedGuestComments, collaboration.threads, collaboration.unreadableThreadIds, theme.colors.state.warning.textForeground]);
+    // `open`: the ages are those of the moment the list is opened.
+    }] : [])], [open, collaboration.hasLockedGuestComments, collaboration.threads, collaboration.unreadableThreadIds, theme.colors.state.warning.textForeground]);
     const count = collaboration.openCommentCount;
     const countStatus = collaboration.commentCountStatus;
     const anchorRef = React.useRef<View>(null);

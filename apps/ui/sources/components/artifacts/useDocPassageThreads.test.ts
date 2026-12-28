@@ -868,7 +868,8 @@ describe('Doc passage thread demand', () => {
                 { t: 'text', text: ' whether\nTuesday still holds' }] } } })).kind).toBe('succeeded');
         entries[0]!.discussion.messageSeq = 2;
         entries[1]!.firstMessage = { ...entries[1]!.firstMessage, content: network.messages.at(-1)!.content };
-        Object.assign(entries[1]!.discussion, { messageSeq: 3, participantAccounts: [{ v: 1, accountId: 'bo',
+        const threeHoursAgo = Date.now() - 3 * 60 * 60 * 1000 - 1000;
+        Object.assign(entries[1]!.discussion, { messageSeq: 3, latestMessage: { ...entries[1]!.discussion.latestMessage, seq: 3, createdAt: threeHoursAgo }, participantAccounts: [{ v: 1, accountId: 'bo',
             profile: { firstName: null, lastName: null, username: null, name: 'Bo', avatarUrl: null } }] });
         clearDiscussionRepositoryRegistryForTests();
 
@@ -880,7 +881,7 @@ describe('Doc passage thread demand', () => {
         const you = t('artifacts.browser.passage.you');
         const comment = `${you}: Ask @Bo whether Tuesday still holds`;
         expect(row('remote-thread')).toMatchObject({ title: 'Before', subtitle: comment,
-            accessibilityLabel: `Before, ${comment}, ${t('artifacts.browser.passage.threadReplies', { n: 2 })}` });
+            accessibilityLabel: `Before, ${comment}, ${t('artifacts.browser.passage.threadReplies', { n: 2 })}, ${t('time.hoursAgo', { count: 3 })}` });
         // The row stays the thread's first comment (here a suggested edit) although a later one followed it.
         expect(row('committed-thread').title).toBe('Before');
         expect(row('committed-thread').subtitle).toContain(`${you}: ${t('artifacts.browser.proposal.title')}`);
