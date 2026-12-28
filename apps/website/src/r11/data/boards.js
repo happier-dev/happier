@@ -311,7 +311,7 @@ export default {
   close: {
     guide: 'https://docs.happier.dev/organize/work-boards',
     title: 'Shape your workspace around the way you ship.',
-    text: 'Join the Happier 0.3 Alpha for live boards, widgets on every page, a Companion beside every chat, and answers your agents draw for you.',
+    text: 'Join the Happier 0.3 Alpha for live boards, widgets on Home and Projects, a Companion beside your Session chat, and answers your agents draw for you.',
     gaTitle: 'Install Happier and build your first board.',
     gaText:
       'One MIT open-source workspace for all your agents, machines, and custom dashboards.',

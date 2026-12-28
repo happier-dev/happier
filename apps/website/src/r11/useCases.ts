@@ -453,7 +453,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 icon: 'key',
-                title: 'Credentials they never see',
+                title: 'Use shared credentials without revealing them',
                 detail: 'By default, a shared subscription or key works through your machine, and they never see the credential.',
                 href: '/features/secrets',
             },
@@ -660,7 +660,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 icon: 'key',
                 title: 'No keys passed around',
-                detail: 'New engineers use the team’s model account from day one and never see the key.',
+                detail: 'New engineers use the team’s model account from day one. Shared through a machine, they never see the key.',
                 href: '/features/teams#keys',
             },
             {
