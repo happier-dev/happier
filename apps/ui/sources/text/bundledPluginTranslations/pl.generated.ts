@@ -10071,6 +10071,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.metric.beforeDeploy": "przed ostatnim wdrożeniem: {value}",
   "plugins.telemetry.widgets.metric.description": "Wydajność aplikacji i analityka produktu",
   "plugins.telemetry.widgets.moreRoutes": "+{count} więcej",
+  "plugins.telemetry.widgets.noHeap": "Brak danych o stercie",
+  "plugins.telemetry.widgets.noHeapDescription": "Aplikacja nie wysłała użycia sterty w tym okresie.",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "Żądania",
   "plugins.telemetry.widgets.requestsWorked": "żądań zakończyło się pomyślnie",

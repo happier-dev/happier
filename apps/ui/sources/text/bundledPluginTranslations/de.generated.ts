@@ -10071,6 +10071,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.metric.beforeDeploy": "vor dem letzten Deployment: {value}",
   "plugins.telemetry.widgets.metric.description": "App-Leistung und Produktanalysen",
   "plugins.telemetry.widgets.moreRoutes": "+{count} weitere",
+  "plugins.telemetry.widgets.noHeap": "Noch keine Heap-Nutzung",
+  "plugins.telemetry.widgets.noHeapDescription": "Die App hat in diesem Zeitraum keine Heap-Nutzung gesendet.",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "Anfragen",
   "plugins.telemetry.widgets.requestsWorked": "der Anfragen waren erfolgreich",
