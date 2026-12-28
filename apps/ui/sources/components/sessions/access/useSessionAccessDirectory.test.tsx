@@ -5,6 +5,10 @@ import { TeamGroupsListInputV1Schema } from '@happier-dev/protocol/teams/group';
 import { TeamsListInputV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { renderScreen } from '@/dev/testkit';
+import { buildShareSheetSelectionStep } from '@happier-dev/plugin-ui/components';
+import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
+import { createDocumentShareAdapter } from '@/components/sharing/documents/documentShareAdapter';
+import { SelectionList } from '@/components/ui/selectionList';
 import { teamGroupFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { listTeamGroups } from '@/sync/ops/teams/teamGroupOperations';
 import { runTeamAction } from '@/sync/ops/teams/teamActionClient';
@@ -18,6 +22,11 @@ import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 
 import type { SessionAccessCandidateRowModel, SessionAccessGrantOperationModel } from './sessionAccessEditorTypes';
 import { useSessionAccessDirectory, type SessionAccessDirectory } from './useSessionAccessDirectory';
+
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
 
 vi.mock('@/sync/ops/teams/teamActionClient', () => ({ runTeamAction: vi.fn() }));
 vi.mock('@/sync/ops/teams/teamGroupOperations', () => ({ listTeamGroups: vi.fn() }));
@@ -53,7 +62,7 @@ function Probe(props: Readonly<{
     return null;
 }
 
-async function serveAccountSearch(total: number, serverUrl = 'https://session-access-directory.example.test') {
+async function serveAccountSearch(total: number, serverUrl = 'https://session-access-directory.example.test', failThirdPage = false) {
     const home = await upsertServerProfile({ serverUrl });
     vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
         token: `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`,
@@ -65,17 +74,24 @@ async function serveAccountSearch(total: number, serverUrl = 'https://session-ac
         if (url.pathname === '/v1/auth/ping' || url.pathname === '/health') return Response.json({});
         if (url.pathname !== '/v1/user/search') return Response.json({ error: 'not_found' }, { status: 404 });
         const cursor = url.searchParams.get('cursor');
-        searches.push({ query: url.searchParams.get('query'), cursor });
-        const start = cursor === 'account-page-2' ? 10 : 0;
-        const users = Array.from({ length: Math.min(10, total - start) }, (_, offset) => {
+        const query = url.searchParams.get('query');
+        searches.push({ query, cursor });
+        if (failThirdPage && cursor === 'account-page-3') {
+            failThirdPage = false;
+            return Response.json({ error: 'unavailable' }, { status: 503 });
+        }
+        const start = cursor === 'account-page-3' ? 20 : cursor === 'account-page-2' ? 10 : 0;
+        const users = Array.from({ length: query === 'different' ? 1 : Math.min(10, total - start) }, (_, offset) => {
             const index = start + offset;
             return {
-                id: `account-${index}`, username: `candidate_${String(index).padStart(2, '0')}`,
+                id: query === 'different' ? 'different-account' : `account-${index}`,
+                username: query === 'different' ? 'different' : `candidate_${String(index).padStart(2, '0')}`,
                 firstName: 'Candidate', lastName: null, avatar: null, bio: null,
                 status: 'none', publicKey: null,
             };
         });
-        return Response.json({ users, nextCursor: total > 10 && start === 0 ? 'account-page-2' : null });
+        return Response.json({ users, nextCursor: query !== 'different' && total > start + 10
+            ? `account-page-${start / 10 + 2}` : null });
     });
     return { serverId: home.id, searches };
 }
@@ -141,6 +157,51 @@ describe('useSessionAccessDirectory', () => {
             { query: 'candidate_', cursor: null },
             { query: 'candidate_', cursor: 'account-page-2' },
         ]);
+    });
+
+    it('keeps searched people after page three fails and retries that page until the query changes', async () => {
+        const { serverId, searches } = await serveAccountSearch(21, 'https://directory-retry.example.test', true);
+        const noop = () => {};
+        const adapter = createDocumentShareAdapter({ artifactId: 'visual', kind: 'html',
+            grants: [], loading: false, readOnly: false, retryContent: noop });
+        let latest!: SessionAccessDirectory;
+        function DirectorySheet({ query }: { query: string }) {
+            const directory = useSessionAccessDirectory({ scope: { ...scope, serverId }, availability: 'available',
+                contextTeams: [], operations: NO_OPERATIONS, revision: 1, enabled: true, principalKinds: ['account'] });
+            latest = directory;
+            return <SelectionList testID="document-share-editor" inputValue={query} onSelect={noop} onRequestClose={noop}
+                rootStep={buildShareSheetSelectionStep({ host: SHARE_SHEET_HOST, adapter, presentation: 'full',
+                    idPrefix: '', directoryKind: 'account', onExpand: noop,
+                    model: { revision: 1, editable: true, stale: false, owner: null, grants: [], directory: { query, sections: directory.sections } },
+                    actions: { setQuery: noop, retryDirectory: directory.retry, loadMore: directory.loadMore, addPrincipal: noop,
+                        retryMutation: noop, setAccessLevel: noop, requestRemove: noop, confirmRemove: noop, cancelRemove: noop, explain: noop },
+                })} />;
+        }
+        const screen = await renderScreen(<DirectorySheet query="candidate_" />);
+        const candidate = (id: string) => screen.findByTestId(`document-share-candidate-account:${id}`);
+        const section = () => latest.sections.find(section => section.kind === 'account');
+        const retryId = 'document-share-directory-retry:account';
+        try {
+            await vi.waitFor(() => expect(candidate('account-0')).not.toBeNull());
+            expect(section()?.cursor).toBe('account-page-2');
+            await act(async () => latest.loadMore('account'));
+            await vi.waitFor(() => expect(section()?.cursor).toBe('account-page-3'));
+            await vi.waitFor(() => expect(candidate('account-19')).not.toBeNull());
+            await act(async () => latest.loadMore('account'));
+            await vi.waitFor(() => expect(screen.findByTestId(retryId)).not.toBeNull());
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+            expect(searches.map(search => search.cursor)).toEqual([null, 'account-page-2', 'account-page-3']);
+            expect(screen.findByTestId(retryId)).not.toBeNull();
+            expect(candidate('account-19')).not.toBeNull();
+            await screen.pressByTestIdAsync(retryId);
+            await vi.waitFor(() => expect(candidate('account-20')).not.toBeNull());
+            expect(searches.filter(search => search.query === 'candidate_').map(search => search.cursor))
+                .toEqual([null, 'account-page-2', 'account-page-3', 'account-page-3']);
+            await screen.update(<DirectorySheet query="different" />);
+            await vi.waitFor(() => expect(candidate('different-account')).not.toBeNull());
+            expect(candidate('account-19')).toBeNull();
+            expect(searches.at(-1)).toEqual({ query: 'different', cursor: null });
+        } finally { await screen.unmount(); }
     });
 
     it('republishes a candidate row with the current add operation while the query is retained', async () => {

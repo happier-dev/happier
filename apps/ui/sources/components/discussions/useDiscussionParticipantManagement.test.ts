@@ -8,7 +8,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, answerDis
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { DiscussionInviteRequestV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
-import { DiscussionAccessGrantMutationResponseV1Schema, DiscussionLeaveResponseV1Schema } from '@happier-dev/protocol/discussions/access';
+import { DiscussionAccessGrantMutationResponseV1Schema, DiscussionAccessGrantSetRequestV1Schema, DiscussionLeaveResponseV1Schema } from '@happier-dev/protocol/discussions/access';
 import { DiscussionModelParticipantLaunchV1Schema } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { DiscussionErrorResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -219,6 +219,66 @@ it('names a saved model choice without treating an unwitnessed null binding as s
     expect(saved.display.displayLabel).not.toContain(modelLabel);
     expect(homes.requests.filter(request => /models|capabilities|machine.*detect/.test(request.path))).toEqual([]);
     await f.hook.unmount();
+});
+
+it('reopens Participants with distinct Group names and removes only the selected grant', async () => {
+    const f = await fixture();
+    const { DiscussionParticipantsSheet } = await import('./DiscussionInviteSheet');
+    const { sharePrincipalKey } = await import('@/components/sharing/sharePrincipalPresentation');
+    const { t } = await import('@/text');
+    const group = (groupId: string, name: string | null) => ({
+        principal: { kind: 'group' as const, teamId: 'team-a', groupId }, accessLevel: 'view' as const,
+        createdByAccountId: 'alice', createdAt: 1, display: { name: null },
+        groupName: name === null ? { kind: 'unavailable' as const } : {
+            kind: 'available' as const, label: { content: { t: 'plain' as const, v: name }, recipientEnvelope: null },
+        },
+    });
+    const writers = group('writers', 'Release writers');
+    const reviewers = group('reviewers', 'Night reviewers');
+    const unreadable = group('unreadable', null);
+    let grants = [unreadable];
+    const { discussionId, ownerAccountId, access } = f.roster();
+    const scope = { serverId: f.serverId, accountId: 'alice' };
+    const response = () => ({ discussionId, ownerAccountId, access, grants });
+    const path = `${f.path}/access/grants`;
+    homes.answer(f.serverId, path, { select: () => ({ body: response() }) });
+    homes.answer(f.serverId, `PUT ${path}`, { select: input => {
+        const { principal, accessLevel } = DiscussionAccessGrantSetRequestV1Schema.parse(input);
+        expect(accessLevel).toBe('edit');
+        const grant = [writers, reviewers].find(group => sharePrincipalKey(group.principal) === sharePrincipalKey(principal));
+        if (!grant) return { status: 400, body: { error: 'invalid_principal' } };
+        grants = [...grants, grant];
+        return { body: DiscussionAccessGrantMutationResponseV1Schema.parse({ ...response(), changed: true }) };
+    } });
+    homes.answer(f.serverId, `DELETE ${path}`, { select: input => {
+        expect(input).toEqual({ principal: reviewers.principal });
+        grants = [writers, unreadable];
+        return { body: DiscussionAccessGrantMutationResponseV1Schema.parse({ ...response(), changed: true }) };
+    } });
+    const client = createDiscussionClient({ scope, availability: 'available' });
+    for (const grant of [writers, reviewers]) {
+        expect(await client.setGrant({ discussionId, principal: grant.principal, accessLevel: 'edit' })).toMatchObject({ kind: 'succeeded' });
+    }
+    const screen = await renderScreen(createElement(DiscussionParticipantsSheet, {
+        scope, discussionId, discussionTitle: 'Review',
+        roster: null, management: null, afterAccess: [], principalTags: () => [], notes: [], onRequestClose: () => {},
+    }));
+    try {
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toContain('Release writers');
+            expect(screen.getTextContent()).toContain('Night reviewers');
+            const row = screen.findByTestId(`discussion-participants-share:discussion-participants-grant-${sharePrincipalKey(unreadable.principal)}`);
+            expect(row?.props.accessibilityLabel).toContain(t('shareSheet.group'));
+        });
+        const prefix = 'discussion-participants-share:discussion-participants';
+        const key = sharePrincipalKey(reviewers.principal);
+        await screen.pressByTestIdAsync(`${prefix}-level:${key}`);
+        await screen.pressByTestIdAsync(`${prefix}-remove:${key}`);
+        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Night reviewers'));
+        expect(screen.getTextContent()).toContain('Release writers');
+        expect(homes.requestsFor(path).filter(request => request.method === 'DELETE').map(request => request.input))
+            .toEqual([{ principal: reviewers.principal }]);
+    } finally { await screen.unmount(); await f.hook.unmount(); }
 });
 
 it('offers one share action for the missing Session reader and completes the retained invitation', async () => {

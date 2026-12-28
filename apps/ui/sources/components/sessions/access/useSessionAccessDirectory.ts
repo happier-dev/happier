@@ -649,7 +649,11 @@ export function useSessionAccessDirectory(input: Readonly<{
     ): Promise<readonly SessionAccessCandidateRowModel[]> => {
         if (!scope) return [];
         const existing = pagesRef.current.account;
-        if (existing?.scopeKey === scopeKey && existing.query === query && !existing.failed) return applyOperations(existing.rows);
+        // The resolver runs again when a continuation fails. Keep those pages until Retry uses their cursor.
+        if (existing?.scopeKey === scopeKey && existing.query === query && (!existing.failed || existing.nextCursor)) {
+            if (existing.failed) reportIncomplete?.();
+            return applyOperations(existing.rows);
+        }
         try {
             const page = await searchSessionAccessAccountPage({
                 scope,
@@ -846,7 +850,7 @@ export function useSessionAccessDirectory(input: Readonly<{
         if (kind === 'account') {
             const existing = pagesRef.current.account;
             if (!existing) return;
-            if (existing.rows.length > 0 && existing.nextCursor) {
+            if (existing.nextCursor) {
                 loadMore('account');
                 return;
             }

@@ -15,6 +15,7 @@ import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { shareRecipientReadinessLabels } from '@/components/sharing/shareRecipientReadinessLabels';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
+import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import type {
   ShareGrantRowModel,
   ShareLevelPresentation,
@@ -81,6 +82,7 @@ type State = Readonly<{
 
 const IDLE: ShareOperationModel = { kind: 'idle' };
 const NO_TEAM_CONTEXTS: readonly [] = [];
+const NO_GRANTS: DiscussionAccessRoster['grants'] = [];
 
 /** Discussion relationship facts outrank retained grant display facts. */
 export function presentDiscussionAccessPrincipal(input: Readonly<{
@@ -288,13 +290,18 @@ function useDiscussionInviteController(
   );
 
   const response = state.response;
+  const grantRows = response?.grants ?? NO_GRANTS;
+  const groupDisplayNames = useResourceGrantGroupDisplayNames({ scope, grants: grantRows });
   const accountActors = React.useMemo(() => new Map((response?.accountActors ?? []).map(actor => [actor.accountId, actor])), [response?.accountActors]);
   const isOwner = response?.access === 'owner';
   const editable = isOwner || response?.access === 'admin';
   const grants = React.useMemo<readonly DiscussionShareRow[]>(
     () =>
-      (response?.grants ?? []).map((row) => {
-        const principal = presentDiscussionAccessPrincipal({ ref: row.principal, display: row.display, scope, viewerProfile,
+      grantRows.map((row) => {
+        const display = row.principal.kind === 'group' && row.groupName !== undefined
+          ? { ...row.display, name: groupDisplayNames.get(row.principal.groupId) ?? null }
+          : row.display;
+        const principal = presentDiscussionAccessPrincipal({ ref: row.principal, display, scope, viewerProfile,
           actor: row.principal.kind === 'account' ? accountActors.get(row.principal.accountId) : null });
         return {
           grant: row.principal,
@@ -311,7 +318,8 @@ function useDiscussionInviteController(
     [
       isOwner,
       accountActors,
-      response?.grants,
+      grantRows,
+      groupDisplayNames,
       scope.accountId,
       state.operations,
       viewerProfile,
