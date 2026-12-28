@@ -37,6 +37,7 @@ export type MachineSharingCopy = Readonly<{
         adminDisabled: string; adminCheckRequired: string; managedCliRequired: string;
         /** The open Tailscale administration socket, said only when the readiness owner names it (P11). */
         tailscaleSocketReachable: string;
+        sudoPasswordRequired: string;
         prerequisites: Readonly<Record<Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }>['code'], string>> }>;
     terminals: Readonly<{ projectEmpty: string; opening: string; sharedOsLead: string; sharedOsDetail: string; denied: string;
         rootDenied: string; offline: string; openUnknown: string; unavailable: string; failed: string }>;

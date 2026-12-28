@@ -158,8 +158,7 @@ export async function readHomeMadePresetRetentionInTx(tx: Tx, machine: Pick<Stor
         ? await tx.managedMachinePreset.findFirst({ where: { id: machine.presetId, homeId: machine.homeId } })
         : null;
     const preset = row ? projectPreset(row) : undefined;
-    const retention = preset?.retention;
-    return resolveHomeMadeMachineRetentionV1(retention?.kind === 'deadline' ? undefined : retention, preset?.stopWhenQuiet);
+    return resolveHomeMadeMachineRetentionV1(preset?.retention, preset?.stopWhenQuiet);
 }
 
 type PresetAccessOperation = 'read' | 'manage' | 'archive';
