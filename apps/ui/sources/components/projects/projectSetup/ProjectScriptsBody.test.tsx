@@ -3084,6 +3084,24 @@ describe('ProjectScriptsBody with thousands of found scripts', () => {
     expect(saved.scripts['native-later']).toEqual({ source: late });
   });
 
+  it.each([['phone', 'section:scripts', 'section:scripts'], ['desktop', 'script', 'scripts']] as const)('opens a project file with many scripts a page at a time (%s)', async (device, row, list) => {
+    const names = Array.from({ length: 128 }, (_, index) => `task-${index}`);
+    shared.device = device;
+    shared.inspection = {
+      definition: presentDefinition({ version: 1, scripts: Object.fromEntries(names.map(name => [name, { source: { kind: 'command', command: name } }])) }),
+      detection, importCandidates: [],
+    };
+    const screen = await render('page', 'scripts.edit');
+    await screen.pressByTestIdAsync('scripts.edit');
+    const id = 'project-manifest-editor';
+    await vi.waitFor(() => expect(screen.findByTestId(`${id}.${row}:task-0`)).toBeTruthy());
+    expect(screen.findByTestId(`${id}.${row}:task-127`)).toBeNull();
+
+    await screen.pressByTestIdAsync(`${id}.${list}.showMore`);
+    expect(screen.findByTestId(`${id}.${row}:task-127`)).toBeTruthy();
+    expect(screen.findByTestId(`${id}.${list}.showMore`)).toBeNull();
+  });
+
   it('opens the no-project-file page with a bounded set of mounted rows and every script one Show more away', async () => {
     const found = scaled(6_230, 300);
     shared.inspection = { definition: { basis: { kind: 'absent' }, document: null }, detection: found.detection, importCandidates: found.importCandidates };
