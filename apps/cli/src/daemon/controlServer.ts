@@ -144,6 +144,7 @@ import { ConnectedServiceAuthGroupIdSchema, ConnectedServiceIdSchema, ConnectedS
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH, CONNECTED_ACCOUNT_REQUEST_AUTH_ERROR_HTTP_STATUS_V1, CONNECTED_ACCOUNT_REQUEST_AUTH_LOOKUP_PATH, CONNECTED_ACCOUNT_REQUEST_AUTH_QUOTA_FAILURE_PATH, ConnectedAccountAuthFailureRequestV1Schema, ConnectedAccountQuotaFailureRequestV1Schema, ConnectedAccountRequestAuthErrorResponseV1Schema, ConnectedAccountRequestAuthFailureSuccessResponseV1Schema, ConnectedAccountRequestAuthLookupRequestV1Schema, ConnectedAccountRequestAuthLookupSuccessResponseV1Schema, getConnectedAccountRequestAuthErrorHttpStatusV1 } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import { DaemonLocalServicePublicPreviewStatusRequestV1Schema, LocalServicePublicPreviewSnapshotV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import { DaemonSimulatorPreviewActionRequestV1Schema, SimulatorPreviewActionResultV1Schema, SimulatorPreviewSnapshotV1Schema } from '@happier-dev/protocol/devices/simulator/runtimeV1';
+import { LocalServiceInventoryLabelV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { LocalServicePreviewSnapshotV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
@@ -3350,7 +3351,7 @@ export function createDaemonControlApp({
     schema: {
       body: z.object({
         inventoryId: z.string().check(z.trim(), z.minLength(1)),
-        label: z.object({ text: z.string().check(z.trim(), z.minLength(1), z.maxLength(200)) }),
+        label: z.object({ text: LocalServiceInventoryLabelV1Schema.shape.text }),
         source: z._default(z.optional(z.enum(['user', 'plugin'])), 'user'),
       }),
       response: {

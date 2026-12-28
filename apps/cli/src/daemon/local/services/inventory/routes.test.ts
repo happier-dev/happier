@@ -7,6 +7,9 @@ import { createWorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
+import { LocalServiceInventorySnapshotV1Schema, DaemonLocalServiceInventoryWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import { projectLocalServiceInventorySnapshotDeltaV1 } from './wire';
+import { createLocalServiceInventoryAnnotationsFileStore } from './annotationsFile';
 import { createLocalServiceInventoryRegistry } from './registry';
 import { createLocalServiceInventoryRoutes } from './routes';
 
@@ -176,6 +179,34 @@ describe('createLocalServiceInventoryRoutes', () => {
         })).toEqual({ ok: true });
         expect((await routes.getSnapshot()).entries[0]?.labels.map((label) => label.text)).toEqual(['Web app']);
     });
+    it('keeps an accepted 121-character label readable in a watch and after daemon restart', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'inventory-label-watch-'));
+        const abort = new AbortController();
+        const text = 'x'.repeat(121);
+        try {
+            const annotations = createLocalServiceInventoryAnnotationsFileStore({ path: join(dir, 'annotations.json') });
+            const registry = createLocalServiceInventoryRegistry({ annotations });
+            registry.replaceSnapshot(snapshotAt(1_000));
+            const routes = createLocalServiceInventoryRoutes({ registry });
+            const before = await routes.getSnapshot();
+            const watch = routes.watchSnapshot({ sinceGeneratedAt: before.generatedAt, signal: abort.signal });
+            expect(await routes.patchLabel({ inventoryId: 'entry-1', label: { text }, source: 'user', now: 2_000 }))
+                .toEqual({ ok: true });
+            const restarted = createLocalServiceInventoryRegistry({ annotations });
+            restarted.replaceSnapshot(snapshotAt(3_000, 'entry-after-restart'));
+            const snapshot = await createLocalServiceInventoryRoutes({ registry: restarted }).getSnapshot();
+            expect(LocalServiceInventorySnapshotV1Schema.parse(snapshot).entries[0]?.labels[0]?.text).toBe(text);
+            const result = await watch;
+            if (!result.changed || !result.base) throw new Error('Expected a delta from the held snapshot');
+            const update = DaemonLocalServiceInventoryWatchResponseV1Schema.parse({ protocolVersion: 1, changed: true,
+                delta: projectLocalServiceInventorySnapshotDeltaV1(result.base, result.snapshot) });
+            expect(update).toMatchObject({ changed: true, delta: { upserts: [{ labels: [{ text }] }] } });
+        } finally {
+            abort.abort();
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+
     it('answers a watch immediately when it already has a snapshot newer than the caller holds', async () => {
         const registry = createLocalServiceInventoryRegistry();
         registry.replaceSnapshot(snapshotAt(2_000));

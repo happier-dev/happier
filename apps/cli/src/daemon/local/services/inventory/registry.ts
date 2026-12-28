@@ -10,12 +10,6 @@ import {
 
 import { buildLocalServiceEndpointUrl } from './endpoint';
 import {
-    createLocalServiceInventoryEntryRemovedEvent,
-    createLocalServiceInventoryEntryUpsertedEvent,
-    createLocalServiceInventorySnapshotEvent,
-    type LocalServiceInventoryRegistryEvent,
-} from './events';
-import {
     createLocalServiceInventoryLabelStore,
     type LocalServiceInventoryDurableLabelEntry,
     type LocalServiceInventoryLabelPatchResult,
@@ -37,7 +31,7 @@ import type {
 import type { TerminalProcessRegistry, TerminalSessionRecord } from './terminalRegistry';
 import type { SessionHeldAgentProcesses } from '../sessionHeldAgents';
 
-export type LocalServiceInventorySubscriber = (event: LocalServiceInventoryRegistryEvent) => void;
+export type LocalServiceInventorySubscriber = () => void;
 
 /** Omit entries for metadata updates that do not observe listeners. */
 export type LocalServiceInventoryPublication = Omit<NormalizedLocalServiceInventorySnapshot, 'entries'> &
@@ -231,9 +225,9 @@ export function createLocalServiceInventoryRegistry(
         });
     };
 
-    const publish = (event: LocalServiceInventoryRegistryEvent) => {
+    const publish = () => {
         for (const subscriber of subscribers) {
-            subscriber(event);
+            subscriber();
         }
     };
 
@@ -247,7 +241,7 @@ export function createLocalServiceInventoryRegistry(
         invalidate(reason) {
             const generatedAt = snapshot.generatedAt + 1;
             snapshot = { ...snapshot, generatedAt, ...(reason === 'preview' ? { previewChangedAt: generatedAt } : {}) };
-            publish(createLocalServiceInventorySnapshotEvent(snapshot));
+            publish();
         },
         replaceSnapshot(nextSnapshot, replaceOptions) {
             const { entries: observedEntries = scannedEntries, recordedProgramFailures, ...nextFacts } = nextSnapshot;
@@ -309,7 +303,7 @@ export function createLocalServiceInventoryRegistry(
                 ...(nextFailures.length > 0 ? { recordedProgramFailures: failuresChanged ? nextFailures : previousFailures } : {}),
                 ...(snapshot.previewChangedAt !== undefined ? { previewChangedAt: snapshot.previewChangedAt } : {}),
             };
-            if (changed) publish(createLocalServiceInventorySnapshotEvent(snapshot));
+            if (changed) publish();
         },
         forgetEntry(input) {
             const target = snapshot.entries.find((entry) => entry.id === input.inventoryId);
@@ -329,7 +323,7 @@ export function createLocalServiceInventoryRegistry(
                 generatedAt: Math.max(input.updatedAt, snapshot.generatedAt + 1),
                 entries: snapshot.entries.filter((entry) => entry.id !== target.id),
             };
-            publish(createLocalServiceInventoryEntryRemovedEvent(snapshot, target.id));
+            publish();
             return { ok: true, undoKey: inventoryFallbackKey(target) };
         },
         undoForget(undoKey) {
@@ -347,7 +341,7 @@ export function createLocalServiceInventoryRegistry(
                     .filter((entry) => !forgottenFallbackKeys.has(inventoryFallbackKey(entry)))
                     .map((entry) => attachStoredLabels(entry, labels.labelsFor(entry))),
             };
-            publish(createLocalServiceInventorySnapshotEvent(snapshot));
+            publish();
             return { ok: true };
         },
         applyLabelPatch(input) {
@@ -368,7 +362,7 @@ export function createLocalServiceInventoryRegistry(
                 entries: nextEntries,
             };
             if (nextEntry) {
-                publish(createLocalServiceInventoryEntryUpsertedEvent(snapshot, nextEntry));
+                publish();
             }
             return result;
         },

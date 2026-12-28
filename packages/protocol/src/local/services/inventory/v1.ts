@@ -99,7 +99,7 @@ export type LocalServiceInventoryPresentationV1 = z.infer<typeof LocalServiceInv
 
 export const LocalServiceInventoryLabelV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.trim(), z.minLength(1)),
-  text: z.string().check(z.trim(), z.minLength(1), z.maxLength(120)),
+  text: z.string().check(z.trim(), z.minLength(1), z.maxLength(200)),
   source: z.enum(['user', 'plugin']),
   updatedAt: z.number().check(z.int(), z.nonnegative()),
 }));
@@ -274,7 +274,7 @@ export type DaemonLocalServiceInventoryRefreshResponseV1 = z.infer<
 export const LocalServiceInventoryLabelPatchV1Schema = lazyZodSchema(() => z.strictObject({
   inventoryId: z.string().check(z.trim(), z.minLength(1)),
   label: z.strictObject({
-    text: z.string().check(z.trim(), z.minLength(1), z.maxLength(120)),
+    text: LocalServiceInventoryLabelV1Schema.shape.text,
   }),
 }));
 export type LocalServiceInventoryLabelPatchV1 = z.infer<typeof LocalServiceInventoryLabelPatchV1Schema>;

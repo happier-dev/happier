@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions';
+import { MACHINE_SERVICE_ACTION_IDS } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { createActionExecutor, buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -116,6 +117,10 @@ it('serves Machine service Actions and accepted Project Starts through the insta
         client.registerLocalServicesRoutes({ machineId: target.machineId, serverId: profile.id, accountId: 'owner',
             projectManagedServices: owner, localServicesLauncher: services.launcherRoutes,
             localServicesInventory: services.inventoryRoutes, resolveLauncherActionExecutor: async () => currentExecutor });
+        for (const actionId of MACHINE_SERVICE_ACTION_IDS) {
+            const method = getActionSpec(actionId).bindings!.rpcMethod!;
+            expect(client['rpcHandlerManager'].hasHandler(method), actionId).toBe(true);
+        }
         let enter!: () => void;
         let release!: () => void;
         const entered = new Promise<void>(resolve => { enter = resolve; });
