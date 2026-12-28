@@ -160,6 +160,50 @@ describe('browser recording daemon service', () => {
     expect(StrictJsonValueSchema.safeParse(service.listRecordingsForView({ browserSessionId: 'browser_session_1', viewId: confidentialStartInput.viewId })).success).toBe(true);
   });
 
+  it('discards a failed transcript-attachment workspace draft through Storage', async () => {
+    const { createBrowserRecordingDaemonService } = await import('./service');
+    const { createBrowserRecordingSessionMediaWriter } = await import('../../recording/sessionMediaWriter');
+    const workspace = await mkdtemp(join(tmpdir(), 'happier-recording-failed-storage-'));
+    const bytes = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x42, 0x86, 0x81, 0x01]), Buffer.from('retained draft fixture')]);
+    try {
+      const sourcePath = join(workspace, 'capture.webm');
+      await writeFile(sourcePath, bytes);
+      const service = createBrowserRecordingDaemonService({
+        now: () => 10_000,
+        captureAdapters: [{
+          captureKind: 'streamFrameCapture',
+          start: async () => ({ status: 'started' }),
+          stop: async () => ({ durationMs: 2_000, byteSize: bytes.length, frameCount: 24, fps: 12, mimeType: 'video/webm', source: { kind: 'local-file', path: sourcePath, fileNameHint: 'capture.webm' } }),
+          discard: async () => {},
+        }],
+        mediaWriter: createBrowserRecordingSessionMediaWriter({
+          workingDirectory: workspace,
+          pathAllowanceRegistry: createTransferPathAllowanceRegistry(),
+          resolveSessionMediaTarget: recording => ({ sessionId: `session_${recording.viewId}`, messageLocalId: recording.recordingId }),
+          commitAttachment: async () => { throw new Error('transcript unavailable'); },
+        }),
+      });
+      expect((await service.startRecording({ ...confidentialStartInput, recordingId: 'failed_attachment' })).status).toBe('started');
+      const stopped = await service.stopRecording({ recordingId: 'failed_attachment', navigationGenerationEnd: 8, stoppedAtMs: 12_000 });
+      expect(stopped)
+        .toMatchObject({ status: 'failed', reason: 'media_persistence_failed', saveFailure: 'transcript_attach_failed',
+          recording: { status: 'failed' } });
+      expect(stopped).not.toHaveProperty('recording.mediaRef');
+      const [stored] = service.listStorageRecordings();
+      expect(stored).toMatchObject({ recordingId: 'failed_attachment', active: false });
+      if (!stored) throw new Error('Expected the failed attachment draft to remain in Storage');
+      await expect(readFile(stored.path)).resolves.toEqual(bytes);
+
+      await service.discardStorageRecording({ recordingId: stored.recordingId });
+
+      expect(service.getRecordingStatus(stored.recordingId)).toMatchObject({ status: 'discarded', outcomeReason: 'user_discarded' });
+      await expect(readFile(stored.path)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(service.listStorageRecordings()).toEqual([]);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])('projects retained recording paths and expiry with transcript custody=%s', async (attached) => {
     const { createBrowserRecordingDaemonService } = await import('./service');
     const { createBrowserRecordingSessionMediaWriter } = await import('../../recording/sessionMediaWriter');

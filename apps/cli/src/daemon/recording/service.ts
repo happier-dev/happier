@@ -607,8 +607,9 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     },
     async discardStorageRecording({ recordingId, beforeEffect }) {
       const recording = readRecording(recordingId);
-      if (!recording || !projectStorageRecording(recording)) throw new BrowserRecordingStorageError('browser_recording_missing');
-      if (recording.status !== 'completed' && recording.status !== 'finalized') throw new BrowserRecordingStorageError('browser_recording_not_active');
+      const storage = projectStorageRecording(recording);
+      if (!recording || !storage) throw new BrowserRecordingStorageError('browser_recording_missing');
+      if (storage.active) throw new BrowserRecordingStorageError('browser_recording_not_active');
       const result = await discardFinalizedStoredMedia(recording, 'user_discarded', now(), beforeEffect);
       if (result.status === 'unavailable') throw new BrowserRecordingStorageError('browser_recording_media_discard_failed');
     },

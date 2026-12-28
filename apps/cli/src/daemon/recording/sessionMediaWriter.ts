@@ -218,7 +218,6 @@ export function createBrowserRecordingSessionMediaWriter<R extends RecordingSess
     },
 
     async discardRecording({ recording, beforeEffect }) {
-      if (!recording.mediaRef) return;
       await discardWorkspaceDraft(recording.recordingId, beforeEffect);
     },
   };
