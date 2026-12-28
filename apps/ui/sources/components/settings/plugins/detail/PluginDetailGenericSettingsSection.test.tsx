@@ -790,6 +790,7 @@ async function renderSection(
     options: Readonly<{
         accountSettingsDeclaration?: PluginPortableReleaseManifestV1 | null;
         daemonOperationsAvailable?: boolean;
+        accountOperationsAvailable?: boolean;
         isDaemonTargetCurrent?: (target: Readonly<{
             kind: 'daemon';
             machineId: string;
@@ -825,6 +826,7 @@ async function renderSection(
                 ? 'srv_settings'
                 : options.perActiveServerIdentityId}
             daemonOperationsAvailable={options.daemonOperationsAvailable ?? true}
+            accountOperationsAvailable={options.accountOperationsAvailable}
             isDaemonTargetCurrent={options.isDaemonTargetCurrent}
             presentation={options.presentation}
             policyContext={options.policyContext}
@@ -909,6 +911,24 @@ describe('PluginDetailGenericSettingsSection', () => {
         const { screen } = await renderSection(createProjection(1, []));
         expect(screen.findByTestId(`settings.plugins.detail.${PLUGIN_ID}.settings.${GROUP_ID}.empty`)).toBeNull();
         expect(screen.findAll((node) => node.props?.title === 'Acme hook settings')).toHaveLength(0);
+    });
+
+    it.each([
+        { agentId: 'kiro', fields: [], unavailable: false },
+        { agentId: 'kilo', fields: [], unavailable: false },
+        { agentId: 'test', fields: SETTINGS_FIELDS, unavailable: true },
+    ])('only warns about unavailable Account settings when $agentId has fields', async ({ agentId, fields, unavailable }) => {
+        const pluginId = `happier.agent.${agentId}`;
+        const projection = createProjection(1, fields, 'account', pluginId);
+        const group = projection.editableSettingsGroups[0]!;
+        const { screen } = await renderSection({
+            ...projection,
+            editableSettingsGroups: [{
+                ...group, target: { kind: 'agent', agent: { pluginId, localId: agentId } },
+            }],
+        }, { accountOperationsAvailable: false });
+        const warning = screen.findByTestId(`settings.plugins.detail.${pluginId}.settings.unavailable`);
+        expect(warning !== null).toBe(unavailable);
     });
 
     it('shows an unmet required setting in an installed listing', async () => {

@@ -15,12 +15,12 @@ const ref = { kind: 'workspaceFile', handle: 'opaque' } as const;
 const withFormat = (format: DocumentFormat): PreparePreview => format === 'zip' ? previewZip
     : format === 'epub' ? previewEpub : (archive, signal) => previewOffice(format, archive, signal);
 
-function zip(fields: readonly (readonly [string, string | Buffer, { claimedSize?: number; unixMode?: number; method?: number }?])[]): Buffer {
+function zip(fields: readonly (readonly [string | Buffer, string | Buffer, { claimedSize?: number; unixMode?: number; method?: number; flags?: number }?])[]): Buffer {
     const locals: Buffer[] = [];
     const records: Buffer[] = [];
     let offset = 0;
     for (const [filename, body, options] of fields) {
-        const name = Buffer.from(filename);
+        const name = typeof filename === 'string' ? Buffer.from(filename) : filename;
         const content = Buffer.from(body);
         const compressed = deflateRawSync(content);
         const size = options?.claimedSize ?? content.length;
@@ -28,7 +28,7 @@ function zip(fields: readonly (readonly [string, string | Buffer, { claimedSize?
         const local = Buffer.alloc(30);
         local.writeUInt32LE(0x04034b50);
         local.writeUInt16LE(20, 4);
-        local.writeUInt16LE(0x800, 6);
+        local.writeUInt16LE(options?.flags ?? 0x800, 6);
         local.writeUInt16LE(method, 8);
         local.writeUInt32LE(compressed.length, 18);
         local.writeUInt32LE(size, 22);
@@ -38,7 +38,7 @@ function zip(fields: readonly (readonly [string, string | Buffer, { claimedSize?
         record.writeUInt32LE(0x02014b50);
         record.writeUInt16LE(0x314, 4);
         record.writeUInt16LE(20, 6);
-        record.writeUInt16LE(0x800, 8);
+        record.writeUInt16LE(options?.flags ?? 0x800, 8);
         record.writeUInt16LE(method, 10);
         record.writeUInt32LE(compressed.length, 20);
         record.writeUInt32LE(size, 24);
@@ -104,6 +104,20 @@ describe('mounted document preview', () => {
         expect(host.readOpenableContent).toHaveBeenCalledExactlyOnceWith({
             ref, expectedRevision: 'file-revision', maxBytes: cap,
         }, undefined);
+    });
+
+    it.each([
+        { encoding: 'CP437', name: Buffer.from([0x63, 0x61, 0x66, 0x82, 0x2e, 0x74, 0x78, 0x74]), flags: 0 },
+        { encoding: 'flagged UTF-8', name: 'café.txt', flags: 0x800 },
+        { encoding: 'unflagged UTF-8', name: 'café.txt', flags: 0 },
+    ])('displays and opens a ZIP member with a $encoding filename', async ({ name, flags }) => {
+        const host = fileHost(zip([[name, 'coffee', { flags }]]), 'zip');
+        const result = await readDocumentPreview(host, ref, withFormat('zip'));
+        if (result.status !== 'ready') throw new Error('Expected a readable ZIP archive');
+        const member = result.preview.parts[0];
+        expect(member?.label).toBe('café.txt');
+        if (!member) throw new Error('Expected an archive member');
+        await expect(result.preview.select(member.id)).resolves.toEqual({ kind: 'text', text: 'coffee', truncated: false });
     });
 
     it('propagates the mounted host refusal without opening the body', async () => {

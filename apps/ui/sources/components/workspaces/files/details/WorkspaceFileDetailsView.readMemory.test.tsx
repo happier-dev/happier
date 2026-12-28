@@ -27,6 +27,7 @@ const { FileChangesSection } = await import('../file/changes/FileChangesRegions'
 const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
 const { FilePageHeader } = await import('../file/FilePageHeader');
 const { CodeLinesViewCore } = await import('@/components/ui/code/view/CodeLinesViewCore');
+const { HtmlDocumentFrame } = await import('@/components/ui/surfaces/framed/HtmlDocumentFrame');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { readWorkspaceFileView } = await import('./workspaceFileDetails/workspaceFileView');
 const { selectWorkspaceFilePaneFacts, useWorkspaceFileView } = await import('./workspaceFileDetails/useWorkspaceFileView');
@@ -171,6 +172,26 @@ it.each(['project', 'session', 'project-same-file'] as const)('addresses Search 
             await screen.update(fixture.wrap(page(false)));
             expect(readActiveFileViewActionOwner()?.search?.symbols?.target.path).toBe(mainPath);
         }
+    } finally { await screen.unmount(); }
+});
+
+it.each(['html', 'htm'])('offers read intelligence and an outline in %s Source and keeps Preview passive', async extension => {
+    const path = `index.${extension}`;
+    readText = '<!doctype html><html><body><main>Hello</main></body></html>';
+    const screen = await fixture.render(<PluginSurfaceFocusEligibilityProvider active><KeyboardShortcutProvider handlers={{}}>
+        <WorkspaceFileDetailsView scopeId={scopeId} scope={fixture.scope} filePath={path} sessionIdForAugmentation={null} />
+    </KeyboardShortcutProvider></PluginSurfaceFocusEligibilityProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findAllByType(HtmlDocumentFrame)).toHaveLength(1));
+        await screen.pressByTestIdAsync('file-details-view-mode:file');
+        expect.soft(screen.findByType(CodeLinesViewCore).props.intelligence?.onActivateToken).toEqual(expect.any(Function));
+        expect.soft(readActiveFileViewActionOwner()?.search?.symbols?.target.path).toBe(path);
+
+        await screen.pressByTestIdAsync('file-details-view-mode:markdown');
+        expect(screen.findAllByType(HtmlDocumentFrame)).toHaveLength(1);
+        expect(screen.findAllByType(CodeLinesViewCore)).toHaveLength(0);
+        expect(screen.findByType(FilePageHeader).props.menuActions).not.toContainEqual(expect.objectContaining({ id: 'code.showInfo' }));
+        expect(readActiveFileViewActionOwner()?.search?.symbols).toBeFalsy();
     } finally { await screen.unmount(); }
 });
 

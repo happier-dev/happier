@@ -1553,8 +1553,9 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     // P7: one controller per File page; regions handed to this page (header fact, note, card, ⋯ commands).
     const codeIntelligence = useFilePageCodeIntelligence({
         scopeId: props.scopeId, scope, filePath, language,
-        enabled: fileViewer.kind === 'code' && !fileContent?.isBinary && !fileContent?.partial && fileEntry?.kind !== 'deleted' && Boolean(fileContent),
-        outlineEnabled: (fileViewer.kind === 'code' || fileViewer.kind === 'markdown') && !fileContent?.isBinary
+        enabled: (fileViewer.kind === 'code' || (fileViewer.kind === 'html' && displayMode === 'file')) && !fileContent?.isBinary
+            && !fileContent?.partial && fileEntry?.kind !== 'deleted' && Boolean(fileContent),
+        outlineEnabled: (fileViewer.kind === 'code' || fileViewer.kind === 'markdown' || (fileViewer.kind === 'html' && displayMode === 'file')) && !fileContent?.isBinary
             && !fileContent?.partial && fileEntry?.kind !== 'deleted' && Boolean(fileContent),
         active: isActive, editing: isEditorSelected, liveValue, getUnsaved: () => editorState.readSnapshot().dirty, editorHandleRef,
         displayedText: isEditorSelected ? undefined : fileContent?.content,

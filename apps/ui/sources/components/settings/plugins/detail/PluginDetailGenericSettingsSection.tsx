@@ -1356,6 +1356,7 @@ function PluginDetailScopedSettingsSection(props: PluginDetailGenericSettingsSec
     );
     const unavailable = !props.target || (props.scope.kind === 'account' && !scopedOperationsAvailable);
     const showsSectionStatus = !observeOnly && !hasAccountSavedSecretFields
+        && sortedGroups.some(group => group.fields.length > 0)
         && (unavailable || (!hasHydratedCurrentScope && (loading || loadError !== null)));
     const publishSetupObservation = props.onSetupObservation;
     React.useLayoutEffect(() => {

@@ -159,7 +159,7 @@ function resolveManagedDependencyProjectionGate(
         title,
         executable,
         // Tools shows this as the row's line: say what Happier does with it, never the plugin and dependency ids.
-        description: localizedFallback(input.definition.description) ?? 'Installed and kept up to date by Happier.',
+        description: localizedFallback(input.definition.description) ?? 'Installed by Happier.',
     };
 }
 
