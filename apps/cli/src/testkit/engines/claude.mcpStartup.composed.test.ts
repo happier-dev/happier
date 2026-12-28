@@ -39,3 +39,30 @@ it('names each failed Claude MCP server once in the Session', () => withClaudeEn
     { name: 'http', status: 'failed', source: 'dynamic' },
   ],
 }));
+
+it('reports a Claude MCP server that fails after the first init, once in the Session', () => {
+  // Claude Code 2.1.358 reported these two snapshots on consecutive turns.
+  const servers = [{ name: 'broken', status: 'pending', source: 'user' }];
+  return withClaudeEngine(async engine => {
+    const conversation = await openSession(engine, 'First message');
+    const readNotices = () => conversation.readAppTranscriptSources().rows.flatMap(row => {
+      if (row.role !== 'event' || row.content.type !== 'message') return [];
+      const notice = readSessionCapabilityNoticeV1(row.content);
+      return notice ? notice.items : [];
+    });
+    try {
+      for (let turn = 1; turn <= 3; turn++) {
+        if (turn === 2) servers[0] = { name: 'broken', status: 'failed', source: 'user' };
+        if (turn > 1) await conversation.send(`Message ${turn}`);
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(turn), { timeout: 15_000 });
+        await engine.vendor.say(`Answer ${turn}`);
+        await engine.vendor.finishTurn();
+        expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        if (turn === 1) expect(readNotices()).toEqual([]);
+      }
+      await vi.waitFor(() => expect(readNotices()).toEqual([
+        { kind: 'mcp_server', name: 'broken', code: 'mcp_server_start_failed' },
+      ]));
+    } finally { await conversation.dispose(); }
+  }, false, { tools: ['Bash', 'ToolSearch'], mcp_servers: servers });
+});

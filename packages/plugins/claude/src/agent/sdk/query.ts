@@ -450,7 +450,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         private readonly config: Readonly<{
             prompt: QueryPrompt;
             options?: QueryOptions;
-            onMessageReceived?: (message: SDKMessage, firstSessionInit: boolean) => void;
+            onMessageReceived?: (message: SDKMessage) => void;
             onProcessExited?: (result: ClaudeSdkExecResult) => void;
             onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;
         }>,
@@ -924,7 +924,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         if (record.type === 'system' && record.subtype === 'commands_changed') {
             for (const waiter of this.commandsChangedWaiters) waiter.resolve();
         }
-        this.config.onMessageReceived?.(record, firstSessionInit);
+        this.config.onMessageReceived?.(record);
         this.messages.enqueue(record);
     }
 
@@ -1090,7 +1090,7 @@ export function query(
     config: Readonly<{
         prompt: QueryPrompt;
         options?: QueryOptions;
-        onMessageReceived?: (message: SDKMessage, firstSessionInit: boolean) => void;
+        onMessageReceived?: (message: SDKMessage) => void;
         onProcessExited?: (result: ClaudeSdkExecResult) => void;
         onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;
     }>,

@@ -1897,7 +1897,7 @@ export function createClaudeAgentSdkTurnOperations(
                     await observeSessionHook(nativeSessionId, payload, undefined, ownedSubmitSignal, turnQuery);
                 },
             },
-            onMessageReceived(message, firstSessionInit) {
+            onMessageReceived(message) {
                 if (isClaudePrimaryNativeActivity(message)) {
                     const nativeSessionId = readString(message.session_id);
                     const sameSession = !nativeSessionId || !providerSessionId || nativeSessionId === providerSessionId;
@@ -1928,7 +1928,7 @@ export function createClaudeAgentSdkTurnOperations(
                         ));
                     }
                 }
-                config.onMessageReceived?.(message, firstSessionInit);
+                config.onMessageReceived?.(message);
             },
             onObservationLost(reason) {
                 inference = null;
@@ -3120,8 +3120,10 @@ export function createClaudeAgentSdkTurnOperations(
         }
     }
 
+    const reportedMcpStartupFailures = new Set<string>();
+
     /** Session-level observation for a query that serves Session turns (launched per prompt or adopted). */
-    function observeSessionQueryMessage(query: ClaudeSdkQuery, message: SDKMessage, firstSessionInit: boolean): void {
+    function observeSessionQueryMessage(query: ClaudeSdkQuery, message: SDKMessage): void {
         const nativeSessionId = readClaudeProviderIdentityValue(message.session_id);
         const establishesIdentity = isSdkSystemMessage(message)
             && (message.subtype === 'init' || message.subtype === 'compact_boundary');
@@ -3135,9 +3137,14 @@ export function createClaudeAgentSdkTurnOperations(
         }
         if (isReplayClaudeAgentSdkMessage(message) || (isClaudePrimaryNativeActivity(message)
             && nativeSessionId && providerSessionId && nativeSessionId !== providerSessionId)) return;
-        if (firstSessionInit && isClaudePrimaryNativeActivity(message)) {
-            const servers = readClaudeMcpNativeServers(message.mcp_servers);
-            const failedNames = servers ? [...servers].filter(([, status]) => status === 'failed').map(([name]) => name) : [];
+        if (sessionContext && isSdkSystemMessage(message) && message.subtype === 'init'
+            && isClaudePrimaryNativeActivity(message)) {
+            const failedNames: string[] = [];
+            for (const [name, status] of readClaudeMcpNativeServers(message.mcp_servers) ?? []) {
+                if (status !== 'failed' || reportedMcpStartupFailures.has(name)) continue;
+                reportedMcpStartupFailures.add(name);
+                failedNames.push(name);
+            }
             if (failedNames.length > 0) {
                 void publishSdkSessionNotice(failedNames.map(name => `${name} couldn't start`).join('\n'), 'mcp-startup', {
                     v: 1,
@@ -3186,7 +3193,7 @@ export function createClaudeAgentSdkTurnOperations(
             prompt: createIdlePromptStream(idle.signal),
             options: { ...options, ...(resume ? { resume } : {}) },
             // The adopted Agent keeps serving this Session's later turns.
-            onMessageReceived: (message, firstSessionInit) => observeSessionQueryMessage(query, message, firstSessionInit),
+            onMessageReceived: (message) => observeSessionQueryMessage(query, message),
             onObservationLost: () => {
                 idle.abort();
                 if (adoptedQuery === query) adoptedQuery = null;
@@ -3303,7 +3310,7 @@ export function createClaudeAgentSdkTurnOperations(
         const query = createOwnedQuery({
             prompt: createIdlePromptStream(idle.signal),
             options,
-            onMessageReceived: (message, firstSessionInit) => observeSessionQueryMessage(query, message, firstSessionInit),
+            onMessageReceived: (message) => observeSessionQueryMessage(query, message),
             onObservationLost: () => idle.abort(),
         }, () => currentTurnId);
         disposeQuery = query;
@@ -3733,7 +3740,7 @@ export function createClaudeAgentSdkTurnOperations(
                     prompt: createPromptStream(promptContent, nativeUserMessageId),
                     options: { ...options, ...(resumeProviderSessionId ? { resume: resumeProviderSessionId } : {}),
                         ...(currentOutputSchema === undefined ? {} : { outputFormat: { type: 'json_schema', schema: currentOutputSchema } }) },
-                    onMessageReceived: (message, firstSessionInit) => observeSessionQueryMessage(turnQuery, message, firstSessionInit),
+                    onMessageReceived: (message) => observeSessionQueryMessage(turnQuery, message),
                 }, () => currentTurnId);
                 activeCompletion = completion;
                 activeQuery = turnQuery;
