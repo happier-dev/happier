@@ -404,7 +404,7 @@ export function CodeEditSetPopover(
       rootPath: props.scope.rootPath,
       path: props.filePath,
       line: request.line + 1,
-      symbol: request.symbol,
+      character: request.character,
       ...(props.languageId ? { languageId: props.languageId } : {}),
     }),
     [
@@ -412,7 +412,7 @@ export function CodeEditSetPopover(
       props.languageId,
       props.scope.rootPath,
       request.line,
-      request.symbol,
+      request.character,
     ],
   );
 
