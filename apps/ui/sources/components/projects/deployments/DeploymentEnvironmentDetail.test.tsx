@@ -909,7 +909,10 @@ it('shows redeploy pending instead of Receiving after rotating the native teleme
   const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
   const { createDeploymentVariableBindingV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
   const { t } = await import('@/text');
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
   const collectorId = 'collector';
+  await publishMachineInventoryForTest(scope, [createMachineFixture({ id: collectorId, activeAt: Date.now() })]);
   const previousSecret = {
     ...createDeploymentVariableBindingV1({
       phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_HEADERS',
