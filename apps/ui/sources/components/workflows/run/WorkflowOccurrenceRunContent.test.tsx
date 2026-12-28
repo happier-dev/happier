@@ -1150,8 +1150,9 @@ describe('canonical Run page occurrence target', () => {
         harness.answer(serverId, DETAIL_PATH, { body: detail(row, { hostedDataViewRun: true }) });
         harness.answer(serverId, path, { body: { ok: true, runId: row.id, viewId: 'view-1',
             viewRevision: 3, sourceKind: 'database_query', rowCount: 1,
-            projection: { columns: [{ name: 'Orders', nativeType: 'bigint', semanticType: 'integer' }],
-                rows: [{ cells: [{ type: 'integer', value: '9007199254740993' }] }],
+            projection: { columns: ['Orders', 'Refunds', 'Returns', 'Shipping costs', 'Last column']
+                .map(name => ({ name, nativeType: 'bigint', semanticType: 'integer' })),
+                rows: [{ cells: ['9007199254740993', '20', '30', '40', '9007199254740995'].map(value => ({ type: 'integer', value })) }],
                 completeness: { complete: true } } } });
         const screen = await open(row);
         await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-open')).toBeTruthy());
@@ -1159,6 +1160,11 @@ describe('canonical Run page occurrence target', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-table')).toBeTruthy());
         expect(screen.getTextContent()).toContain('Orders');
         expect(screen.getTextContent()).toContain('9007199254740993');
+        await act(async () => screen.findByTestId('hosted-data-view-result-table')!.props.onLayout({ nativeEvent: { layout: { width: 320 } } }));
+        const shown = screen.findByTestId('hosted-data-view-result-table')!.findAll(node => node.props.role === 'columnheader' || node.props.role === 'cell');
+        const words = shown.map(node => node.findAll(child => typeof child.props.children === 'string').map(child => child.props.children).join(' ')).join(' ');
+        expect(words).toContain('Last column');
+        expect(words).toContain('9007199254740995');
     });
 
     it.each(['interrupted', 'waiting_for_review'] as const)('keeps cached and opened Workflow %s status truthful', async (workflowRunState) => {

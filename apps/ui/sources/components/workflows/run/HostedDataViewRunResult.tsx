@@ -89,7 +89,7 @@ function HostedDatabaseResult({ projection }: Readonly<{ projection: unknown }>)
     if (!table.rows.length) return <Text>{t('workflows.bi.resultNoRows')}</Text>;
     return <HappierDataTable testID="hosted-data-view-result-table" theme={pluginTheme}
         label={t('workflows.bi.hostedResultTitle')} columns={table.columns} rows={table.rows}
-        incomplete={table.incomplete} />;
+        incomplete={table.incomplete} columnsOverflow="scroll" />;
 }
 
 export function HostedDataViewRunResult({ runId, accountLifetime, focused, renewal }: Readonly<{
