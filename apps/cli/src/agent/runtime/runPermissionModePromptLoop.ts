@@ -2053,9 +2053,11 @@ export async function runPermissionModePromptLoop(opts: {
             : { kind: 'admitted_input', localInputId: localId, userMessageSeq }, pendingSettlement);
         };
         if (localId) {
-          const titleInput = userMessageSeq !== null && !hostContextOnly && !providerNativeCommand
+          // Home can assign the transcript sequence after the provider accepts a claimed Pending input.
+          const titleInput = opts.prepareAcceptedTitleInput && !hostContextOnly && !providerNativeCommand
             && !providerPromptAlreadyResolved && message.message.text.trim()
-            ? opts.prepareAcceptedTitleInput?.(message.message) : undefined;
+            && (userMessageSeq !== null || opts.session.hasPendingProviderInput(localId))
+            ? opts.prepareAcceptedTitleInput(message.message) : undefined;
           const sessionSystemPromptDelivery = shouldApplyFreshSessionSystemPrompt || preparedNativePlan
             ? { text: effectiveAppendSystemPrompt, ...(marker ? { marker } : {}),
                 ...(preparedNativePlan ? { native: true } : {}) } : null;
