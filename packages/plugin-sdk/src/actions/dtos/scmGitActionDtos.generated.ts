@@ -627,6 +627,10 @@ export type ScmGitActionResultById = {
             timestamp: number;
             subject: string;
             body: string;
+            upstreamMembership?: undefined | {
+                tipOid: string;
+                contains: boolean;
+            };
         }[];
         queryApplied?: boolean | undefined;
         rangeApplied?: boolean | undefined;

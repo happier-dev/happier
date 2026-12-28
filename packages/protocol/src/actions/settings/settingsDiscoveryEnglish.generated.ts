@@ -256,6 +256,7 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "settingsDesktop.startupTitle": "Startup",
   "settingsDesktop.windows.title": "Windows",
   "settingsEmbeds.appearance.title": "Appearance",
+  "settingsEmbeds.capabilities.approveOn": "Every visitor to these pages can allow commands on your computer in these chats.",
   "settingsEmbeds.capabilities.permissionModesDescription": "Chats show a mode picker only when more than one mode is allowed. A session that runs in a mode you don’t allow here can refuse people’s messages.",
   "settingsEmbeds.capabilities.title": "What people can do",
   "settingsEmbeds.composer.attachmentsDescription": "Shows the attach button in chats. When off, people who can send can still attach files through the API.",
