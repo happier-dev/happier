@@ -88,6 +88,8 @@ const machinePoolListByServerIdState = vi.hoisted(() => ({
 }));
 const routerPushSpy = vi.fn();
 const routerBackSpy = vi.fn();
+const routerReplaceSpy = vi.fn();
+const routerCanGoBack = vi.fn(() => true);
 let machineTargetFixture: Readonly<{ machineId: string; basePath: string }> | null = null;
 let cachedSessionServerId: string | null = null;
 type CreateDefaultActionExecutorConfig = Readonly<{
@@ -330,7 +332,8 @@ const routerMock = createExpoRouterMock({
     router: {
         push: routerPushSpy,
         back: routerBackSpy,
-        replace: vi.fn(),
+        replace: routerReplaceSpy,
+        canGoBack: routerCanGoBack,
         setParams: vi.fn(),
     },
     params: () => ({
@@ -481,6 +484,8 @@ describe('/session/[id]/info', () => {
         localDevModeEnabled = false;
         routerPushSpy.mockReset();
         routerBackSpy.mockReset();
+        routerReplaceSpy.mockReset();
+        routerCanGoBack.mockReset().mockReturnValue(true);
         machineTargetFixture = null;
         cachedSessionServerId = null;
         modalAlertSpy.mockClear();
@@ -2836,16 +2841,31 @@ describe('/session/[id]/info', () => {
 
         expectSessionStoppedAt('server-b');
         expect(requestsFor('/v2/sessions/session-1/archive')).toEqual([]);
-        expect(routerBackSpy).toHaveBeenCalledTimes(2);
-        expect(safeRouterBackSpy).toHaveBeenCalledTimes(2);
-        expect(safeRouterBackSpy).toHaveBeenNthCalledWith(1, {
+        expect(routerBackSpy).toHaveBeenCalledOnce();
+        expect(safeRouterBackSpy).toHaveBeenCalledExactlyOnceWith({
             router: expect.any(Object),
             fallbackHref: '/session/session-1?serverId=server-b',
         });
-        expect(safeRouterBackSpy).toHaveBeenNthCalledWith(2, {
-            router: expect.any(Object),
-            fallbackHref: '/',
-        });
+    });
+
+    it('returns to the same Home’s transcript after stopping from a direct Info link', async () => {
+        mockServerId = 'server-b';
+        routerCanGoBack.mockReturnValue(false);
+        mockSession = {
+            id: 'session-1',
+            active: true,
+            accessLevel: null,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            seq: 1,
+            metadata: {},
+        };
+
+        const screen = await renderInfoScreen();
+        await screen.pressByTestIdAsync('sessionInfo.stopSession');
+        await act(async () => { await vi.waitFor(() => expectSessionStoppedAt('server-b')); });
+        expect(routerReplaceSpy).toHaveBeenCalledExactlyOnceWith('/session/session-1?serverId=server-b');
+        expect(routerBackSpy).not.toHaveBeenCalled();
     });
 
     it('offers Stop for a running Session whenever the shared action availability does, as the header and list do', async () => {
@@ -3031,15 +3051,10 @@ describe('/session/[id]/info', () => {
 
         expectSessionStoppedAt('server-b');
         expect(requestsFor('/v2/sessions/session-1/archive')).toEqual([]);
-        expect(routerBackSpy).toHaveBeenCalledTimes(2);
-        expect(safeRouterBackSpy).toHaveBeenCalledTimes(2);
-        expect(safeRouterBackSpy).toHaveBeenNthCalledWith(1, {
+        expect(routerBackSpy).toHaveBeenCalledOnce();
+        expect(safeRouterBackSpy).toHaveBeenCalledExactlyOnceWith({
             router: expect.any(Object),
             fallbackHref: '/session/session-1?serverId=server-b',
-        });
-        expect(safeRouterBackSpy).toHaveBeenNthCalledWith(2, {
-            router: expect.any(Object),
-            fallbackHref: '/',
         });
     });
 

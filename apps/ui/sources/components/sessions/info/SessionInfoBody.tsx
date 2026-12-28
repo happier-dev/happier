@@ -573,7 +573,11 @@ function SessionInfoContent({
   }, [sessionActions.execute, sessionActions.executeForCaller, sessionActions.binding, session.id, sessionServerId]);
   const [openingSameSetup, handleNewSessionSameSetup] = useHappyAction(async () => { await handleOpenSameSetup(); });
 
-  // The route leaves for the Session, then the list; the panel's host decides where its pane goes.
+  const handleReturnToTranscript = useSessionActionNavigation({
+    sessionId: session.id, serverId: sessionServerId, onNavigate: onRequestClose,
+  });
+
+  // Deletion leaves for the list; the panel's host decides where its pane goes.
   const handleExitAfterSessionMutation = useSessionActionNavigation({
     sessionId: session.id, serverId: sessionServerId,
     onNavigate: React.useCallback(() => {
@@ -817,9 +821,9 @@ function SessionInfoContent({
       context: { hideInactiveSessions },
     });
     // A stopped Session keeps its page: the panel stays beside it; the route returns to it.
-    if (presentation === 'route') handleExitAfterSessionMutation();
+    if (presentation === 'route') handleReturnToTranscript();
   }, [
-    handleExitAfterSessionMutation,
+    handleReturnToTranscript,
     hideInactiveSessions,
     presentation,
     sessionActionTarget,

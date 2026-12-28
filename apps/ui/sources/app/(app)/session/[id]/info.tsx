@@ -68,7 +68,10 @@ function SessionInfoRouteBody() {
         return normalizedServerId || null;
     }, [routeScope.serverId, session?.serverId, sessionId]);
     const address = React.useMemo(() => normalizeSessionAddress(sessionServerId, sessionId), [sessionId, sessionServerId]);
-    const close = React.useCallback(() => safeRouterBack({ router, fallbackHref: '/' }), [router]);
+    const close = React.useCallback(() => safeRouterBack({
+        router,
+        fallbackHref: address ? buildScopedSessionRouteHref(address) : '/',
+    }), [address, router]);
 
     // Route pending: a sized loading state. If the session record is already present, fail open and
     // render it; otherwise deep links can get stuck when the local record is ahead of the route check.
