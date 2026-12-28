@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -63,15 +64,19 @@ const REQUESTER = { serverId: 'home', accountId: 'account-1', machineId: 'machin
 const inRequesterAccount = <T>(effect: () => T): T => runWithScmAccountScope(REQUESTER.accountId, effect);
 const TEST_BACKEND_ID = 'test.pending-refusal/agent' as never;
 let directory: string;
+let homeDirectory: string;
 let admittedFixture: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
 let openNativeSession: (request: AgentSessionOpenRequest) => Promise<AgentSessionRuntime>;
 const bridges: ExecutionRunHostBridge[] = [];
 const parentSessions: Pick<ReturnType<typeof createMutableApiSessionClientFixture>, 'close'>[] = [];
 beforeAll(() => {
   directory = mkdtempSync(join(tmpdir(), 'happier-run-refusal-'));
+  homeDirectory = mkdtempSync(join(tmpdir(), 'happier-run-refusal-home-'));
+  execFileSync('git', ['init', '--quiet', directory]);
+  writeFileSync(join(directory, 'change.txt'), 'one change\n');
 });
 beforeEach(() => {
-  vi.stubEnv('HAPPIER_HOME_DIR', directory);
+  vi.stubEnv('HAPPIER_HOME_DIR', homeDirectory);
   reloadConfiguration();
 });
 afterEach(async () => {
@@ -85,7 +90,7 @@ afterAll(async () => {
   // Model admission and the bridge must observe the same authoritative controller.
   // Its fixture owns shutdown once, after every table row has released its Runs.
   try { await admittedFixture?.dispose(); }
-  finally { rmSync(directory, { recursive: true, force: true }); }
+  finally { for (const path of [directory, homeDirectory]) rmSync(path, { recursive: true, force: true }); }
 });
 
 function createHarness(detached = false, checkConnectedServicesGenerationCurrent?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['checkConnectedServicesGenerationCurrent'],
@@ -237,7 +242,7 @@ describe('retained Run provider-effect refusal', () => {
       throw new Error('Unexpected fixture Home request');
     });
     openNativeSession = open;
-    const fixture = admittedFixture ??= await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: directory, controller: pluginReloadController,
+    const fixture = admittedFixture ??= await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: homeDirectory, controller: pluginReloadController,
       plugins: [{ manifest: plugin.manifest, files: {
         'agent.mjs': `let open; export function configure(callback) { open = callback; }
           export function createRuntime() { return { sessions: { open: request => open(request) } }; }`,
@@ -340,7 +345,12 @@ describe('retained Run provider-effect refusal', () => {
       const readSavedResult = () => inRequesterAccount(() => scmDiffSummaryResultStore.read(scope));
       const input = (localId: string): ExecutionRunAdmittedPendingInputV1 => ({ role: 'user', content: { type: 'text', text: 'Generate the plan.' },
         localId, authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction: 'send' });
-      const priorPlan = { groups: [{ id: 'preserved', message: 'fix: retained output', rationale: 'Already analysed.', changeRefs: [] }], leftOutChangeRefs: [] };
+      // The model names a change by its short alias; the saved plan carries the change's own id.
+      const change = comparison.comparison.inventory.files[0]!.occurrences[0]!;
+      const planOf = (changeRef: string) => ({ leftOutChangeRefs: [], groups: [{ id: 'preserved', message: 'fix: retained output',
+        rationale: 'Already analysed.', changeRefs: [changeRef] }] });
+      const priorPlan = planOf(change.id);
+      const answer = JSON.stringify({ commitPlan: planOf(change.alias!) });
       const hasPriorOutput = phase !== 'initial' && phase !== 'native_unavailable' && phase !== 'native_input_too_large' && phase !== 'async_native_refused';
       if (hasPriorOutput) {
         expect(harness.consume(input(initialInputId))).toBe(true);
@@ -377,7 +387,7 @@ describe('retained Run provider-effect refusal', () => {
           expect(controller.turnInFlight).toBe(true);
           expect(harness.manager.getPublic(started.runId)).toMatchObject({ status: 'running' });
           emit!({ kind: 'message-delta', sessionId: nativeSessionId, sequence: 4, emittedAtMs: 4, turnId: request.delivery.turnId,
-            channel: 'assistant', text: JSON.stringify({ commitPlan: priorPlan }) });
+            channel: 'assistant', text: answer });
           if (phase === 'active_unknown') {
             // The actual native dispatch installed an unresolved custody fence.
             const uncertain = controller.pendingInputAcceptance!;
@@ -397,7 +407,7 @@ describe('retained Run provider-effect refusal', () => {
           return;
         }
         emit!({ kind: 'message-delta', sessionId: nativeSessionId, sequence: 4, emittedAtMs: 4, turnId: request.delivery.turnId,
-          channel: 'assistant', text: JSON.stringify({ commitPlan: priorPlan }) });
+          channel: 'assistant', text: answer });
         emit!({ kind: 'turn-complete', sessionId: nativeSessionId, sequence: 5, emittedAtMs: 5, turnId: request.delivery.turnId });
         if (phase === 'publication_failed') {
           await publicationFailed;
@@ -479,7 +489,7 @@ describe('retained Run provider-effect refusal', () => {
         inputIds: retried.inputIds, delivery: retried.delivery });
       emit!({ kind: 'turn-start', sessionId: nativeSessionId, sequence: 7, emittedAtMs: 7, turnId: retried.delivery.turnId, startedBy: 'host' });
       emit!({ kind: 'message-delta', sessionId: nativeSessionId, sequence: 8, emittedAtMs: 8, turnId: retried.delivery.turnId,
-        channel: 'assistant', text: JSON.stringify({ commitPlan: priorPlan }) });
+        channel: 'assistant', text: answer });
       emit!({ kind: 'turn-complete', sessionId: nativeSessionId, sequence: 9, emittedAtMs: 9, turnId: retried.delivery.turnId });
       await vi.waitFor(async () => expect(await readSavedResult()).toMatchObject({ success: true,
         result: { output: { outputs: { commitPlan: { state: 'complete', value: priorPlan } } } } }));
