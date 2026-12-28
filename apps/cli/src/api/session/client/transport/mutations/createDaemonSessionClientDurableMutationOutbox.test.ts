@@ -20,7 +20,7 @@ import type { StoredCredentials } from '@/persistence';
 const { configurationMock } = vi.hoisted(() => ({
     configurationMock: {
         activeServerDir: '',
-        apiServerUrl: 'http://server.example.test', organizationPolicy: { status: 'absent' },
+        apiServerUrl: 'http://server.example.test', readHomeClientCertificateForUrl: () => undefined, organizationPolicy: { status: 'absent' },
     },
 }));
 

@@ -48,6 +48,7 @@ vi.mock('@/configuration', () => ({
   configuration: {
     activeServerId: 'plain-server',
     apiServerUrl: 'https://home.test',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
     buildDefaultProfile: {},
     get happyHomeDir() { return settingsFixture.homeDir; },

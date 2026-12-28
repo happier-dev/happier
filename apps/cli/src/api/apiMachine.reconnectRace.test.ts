@@ -28,6 +28,7 @@ vi.mock('@/configuration', () => ({ configuration: {
     activeServerDir: '/private/tmp/happier-api-machine-reconnect-race/server',
     happyHomeDir: '/private/tmp/happier-api-machine-reconnect-race',
     installationIdentityFile: '',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
 } }));
 vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({ createLoopbackReadinessProbe: () => probeReadiness }));

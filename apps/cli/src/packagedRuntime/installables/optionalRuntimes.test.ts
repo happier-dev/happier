@@ -37,6 +37,7 @@ vi.mock('@/configuration', () => ({
     serverUrl: 'https://iroh-installed.invalid',
     apiServerUrl: 'https://iroh-installed.invalid',
     webappUrl: 'https://iroh-installed.invalid',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
     buildDefaultProfile: { home: null },
     currentCliVersion: '0.2.13-dev.6',

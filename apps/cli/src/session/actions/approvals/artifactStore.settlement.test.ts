@@ -81,6 +81,7 @@ vi.mock('@/configuration', () => ({ configuration: {
   settingsFile: `${homeDirectory}/settings.json`,
   happyHomeDir: homeDirectory,
   buildDefaultProfile: {},
+  readHomeClientCertificateForUrl: () => undefined,
   organizationPolicy: { status: 'absent' },
 } }));
 

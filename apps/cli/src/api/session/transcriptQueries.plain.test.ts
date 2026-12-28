@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/configuration', () => ({
   configuration: { serverUrl: 'http://example.test', apiServerUrl: 'http://example.test',
-    settingsFile: '/nonexistent/settings.json', organizationPolicy: { status: 'absent' } },
+    settingsFile: '/nonexistent/settings.json', readHomeClientCertificateForUrl: () => undefined, organizationPolicy: { status: 'absent' } },
 }))
 
 vi.mock('@/ui/logger', () => ({

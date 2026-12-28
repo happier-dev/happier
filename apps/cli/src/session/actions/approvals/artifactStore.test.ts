@@ -167,6 +167,7 @@ vi.mock('@/configuration', () => ({
     activeServerId: 'home',
     activeServerDir: '/tmp/happier-cli-artifact-store-test',
     settingsFile: '/tmp/happier-cli-artifact-store-test/settings.json',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
   },
 }));

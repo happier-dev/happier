@@ -31,7 +31,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 const { configurationMock } = vi.hoisted(() => ({
-    configurationMock: { activeServerDir: '', apiServerUrl: 'https://api.test.invalid', organizationPolicy: { status: 'absent' } },
+    configurationMock: { activeServerDir: '', apiServerUrl: 'https://api.test.invalid', readHomeClientCertificateForUrl: () => undefined, organizationPolicy: { status: 'absent' } },
 }));
 
 vi.mock('@/configuration', () => ({ configuration: configurationMock }));

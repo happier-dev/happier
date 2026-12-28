@@ -166,6 +166,7 @@ vi.mock('@/configuration', () => ({
     happyHomeDir: '/mock-home',
     settingsFile: '/mock-home/settings.json',
     serversDir: '/mock-home/servers',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
   },
 }));

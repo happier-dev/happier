@@ -39,6 +39,7 @@ const { configurationMock, mockAxiosIsAxiosError, mockAxiosPost, mockIo } = vi.h
     activeServerId: 'test-server',
     activeServerDir: '',
     currentCliVersion: '0.2.10-test',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
     happyHomeDir: process.env.RUNNER_TEMP ?? process.env.TMPDIR ?? process.env.TEMP ?? '.',
     installationIdentityFile: '',
