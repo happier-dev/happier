@@ -16,6 +16,7 @@ import {
   type InvocationReadState as SessionMessageInvocationReadState,
   type SessionMessageInvocationTarget,
 } from '@/components/sessions/transcript/references/useSessionMessageInvocation';
+import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
 import { useSessionReturnedAnswers } from '@/sync/store/hooks';
 import type { ReturnedAnswerEntry } from '@/sync/store/sessionReturnedAnswers';
@@ -40,6 +41,15 @@ import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sess
 import { t } from '@/text';
 import { describeSessionInputHeldCause, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { HappierListRowRule, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+
+function describeAskFailure(target: SessionMessageInvocationTarget): string | null {
+  if (target.status !== 'failed') return null;
+  if (target.runtimeIssueV1) {
+    const issue = presentSessionRuntimeIssue(target.runtimeIssueV1, { sessionRestart: 'unavailable' });
+    if (!issue.unexplained) return issue.summary;
+  }
+  return target.code ? resolveActionExecutionErrorMessage({ code: target.code }, '', { closedCodesOnly: true }) : null;
+}
 
 const EVENT_ICON_CONTAINER_SIZE = 20;
 /** The header's first line: the state chip's height, so the icon centres on the sentence beside it. */
@@ -491,6 +501,7 @@ export function SessionAskRecordContent(
         )
       : t('session.askRecord.selectorFallback');
   const first = targets[0] ?? null;
+  const singleFailure = first && !group && reply !== 'none' ? describeAskFailure(first) : null;
   const failedTargets = targets.filter(
     (target) => describeTargetState(target, reply).failed,
   );
@@ -619,15 +630,18 @@ export function SessionAskRecordContent(
         {props.cancel}
         </View>
       </View>
+      {singleFailure ? (
+        <Text variant="meta" style={[styles.hint, { color: theme.colors.text.secondary }]}>
+          {singleFailure}
+        </Text>
+      ) : null}
       {group && targets.length > 0 ? (
         <View
           style={styles.lines}
           testID={`session-ask-record-targets:${record.sourceRowId}`}
         >
           {targets.map((target) => {
-            const refusal = record.origin === 'composer' && reply === 'return' && target.status === 'failed' && target.code
-              ? resolveActionExecutionErrorMessage({ code: target.code }, '', { closedCodesOnly: true })
-              : '';
+            const refusal = reply === 'none' ? null : describeAskFailure(target);
             return (
             <View
               key={`${target.target.serverId}:${target.target.sessionId}`}

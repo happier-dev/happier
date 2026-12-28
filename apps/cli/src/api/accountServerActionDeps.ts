@@ -1624,7 +1624,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       };
       const shareWrite = await editOwnerShare().catch(() => 'unavailable');
       if (shareWrite !== undefined && shareWrite !== 'applied' && shareWrite !== 'unchanged' && shareWrite !== 'satisfied') {
-        return { ok: false, errorCode: MACHINE_OWNER_SHARE_WRITE_INCOMPLETE, error: 'Not finished, press Share again', effectAttempted: true };
+        return { ok: false, errorCode: MACHINE_OWNER_SHARE_WRITE_INCOMPLETE, error: 'Sharing is incomplete. Retry the same operation.', effectAttempted: true };
       }
       if (actionId !== 'machines.access.grant.set' || output.kind !== 'saved' || !output.canPrepareKeys) return output;
       const prepared = await prepareKeys().catch(() => null);

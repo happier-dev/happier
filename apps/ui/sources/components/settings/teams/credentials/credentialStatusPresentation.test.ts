@@ -37,6 +37,7 @@ describe('teamCredentialStatusPresentation', () => {
       teamCredentialResourceFixture({
         readiness: { kind: 'broker_unavailable' },
         recoveryAction: 'select_broker',
+        brokerPlacement: { kind: 'machine', machineId: 'offline-machine' },
       }),
     );
     const manager = teamCredentialStatusPresentation(
@@ -96,11 +97,16 @@ describe('teamCredentialStatusPresentation', () => {
       teamCredentialResourceFixture({
         readiness: { kind: 'broker_unavailable' },
         recoveryAction: 'select_broker',
+        brokerPlacement: { kind: 'machine', machineId: 'offline-machine' },
       }),
     );
     const memberLines = resourceAdministrationSummaryLines(
       recipientEntry('select_broker'),
     );
+    const unsetPlacement = resourceAdministrationSummaryLines(teamCredentialResourceFixture({
+      readiness: { kind: 'broker_unavailable' }, recoveryAction: 'select_broker', brokerPlacement: null,
+    }));
+    expect(unsetPlacement).toContain('No machine has been chosen for this credential.');
     expect(ownerLines).not.toContain(
       t('teams.credentials.recovery.ownerHandoff'),
     );

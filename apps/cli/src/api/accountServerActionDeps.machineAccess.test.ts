@@ -619,7 +619,8 @@ describe('Machine access headless Action transport', () => {
       }
       metadataWriteAvailable = false;
       expect(await deps.machineAccessAction!({ actionId: 'machines.access.grant.set', input: { ...target, principal, level: 'admin' }, context }))
-        .toMatchObject({ ok: false, errorCode: 'machine_owner_share_write_incomplete', effectAttempted: true });
+        .toMatchObject({ ok: false, errorCode: 'machine_owner_share_write_incomplete',
+          error: 'Sharing is incomplete. Retry the same operation.', effectAttempted: true });
       expect((await read())?.use?.accountIds).toEqual(['bob']);
       metadataWriteAvailable = true;
       expect(await deps.machineAccessAction!({ actionId: 'machines.access.grant.remove', input: { ...target, principal }, context })).toMatchObject({ kind: 'removed' });

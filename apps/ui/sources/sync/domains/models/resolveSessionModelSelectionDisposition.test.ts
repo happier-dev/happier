@@ -412,10 +412,14 @@ describe('resolveSessionModelSelectionDisposition', () => {
                 machineId: 'machine-1', pendingTransitionOutcome: 'settled',
             })).toEqual({ kind: 'sessionAgent' });
         }
-        const nextModel = createModelIntentV2MetadataCasCandidate({
-            selection: { ...modelSelection, ref: { ...ref, resourceId: 'resource-2' } }, nowMs: () => 13,
+        const sameModel = createModelIntentV2MetadataCasCandidate({ selection: modelSelection, nowMs: () => 13 }).update(metadata);
+        const changed = (next: typeof ref) => createModelIntentV2MetadataCasCandidate({
+            selection: { ...modelSelection, ref: next }, nowMs: () => 13,
         }).update(metadata);
-        expect(resolveSessionModelSelectionDisposition({ ...params, metadata: nextModel }).selectionTransitionPending).toBe(true);
+        const pending = (next: typeof metadata) => resolveSessionModelSelectionDisposition({ ...params, metadata: next }).selectionTransitionPending;
+        expect(pending(changed({ ...ref, modelId: 'alternate-model' }))).toBe(true);
+        expect(pending(changed({ ...ref, resourceId: 'resource-2' }))).toBe(true);
+        expect(pending(sameModel)).toBe(false);
     });
 
     it.each([7, 9])('settles a durable Team proposal when the runner publishes its accepted source at revision %s', expectedResourceRevision => {

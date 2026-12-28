@@ -160,9 +160,10 @@ export function teamCredentialStatusPresentation(
     if (resource.readiness.kind === 'broker_unavailable'
         && (recovery?.destination === 'broker_selection' || recovery?.destination === 'source_owner_handoff')) {
         const name = ownerName?.trim();
+        const placementMissing = 'brokerPlacement' in resource && resource.brokerPlacement === null;
         return {
             cause: recovery.destination === 'broker_selection'
-                ? t('teams.credentials.recovery.brokerUnavailableOwner')
+                ? t(placementMissing ? 'teams.credentials.recovery.brokerPlacementMissing' : 'teams.credentials.recovery.brokerUnavailableOwner')
                 : name
                     ? t('teams.credentials.recovery.brokerUnavailableNamed', { name })
                     : t('teams.credentials.recovery.brokerUnavailableMember'),

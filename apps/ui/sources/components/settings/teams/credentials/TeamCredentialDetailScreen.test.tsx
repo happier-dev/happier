@@ -581,7 +581,9 @@ describe('TeamCredentialDetailScreen', () => {
         expect(routerPush).toHaveBeenCalledWith(`/(app)/settings/providers/pc_team-gateway?serverId=${encodeURIComponent(serverId)}`);
     });
 
-    it.each([true, false])('keeps unavailable broker guidance role-specific and names the saved machine consistently (custodian=%s)', async (custodian) => {
+    it.each([
+        { custodian: true, missing: false }, { custodian: false, missing: false }, { custodian: true, missing: true },
+    ])('keeps broker guidance role-specific (custodian=$custodian, no placement=$missing)', async ({ custodian, missing }) => {
         const serverId = await harness.addHome({
             name: 'Home A', serverUrl: `https://broker-${custodian ? 'custodian' : 'member'}.example`, accountId: 'account-ada',
             serverIdentityId: `srv_broker_location_${custodian ? 'custodian' : 'member'}`,
@@ -594,7 +596,7 @@ describe('TeamCredentialDetailScreen', () => {
             custodianAccountId: custodian ? 'account-ada' : 'account-rina',
             sourceOwnerDisplayName: 'Rina Okafor',
             readiness: { kind: 'broker_unavailable' }, recoveryAction: 'select_broker',
-            brokerPlacement: { kind: 'machine', machineId: 'e298-machine' },
+            brokerPlacement: missing ? null : { kind: 'machine', machineId: 'e298-machine' },
             brokerPresentation: { selectedTarget: null, selectedPool: null, eligiblePools: [],
                 eligibleTargets: [{ machineId: 'e298-machine', displayName: null, availability: 'offline' }] },
             allMembersAllowedRoutes: ['brokered'],
@@ -619,11 +621,11 @@ describe('TeamCredentialDetailScreen', () => {
             text: screen.getTextContent(), requests: harness.requests.map(request => request.path),
         })).not.toBeNull());
         const row = () => screen.findAllByType(Item).find(item => item.props.testID === 'team-credential-state');
-        expect(row()?.props.subtitle).toBe(custodian
+        expect(row()?.props.subtitle).toBe(missing ? t('teams.credentials.recovery.brokerPlacementMissing') : custodian
             ? t('teams.credentials.recovery.brokerUnavailableOwner')
             : t('teams.credentials.recovery.brokerUnavailableNamed', { name: 'Rina Okafor' }));
         if (custodian) {
-            await vi.waitFor(() => expect(screen.findAllByType(Item).find(item => item.props.testID === 'team-credential-broker')?.props.subtitle).toBe('Studio · e298'));
+            if (!missing) await vi.waitFor(() => expect(screen.findAllByType(Item).find(item => item.props.testID === 'team-credential-broker')?.props.subtitle).toBe('Studio · e298'));
             await screen.pressByTestIdAsync('team-credential-choose-broker');
             expect(routerPush).toHaveBeenCalledWith(`/settings/teams/${scopeServerId}/team-1/credentials/resource-1/edit`);
         } else {

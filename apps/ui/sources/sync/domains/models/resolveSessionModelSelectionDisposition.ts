@@ -143,13 +143,12 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
         && appliedTeamModel.agentTargetKey === teamIntent.agentTargetKey
         && appliedTeamModel.modelId === teamIntent.modelId
         && resolveRetainedTeamProviderBindingRevisionV1(teamIntent, appliedTeamModel) !== null;
-    // Before readback, the unchanged birth choice is the launch route. This
-    // settles presentation only, and cannot settle a choice saved after launch.
+    // Before readback, the birth choice settles presentation for the same
+    // route and model, including when that choice was saved again.
     const birthSelection = teamIntent !== null && lastAppliedFact === null
         ? readSessionCreationCorrespondence(params.metadata)?.recipe.modelSelection : undefined;
     const birthTeamModel = birthSelection?.v === 2 && birthSelection.ref.source === 'team_resource' ? birthSelection.ref : null;
     const unchangedTeamLaunch = lastAppliedFact === null && teamIntent !== null && birthTeamModel !== null
-        && proposedSelectionV2?.updatedAt === birthSelection?.updatedAt
         && birthTeamModel.agentTargetKey === teamIntent.agentTargetKey
         && birthTeamModel.modelId === teamIntent.modelId
         && (!fallbackModelId || fallbackModelId === teamIntent.modelId)

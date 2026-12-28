@@ -70,7 +70,9 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
         kind: 'team-credential-denied',
         action: 'choose-model',
         resourceId,
-        title: reconnect?.title ?? t('teams.credentials.sessionDeniedTitle'),
+        title: reconnect?.title ?? t(reason === 'broker_unavailable'
+            ? 'teams.credentials.sessionBrokerUnreachableTitle'
+            : 'teams.credentials.sessionDeniedTitle'),
         ...(details.length > 0 ? { body: details.join(' · ') } : {}),
         actionLabel: reason === 'model_not_allowed'
             ? t('session.providerBinding.chooseModelAction')

@@ -6803,6 +6803,82 @@ describe('SessionView (direct sessions)', () => {
     expect(findProviderBindingLine(screen)).toBeNull();
   });
 
+  it.each([true, false])('keeps only a different Direct Team model pending without runner readback (borrowed=%s)', async borrowed => {
+    const { buildSessionCreationCorrespondence } = await import(
+      '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1'
+    );
+    const { buildCommittedLaunchMetadata, createModelIntentV2MetadataCasCandidate } = await import(
+      '@happier-dev/agents/session/state/metadataWriters'
+    );
+    const current: TeamCredentialProviderModelSelectionV1 = {
+      kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'resource-1',
+      expectedResourceRevision: 7, deliveryMode: 'direct', agentTargetKey: 'agent:happier.agent.codex/codex',
+      modelId: 'team-model',
+    };
+    const next = { ...current, modelId: 'another-model' };
+    await installTeamModelSelectionHome(current, 'personal_allowed', [next]);
+    const machine = borrowed
+      ? createPlainSharedMachineRowFixture({ id: 'machine-1', custodianAccountId: 'other-machine-custodian', role: 'use' })
+      : createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId });
+    storageState.machines[machine.id] = createMachineFixture({
+      id: machine.id, activeAt: Date.now(), installationId: machine.installationId, isShared: borrowed,
+      ...(machine.access ? { access: { ...machine.access, effectiveAccessClass: 'full', sessionStart: 'scoped' } } : {}),
+    });
+    const { kind: _kind, ...binding } = current;
+    const modelSelection = { v: 2 as const, updatedAt: 10, ref: { source: 'team_resource' as const, ...binding } };
+    const directory = { kind: 'path' as const, path: '/tmp/project' };
+    const sessionCreationCorrespondence = buildSessionCreationCorrespondence({
+      identity: { callerCreationNamespace: 'account', creationKey: 'launch' },
+      recipe: {
+        execution: { machineId: machine.id, directory }, organization: { folderId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        modelSelection,
+      },
+    });
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1, active: true, accessLevel: 'owner',
+      access: { ...createSessionAccessFixture('owner'), primaryTeamId: current.teamId },
+      ownerAccountId: canonicalDraftScope.accountId,
+      metadata: {
+        ...metadata,
+        ...buildCommittedLaunchMetadata({ options: { modelSelection, sessionCreationCorrespondence },
+          directory: directory.path, host: 'localhost' }),
+      },
+    };
+    const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
+    await act(async () => {
+      await sync.migrateSessionMetadataOwnerLayout('s1', { serverId: canonicalDraftScope.serverId });
+    });
+    expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
+
+    const picker = await mountTeamModelPicker(screen, next);
+    const onSelect = picker.props.onSelectTeamCredentialModel;
+    if (!onSelect) throw new Error('Team resource selection callback is unavailable');
+    await act(async () => { expect(await onSelect(next)).toBe(true); });
+    await settleDirectSessionView();
+    expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
+
+    // The runner restores its working intent after the transition is refused.
+    const committed = storage.getState().sessions.s1;
+    const ownerMetadata = readSessionOwnerMetadataView(committed);
+    const committedIntent = ownerMetadata?.modelSelectionIntentV2;
+    if (!ownerMetadata || !committedIntent) throw new Error('Expected the committed model intent');
+    expect(committedIntent.ref).toMatchObject({ modelId: next.modelId });
+    expect(ownerMetadata.sessionModelsV1?.activeSelectionV1).toBeUndefined();
+    const restored = createModelIntentV2MetadataCasCandidate({
+      selection: modelSelection, nowMs: () => committedIntent.updatedAt + 1,
+    }).update(ownerMetadata);
+    await act(async () => {
+      storage.getState().applySessions([createSessionFixture({
+        ...committed, metadataVersion: committed.metadataVersion + 1, ownerMetadataView: restored,
+      })]);
+    });
+    await settleDirectSessionView();
+
+    expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
+  });
+
   it.each([
     { name: 'borrowed Full, plain requester', active: true, accessClass: 'full', start: undefined, disabled: false },
     { name: 'borrowed Full, encrypted requester', active: true, accessClass: 'full', start: 'scoped', disabled: true },

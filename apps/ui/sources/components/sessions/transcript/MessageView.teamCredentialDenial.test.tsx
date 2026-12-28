@@ -230,6 +230,19 @@ describe('MessageView Team credential denial row', () => {
     },
   );
 
+  it('heads an unreachable credential machine with the connectivity reason', async () => {
+    const meta = {
+      ...teamIssueMeta,
+      runtimeIssueV1: {
+        ...teamIssueMeta.runtimeIssueV1,
+        teamCredential: { ...teamIssueMeta.runtimeIssueV1.teamCredential, reasonCode: 'broker_unavailable' },
+      },
+    };
+    const screen = await renderRow(projectFailure(meta), 'shared-editor');
+    expect(screen.getTextContent()).toContain('teams.credentials.sessionBrokerUnreachableTitle');
+    expect(screen.getTextContent()).toMatch(/teams\.credentials\.errors\.brokerUnavailable/i);
+  });
+
   it('states that a withdrawn model is unavailable and opens the Session model picker', async () => {
     const composer = mountComposer(true);
     try {

@@ -4,6 +4,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { SessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionMessageReplyReadResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/references';
 import { readSessionMessageReplies, sessionMessageReplyKey } from '@/sync/api/session/sessionMessageReplyApi';
 import { subscribeSessionMessageReplyInvalidation } from '@/sync/runtime/sessionMessageReplyInvalidation';
@@ -19,6 +20,7 @@ export type SessionMessageInvocationTarget = Readonly<{
     requestBound: boolean;
     status: 'queued' | 'held' | 'failed' | 'unknown' | 'answered' | 'passed' | 'cancelled' | 'terminal_no_result';
     code?: string;
+    runtimeIssueV1?: SessionRuntimeIssueV1;
     resultRef: CoordinationMessageRefV1 | null;
     replyStatus: SessionMessageReplyReadResultV1['status'] | 'not_requested' | 'loading';
     canWithdraw?: true;
@@ -140,7 +142,9 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
         return { target: row.target, localId: row.localId ?? null, requestBound, status,
             ...((status === 'queued' || status === 'held') && reply?.status === 'available' && !reply.progress.acceptedTurnId
                 ? { canWithdraw: true as const } : {}),
-            ...(row.immediate.code && !outcome && !answer && !row.immediate.outcome ? { code: row.immediate.code } : {}), resultRef,
+            ...(row.immediate.code && !outcome && !answer && !row.immediate.outcome ? { code: row.immediate.code } : {}),
+            ...(outcome?.kind === 'failed' && outcome.runtimeIssueV1 ? { runtimeIssueV1: outcome.runtimeIssueV1 } : {}),
+            resultRef,
             replyStatus: row.immediate.status === 'outcomeUnknown' ? answer ? 'not_requested' : 'unavailable'
                 : invocation.reply === 'none' || row.immediate.outcome || row.immediate.status === 'rejected' ? 'not_requested'
                 : reply?.status ?? (sameHome && row.localId ? 'loading' : 'unavailable') };
