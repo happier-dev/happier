@@ -1454,7 +1454,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       fromProfileId: 'old-profile',
       toProfileId: 'new-profile',
       reason: 'manual',
-    }));
+    }), expect.any(Function));
   });
 
   it('emits the resolved auth-group label on canonical account switch events', async () => {
@@ -1508,7 +1508,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       fromProfileId: 'old-profile',
       toProfileId: 'group-active',
       reason: 'manual',
-    }));
+    }), expect.any(Function));
   });
 
   it('does not emit account switch events when the binding changes but the effective profile stays the same', async () => {
@@ -1788,7 +1788,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       fromProfileId: 'old-profile',
       toProfileId: 'new-profile',
       reason: 'manual',
-    }));
+    }), expect.any(Function));
   });
 
   it('allows retryable-refresh profiles during manual auth switch validation', async () => {
@@ -1897,7 +1897,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       fromProfileId: 'old-profile',
       toProfileId: 'new-profile',
       reason: 'manual',
-    }));
+    }), expect.any(Function));
   });
 
   it('passes webhook metadata bindings into unchanged rematerialization when spawn options no longer carry them', async () => {
@@ -2441,7 +2441,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       fromProfileId: 'old-profile',
       toProfileId: null,
       reason: 'manual',
-    }));
+    }), expect.any(Function));
   });
 
   it('rejects connected-service bindings unsupported by the target agent before profile lookup', async () => {
@@ -3784,7 +3784,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       serviceId: 'happier.agent.claude/anthropic',
       toProfileId: 'new-profile',
       mode: 'restart_resume',
-    }));
+    }), expect.any(Function));
     expect(calls).toEqual(['restart']);
   });
 
@@ -4115,7 +4115,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       type: 'connected_service_account_switch',
       serviceId: 'happier.agent.claude/anthropic',
       reason: 'automatic_runtime_failure',
-    }));
+    }), expect.any(Function));
   });
 
   it('fails closed when production-mode post-switch account adoption verification is missing', async () => {
@@ -5525,7 +5525,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       type: 'connected_service_account_switch',
       serviceId: 'happier.agent.claude/anthropic',
       mode: 'hot_apply',
-    }));
+    }), expect.any(Function));
   });
 
   it('returns per-service hot-apply results when multi-service apply partially succeeds', async () => {
