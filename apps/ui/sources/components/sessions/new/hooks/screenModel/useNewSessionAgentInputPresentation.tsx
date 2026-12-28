@@ -19,7 +19,6 @@ import type { AgentId } from '@/agents/catalog/catalog';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import type { HandleCreateSessionOptions } from '@/components/sessions/new/hooks/useCreateNewSession';
 import type { ScmWorkingSnapshot, Machine } from '@/sync/domains/state/storageTypes';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { NewSessionCheckoutChipModel } from '@/components/sessions/new/modules/newSessionCheckoutChipModel';
 import type { NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
 import type { ChooseNewSessionCheckout } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutSelectionState';
@@ -270,14 +269,12 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         router: params.router,
     });
 
-    const actionDraftAccountScope = useActiveServerAccountScope();
     const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
     const handleActionShortcutPress = React.useCallback((actionId: ActionId) => {
         const instructions = params.promptStore.getPrompt();
         params.handleCreateSession({
             initialMessage: 'skip',
-            afterCreated: async ({ sessionId }) => {
-                if (!actionDraftAccountScope || actionDraftAccountScope.serverId !== params.targetServerId) return;
+            afterCreated: async ({ sessionId, sessionTarget }) => {
                 const input = buildExecutionRunActionDraftInputForUi({
                     actionId,
                     sessionId,
@@ -285,10 +282,10 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
                     defaultBackendId: params.agentType,
                     instructions,
                 });
-                openExecutionRunDraft({ scope: actionDraftAccountScope, sessionId, actionId, input });
+                await openExecutionRunDraft({ scope: sessionTarget, sessionId, actionId, input });
             },
         });
-    }, [actionDraftAccountScope, openExecutionRunDraft, params.agentType, params.backendTarget, params.handleCreateSession, params.promptStore, params.targetServerId]);
+    }, [openExecutionRunDraft, params.agentType, params.backendTarget, params.handleCreateSession, params.promptStore]);
 
     const agentInputExtraActionChips = useNewSessionAgentInputExtraActionChips({
         staticAgentId: params.staticAgentId,

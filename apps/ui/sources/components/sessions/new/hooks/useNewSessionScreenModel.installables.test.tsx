@@ -243,7 +243,11 @@ async function activateAuthoringScope(scope: Readonly<{ serverId: string; accoun
     authoringAccount = await activateStorageAccountScope(scope);
 }
 
-async function renderNewSessionScreenModel(options: Readonly<{ openAgentPicker?: boolean; freshDraft?: boolean }> = {}) {
+async function renderNewSessionScreenModel(options: Readonly<{
+    openAgentPicker?: boolean;
+    freshDraft?: boolean;
+    wrapper?: React.ComponentType<React.PropsWithChildren>;
+}> = {}) {
     const seedStore = () => {
         const settings = settingsParse(settingsRuntimeState.current ?? {});
         rememberLastUsedBackendSelection(storageStore.getState().settingsScope, {
@@ -286,6 +290,7 @@ async function renderNewSessionScreenModel(options: Readonly<{ openAgentPicker?:
         });
     }
     const hook = await renderHook<any>(() => useNewSessionScreenModel({ draftId }) as any, {
+        wrapper: options.wrapper,
         flushOptions: initialHookFlushOptions,
     });
     if (options.openAgentPicker) {
@@ -393,7 +398,8 @@ vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
     useChromeSafeAreaInsets: () => chromeSafeAreaInsetsState.value,
 }));
 
-vi.mock('@/utils/platform/responsive', () => ({
+vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/utils/platform/responsive')>(),
     useHeaderHeight: () => 0,
     useDeviceType: () => 'tablet',
 }));
@@ -1701,16 +1707,23 @@ describe('useNewSessionScreenModel (installables)', () => {
         }
     });
 
-    it('seeds execution-run action chips with canonical permission defaults', async () => {
+    it('starts Review on the created Session Home while another Home is focused', async () => {
         cliAvailabilityState.value = { available: { codex: true, claude: true, opencode: null } };
         agentInputActionChipActionIdsState.value = ['review.start'];
-        await setActiveServerId(homeState.targetServerId);
-        const scope = { serverId: homeState.targetServerId, accountId: 'account-1' };
-        await activateAuthoringScope(scope);
+        const scope = { serverId: homeState.targetServerId, accountId: homeState.targetAccountId };
+        const activeScope = { serverId: homeState.activeServerId, accountId: creationHome.accountId };
+        persistedDraft.input = 'Check the billing changes';
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { PanePresentationProvider } = await import('@/components/appShell/panes/panePresentation');
+        const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+        const presentPane = vi.fn(() => 'ownTab' as const);
+        function Wrapper({ children }: React.PropsWithChildren) {
+            return <AppPaneProvider><PanePresentationProvider value={presentPane}>{children}</PanePresentationProvider></AppPaneProvider>;
+        }
 
         await restoreCreationAccount();
-        const hook = await renderNewSessionScreenModel();
-        let model = hook.getCurrent();
+        const hook = await renderNewSessionScreenModel({ wrapper: Wrapper });
+        const model = hook.getCurrent();
 
         const chips = model?.simpleProps?.agentInputExtraActionChips ?? [];
         const reviewChip = chips.find((chip: { key: string }) => chip.key === 'new-session-action:review.start');
@@ -1732,15 +1745,25 @@ describe('useNewSessionScreenModel (installables)', () => {
         await invokeHookAction(() => { rendered.props.onPress?.(); });
 
         await waitForHomeGovernance(() => expect(spawnRequests()).toHaveLength(1));
+        expect(spawnRequests()[0]?.serverUrl).toBe(homeState.targetServerUrl);
+        expect(spawnRequests()[0]?.payload).not.toHaveProperty('initialInput');
         const { getSessionDraftDocumentField } = await import('@/sync/ops/sessionDrafts/sessionDraftDocumentFields');
         const { executionRunLauncherDraftFieldPath, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         // The Run authoring of the new Session opens with the Action's own defaults.
         await waitForHomeGovernance(() => {
             const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-created' })?.document ?? null;
             expect(getSessionDraftDocumentField(document, executionRunLauncherDraftFieldPath('review', 'selection'))?.value).toMatchObject({
-                actionInput: { permissionMode: 'read_only', changeType: 'uncommitted' },
+                actionInput: { permissionMode: 'read_only', changeType: 'uncommitted', instructions: 'Check the billing changes' },
             });
         });
+        expect(presentPane).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            scopeId: createSessionPaneScopeId('session-created', scope.serverId),
+            pane: 'details',
+            start: true,
+            tab: expect.objectContaining({ resource: { kind: 'executionRunLauncher', intent: 'review' } }),
+        }));
+        expect(getSessionDraftSnapshot(activeScope, { kind: 'session', sessionId: 'session-created' })).toBeNull();
+        expect(storageStore.getState().profileScope).toEqual(activeScope);
     });
 
     it('starts as Direct when the Account default is Direct', async () => {
