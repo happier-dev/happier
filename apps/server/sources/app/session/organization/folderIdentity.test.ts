@@ -12,13 +12,14 @@ function createFolderTreeTx(rows: readonly FolderRow[]) {
     let inventoryReads = 0;
     const tx = {
         sessionOrganizationFolder: {
-            findMany: async ({ where }: Readonly<{ where: Readonly<{ folderHash?: string }> }>) => {
+            findMany: async ({ where }: Readonly<{ where: Readonly<{ folderHash?: Readonly<{ in: readonly string[] }> }> }>) => {
                 if (where.folderHash === undefined) {
                     inventoryReads += 1;
                     return rows;
                 }
                 keyedReads += 1;
-                return rows.filter((row) => hashSessionOrganizationKey(row.folderKey) === where.folderHash);
+                const hashes = where.folderHash.in;
+                return rows.filter((row) => hashes.includes(hashSessionOrganizationKey(row.folderKey)));
             },
         },
     } as unknown as SessionOrganizationTx;
