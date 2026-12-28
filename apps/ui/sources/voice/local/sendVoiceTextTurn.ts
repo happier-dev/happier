@@ -356,6 +356,10 @@ async function dispatchVoiceTextTurn(
       const prepareChunk = (chunk: SpeechChunk) => {
         chunk.prepared ??= prepareAssistantSpeech({
           sessionId, text: chunk.text, settings, networkTimeoutMs, registerPlaybackStopper,
+          onPlaybackCancelled: () => {
+            pendingReadoutAtStreamStart = null;
+            streamedReadout = null;
+          },
           onSpeaking: () => {
             if (pendingReadoutAtStreamStart) {
               decisionLedger.markReadoutBegun(pendingReadoutAtStreamStart);
@@ -597,6 +601,7 @@ async function dispatchVoiceTextTurn(
           settings,
           networkTimeoutMs,
           registerPlaybackStopper,
+          onPlaybackCancelled: () => { started = false; },
           onSpeaking: () => {
             started = true;
             decisionLedger.markReadoutBegun(pendingAtSpeakStart);
@@ -655,6 +660,7 @@ async function dispatchVoiceTextTurn(
           try {
             await speakAssistantText({
               sessionId, text, settings, networkTimeoutMs, registerPlaybackStopper,
+              onPlaybackCancelled: () => { readBackStarted = false; },
               onSpeaking: () => {
                 readBackStarted = true;
                 seedReplyTtsGuard(text, null);

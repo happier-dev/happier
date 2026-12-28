@@ -109,6 +109,7 @@ export class DaemonTtsController {
         speed: number | null;
         registerPlaybackStopper: VoicePlaybackStopperRegistrar;
         onSpeaking: () => void;
+        onPlaybackCancelled?: () => void;
         output?: DaemonVoiceInferenceAudioOutput | null;
         signal?: AbortSignal | null;
     }>): Promise<void> {
@@ -162,6 +163,7 @@ export class DaemonTtsController {
                 registerPlaybackOnly,
                 stopActivePlayback,
                 onSpeaking: notifySpeakingOnce,
+                onPlaybackCancelled: params.onPlaybackCancelled,
                 abortController,
                 startSegmentedTts: this.deps.client.startSegmentedTts.bind(this.deps.client),
             });
@@ -182,6 +184,7 @@ export class DaemonTtsController {
         registerPlaybackOnly: VoicePlaybackStopperRegistrar;
         stopActivePlayback: () => void;
         onSpeaking: () => void;
+        onPlaybackCancelled?: () => void;
         abortController: AbortController;
         startSegmentedTts: DaemonTtsControllerDeps['client']['startSegmentedTts'];
     }>): Promise<void> {
@@ -260,6 +263,10 @@ export class DaemonTtsController {
                         format: chunk.format,
                         registerPlaybackStopper: params.registerPlaybackOnly,
                         onPlaybackStarted,
+                        onPlaybackCancelled: () => {
+                            params.abortController.abort();
+                            params.onPlaybackCancelled?.();
+                        },
                     });
                 } finally {
                     // Local playback completion releases residency immediately;

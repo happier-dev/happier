@@ -11,6 +11,7 @@ export async function speakKokoroText(opts: {
   timeoutMs: number;
   registerPlaybackStopper: VoicePlaybackStopperRegistrar;
   onPlaybackStarted?: () => void;
+  onPlaybackCancelled?: () => void;
 }): Promise<void> {
   if (!isKokoroRuntimeSupported()) {
     throw new Error('kokoro_runtime_unsupported');
@@ -50,7 +51,12 @@ export async function speakKokoroText(opts: {
         format: 'wav',
         registerPlaybackStopper: registerPlaybackOnly,
         onPlaybackStarted: notifyPlaybackStarted,
+        onPlaybackCancelled: () => {
+          controller.abort();
+          opts.onPlaybackCancelled?.();
+        },
       });
+      if (controller.signal.aborted) break;
     }
   } finally {
     clearStopper();

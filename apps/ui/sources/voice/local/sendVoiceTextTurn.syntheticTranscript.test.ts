@@ -568,6 +568,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     { streaming: false, completion: 'done' },
     { streaming: true, completion: 'done' },
     { streaming: true, completion: 'barge-in' },
+    { streaming: true, completion: 'os-stopped' },
     { streaming: true, completion: 'end' },
     { streaming: true, completion: 'not-started' },
     { streaming: true, completion: 'failed' },
@@ -621,6 +622,11 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
         expect(carrier.readPending()).not.toBeNull();
         expect(webhookRevision).toBe(1);
         if (completion === 'done') summarySpeech.onDone?.();
+        else if (completion === 'os-stopped') {
+          const epoch = playbackController.captureEpoch();
+          summarySpeech.onStopped?.();
+          expect(playbackController.isEpochCurrent(epoch)).toBe(true);
+        }
         else if (completion === 'not-started') summarySpeech.onStopped?.();
         else if (completion === 'failed') summarySpeech.onError?.(new Error('fixture_tts_failed'));
         else {

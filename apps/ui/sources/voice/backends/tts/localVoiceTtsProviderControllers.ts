@@ -45,6 +45,7 @@ export type LocalVoiceTtsRequest = Readonly<{
     networkTimeoutMs: number;
     registerPlaybackStopper: VoicePlaybackStopperRegistrar;
     onSpeaking: () => void;
+    onPlaybackCancelled?: () => void;
     /** Prepared speech holds audio at the existing playback boundary. */
     playback?: typeof playAudioBytesWithStopper;
     waitForPlayback?: () => Promise<boolean>;
@@ -133,7 +134,7 @@ async function speakWithDeviceSpeech(ctx: LocalVoiceTtsRequest): Promise<void> {
         });
         try {
             // `onSpeaking` fires from Expo Speech's actual playback-start event.
-            await speakDeviceText(ctx.text, ctx.onSpeaking, { signal: abortController.signal });
+            await speakDeviceText(ctx.text, ctx.onSpeaking, { signal: abortController.signal, onPlaybackCancelled: ctx.onPlaybackCancelled });
         } catch (error) {
             reportTtsFailure(ctx, error);
         }
@@ -159,6 +160,7 @@ async function speakWithLocalNeuralDeviceRuntime(
             timeoutMs: resolveKokoroOperationTimeoutMs(ctx.networkTimeoutMs),
             registerPlaybackStopper: ctx.registerPlaybackStopper,
             onPlaybackStarted: ctx.onSpeaking,
+            onPlaybackCancelled: ctx.onPlaybackCancelled,
         });
     } catch (error) {
         reportTtsFailure(ctx, error);
@@ -182,6 +184,7 @@ async function speakWithLocalNeuralDaemonRuntime(
             speed: params.speed,
             registerPlaybackStopper: ctx.registerPlaybackStopper,
             onSpeaking: ctx.onSpeaking,
+            onPlaybackCancelled: ctx.onPlaybackCancelled,
         });
     } catch (error) {
         reportTtsFailure(ctx, error);
@@ -364,6 +367,7 @@ export async function speakWithBundledSpeechTts(
         originMachineId,
         registerPlaybackStopper: ctx.registerPlaybackStopper,
         onPlaybackStarted: ctx.onSpeaking,
+        onPlaybackCancelled: ctx.onPlaybackCancelled,
     }).catch((error) => reportTtsFailure(ctx, error));
     return true;
 }

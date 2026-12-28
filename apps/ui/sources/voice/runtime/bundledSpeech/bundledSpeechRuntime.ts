@@ -140,6 +140,7 @@ export function createBundledSpeechRuntime(input: Readonly<{
       originMachineId?: string | null;
       registerPlaybackStopper: VoicePlaybackStopperRegistrar;
       onPlaybackStarted?: () => void;
+      onPlaybackCancelled?: () => void;
       signal?: AbortSignal | null;
     }>): Promise<void> {
       const { contribution, declaration, settings } = readDescriptor(providerId, 'tts');
@@ -224,6 +225,10 @@ export function createBundledSpeechRuntime(input: Readonly<{
             ) as ArrayBuffer,
             format: result.mimeType === 'audio/wav' ? 'wav' : 'mp3',
             registerPlaybackStopper: registerPlaybackOnly,
+            onPlaybackCancelled: () => {
+              stop();
+              params.onPlaybackCancelled?.();
+            },
             onPlaybackStarted: () => {
               if (playbackStarted || abortController.signal.aborted || params.preparation?.isCurrent() === false) return;
               playbackStarted = true;

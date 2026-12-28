@@ -18,6 +18,7 @@ export async function speakWithLocalTtsProvider(ctx: {
   networkTimeoutMs: number;
   registerPlaybackStopper: VoicePlaybackStopperRegistrar;
   onSpeaking: () => void;
+  onPlaybackCancelled?: () => void;
   onTtsFailed?: (error: VoiceMachineError) => void;
 }): Promise<void> {
   await localVoiceTtsController.speak(ctx);
