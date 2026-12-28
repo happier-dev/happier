@@ -160,6 +160,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         ? resolveThemePresetSourcePreferredMode(sourceProfile) : initialMode);
     const [draft, setDraft] = React.useState<ThemeProfileV1 | null>(null);
     const retainedDocument = React.useRef<ThemeProfileDocument | null>(null);
+    const loadedPresetProfile = React.useRef<ThemeProfileV1 | null>(null);
     const initialized = React.useRef(false);
     React.useEffect(() => {
         if (!presented) return;
@@ -168,6 +169,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         if (initialSource.current && !sourceDocument && (!isNewProfile || sourceRead.state !== 'missing')) return;
         initialized.current = true;
         retainedDocument.current = sourceDocument;
+        loadedPresetProfile.current = sourceProfile;
         if (!isNewProfile) {
             setDraft(sourceProfile);
             if (sourceProfile && (sourceProfile.assetAppearance !== undefined || profileHasAnyColorOverrides(sourceProfile)))
@@ -225,7 +227,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         const option = presetOptions.find(candidate => candidate.id === presetId);
         if (!option) return;
         const currentSource = selectedPreset ? { ...selectedPreset,
-            profile: selectedPreset.profile ?? retainedDocument.current?.profile ?? null } : null;
+            profile: selectedPreset.profile ?? loadedPresetProfile.current } : null;
         if (currentSource && !themeProfileDraftMatchesPresetSource(draft, currentSource)) {
             if (!await Modal.confirm(t('settingsAppearance.themeProfiles.replacePresetTitle'),
                 t('settingsAppearance.themeProfiles.replacePresetSubtitle'),
@@ -245,6 +247,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         retainedDocument.current = document ? mergeThemeProfileDocumentEdit(document, {
             id: draft.id, name: draft.name, createdAt: draft.createdAt, updatedAt: replacement.updatedAt, source: { kind: 'yours' },
         }) : null;
+        loadedPresetProfile.current = document?.profile ?? null;
         setDraft(replacement);
         setSelectedPresetId(option.id);
         setMode(option.preferredMode);

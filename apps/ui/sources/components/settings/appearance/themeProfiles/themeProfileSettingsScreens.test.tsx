@@ -1292,6 +1292,34 @@ describe('Theme profile editor', () => {
         }
     });
 
+    it('keeps the custom preset draft when cancelling Start from after clearing its typeface', async () => {
+        const typeface = BUNDLED_THEME_TYPEFACES[1]!;
+        setThemeProfiles({
+            activeProfileIds: { light: null, dark: null },
+            profiles: [
+                { ...baseProfile('ocean', { light: { 'background.canvas': '#ABCDEF' }, dark: {} }),
+                    style: { radius: 'round', fontFamily: typeface.id } },
+                baseProfile('forest', { light: { 'background.canvas': '#234567' }, dark: {} }),
+            ],
+        });
+        const screen = await renderEditorScreen('new');
+        await chooseStartFrom(screen, 'ocean');
+        await screen.pressByTestIdAsync('settings-theme-profile-view:style');
+        const typefaceMenu = () => screen.findAllByType(DropdownMenu).find(node =>
+            node.props.items?.some((item: { id: string }) => item.id === typeface.id))!;
+        expect(typefaceMenu().props.selectedId).toBe(typeface.id);
+        await act(async () => { await typefaceMenu().props.onSelect(''); });
+
+        shared.modalConfirm.mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync('settings-theme-profile-view:colors');
+        await chooseStartFrom(screen, 'forest');
+
+        expect(shared.modalConfirm).toHaveBeenCalledOnce();
+        expect(screen.findByTestId('settings-theme-color-input-light-background.canvas')?.props.value).toBe('#ABCDEF');
+        await screen.pressByTestIdAsync('settings-theme-profile-view:style');
+        expect(typefaceMenu().props.selectedId).toBe('');
+    });
+
     it('replaces a clean draft from a selected preset without confirmation', async () => {
         setThemeProfiles({
             activeProfileIds: { light: null, dark: null },
