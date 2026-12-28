@@ -1,3 +1,18 @@
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { registerDaemonMachineVitalsRpcHandlers } from '@/rpc/handlers/daemonMachineVitals';
+import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
+import { createLinuxMachineVitalsReader } from '@/daemon/vitals/readers/linux';
+import { createMinuteHistoryStore } from '@/daemon/vitals/history/minuteHistoryStore';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { createEnrolledE2eeFixtureAccount } from '../../../../server/sources/testkit/accountEncryption';
+import { readCurrentAccountResourceRecipientsInTx } from '../../../../server/sources/app/encryption/accountContentKeyAdmission';
+import { fetchAutomationAccountCurrentnessWitnessTx } from '../../../../server/sources/app/automations/automationAccountCurrentness';
+import { claimAutomationRun } from '../../../../server/sources/app/automations/automationClaimService';
+import { admitWorkflowRun } from '../../../../server/sources/app/workflows/workflowRunService';
+import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../server/sources/testkit/workflowAcceptedSnapshot';
+import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { installationXWingFixture, installationXWingPublicKeyFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -3460,6 +3475,169 @@ describe('managed catalog original Account transport', () => {
       else await rm(configuration.privateKeyFile, { force: true });
     }
   });
+
+  it.each(['shared', 'denied', 'owned'] as const)('VITALHOP exact vitals on another computer (%s)', async access => {
+    const guest = await createEnrolledE2eeFixtureAccount();
+    const [ownerA, ownerB] = access === 'owned' ? [guest, guest]
+      : [await createEnrolledE2eeFixtureAccount(), await createEnrolledE2eeFixtureAccount()];
+    const homeId = guest.homeId;
+    const publish = async (owner: typeof guest, receiver = false) => {
+      const id = crypto.randomUUID();
+      const installationId = crypto.randomUUID();
+      const keys = tweetnacl.sign.keyPair();
+      const dataKey = tweetnacl.randomBytes(32);
+      const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
+        recipientPublicKey: owner.content.publicKey, randomBytes: tweetnacl.randomBytes });
+      await db.machine.create({ data: { id, accountId: owner.id, installationId, installationPublicKey: keys.publicKey,
+        installationXWingPublicKey: receiver ? await installResourceController(installationId, keys) : installationXWingPublicKeyFixture(keys.publicKey),
+        metadata: encodeBase64(encrypt(dataKey, 'dataKey', { host: id, platform: 'linux' })),
+        dataEncryptionKey: ownerEnvelope,
+        active: true, lastActiveAt: new Date(), operationProtocolCapabilities: {
+          externalActionExecutionAuthorization: { protocolVersions: [1] },
+          requesterExecutionIsolation: { protocolVersions: [1] },
+        }, operationProtocolCapabilitiesRevision: 1 } });
+      return { id, installationId, keys, dataKey, ownerEnvelope };
+    };
+    const publisher = await publish(ownerA);
+    const receiver = await publish(ownerB, true);
+    if (access !== 'owned') {
+      for (const [machine, owner] of [[publisher, ownerA], ...(access === 'shared' ? [[receiver, ownerB] as const] : [])] as const) {
+        await makeShareEligibleForTest(owner.id, guest.id);
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, { machineId: machine.id, actorAccountId: owner.id,
+          principal: { kind: 'account', accountId: guest.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        await db.machineKeyEnvelope.create({ data: { machineId: machine.id, recipientAccountId: guest.id,
+          encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machine.dataKey,
+            recipientPublicKey: guest.content.publicKey, randomBytes: tweetnacl.randomBytes }),
+          machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machine.ownerEnvelope),
+          recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(guest.content.publicKey) } });
+      }
+    }
+    const serverId = configuration.activeServerId;
+    const serverUrl = 'https://workflow-vitals-home.example';
+    const target = { serverId: homeId, machineId: receiver.id };
+    const steps = [
+      { id: 'snapshot', actionId: MACHINE_VITALS_GET_ACTION_ID_V1, input: { ...target, view: 'summary' } },
+      { id: 'history', actionId: MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1, input: { ...target, range: '1h' } },
+    ] as const;
+    const runId = crypto.randomUUID();
+    const accepted = await materializeWorkflowAcceptedSnapshotFixture({
+      effects: { readActionContract: async actionId => {
+        const action = steps.find(step => step.actionId === actionId);
+        return action ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(action.actionId))) : null;
+      } },
+      definition: { version: 1, inputs: [], defaults: {}, blocks: steps.map(step => ({ kind: 'action', id: step.id,
+        actionId: step.actionId, input: Object.fromEntries(Object.entries(step.input).map(([field, value]) => [field, { kind: 'literal', value }])) })) },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: publisher.id, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: publisher.id, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'read-vitals', requester: { accountId: guest.id, serverId: homeId } } },
+        authorization: { principal: { kind: 'host' } } },
+    });
+    const accountCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(db, guest.id);
+    const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [guest.id]))).get(guest.id);
+    if (!accountCurrentness || !recipient) throw new Error('Missing enrolled Workflow requester');
+    const runDataKey = tweetnacl.randomBytes(32);
+    const admitted = await admitWorkflowRun({ accountId: guest.id, machineId: publisher.id, runId,
+      accountCurrentness, origin: { kind: 'direct' },
+      ...(access === 'owned' ? {} : { requesterConfirmation: { accountId: guest.id, machineId: publisher.id,
+        installationId: publisher.installationId, fullRequesterStart: true as const,
+        workflowRequesterConfirmation: { runId, inputDigest: 'a'.repeat(43), requesterDisclosure: {
+          custodianAccountId: ownerA.id, effectiveAccessClass: 'full' as const } } } }),
+      acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+        sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'e2ee', runDataKey, randomBytes: tweetnacl.randomBytes,
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId: guest.id, runId }, acceptedSnapshot: accepted })),
+      recipientKeyEnvelopes: [{ recipientAccountId: guest.id, recipientContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint,
+        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'self',
+          contentRoot: guest.cliEncryption.contentRoot, dataKey: runDataKey, randomBytes: tweetnacl.randomBytes })) }],
+    });
+    expect(admitted).toMatchObject({ run: { id: runId } });
+    const claimed = await claimAutomationRun({ accountId: guest.id, machineId: publisher.id, scope: 'workflow',
+      leaseDurationMs: 120_000, recipeFeaturePolicy: { workflowsEnabled: true },
+      claimRequest: { machineInstallationId: publisher.installationId, nonce: crypto.randomUUID(), expiresAt: new Date(Date.now() + 120_000) } });
+    expect(claimed.run).toMatchObject({ id: runId });
+    const credentials: StoredCredentials = {
+      token: await auth.createToken(guest.id, access === 'owned' ? undefined : { otherComputer: { v: 1, machineId: publisher.id } },
+        { signIn: 'new', kind: 'terminal', authority: 'account_automation' }),
+      encryption: access === 'owned' ? guest.cliEncryption : null,
+    };
+    const receiverCredentials: StoredCredentials = { token: await createAccountTokenForTests(ownerB.id,
+      { kind: 'terminal', authority: 'account_automation' }), encryption: ownerB.cliEncryption };
+    const nativeCalls: string[] = [];
+    const scratch = await mkdtemp(join(tmpdir(), 'workflow-vitals-'));
+    const sampler = createMachineVitalsSampler({ readers: createLinuxMachineVitalsReader({ root: scratch }),
+      historyStore: await createMinuteHistoryStore({ directory: scratch }),
+      readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }) });
+    onTestFinished(async () => { await sampler.stop(); await rm(scratch, { recursive: true, force: true }); });
+    const receiverRpc = new RpcHandlerManager({ scopePrefix: receiver.id, localMachineId: receiver.id,
+      encryptionKey: receiver.dataKey, encryptionVariant: 'dataKey',
+      authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
+        machineId: receiver.id, resolveHomeServerIdentityId: async () => homeId,
+        resolveCustodianAccountId: async () => ownerB.id, resolveInstallationId: () => receiver.installationId,
+        verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input, privateKey: receiver.keys.secretKey,
+          daemonToken: receiverCredentials.token, serverHttpBaseUrl: serverUrl }),
+      }, source),
+    });
+    registerDaemonMachineVitalsRpcHandlers(receiverRpc, { machineId: receiver.id, sampler,
+      target: () => ({ serverId: homeId, machineId: receiver.id,
+      installationId: receiver.installationId, custodianAccountId: ownerB.id }) });
+    const receiverExecutor = createCliActionExecutorHarness({ credentials: receiverCredentials, token: receiverCredentials.token,
+      mode: 'dataKey', ctx: ownerB.cliEncryption.machineKey, sessionId: 'cli-global', serverId, serverIdentityId: homeId,
+      serverHttpBaseUrl: serverUrl, externalActionMachineInstallationId: receiver.installationId,
+      externalActionMachineRequestPrivateKey: receiver.keys.secretKey,
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(undefined) },
+      machineActionDirectTargetTransport: { machineId: receiver.id, invoke: async (method, request, options) => {
+        nativeCalls.push(method);
+        return receiverRpc.invokeLocal(method, request, options);
+      } },
+    }).executor;
+    const app = Fastify().withTypeProvider<ZodTypeProvider>();
+    const io = new Server(createServer());
+    app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+    enableErrorHandlers(app); enableAuthentication(app);
+    registerAccountEncryptionRoutes(app); registerAccountSettingsRoutes(app); registerAccountProfileRoute(app); machinesRoutes(app);
+    registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io, forwardRpc: async request => {
+      const { ExternalActionDaemonDispatchRequestSchema } = await import('@happier-dev/protocol/actions');
+      const delivery = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
+      expect(delivery.executionAuthorization.binding).toMatchObject({ accountId: guest.id, custodianAccountId: ownerB.id,
+        machineId: receiver.id, installationId: receiver.installationId, workflowActionOrigin: { runId } });
+      expect(await openExternalActionRequesterAccountContextV1({ authorization: delivery.executionAuthorization,
+        purpose: { kind: 'external_action' }, machineId: receiver.id, installationId: receiver.installationId, serverIdentityId: homeId,
+        installationXWing: installationXWingFixture(receiver.keys.secretKey), includeInvocation: true })).toBeNull();
+      const outcome = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: delivery.actionId,
+        envelope: delivery.envelope, principal: delivery.principal, executionAuthorization: delivery.executionAuthorization,
+        currentMachineId: receiver.id, currentInstallationId: receiver.installationId, currentServerId: serverId,
+        currentServerHttpBaseUrl: serverUrl, currentAccountId: ownerB.id, machineAdmission: request.machineAdmission, signal: new AbortController().signal,
+        externalActionMachineRequestPrivateKey: receiver.keys.secretKey,
+        verifyExecutionAuthorization: input => verifyExternalActionExecutionAuthorizationCurrent({ ...input,
+          installationId: receiver.installationId, privateKey: receiver.keys.secretKey, serverHttpBaseUrl: serverUrl }),
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: receiverCredentials }), executor: receiverExecutor,
+        prepareRequesterAccountContext: async () => { throw new Error('An invocation must not open the requester Account'); },
+      });
+      return { ok: true, result: outcome.kind === 'response' ? createExternalActionDaemonDispatchResponse(outcome.prepared) : outcome };
+    } }) });
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverUrl });
+    onTestFinished(async () => { restoreHttp(); await app.close(); io.close(); });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname !== '/v1/features') return home.request(input, init);
+      return Response.json(FeaturesResponseSchema.parse({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+    });
+    const { executor } = createCliActionExecutorHarness({ credentials, token: credentials.token,
+      mode: 'dataKey', ctx: null, serverId, serverIdentityId: homeId, sessionId: 'cli-global', serverHttpBaseUrl: serverUrl,
+      externalActionMachineInstallationId: publisher.installationId, externalActionMachineRequestPrivateKey: publisher.keys.secretKey,
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(undefined) },
+      machineActionDirectTargetTransport: { machineId: publisher.id, invoke: async () => { throw new Error('There is no vitals read on the publisher'); } },
+    });
+    for (const step of steps) {
+      const result = await runWithServerHttpBaseUrl(serverUrl, () => executor.execute(step.actionId, step.input, {
+        ...buildWorkflowActionContext({ ...accepted, runId, sourceKey: '$root' }), serverId, serverIdentityId: homeId,
+        actionRequestId: `${runId}/${step.id}/0`, bypassApprovals: true }));
+      expect(result, result.ok ? undefined : JSON.stringify(result)).toMatchObject(access === 'denied'
+        ? { ok: false, errorCode: 'target_unavailable' }
+        : { ok: true, result: step.id === 'snapshot' ? { state: 'unavailable', reason: 'monitoring_off' } : { range: '1h' } });
+    }
+    expect(nativeCalls).toEqual(access === 'denied' ? [] : [RPC_METHODS.MACHINES_VITALS_GET, RPC_METHODS.MACHINES_VITALS_HISTORY_GET]);
+  }, 120_000);
 
   it.each(['plain', 'e2ee'] as const)('reads shared service inventory through the real UI Resource and Home codec without requester credentials (%s)', async mode => {
     const secret = new Uint8Array(32).fill(mode === 'plain' ? 71 : 74);

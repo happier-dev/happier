@@ -292,7 +292,8 @@ export function createCliMachineResourceActionDeps(
         const { executeCapturedMachineAction } = await import('@/api/machine/capturedMachineAction');
         return executeCapturedMachineAction({ actionId, assertCurrent,
           invoke: options => callMachineAction({ machineId, serverId, method, request, authority: context.authority,
-            context, effectActionId, exactMachine: true, ...(signal ? { signal } : {}), ...options }) });
+            context, effectActionId, exactMachine: true, ...(effectActionId === actionId ? { workflowActionInput: request } : {}),
+            ...(signal ? { signal } : {}), ...options }) });
       };
       const execute = async () => {
         if (actionId !== MACHINE_VITALS_SUMMARIES_LIST_ACTION_ID_V1) {

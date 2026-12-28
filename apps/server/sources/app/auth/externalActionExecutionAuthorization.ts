@@ -1,3 +1,4 @@
+import { isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { AutomationRunNowBodyV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1, isSharedArtifactFolderActionIdV1,
@@ -1513,6 +1514,9 @@ export async function hasCurrentExternalActionWorkflowOriginInTx(reader: Tx, inp
                 admittedMachineInstallationId: input.publisherInstallationId } } } : {}),
             workflowAcceptedSnapshotEnvelope: { not: null }, workflowCustodyState: 'pending',
             state: { in: [...activeWorkflowRunStates] } }, select: { id: true } }) !== null;
+    }
+    if (isWorkflowMachineVitalsReadActionIdV1(input.actionId)) {
+        return await readCurrentMachineWorkflowOriginInTx(reader, input, phase) !== null;
     }
     const managed = ManagedMachineActionIdV1Schema.safeParse(input.actionId).success;
     if (!managed && isExternalActionMachineWorkflowActionIdV1(input.actionId)) {

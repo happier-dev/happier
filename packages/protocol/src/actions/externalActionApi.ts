@@ -1,3 +1,4 @@
+import { isWorkflowMachineVitalsReadActionIdV1 } from './specs/machineVitalsActionIdsV1.js';
 import { ExternalActionActionIdV1Schema, type ExternalActionActionIdV1 } from './externalActionRequestId.js';
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
 import { AutomationScheduledSocialPostIdSchema } from '../automations/automationApiV3.js';
@@ -1763,6 +1764,7 @@ export function isExternalActionDeploymentWorkflowActionIdV1(actionId: string): 
 export function isExternalActionWorkflowActionIdV1(actionId: string): boolean {
   return WorkflowActionIdV1Schema.safeParse(actionId).success
     || isExternalActionMachineWorkflowActionIdV1(actionId)
+    || isWorkflowMachineVitalsReadActionIdV1(actionId)
     || actionId.startsWith('session.') && isRoleActionIdV1(actionId);
 }
 export const ExternalActionWorkflowAccountServerPrincipalV1Schema = lazyZodSchema(() => z.strictObject({

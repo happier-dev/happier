@@ -1,3 +1,4 @@
+import { readAccountEncryptionModeFromCurrentness } from '@/api/client/accountEncryptionMode';
 import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { isReviewedMachineSetupCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomBytes } from 'node:crypto';
@@ -34,6 +35,13 @@ type InstalledWorkflowActionInput = Readonly<{
   isCurrent?: () => Promise<boolean>;
 }>;
 
+function readInstalledWorkflowTokenEpoch(token: string): number | null {
+  const payload = decodeJwtPayload(token);
+  const extras = payload?.extras;
+  const epoch = payload?.tokenEpoch ?? (extras && typeof extras === 'object' && 'tokenEpoch' in extras ? extras.tokenEpoch : undefined) ?? 0;
+  return typeof epoch === 'number' && Number.isSafeInteger(epoch) && epoch >= 0 ? epoch : null;
+}
+
 /** The existing installed-source issuer binds admitted Run facts to the exact child envelope. */
 export async function prepareInstalledWorkflowActionAuthorizationResult(input: InstalledWorkflowActionInput) {
   const caller = input.context.actionCaller;
@@ -58,10 +66,8 @@ export async function prepareInstalledWorkflowActionAuthorizationResult(input: I
       directory: start.baseline.directory, workspaceWrites: input.context.workspaceWrites ?? 'deny' as const }
     : undefined;
   if (!leaf && input.target.kind === 'session' && !sessionAuthority) return null;
-  const payload = decodeJwtPayload(input.credentials.token);
-  const extras = payload?.extras;
-  const tokenEpochHint = payload?.tokenEpoch ?? (extras && typeof extras === 'object' && 'tokenEpoch' in extras ? extras.tokenEpoch : undefined) ?? 0;
-  if (typeof tokenEpochHint !== 'number' || !Number.isSafeInteger(tokenEpochHint) || tokenEpochHint < 0) return null;
+  const tokenEpochHint = readInstalledWorkflowTokenEpoch(input.credentials.token);
+  if (tokenEpochHint === null) return null;
   const encryption = await resolveCliAccountContentStorageContext({ credentials: input.credentials,
     serverBaseUrl: input.serverHttpBaseUrl, signal: input.context.signal });
   const actionCrypto = encryption.mode === 'e2ee' ? {
@@ -73,6 +79,42 @@ export async function prepareInstalledWorkflowActionAuthorizationResult(input: I
     workflowActionOrigin: { runId, requestId, ...(sessionAuthority ? { sessionAuthority } : {}),
       ...(sessionLeaf?.success ? { sessionLeaf: sessionLeaf.data } : {}) },
     ...(actionCrypto ? { actionCrypto } : {}), signal: input.context.signal });
+}
+
+/** A finite native read carries only the request and its reply key to the receiver. */
+export async function dispatchInstalledWorkflowMachineVitalsRead(input: Parameters<typeof dispatchOriginalAccountAction>[0]): Promise<ActionExecuteResult> {
+  const refused = { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+  const installed = input.installedWorkflow;
+  const context = installed?.context;
+  const caller = context?.actionCaller;
+  const accountId = readAccountIdFromToken(input.credentials.token);
+  const tokenEpochHint = readInstalledWorkflowTokenEpoch(input.credentials.token);
+  if (!installed || !context || caller?.kind !== 'workflowRun' || !accountId || tokenEpochHint === null || !input.serverIdentityId
+    || input.target.kind !== 'machine' || context.executionRunWorkflowRunId !== caller.runId
+    || context.actionRequestId !== input.requestId) return refused;
+  const accountEncryptionMode = await readAccountEncryptionModeFromCurrentness({ token: input.credentials.token,
+    credentials: input.credentials, serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal });
+  const material = { type: 'dataKey' as const, machineKey: new Uint8Array(randomBytes(32)) };
+  const isCurrent = async () => !input.signal?.aborted && (!input.isCurrent || await input.isCurrent());
+  const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({ actionId: input.actionId,
+    input: input.input, requestId: input.requestId, target: input.target, machineId: installed.machineId,
+    accountId, accountEncryptionMode, tokenEpochHint, token: input.credentials.token,
+    workflowActionOrigin: { runId: caller.runId, requestId: input.requestId },
+    actionCrypto: { material, writePolicy: 'invocation' }, controllerCodecMaterial: material,
+    serverId: context.serverId ?? input.serverIdentityId, serverIdentityId: input.serverIdentityId,
+    serverHttpBaseUrl: input.serverHttpBaseUrl, installationId: installed.installationId,
+    privateKey: installed.privateKey, isCurrent, signal: input.signal });
+  if ('ok' in prepared) return projectExternalActionIssuerFailure(prepared, refused.errorCode);
+  const binding = prepared.authorization.binding;
+  if (!('authentication' in binding)) return refused;
+  return await deliverExternalActionRequest({ actionId: input.actionId, serverHttpBaseUrl: input.serverHttpBaseUrl,
+    envelope: prepared.envelope, body: { v: 1, machineId: input.target.machineId,
+      envelope: prepared.envelope, executionAuthorization: prepared.authorization },
+    headers: { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json',
+      [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' }, isCurrent,
+    ...(prepared.envelope.v === 2 ? { material, binding: { serverIdentityId: binding.serverIdentityId, accountId,
+      authentication: binding.authentication, actionId: input.actionId, requestId: input.requestId, target: input.target } } : {}),
+    signal: input.signal });
 }
 
 /** The existing confirmed Run spends its captured parent; only invocation codec leaves this host. */

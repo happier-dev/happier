@@ -1,3 +1,4 @@
+import { isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveCapabilityInvocationExternalActionEffectV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -52,7 +53,7 @@ export function requiresWorkflowMachineActionAdmission(actionId: string, context
     ?? caller.authorization.externalActionExecutionAuthorization?.binding.actionId;
   const setupInstall = actionId === SESSION_AGENT_READINESS_CHILDREN_V1.acquire.action
     && parent !== undefined && isMachineSetupCombinedActionIdV1(parent);
-  return (isOrdinaryMachineSetupNativeActionIdV1(actionId) || setupInstall)
+  return (isOrdinaryMachineSetupNativeActionIdV1(actionId) || setupInstall || isWorkflowMachineVitalsReadActionIdV1(actionId))
     && (!origin || origin.runId !== caller.runId || origin.requestId !== context?.actionRequestId);
 }
 
@@ -329,7 +330,8 @@ export function createCliMachineActionTransport(
         return execution.result;
       }
     }
-    if (input.context && input.effectActionId && requiresWorkflowMachineActionAdmission(input.effectActionId, input.context)) {
+    if (input.context && input.effectActionId && requiresWorkflowMachineActionAdmission(input.effectActionId, input.context)
+      && (!isWorkflowMachineVitalsReadActionIdV1(input.effectActionId) || input.workflowActionInput !== undefined)) {
       const publisherMachineId = params.machineActionDirectTargetTransport?.machineId;
       if (!params.credentials || !publisherMachineId || !params.serverIdentityId
         || !params.externalActionMachineRequestPrivateKey || !params.externalActionMachineInstallationId

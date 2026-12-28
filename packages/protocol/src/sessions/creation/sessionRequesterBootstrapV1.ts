@@ -1,4 +1,5 @@
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '../../deployments/deploymentTelemetryV1.js';
+import { isWorkflowMachineVitalsReadActionIdV1 } from '../../actions/specs/machineVitalsActionIdsV1.js';
 import { installationKeyRefusedMessage, type INSTALLATION_KEY_REFUSAL_CODES_V1 } from './sessionMachineEncryptionAdmission.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { WorkflowRunIdV1Schema } from '../../workflows/workflowIdsV1.js';
@@ -980,6 +981,7 @@ export function isManagedControllerCodecActionV1(binding: Readonly<{
   const actionId = ActionIdSchema.safeParse(binding.actionId);
   const spec = actionId.success ? getActionSpec(actionId.data) : undefined;
   return isReviewedMachineSetupCodecV1(binding)
+    || binding.workflowActionOrigin !== undefined && isWorkflowMachineVitalsReadActionIdV1(binding.actionId)
     || spec?.originalExecution?.requesterCredentials === 'none'
     || spec?.sideEffectClass === 'read' && MACHINE_SERVICE_FRONTDOOR_ACTION_IDS.some(id => id === binding.actionId)
     || binding.actionId === 'machines.managed.acquire' || binding.actionId === 'machines.managed.inspect'
@@ -1040,7 +1042,8 @@ export function usesManagedControllerExternalActionCodecV1(binding: ExternalActi
     || isRestrictedDeploymentReadCodecV1(binding)
     || binding.requesterOperationRead === true
     || binding.telemetryCollectorCodec === true
-    || isReviewedMachineSetupCodecV1(binding))
+    || isReviewedMachineSetupCodecV1(binding)
+    || binding.workflowActionOrigin !== undefined && isWorkflowMachineVitalsReadActionIdV1(binding.actionId))
     && isManagedControllerCodecRootV1(binding);
 }
 

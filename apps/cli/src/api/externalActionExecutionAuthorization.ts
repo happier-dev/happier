@@ -1,3 +1,4 @@
+import { isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isReviewArtifactHeaderV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
@@ -1517,6 +1518,10 @@ async function prepareOriginalAccountAction(
     && input.target.kind === 'machine' && input.target.project?.sessionPlacement?.kind === 'preset'
     && !(input.input !== null && typeof input.input === 'object' && 'managedCreation' in input.input);
   const installedCaller = input.installedWorkflow?.context.actionCaller;
+  if (installedCaller?.kind === 'workflowRun' && isWorkflowMachineVitalsReadActionIdV1(input.actionId)) {
+    const { dispatchInstalledWorkflowMachineVitalsRead } = await import('./installedWorkflowActionAuthorization');
+    return await dispatchInstalledWorkflowMachineVitalsRead(input);
+  }
   if (input.installedWorkflow && installedCaller?.kind === 'workflowRun'
     && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin: {
       runId: installedCaller.runId, requestId: input.requestId, reviewedChild: installedCaller.authorization.reviewedChild } })
