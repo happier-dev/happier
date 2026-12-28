@@ -205,7 +205,7 @@ describe('ElevenLabs public account operations', () => {
       parameters: expect.objectContaining({ required: ['arguments_json'] }) })]);
     expect(agent).toMatchObject({ tags: ['happier_voice_config_v2'],
       conversation_config: { agent: { prompt: { tool_ids: ['tool_inbox'], prompt: expect.stringContaining('inbox_get') } } } });
-    expect([...remoteTools.keys()]).toEqual(['tool_inbox']);
+    expect([...remoteTools.keys()]).toEqual(['tool_previous', 'tool_inbox']);
     await expect(prepare()).resolves.toMatchObject({ kind: 'prepared' });
   });
 
@@ -735,46 +735,45 @@ describe('ElevenLabs public account operations', () => {
     });
   });
 
-  it.each([
-    { deleteStatus: 200, shared: false },
-    { deleteStatus: 204, shared: false },
-    { deleteStatus: 409, shared: true },
-  ])('removes only the tagged agent dependency it replaced (DELETE $deleteStatus, shared=$shared)', async ({ deleteStatus, shared }) => {
-    const tools = new Map([
+  it('replaces its own changed tool, keeps a webhook a person added to the agent, and deletes nothing in the workspace', async () => {
+    const tools = new Map<string, Omit<typeof EXACT_SEND_MESSAGE_TOOL_CONFIG, 'type'> & { type: string }>([
       ['tool_old', { ...EXACT_SEND_MESSAGE_TOOL_CONFIG, description: 'Earlier catalog.' }],
       ['tool_retired', { ...EXACT_SEND_MESSAGE_TOOL_CONFIG, name: 'retiredCatalogTool' }],
-      ['tool_foreign', EXACT_SEND_MESSAGE_TOOL_CONFIG],
+      ['tool_added_by_hand', { ...EXACT_SEND_MESSAGE_TOOL_CONFIG, name: 'lookUpOrder', type: 'webhook' }],
+      ['tool_elsewhere', { ...EXACT_SEND_MESSAGE_TOOL_CONFIG, name: 'otherAgentsTool', type: 'webhook' }],
     ]);
     const deleted: string[] = [];
-    let createdCount = 0;
+    let agentToolIds = ['tool_old', 'tool_retired', 'tool_added_by_hand'];
     const request = provisionAccountRequest(async (input: Readonly<{
       operationId: string;
-      parameters?: Readonly<{ toolId?: string; body?: { tool_config?: typeof EXACT_SEND_MESSAGE_TOOL_CONFIG } }>;
+      parameters?: Readonly<{ toolId?: string; body?: {
+        tool_config?: typeof EXACT_SEND_MESSAGE_TOOL_CONFIG;
+        conversation_config?: { agent: { prompt: { tool_ids: string[] } } };
+      } }>;
     }>) => {
       let body: unknown = {};
       if (input.operationId === 'voices') body = ACCOUNT_VOICE_CATALOG;
       if (input.operationId === 'agent') body = {
         agent_id: 'agent_selected', tags: ['happier_voice_config_v2'],
-        conversation_config: { agent: { prompt: { tool_ids: ['tool_old', 'tool_retired'] } } },
+        conversation_config: { agent: { prompt: { tool_ids: agentToolIds } } },
       };
       if (input.operationId === 'tools') body = {
         tools: [...tools].map(([id, tool_config]) => ({ id, tool_config })),
       };
       if (input.operationId === 'create-tool') {
-        createdCount += 1;
         tools.set('tool_new', input.parameters!.body!.tool_config!);
         body = { id: 'tool_new' };
       }
-      const sharedTool = shared && input.parameters?.toolId === 'tool_old';
+      if (input.operationId === 'update-agent') agentToolIds = input.parameters!.body!.conversation_config!.agent.prompt.tool_ids;
       if (input.operationId === 'delete-tool') {
         deleted.push(input.parameters!.toolId!);
-        if (!sharedTool) tools.delete(input.parameters!.toolId!);
+        tools.delete(input.parameters!.toolId!);
       }
       return {
-        status: input.operationId === 'delete-tool' ? (sharedTool ? 409 : shared ? 204 : deleteStatus) : 200,
+        status: 200,
         finalUrl: `https://api.elevenlabs.io/${input.operationId}`,
-        headers: input.operationId === 'delete-tool' ? {} : { 'content-type': 'application/json' },
-        body: input.operationId === 'delete-tool' ? new Uint8Array() : new TextEncoder().encode(JSON.stringify(body)),
+        headers: { 'content-type': 'application/json' },
+        body: new TextEncoder().encode(JSON.stringify(body)),
       };
     });
     const input = {
@@ -786,20 +785,10 @@ describe('ElevenLabs public account operations', () => {
       },
       signal: new AbortController().signal,
     };
-    if (shared) {
-      await expect(provisionElevenLabsWithAccountOperations(input)).rejects.toMatchObject({
-        stage: 'delete_tool', cleanupIncomplete: true,
-      });
-      expect(deleted).toEqual(['tool_old', 'tool_retired']);
-      expect([...tools.keys()].sort()).toEqual(['tool_foreign', 'tool_new', 'tool_old']);
-      return;
-    }
     await expect(provisionElevenLabsWithAccountOperations(input)).resolves.toEqual({ ok: true, updated: true });
-    expect(deleted).toEqual(['tool_old', 'tool_retired']);
-    expect([...tools.keys()].sort()).toEqual(['tool_foreign', 'tool_new']);
-    await expect(provisionElevenLabsWithAccountOperations(input)).resolves.toEqual({ ok: true, updated: true });
-    expect(createdCount).toBe(1);
-    expect(deleted).toEqual(['tool_old', 'tool_retired']);
+    expect(agentToolIds).toEqual(['tool_new', 'tool_added_by_hand']);
+    expect(deleted).toEqual([]);
+    expect([...tools.keys()]).toEqual(['tool_old', 'tool_retired', 'tool_added_by_hand', 'tool_elsewhere', 'tool_new']);
   });
 
   it('reuses an exact selected-agent dependency and only updates the agent', async () => {

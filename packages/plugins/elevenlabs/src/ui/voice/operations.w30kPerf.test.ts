@@ -65,11 +65,9 @@ function jsonResponse(operationId: string, body: unknown) {
 }
 
 describe('ElevenLabs voice provisioning W30-K cost contracts', () => {
-  it('runs missing tool creation and stale tool deletion with bounded concurrency while preserving exact toolIds order', async () => {
+  it('runs missing tool creation with bounded concurrency while preserving exact toolIds order', async () => {
     let inFlightCreates = 0;
     let peakConcurrentCreates = 0;
-    let inFlightDeletes = 0;
-    let peakConcurrentDeletes = 0;
     let createdAgentBody: Record<string, unknown> | undefined;
     let updatedAgentBody: Record<string, unknown> | undefined;
 
@@ -84,16 +82,6 @@ describe('ElevenLabs voice provisioning W30-K cost contracts', () => {
           return jsonResponse('create-tool', { id: `id_${name}` });
         } finally {
           inFlightCreates -= 1;
-        }
-      }
-      if (input.operationId === 'delete-tool') {
-        inFlightDeletes += 1;
-        if (inFlightDeletes > peakConcurrentDeletes) peakConcurrentDeletes = inFlightDeletes;
-        try {
-          await new Promise((resolve) => setTimeout(resolve, 10));
-          return jsonResponse('delete-tool', {});
-        } finally {
-          inFlightDeletes -= 1;
         }
       }
       if (input.operationId === 'create-agent') {
@@ -161,8 +149,7 @@ describe('ElevenLabs voice provisioning W30-K cost contracts', () => {
       },
     });
 
-    // Update with 12 stale tools replaced by 0 tools must delete stale tools with bounded concurrency
-    // AND skip listing workspace tools when request.tools is empty.
+    // An update without tools skips listing the workspace's tools.
     const toolsCallsBeforeUpdate = request.mock.calls.filter(([call]) => call.operationId === 'tools').length;
     const updated = await provisionElevenLabsWithAccountOperations({
       accountOperations: { request },
@@ -177,8 +164,6 @@ describe('ElevenLabs voice provisioning W30-K cost contracts', () => {
     });
 
     expect(updated).toEqual({ ok: true, updated: true });
-    expect(peakConcurrentDeletes).toBeGreaterThanOrEqual(3);
-    expect(peakConcurrentDeletes).toBeLessThanOrEqual(6);
     const toolsCallsAfterUpdate = request.mock.calls.filter(([call]) => call.operationId === 'tools').length;
     expect(toolsCallsAfterUpdate - toolsCallsBeforeUpdate).toBe(0);
   });

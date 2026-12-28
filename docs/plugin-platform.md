@@ -12693,11 +12693,9 @@ dropping unions, references or arbitrary JSON inputs to satisfy the vendor
 model (ElevenLabs OpenAPI API 1.0, retrieved 2026-11-06). The mapper authors the
 vendor's neutral readback defaults so reconciling an unchanged selected agent
 reuses its tools instead of creating replacements.
-After an update is read back, reconciliation deletes replaced dependencies that
-belonged to the selected `happier_voice_config_v1`-tagged agent and are absent
-from its updated tool list. The vendor's `force=false` DELETE preserves other
-agents' and branches' references; refusal remains visible as incomplete cleanup.
-Matching workspace tool names never authorize a cleanup sweep.
+An update detaches replaced client tools and keeps the agent's other tools, such
+as a webhook a person added. It never deletes a tool. Only tools created by an
+attempt that failed before the agent write are rolled back.
 
 The xAI realtime session projection uses the same argument envelope and shared
 Protocol codec through the public Voice SDK. A loaded November 10 comparison

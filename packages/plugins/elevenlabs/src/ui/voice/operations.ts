@@ -337,8 +337,9 @@ async function listElevenLabsProvisionTools(
   call: ElevenLabsProvisionCall,
   desiredNames: ReadonlySet<string>,
   selectedAgentToolIds: ReadonlySet<string>,
-): Promise<readonly unknown[]> {
+): Promise<Readonly<{ tools: readonly unknown[]; addedToolIds: readonly string[] }>> {
   const tools: unknown[] = [];
+  const addedToolIds: string[] = [];
   const seenCursors = new Set<string>();
   let cursor: string | null = null;
   for (let page = 0; page < 100; page += 1) {
@@ -357,15 +358,16 @@ async function listElevenLabsProvisionTools(
       const toolConfig = (entry as { tool_config?: unknown }).tool_config;
       if (!toolConfig || typeof toolConfig !== 'object') continue;
       const record = toolConfig as Readonly<Record<string, unknown>>;
-      if (id
-        && selectedAgentToolIds.has(id)
-        && record.type === 'client'
-        && typeof record.name === 'string'
-        && desiredNames.has(record.name)) {
-        tools.push(entry);
+      if (!id || !selectedAgentToolIds.has(id) || typeof record.name !== 'string') continue;
+      const isDesired = desiredNames.has(record.name);
+      if (record.type === 'client') {
+        if (isDesired) tools.push(entry);
+      } else if (!isDesired) {
+        // Happier makes only client tools, so a person attached this one, such as a webhook.
+        addedToolIds.push(id);
       }
     }
-    if (json.has_more !== true) return tools;
+    if (json.has_more !== true) return { tools, addedToolIds };
     const nextCursor = stringValue(json.next_cursor, 512);
     if (!nextCursor || seenCursors.has(nextCursor)) {
       throw providerError('provider_response_invalid', 'list_tools');
@@ -501,13 +503,13 @@ async function runElevenLabsProvision(
       ELEVENLABS_AGENT_CONFIG_TAG,
     ];
     const selectedAgentToolIds = selectedAgent ? readElevenLabsSelectedAgentToolIds(selectedAgent) : new Set<string>();
-    const existingTools = selectedAgent && selectedAgentToolIds.size > 0 && request.tools.length > 0
+    const { tools: existingTools, addedToolIds } = selectedAgent && selectedAgentToolIds.size > 0 && request.tools.length > 0
       ? await listElevenLabsProvisionTools(
         call,
         new Set(request.tools.map((tool) => tool.name)),
         selectedAgentToolIds,
       )
-      : [];
+      : { tools: [], addedToolIds: [] };
     const existingToolsByName = indexSelectedElevenLabsToolsByName(existingTools);
     const toolIds = new Array<string>(request.tools.length);
     const missingTools: Array<Readonly<{ index: number; toolConfig: VoiceRealtimeJsonValue }>> = [];
@@ -576,7 +578,7 @@ async function runElevenLabsProvision(
           ? { speed: request.tts.voiceSettings.speed }
           : {}),
       },
-      agent: { prompt: { prompt: request.prompt, tool_ids: toolIds } },
+      agent: { prompt: { prompt: request.prompt, tool_ids: [...toolIds, ...addedToolIds] } },
     };
     if (request.kind === 'create') {
       finalAgentWriteStarted = true;
@@ -612,42 +614,6 @@ async function runElevenLabsProvision(
     const updatedAgent = await readElevenLabsSelectedAgent(call, request.agentId);
     if (!hasCurrentElevenLabsAgentConfiguration(updatedAgent)) {
       throw providerError('provider_response_invalid', 'read_agent');
-    }
-    if (existingTags.includes(ELEVENLABS_AGENT_CONFIG_TAG) || existingTags.includes('happier_voice_config_v1')) {
-      const retainedToolIds = readElevenLabsSelectedAgentToolIds(updatedAgent);
-      const staleToolIds = [...selectedAgentToolIds].filter((id) => !retainedToolIds.has(id));
-      if (staleToolIds.length > 0) {
-        let nextSlot = 0;
-        const deleteState: {
-          cancellationError: unknown;
-          cleanupFailure: Readonly<{ slot: number; error: unknown }> | null;
-        } = { cancellationError: undefined, cleanupFailure: null };
-        const workerCount = Math.min(ELEVENLABS_TOOL_IO_CONCURRENCY, staleToolIds.length);
-        await Promise.all(Array.from({ length: workerCount }, async () => {
-          while (deleteState.cancellationError === undefined) {
-            const slot = nextSlot;
-            if (slot >= staleToolIds.length) return;
-            nextSlot += 1;
-            const id = staleToolIds[slot]!;
-            // The tagged agent owned this dependency before replacement. The
-            // declared DELETE uses force=false: shared/branch references survive.
-            try {
-              await callElevenLabsProvisionStage(call, 'delete_tool', 'delete-tool', { toolId: id });
-            } catch (error) {
-              if (isVoiceAccountOperationCancelled(error)) {
-                deleteState.cancellationError ??= error;
-                return;
-              }
-              const prior = deleteState.cleanupFailure;
-              if (prior === null || slot < prior.slot) {
-                deleteState.cleanupFailure = { slot, error };
-              }
-            }
-          }
-        }));
-        if (deleteState.cancellationError !== undefined) throw deleteState.cancellationError;
-        if (deleteState.cleanupFailure !== null) throw deleteState.cleanupFailure.error;
-      }
     }
     return { ok: true, updated: true };
   } catch (error) {
