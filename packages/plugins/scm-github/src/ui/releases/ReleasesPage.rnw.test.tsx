@@ -512,6 +512,71 @@ describe('the Releases Project page', () => {
     await act(async () => { await peer.dispose(); });
     expect(await invoke('release-two', { kind: 'setField', field: 'name', value: 'retired' })).toEqual({ status: 'unavailable' });
   });
+  it.each([false, true])('returns Show more after cancellation with refresh=%s', async refresh => {
+    const { scope, invoke } = await createReleaseActionHost();
+    const caller = new AbortController();
+    const cursors: unknown[] = [];
+    let listReads = 0;
+    let entered!: () => void;
+    const requested = new Promise<void>(resolve => { entered = resolve; });
+    let finish!: () => void;
+    const slow = new Promise<void>(resolve => { finish = resolve; });
+    let enteredNew!: () => void;
+    const requestedNew = new Promise<void>(resolve => { enteredNew = resolve; });
+    let finishNew!: () => void;
+    const slowNew = new Promise<void>(resolve => { finishNew = resolve; });
+    const earlier = release('902', 'v0.3.0-rc.3', 'An earlier release', { prerelease: true, day: '2026-10-12T00:00:00Z' });
+    const mountId = 'list-cancellation';
+    const page = await mountReleases({ rows: [RC4, earlier], calls: [], mountId, scope,
+      executeAction: async ({ action, input }) => {
+        if ((action as { localId: string }).localId !== GITHUB_RELEASE_ACTION_IDS_V1.listReleases) {
+          return { kind: 'value', value: null };
+        }
+        if (input && typeof input === 'object' && 'cursor' in input) {
+          cursors.push(input.cursor);
+          if (cursors.length === 1) { entered(); await slow; }
+          if (input.cursor === 'refreshed-cursor') { enteredNew(); await slowNew; }
+          return { kind: 'value', value: { ...emptyPage, rows: [STABLE] } } as JsonValue;
+        }
+        const updated = ++listReads > 1;
+        return { kind: 'value', value: { ...emptyPage, rows: updated ? [RC4, earlier, DRAFT] : [RC4, earlier],
+          continuation: updated ? 'refreshed-cursor' : 'first-cursor' } } as JsonValue;
+      },
+    });
+    await page.findByRole('button', { name: 'Show more' });
+    let pending!: ReturnType<typeof invoke>;
+    await act(async () => { pending = invoke(page, mountId, { kind: 'loadMore', resource: 'list' }, caller.signal); await requested; });
+    let newer: ReturnType<typeof invoke> | undefined;
+    try {
+      if (refresh) {
+        await act(async () => { await page.press(await page.getByRole('button', { name: 'Refresh releases' })); });
+        await page.getByText('Release candidate 5');
+        await act(async () => { newer = invoke(page, mountId, { kind: 'loadMore', resource: 'list' }); await requestedNew; });
+      }
+      await act(async () => {
+        caller.abort();
+        finish();
+        expect(await pending).toEqual({ status: 'unavailable' });
+      });
+      expect(await page.queryByText('Voice on Android')).toBeUndefined();
+      await act(async () => {
+        if (newer) {
+          finishNew();
+          expect(await newer).toEqual({ status: 'applied' });
+        } else {
+          await page.press(await page.getByRole('button', { name: 'Show more' }));
+        }
+      });
+      expect(cursors).toEqual(['first-cursor', refresh ? 'refreshed-cursor' : 'first-cursor']);
+      await page.getByText('Voice on Android');
+    } finally {
+      finish();
+      finishNew();
+      await pending;
+      await newer;
+    }
+  });
+
   it.each(['invocation', 'renderer'] as const)('does not publish an awaited asset page after %s retirement', async (retirement) => {
     const { scope, invoke } = await createReleaseActionHost();
     const lifetime = new AbortController();

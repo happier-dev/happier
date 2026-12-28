@@ -305,7 +305,11 @@ function ReleasesBody(
       ...listInput,
       cursor: walk.continuation,
     }, signal);
-    if (signal?.aborted || context.signal.aborted) return false;
+    if (context.signal.aborted) return false;
+    if (signal?.aborted) {
+      if (token.current === next) dispatch({ kind: 'walkAbandoned' });
+      return false;
+    }
     if (result.kind === 'value')
       dispatch({ kind: 'pageSettled', token: next, page: result.value });
     else if (result.kind === 'unavailable')
