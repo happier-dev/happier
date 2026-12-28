@@ -1112,7 +1112,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // The editable name lives in the page; navigation chrome names the kind only ("Workflow", P12).
     // Declared here, its route leaf, so the retained phone bar and the Expo stack read the same title.
     const chromeTitle = t('workflows.page.chromeTitle');
-    const chromeOptions = React.useMemo(() => ({ headerTitle: chromeTitle }), [chromeTitle]);
+    const chromeOptions = React.useMemo(() => ({ headerTitle: chromeTitle, headerShown: true }), [chromeTitle]);
     // A phone step page is a page of its own with its own Back line (lab io-agent 390), so the route header steps aside.
     const stepPageChromeOptions = React.useMemo(() => ({ headerTitle: chromeTitle, headerShown: false }), [chromeTitle]);
     const inheritedBackControl = useNavigationBackControl();

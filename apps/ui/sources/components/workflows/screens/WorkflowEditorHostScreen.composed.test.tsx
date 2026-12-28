@@ -6582,6 +6582,18 @@ describe('WorkflowEditorHostScreen composition', () => {
         await screen.unmount();
     });
 
+    it('opens a neutral new draft on its List on a native phone, not on the first step', async () => {
+        nativeRouteBoundary.platform = 'android';
+        nativeRouteBoundary.width = 390;
+        const { WorkflowEditorHostScreen } = await import('./WorkflowEditorHostScreen');
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+        const step = readBodyProps()?.draftStore.get().blocks[0];
+        await vi.waitFor(() => expect(screen.findByTestId(`workflow-editor-step-${step!.id}-open`)).not.toBeNull());
+        await act(async () => {});
+        expect(screen.findByTestId('workflow-editor-step-io-back-line')).toBeNull();
+        await screen.unmount();
+    });
+
     /**
      * The pristine baseline must be the exact draft the editor started from. A
      * second construction has a different draft id, so an untouched editor

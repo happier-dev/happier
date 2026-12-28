@@ -350,8 +350,9 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
     alternativeRule: { width: ALTERNATIVE_RULE_WIDTH, alignSelf: 'stretch', alignItems: 'center', gap: theme.spacing.xsmall },
     alternativeDash: { flexGrow: 1, width: 0, borderLeftWidth: 1, borderStyle: 'dashed', borderColor: theme.colors.border },
     alternativeStacked: { paddingLeft: g.railIndent - g.markX + theme.spacing.small, paddingVertical: 2 },
-    // A slot is a point on the rail: the producer's control centres on it and takes no room of its own.
-    slot: { position: 'absolute', width: 0, height: 0, alignItems: 'center', justifyContent: 'center', overflow: 'visible', zIndex: 1 },
+    // A slot is a point on the rail: the producer's control centres on it and takes no room of its own. Its box has a
+    // finger's size around that point, because Android hides what stands in a box without one from the screen reader.
+    slot: { position: 'absolute', width: 44, height: 44, margin: -22, alignItems: 'center', justifyContent: 'center', overflow: 'visible', zIndex: 1 },
     // The connection after a list's last item: its gap, the rail running down into it.
     slotTrailing: { paddingBottom: g.stepGap },
     slotTrailingSpine: { ...connector, left: g.markX, bottom: g.stepGap / 2, height: g.stepGap / 2, width: hairline },
@@ -396,7 +397,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
   const styles = useMemo(() => createWorkMapStyles(theme, density, g), [theme, density, g]);
   // One slot element per connection; null keeps the rail plain.
   const slotPoint = (key: string, element: ReactNode, position: ViewStyle): ReactNode => element === null || element === undefined ? null : (
-    <View key={`slot:${key}`} style={[styles.slot, position]}>{element}</View>
+    <View key={`slot:${key}`} pointerEvents="box-none" style={[styles.slot, position]}>{element}</View>
   );
   const [selection] = useState(() => createMapSelection(props.selectedNodeId));
   useLayoutEffect(() => { selection.select(props.selectedNodeId); }, [selection, props.selectedNodeId]);

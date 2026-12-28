@@ -2020,7 +2020,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
 
     /**
      * Native focuses the first prompt of a neutral new workflow (UX §2.2 J1).
-     * On web, focusing would scroll the title and actions out of view. The native
+     * On web, focusing would scroll the title and actions out of view, and a phone's
+     * List has no prompt to focus: it would open the step's own page. The native
      * intent belongs to this source and is consumed once through the
      * page's one focus owner, which waits for that prompt to mount, and it is
      * never replayed by a rerender, a hydrated saved definition, an imported or
@@ -2028,7 +2029,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
      */
     const initialPromptFocusConsumedRef = React.useRef(false);
     React.useEffect(() => {
-        if (Platform.OS === 'web' || initialPromptFocusConsumedRef.current) return;
+        if (Platform.OS === 'web' || isPhone || initialPromptFocusConsumedRef.current) return;
         if (props.source.kind !== 'new' || reviewedRunSeed !== null || props.source.requestImport === true) return;
         const draft = draftStore.get();
         if (draft === null) return;
@@ -2038,7 +2039,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (commands === null) return;
         initialPromptFocusConsumedRef.current = true;
         commands.focusPrompt(first.id);
-    }, [draftId, draftStore, props.source, reviewedRunSeed]);
+    }, [draftId, draftStore, isPhone, props.source, reviewedRunSeed]);
 
     // A picked file and a pasted document open through the one import flow (Plan D UD3): the same codec,
     // the same typed failures, and a repair draft only for canonical issues.

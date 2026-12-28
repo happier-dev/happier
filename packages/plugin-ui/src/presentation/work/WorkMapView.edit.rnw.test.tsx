@@ -40,6 +40,26 @@ function slotIds(root: Element): readonly string[] {
 }
 
 describe('Work map edit mode', () => {
+  it('gives a connection control a box of its own, so a screen reader on a phone can reach it', () => {
+    const mounted = mountThroughReactNativeWeb(inSurface(
+      <HappierWorkMapView map={map} mode="edit" rootLayout="sequence" selectedNodeId={null} testIDPrefix="map"
+        accessibilityLabelForNode={(node) => node.label} header={<View testID="starts" />}
+        renderSlot={(slot) => <View testID={`slot:${slot.parentNodeId ?? 'root'}:${slot.index}/${slot.count}`} />} />,
+    ));
+    try {
+      const slots = [...mounted.container.querySelectorAll<HTMLElement>('[data-testid^="slot:"]')];
+      expect(slots.length).toBeGreaterThan(0);
+      for (const slot of slots) {
+        const { width, height } = getComputedStyle(slot.parentElement!);
+        // Android leaves out everything inside a box without a size.
+        expect([parseFloat(width), parseFloat(height)]).toEqual([expect.any(Number), expect.any(Number)]);
+        expect(Math.min(parseFloat(width), parseFloat(height))).toBeGreaterThan(0);
+      }
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('puts the producer slot on every connection of an editable list, in reading order', () => {
     const mounted = mountThroughReactNativeWeb(
       inSurface(

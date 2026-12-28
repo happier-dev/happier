@@ -5527,7 +5527,8 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         // With the route header gone, the Back line itself clears the status bar.
         expect(StyleSheet.flatten(screen.findHostByTestId('workflow-editor-step-io-back-line')?.props.style)).toMatchObject({ marginTop: 47 });
         await screen.pressByTestIdAsync('workflow-editor-step-io-close');
-        expect(headerShown()).not.toBe(false);
+        // The navigator merges options over the ones already set, so the page has to ask for its header again.
+        expect(headerShown()).toBe(true);
         expect(screen.findByTestId('workflow-editor-view:steps')).not.toBeNull();
     });
 
