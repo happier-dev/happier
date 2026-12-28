@@ -2586,7 +2586,7 @@ describe('multi-Home Session creation composition', () => {
             }
             return coreHttp(pathname) ?? await row.handle(url, init) ?? null;
         };
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`home-sent-${session}-${arrived}`, { applyConnectionManager: true }));
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(['home-sent', session, arrived, later ? 'edit' : 'sent', myWork ? 'work' : 'home', lateMessage ? 'late' : 'now'].join('-'), { applyConnectionManager: true }));
         const { storage } = await import('@/sync/domains/state/storage');
         await storage.getState().activateSettingsScope({ serverId: homeAScopeId, accountId: 'account-a' });
         storage.getState().applySettingsLocal({ newSessionDraftEntryMode: 'resumePrevious' });
@@ -4034,8 +4034,13 @@ describe('multi-Home Session creation composition', () => {
                         expect(model.wizardProps.footer.connectionStatus?.text).toContain('session.providerBinding.modelIncompatibleWithAgent');
                         expect(model.wizardProps.footer.connectionStatus?.action?.label).toBe('session.providerBinding.chooseModelAction');
                     } else {
+                        expect(model.wizardProps.agent.teamCredentialResources?.[0]).toMatchObject({
+                            readiness: { kind: 'broker_unavailable', reason: 'catalog_empty' },
+                            recoveryAction: 'retry',
+                            providerModels: [],
+                        });
                         expect(model.wizardProps.footer.connectionStatus?.text)
-                            .toContain('session.startFailure.cause.team_credential_model_selection_required');
+                            .toBe('teams.credentials.errors.brokerUnavailable');
                     }
                 });
                 expect(sessionSpawnCalls()).toHaveLength(0);
@@ -4147,7 +4152,11 @@ describe('multi-Home Session creation composition', () => {
                 const selected = hook.getCurrent();
                 if (selected.variant !== 'wizard') throw new Error('Expected the production Agent selector');
                 if (managedPresetCase) {
-                    expect(genericDiscoveryReads).toBe(1);
+                    const { getTeamCredentialResourceCatalogSnapshot } = await import('@/sync/store/teams/teamsSnapshots');
+                    const address = { serverId: scope.serverId, teamId: 'runner-team' };
+                    const genericCatalog = getTeamCredentialResourceCatalogSnapshot(scope, address);
+                    expect(genericCatalog).toMatchObject({ selectionCurrent: true, data: [{ id: 'runner-resource' }] });
+                    expect(genericDiscoveryReads).toBe(0);
                     await useLimaPreset();
                     await vi.waitFor(() => {
                         const presetModel = hook.getCurrent();
@@ -4156,7 +4165,8 @@ describe('multi-Home Session creation composition', () => {
                         expect(presetModel.wizardProps.agent.teamCredentialResources?.flatMap(resource => resource.providerModels.map(row => row.selection)))
                             .toContainEqual(entitled.resources[0]!.providerModels[0]!.selection);
                     });
-                    expect(genericDiscoveryReads).toBe(1);
+                    expect(getTeamCredentialResourceCatalogSnapshot(scope, address)).toBe(genericCatalog);
+                    expect(genericDiscoveryReads).toBe(0);
                     expect(sessionSpawnCalls()).toHaveLength(0);
                     return;
                 }
