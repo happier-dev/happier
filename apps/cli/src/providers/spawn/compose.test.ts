@@ -326,7 +326,7 @@ describe('provider binding host materialization', () => {
         });
         try {
           if (result.launchMaterialization.kind !== 'configFile') throw new Error('Expected native home');
-          const environment = Object.fromEntries(result.providerEnvironmentOverlay.map(({ name, value }) => [name, value]));
+          const environment = Object.fromEntries(result.providerEnvironmentOverlay.map(({ name, value }) => [name, value ?? undefined]));
           const launched = await resolveCodexRuntimeStore({ env: environment, cwd: entry.cwd });
           return {
             config: await readFile(join(result.launchMaterialization.rootPath, 'config.toml'), 'utf8'),

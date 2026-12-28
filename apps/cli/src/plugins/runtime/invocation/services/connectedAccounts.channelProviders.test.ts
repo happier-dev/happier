@@ -129,7 +129,7 @@ describe('Channel provider Connected Account purposes', () => {
                     configuration: { values: { mailbox: credentialRef.accountId, imapHost: 'imap.example.test', smtpHost: 'smtp.example.test' } },
                     credentials: { get: async (key: string) => values[key] },
                     services: { http: { request: grant } },
-                } as Parameters<typeof imapSmtpConnectedAccountRuntime.materialize>[1];
+                } as unknown as Parameters<typeof imapSmtpConnectedAccountRuntime.materialize>[1];
                 return imapSmtpConnectedAccountRuntime.materialize(request, context);
             },
         });

@@ -648,7 +648,7 @@ describe("plugin webhook durable delivery admission", () => {
             } });
             expect(claim).toMatchObject({ kind: "delivery", deliveryId: (await deliveries())[0]?.id });
             if (claim.kind !== "delivery") throw new Error("Expected the enrolled installation to claim the thread mention");
-            function readObservation(storedEnvelope: typeof claim.envelope) {
+            function readObservation(storedEnvelope: unknown) {
                 const envelope = StoredPluginWebhookDeliveryContentV1Schema.parse(storedEnvelope);
                 if (envelope.t !== "plain") throw new Error("Expected the plaintext Account's delivery");
                 const normalized = ConversationNormalizedIngressV1Schema.parse(
@@ -692,7 +692,7 @@ describe("plugin webhook durable delivery admission", () => {
                 const directDestination = readDiscordChannelEndpointId(direct.endpoint.id);
                 if (directDestination === null) throw new Error("Expected a Discord direct-message destination");
                 const directReply = { ...reply, content: "Direct reply",
-                    message_reference: { ...reply.message_reference, message_id: direct.message.id, fail_if_not_exists: false } };
+                    message_reference: { ...reply.message_reference, message_id: direct.message.id, fail_if_not_exists: false as const } };
                 await expect(answerHomeDiscordRequestV1({ accountId: directAccount.id,
                     callerPluginId: directClaim.endpoint.webhookContribution.pluginId,
                     input: { applicationId, scope: { kind: "directMessage", userId: authorId },
