@@ -2669,7 +2669,7 @@ describe('local voice engine agent behavior', () => {
         { by: 'voice', phase: 'speaking', command: 'Pause' },
         { by: 'tap', phase: 'speaking', command: 'Pause' },
         { by: 'tap', phase: 'preparing', command: 'Pause' },
-        { by: 'voice', phase: 'preparing', command: 'Pause', idleAccess: 'watch' },
+        { by: 'voice', phase: 'preparing', command: 'Pause', idleAccess: 'see' },
         { by: 'voice', phase: 'preparing', command: 'Pause', idleAccess: 'use' },
     ] as const)('handles the shared Browser during $phase for $command by $by ($idleAccess)', async ({ by, phase, command, idleAccess }) => {
         const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');

@@ -231,8 +231,10 @@ describe('Voice semantic readiness independent reads', () => {
         const base = createRootLayoutFeaturesResponse();
         const features = createRootLayoutFeaturesResponse({
             features: {
-                voice: { enabled: true, daemonInference: { enabled: true } },
-                machines: { enabled: true, liveStream: { enabled: true, serverRouted: { enabled: true } } },
+                voice: { enabled: true },
+                machines: { enabled: true, liveStream: {
+                    ...base.features.machines.liveStream, enabled: true, serverRouted: { enabled: true },
+                } },
             },
             capabilities: { machines: { ...base.capabilities.machines, liveStream: { serverRouted: {
                 disabledReason: null, caps: {

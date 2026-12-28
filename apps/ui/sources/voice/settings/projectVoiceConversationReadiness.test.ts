@@ -82,8 +82,8 @@ describe('shared conversation readiness composition', () => {
             connectedServices: { ...base.connectedServices, accountProfileConnectedServicesV2: [
                 { serviceId: 'openai-codex', profiles: [{ profileId: 'codex-profile', status: 'connected', kind: 'oauth' }] },
             ] },
-            passiveRealtimeSetupResult: { v: 1, status: 'authentication_required' } as const,
-        };
+            passiveRealtimeSetupResult: { v: 1, status: 'authentication_required' },
+        } satisfies Omit<Parameters<typeof projectVoiceConversationReadiness>[0], 'presentation'>;
         expect(projectVoiceConversationReadiness({ ...input, presentation: 'gallery' }).checkedProviderReadiness?.code).toBe('credential_missing');
         expect(projectVoiceConversationReadiness({ ...input, presentation: 'inspection' }).readiness.code).toBe('credential_missing');
     });

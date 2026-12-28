@@ -17,7 +17,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { storage } from '@/sync/domains/state/storage';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { ExecutionRunPublicStateSchema, type ExecutionRunStartResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunPublicStateSchema, ExecutionRunTranscriptSchema, type ExecutionRunStartResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionExecutionRunGetResult, SessionExecutionRunListResult } from '@/sync/ops/sessionExecutionRuns';
 import { parseVoiceAgentRunMetadataV1 } from '@happier-dev/protocol/voice/voiceAgentRunMetadataV1';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
@@ -729,12 +729,14 @@ describe('initializeVoiceAgentHandle', () => {
         const readFailure = { ok: false, errorCode: 'upstream_error', error: 'Read unavailable',
             failureCause: { phase: 'execution.run.rpc', errorClass: 'RpcError', errorCode: 'upstream_error', httpStatus: null } } as const;
         const missing = { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' } as const;
-        readyStartReceipt = {
+        const resumeBackendTarget = readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'codex' });
+        const initialReadyReceipt: NonNullable<ExecutionRunStartResponse['voiceReady']> = {
             resumeHandle: read.startsWith('Forget') || read === 'reopen without Forget'
-                ? { kind: 'provider_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, providerSessionId: 'previous-conversation' }
+                ? { kind: 'provider_session.v1', backendTarget: resumeBackendTarget, providerSessionId: 'previous-conversation' }
                 : null,
             voicePolicy: { assistantLanguage: 'fr', welcome: { enabled: false, mode: 'on_first_turn' } },
         };
+        readyStartReceipt = initialReadyReceipt;
         try {
             const initial = source === 'binding' ? await initialize()
                 : await new DaemonVoiceAgentClient(scope).start({
@@ -746,7 +748,7 @@ describe('initializeVoiceAgentHandle', () => {
             const run = ExecutionRunPublicStateSchema.parse({
                 ...admitted, backendTarget: convertBackendTargetRefV2ToV1(readBackendTargetRefV2(admitted.backendTarget)),
                 runId: initial.voiceAgentId, callId: 'call', sidechainId: 'sidechain',
-                status: 'running', startedAtMs: 1, voicePolicy: readyStartReceipt.voicePolicy,
+                status: 'running', startedAtMs: 1, voicePolicy: initialReadyReceipt.voicePolicy,
             });
             const ephemeralRun = { ...run, transcript: { persistenceMode: 'ephemeral', epoch: 0 } } as const;
             const binding = readBinding();
@@ -764,7 +766,7 @@ describe('initializeVoiceAgentHandle', () => {
                 const { resetGlobalVoiceAgentPersistence } = await import('./resetGlobalVoiceAgentPersistence');
                 const forgetting = read !== 'reopen without Forget';
                 const unloaded = read === 'Forget with unloaded history' || read === 'Forget with Remember off';
-                const oldRun = { ...run, resumeHandle: readyStartReceipt.resumeHandle,
+                const oldRun = { ...run, resumeHandle: initialReadyReceipt.resumeHandle ?? undefined,
                     status: unloaded ? 'running' as const : 'succeeded' as const };
                 sessionExecutionRunList.mockResolvedValue({ runs: unloaded ? [
                     oldRun,
@@ -790,8 +792,8 @@ describe('initializeVoiceAgentHandle', () => {
                         expect(sessionExecutionRunStop).toHaveBeenCalledWith(carrierId, { runId: run.runId });
                         expect(readBinding()).toEqual(binding);
                     }
-                    readyStartReceipt = { ...readyStartReceipt,
-                        resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, providerSessionId: 'next-conversation' } };
+                    readyStartReceipt = { ...initialReadyReceipt,
+                        resumeHandle: { kind: 'provider_session.v1', backendTarget: resumeBackendTarget, providerSessionId: 'next-conversation' } };
                     start.mockResolvedValueOnce({ ok: true, runId: 'voice-after-forget', created: true });
                 }
                 const reopened = await initialize();
@@ -804,7 +806,7 @@ describe('initializeVoiceAgentHandle', () => {
                     expect(ensuredRuns).toEqual([]);
                     expect(reopened.voiceAgentId).toBe('voice-after-forget');
                     expect(admittedStart().resumeHandle).toBeUndefined();
-                    expect(admittedStart().transcript?.epoch).toBe(1);
+                    expect(ExecutionRunTranscriptSchema.parse(admittedStart().transcript).epoch).toBe(1);
                     expect(readBinding()).toMatchObject({ runId: reopened.voiceAgentId, transcriptEpoch: 1,
                         resumeHandle: { providerSessionId: 'next-conversation' } });
                 } else {

@@ -181,7 +181,7 @@ describe('standalone Local Voice policy from UI admission to provider input', ()
     const handle = ui.handle;
     // The admitted policy now retains the bound conversation's localized
     // literal, rather than resolving another greeting after settings change.
-    const welcomeText = 'Bonjour, tu parles à voice — que souhaites-tu faire ?';
+    const welcomeText = 'Bonjour, je t’écoute — que souhaites-tu faire ?';
     expect(handle.voicePolicy).toEqual({ assistantLanguage: 'fr-FR', welcome: {
       enabled: mode !== 'off', mode: mode === 'on_first_turn' ? mode : 'immediate',
       ...(mode !== 'off' ? { text: welcomeText } : {}),

@@ -144,7 +144,9 @@ async function renderDictationWith(speech: string, relationship: 'owner' | 'reci
         const settings = await withVoiceSettingsCredentialResource(account, { settings: account.settings,
             declaration: entry.declaration, pluginId: entry.pluginId, resourceId: 'speech-key' });
         account.replaceSettings(settings, { version: (storage.getState().settingsVersion ?? 0) + 1 });
-        account.resources.splice(0, 1, { ...account.resources[0]!, entry: { ...account.resources[0]!.entry, relationship } });
+        const [resource] = account.resources;
+        if (!resource || !('resourceId' in resource)) throw new Error('Expected the healthy speech key resource');
+        account.resources[0] = { ...resource, entry: { ...resource.entry, relationship } };
         await refreshSavedSecretCatalog(account.scope);
     }
     return render(<VoiceDictationSettingsScreen />);

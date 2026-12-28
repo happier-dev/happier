@@ -625,7 +625,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     const settings = { ...current.settings, voice: { ...current.settings.voice, canApproveRequests: false } };
     const session = createSessionFixture({ ...current.sessions.s1, agentState: {
       ...current.sessions.s1.agentState,
-      requests: { req_plan: { id: 'req_plan', tool: 'ExitPlanMode', kind: 'user_action', arguments: {} } },
+      requests: { req_plan: { tool: 'ExitPlanMode', kind: 'user_action', arguments: {} } },
     } });
     storage.__setState({ settings, sessions: { ...current.sessions, s1: session } });
     replaceLocalVoiceSessionHttpSeed('s1',
