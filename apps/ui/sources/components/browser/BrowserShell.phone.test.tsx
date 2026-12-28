@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { BrowserCommandV1} from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
+import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +13,13 @@ import type { BrowserControlState } from '@/sync/domains/browser/control';
 // Collect the shell's module graph before timed interactions; a cold in-test import can outlive
 // the test and leave its renderer work overlapping the next case.
 import { BrowserShell } from './BrowserShell';
+import {
+    SessionCockpitChromeRegistryProvider,
+    useReportSessionCockpitFloatingBottomChromeHeight,
+    useSessionCockpitBottomChromeHeightSetter,
+} from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
+import { createBrowserAnnotationCaptureProvider, createBrowserContextState } from '@/sync/domains/browser/context';
 
 const windowSize = vi.hoisted(() => ({ width: 390, height: 844 }));
 
@@ -297,5 +305,54 @@ describe('BrowserShell on a phone', () => {
         expect(screen.findByTestId('browser-shell-launchpad-url-entry')).toBeTruthy();
         expect(screen.findByTestId('browser-shell-address')).toBeFalsy();
         expect(screen.findByTestId('browser-shell-bottom-bar')).toBeFalsy();
+    });
+
+    it('keeps its controls and the annotator above the tab bar and the Voice bar floating over it', async () => {
+        installImageAnnotationCanvasBoundary();
+        const initial = await createPageState();
+        const view = initial.viewsById.view_1!;
+        const state: BrowserControlState = { ...initial, viewsById: { ...initial.viewsById, view_1: { ...view,
+            adapterCapabilities: { ...view.adapterCapabilities,
+                diagnosticsFidelityByFamily: { ...view.adapterCapabilities.diagnosticsFidelityByFamily, screenshot: 'injectedPage' },
+                contextKinds: ['browserPageReference', 'browserAnnotation'] } } } };
+        const annotationCaptureProvider = createBrowserAnnotationCaptureProvider({ captureScreenshot: async () => ({ ok: true,
+            snapshot: { bytes: new Uint8Array([1, 2, 3]), mimeType: 'image/png', width: 40, height: 30, sizeBytes: 3 } }) });
+        let context = createBrowserContextState();
+        function FloatingChrome(props: Readonly<{ voice: number }>) {
+            const setBar = useSessionCockpitBottomChromeHeightSetter();
+            const reportVoice = useReportSessionCockpitFloatingBottomChromeHeight(props.voice > 0);
+            React.useEffect(() => { setBar(56); reportVoice(props.voice); }, [props.voice, reportVoice, setBar]);
+            return null;
+        }
+        function Harness(props: Readonly<{ voice: number }>) {
+            const [current, publish] = React.useState(context);
+            return <SessionCockpitChromeRegistryProvider>
+                <FloatingChrome voice={props.voice} />
+                <BrowserShell browserSessionId="browser_session_1" platform="web" state={state} onCommand={vi.fn()} testID="browser-shell"
+                    browserContext={{ state: current, readState: () => context, attachmentsUploadsEnabled: true, annotationCaptureProvider,
+                        accountScope: { serverId: 'home_1', accountId: 'viewer' },
+                        contextCapabilities: { enabled: true, available: true,
+                            supportedContextKinds: ['browserPageReference', 'browserAnnotation'], supportedAdapterKinds: ['externalUrl'],
+                            screenshot: { supported: true, requiresAttachmentUploads: true }, text: { maxSelectionChars: 2048, maxSummaryChars: 8192 },
+                            disabledReasons: [], policyDeniedReasons: [] },
+                        commitAnnotation: async () => ({ ok: false, reason: 'not_attached' }),
+                        onStateChange: (next) => { context = next; publish(next); } }} />
+            </SessionCockpitChromeRegistryProvider>;
+        }
+        const clearance = () => ['browser-shell', 'browser-shell-bottom-bar'].reduce((sum, id) => {
+            const node = screen.findHostByTestId(id);
+            return sum + (node ? Number(StyleSheet.flatten(node.props.style)?.paddingBottom ?? 0) : 0);
+        }, 0);
+        const screen = await renderScreen(<Harness voice={0} />);
+        expect(clearance()).toBe(56);
+        await screen.update(<Harness voice={70} />);
+        expect(clearance()).toBe(126);
+
+        await screen.pressByTestIdAsync('browser-shell-mark-up');
+        await vi.waitFor(() => expect(screen.findByTestId('browser-annotator-stage')).toBeTruthy());
+        expect(clearance()).toBe(126);
+        await screen.update(<Harness voice={0} />);
+        expect(clearance()).toBe(56);
+        await screen.unmount();
     });
 });

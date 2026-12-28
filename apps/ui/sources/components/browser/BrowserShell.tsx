@@ -97,7 +97,7 @@ import {
 import { useBrowserToolbarOverflowItems } from './toolbar/useBrowserToolbarOverflowItems';
 import { useBrowserPluginActions } from './useBrowserPluginActions';
 import { BROWSER_CHROME_WIDTH, BROWSER_PAGE_BASIS, resolveBrowserChromeControlMetrics, useBrowserChromeDensity } from './browserChromeDensity';
-import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
 import { BrowserStatusBar } from './BrowserStatusBar';
@@ -159,6 +159,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
         overflow: 'hidden',
     },
+    // Its own paper continues under the floating bars, below the page controls or the annotator.
+    clearedRoot: { backgroundColor: theme.colors.surface.base },
     // One quiet row that recedes (lab `browser` Q): plain navigation glyphs, the address capsule with
     // its trust glyph inside, Mark up, Attach page and `⋯`. It never wraps; a running recording docks
     // here as a capsule and leaves when it stops, so nothing ever adds a second row.
@@ -427,8 +429,8 @@ export function BrowserShell(props: Readonly<{
     // Measured CONTAINER width, not the window: the same shell renders into a ~380px session panel
     // and a 2560px window on one machine, and only the container knows which.
     const chromeDensity = useBrowserChromeDensity();
-    // 0 unless the session cockpit floats over this screen without reserving its height itself.
-    const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
+    // What the shell floats over this screen (the tab bar and the Voice bar); 0 when nothing does.
+    const bottomClearance = useSessionCockpitPageBottomClearance();
     // Where a streamed page is drawn (it is letterboxed): the agent cursor maps its target into it.
     // Reported by the streamed target only when the fit changes (a new connection or a resize).
     const [streamedPageRect, setStreamedPageRect] = React.useState<BrowserStreamedPageRect | null>(null);
@@ -966,7 +968,9 @@ export function BrowserShell(props: Readonly<{
         <GlassLivePictureBackdropContext.Provider value>
         <SurfaceStateSizeProvider size={phone ? 'phone' : 'details'}>
         <RemoteViewerHandBackScope>
-        <View ref={browserRootRef} testID={testID} style={stylesheet.root} onLayout={chromeDensity.onLayout}>
+        <View ref={browserRootRef} testID={testID}
+            style={[stylesheet.root, showPhoneChrome && bottomClearance > 0 ? [stylesheet.clearedRoot, { paddingBottom: bottomClearance }] : null]}
+            onLayout={chromeDensity.onLayout}>
             {annotatorSession ? <BrowserAnnotatorMount key={annotatorSession.heldPictureId ?? annotatorSession.draftId} session={annotatorSession} onAnnotator={setAnnotator} /> : null}
             {annotating ? (
                 <View
@@ -1141,7 +1145,7 @@ export function BrowserShell(props: Readonly<{
                 <View
                     testID={`${testID}-bottom-bar`}
                     accessibilityRole="toolbar"
-                    style={[stylesheet.phoneBottomBar, bottomChromeHeight > 0 ? { paddingBottom: bottomChromeHeight } : null]}
+                    style={stylesheet.phoneBottomBar}
                 >
                     {navigationControls}
                 </View>
