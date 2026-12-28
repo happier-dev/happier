@@ -754,15 +754,15 @@ type FocusedSelectionBlock = Readonly<{
 // A chooser Claude renders without the "Enter to confirm · Esc to cancel" footer (2.1.274 effort
 // nudge) is still distinguishable from the composer by shape: the composer is rule-boxed
 // (`────` directly above and below its `❯`) and is the last prompt glyph on screen, while a chooser
-// indents its focused row, lists its sibling options directly beneath it and hides the composer.
+// indents its focused row, lists its sibling options deeper than the glyph on the rows directly around
+// it and hides the composer.
 function isFooterlessChooserBlock(lines: readonly string[], start: number, end: number, focusedIndex: number): boolean {
   const glyphColumn = (lines[focusedIndex] ?? '').search(new RegExp(SELECTION_FOCUS_GLYPH_SOURCE, 'u'));
   if (glyphColumn < 1) return false;
-  if (end === focusedIndex) return false;
   for (let index = start; index <= end; index += 1) {
     const line = lines[index] ?? '';
     if (COMPOSER_BORDER_LINE.test(line) || /[│|]/u.test(line)) return false;
-    if (index > focusedIndex && line.search(/\S/u) <= glyphColumn) return false;
+    if (index !== focusedIndex && line.search(/\S/u) <= glyphColumn) return false;
   }
   return !lines.slice(end + 1).some((line) => FOCUSED_SELECTION_LINE.test(line) || COMPOSER_LINE.test(line));
 }
@@ -881,17 +881,11 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     : visibleTail;
   const usageLimitWaitVisible = USAGE_LIMIT_WAIT_FOOTER.test(currentFooter);
 
-  const switchModelDialogVisible = visibleDialogSelection !== null && SWITCH_MODEL_DIALOG.test(selectionTail);
   const usageLimitDialogVisible = usageLimitSemanticMatch && visibleDialogSelection !== null;
   const resumeChoiceDialogOptions = resolveResumeChoiceDialogOptions(text, visibleDialogSelection);
   const resumeChoiceDialogVisible = resumeChoiceDialogOptions.length > 0;
   const safeguardPauseDialogOptions = resolveSafeguardPauseDialogOptions(text, visibleDialogSelection);
   const safeguardPauseDialogVisible = safeguardPauseDialogOptions.length > 0;
-  const effortChangeDialogVisible = visibleDialogSelection !== null
-    && (EFFORT_CHANGE_DIALOG.test(selectionTail) || EFFORT_DEFAULT_NUDGE_DIALOG.test(selectionTail));
-  const effortChangeDialogTarget = effortChangeDialogVisible
-    ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(selectionTail)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(selectionTail)?.[1])?.toLowerCase() ?? null)
-    : null;
   const trustFolderPromptVisible = TRUST_FOLDER_PROMPT.test(selectionTail)
     || isWorkspaceTrustSelection(visibleDialogSelection?.options ?? [])
     || (visibleDialogSelection === null && isClippedWorkspaceTrustSelection(selectionTail));
@@ -915,6 +909,13 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   // selection-shaped transcript row elsewhere in the pane, owns keyboard input. Preserve
   // fail-closed handling when cursor ownership is unavailable or remains on a real chooser.
   const activeComposerOwnsInput = hasComposer && composerState.cursorRelation !== null;
+  const titledDialogMayBeOpen = visibleDialogSelection !== null && !activeComposerOwnsInput;
+  const switchModelDialogVisible = titledDialogMayBeOpen && SWITCH_MODEL_DIALOG.test(selectionTail);
+  const effortChangeDialogVisible = titledDialogMayBeOpen
+    && (EFFORT_CHANGE_DIALOG.test(selectionTail) || EFFORT_DEFAULT_NUDGE_DIALOG.test(selectionTail));
+  const effortChangeDialogTarget = effortChangeDialogVisible
+    ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(selectionTail)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(selectionTail)?.[1])?.toLowerCase() ?? null)
+    : null;
   const composerHasSlash = hasComposer && composerContent.startsWith('/');
   const slashPickerOpen = composerHasSlash && SLASH_SUGGESTION_LINE.test(text);
   const userDraftPresent = hasComposer

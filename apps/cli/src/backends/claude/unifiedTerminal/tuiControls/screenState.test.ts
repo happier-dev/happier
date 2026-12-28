@@ -448,6 +448,28 @@ describe('parseClaudeScreenState — dialogs and editors', () => {
     expect(isClaudeScreenReadyForInput(state)).toBe(true);
   });
 
+  it.each([
+    ['switch model', 'Switch model?', ['Yes, switch', 'No, go back'], 'switchModelDialogVisible'],
+    ['effort change', 'Change effort level?', ['Yes, switch to high', 'No, go back'], 'effortChangeDialogVisible'],
+  ] as const)('lets the cursor decide whether a complete %s dialog is quoted or open', (_name, title, [first, second], key) => {
+    const dialog = [`  ${title}`, `  ❯ 1. ${first}`, `    2. ${second}`];
+    const quoted = parseClaudeScreenState([
+      '● The dialog looks like this:',
+      ...dialog,
+      '',
+      '────────────────────',
+      '❯ ',
+      '────────────────────',
+      '  ⏵⏵ auto mode on (shift+tab to cycle)',
+    ].join('\n'), { cursor: { x: 2, y: 6 } });
+    expect(quoted[key]).toBe(false);
+    expect(isClaudeScreenReadyForInput(quoted)).toBe(true);
+
+    const open = parseClaudeScreenState(['────────────────────', ...dialog].join('\n'), { cursor: { x: 2, y: 2 } });
+    expect(open[key]).toBe(true);
+    expect(isClaudeScreenReadyForInput(open)).toBe(false);
+  });
+
   it('detects the native permission prompt', () => {
     const state = parseClaudeScreenState(CLAUDE_2_1_170.permissionPrompt);
     expect(state.permissionPromptVisible).toBe(true);
@@ -1003,6 +1025,24 @@ describe('parseClaudeScreenState — effort default nudge (Claude Code 2.1.274, 
     expect(state.inputBoxInteractive).toBe(false);
     expect(isClaudeScreenReadyForInput(state)).toBe(false);
     expect(resolveClaudeScreenInFlightSteerVeto(state)).toBe('effort_change_dialog');
+  });
+
+  it('still recognizes the nudge after focus moves to the last option', () => {
+    const lastFocused = CLAUDE_2_1_274_EFFORT_DEFAULT_NUDGE
+      .replace('❯', ' ')
+      .replace('  Switch Fable', '❯ Switch Fable');
+    const state = parseClaudeScreenState(lastFocused, { cursor: { x: 3, y: 22 } });
+    expect(state.visibleDialogSelection).toEqual({
+      kind: 'focused',
+      options: [
+        { label: 'Keep xhigh', focused: false },
+        { label: 'Switch Fable 5.1 to high effort', focused: true },
+      ],
+    });
+    expect(state.effortChangeDialogVisible).toBe(true);
+    expect(state.effortChangeDialogTarget).toBe('high');
+    expect(state.userDraftPresent).toBe(false);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
   });
 
   it('captures a footer-less unindexed chooser with unknown wording as a generic dialog', () => {
