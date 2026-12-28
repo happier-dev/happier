@@ -95,7 +95,7 @@ export function designFillOf(
 /** A colour replaces the gradient where it lived, so the layer shows exactly the colour picked. */
 function colorPatch(fill: DesignFillSource, color: string): Patch {
   if (fill.gradientProperty === 'background-image')
-    return { 'background-image': null, [fill.colorProperty]: color };
+    return { [fill.colorProperty]: color, 'background-image': 'none' };
   if (fill.gradientProperty === 'background') return { background: color };
   return { [fill.colorProperty]: color };
 }

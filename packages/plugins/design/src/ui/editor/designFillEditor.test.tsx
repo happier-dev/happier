@@ -3,6 +3,9 @@ import { act, Profiler, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { inlineDesignCascade } from '../../artifacts/designCode.js';
+import { importDesignHtml } from '../../artifacts/designMarkup.js';
+import { DesignFrameV1Schema, editLayers } from '../../artifacts/designWorkV1.js';
 import { DesignFillRow } from './designFillEditor.js';
 
 beforeAll(() => {
@@ -192,8 +195,39 @@ describe('Fill editor', () => {
     await f.open();
     await f.press(f.kind('Solid'));
     expect(f.patches).toEqual([
-      { 'background-image': null, 'background-color': 'red' },
+      { 'background-image': 'none', 'background-color': 'red' },
     ]);
+  });
+
+  it.each(['Solid', 'Token'])('replaces a class gradient with %s over the inline colour layer', async (kind) => {
+    const tree = importDesignHtml('<div class="card" style="background-color: black">Card</div>');
+    const layerId = tree.roots[0]!;
+    const gradient = 'linear-gradient(90deg, red 0%, blue 100%)';
+    const frame = DesignFrameV1Schema.parse({
+      frameId: 'card', frameRevision: 1, styles: {}, layerTree: tree,
+      stylesheet: `.card { background-image: ${gradient} }`,
+    });
+    const effective = (next: typeof frame) => inlineDesignCascade(next).get(layerId)!;
+    const f = await mount(effective(frame));
+    await f.open();
+    await f.press(f.kind(kind));
+    if (kind === 'Token') {
+      const row = [...f.dialog()!.querySelectorAll('button')]
+        .find((button) => button.textContent?.includes('--primary'))!;
+      await f.press(row);
+    }
+    const edited = editLayers(frame, [{ op: 'set_styles', nodeId: layerId, styles: f.patches[0]! }], 2);
+    const reopened = DesignFrameV1Schema.parse(JSON.parse(JSON.stringify(edited.frame)));
+    const expected = {
+      'background-image': 'none',
+      'background-color': kind === 'Solid' ? 'red' : 'var(--sc-primary)',
+    };
+    expect(effective(reopened)).toMatchObject(expected);
+    const undo = editLayers(reopened, edited.inverse, 3);
+    expect(effective(undo.frame)).toMatchObject({
+      'background-image': gradient, 'background-color': 'black',
+    });
+    expect(effective(editLayers(undo.frame, undo.inverse, 4).frame)).toMatchObject(expected);
   });
 
   it('edits stops in place: a press on the bar adds one, each row edits its position, colour or token, and removes it', async () => {
