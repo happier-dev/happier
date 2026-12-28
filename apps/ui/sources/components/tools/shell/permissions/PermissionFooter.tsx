@@ -831,8 +831,8 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         />
     ) : actionFailure?.failure.disposition === 'awaitingApproval' && isPending ? (
         <HappierBodyEdgeContext.Provider value>
-            <SurfaceStateCard testID="permission-footer.awaiting-approval" kind="info" size="line" iconName="clock"
-                accessibilitySemantics="status" title={actionFailure.reason} />
+            <SurfaceStateCard testID="permission-footer.awaiting-approval" kind="success" size="line" iconName="clock"
+                accessibilitySemantics="status" title={describeAnswerAwaitingApproval()} />
         </HappierBodyEdgeContext.Provider>
     ) : actionFailure && isPending ? (
         // The footer draws its own edge (its answer buttons), so the line's glyph stands on it.
