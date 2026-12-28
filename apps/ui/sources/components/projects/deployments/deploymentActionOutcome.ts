@@ -301,5 +301,5 @@ export function useDeploymentChangePress(
     if (lastPress.current) await press(lastPress.current, lastAt.current ?? undefined);
   }, [press]);
   const banner = createDeploymentOutcomeController(outcome, review, retry);
-  return { running, outcome, outcomeAt, followup, cleanupWarnings, press, retry, banner };
+  return { running, outcome, outcomeAt, followup, cleanupWarnings, press, retry, banner, dismissOutcome: () => setOutcome(null) };
 }

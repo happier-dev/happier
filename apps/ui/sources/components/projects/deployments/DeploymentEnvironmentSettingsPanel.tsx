@@ -638,7 +638,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
         {props.databaseWorkbenchAvailable ? (
           <View ref={revealHost('database-access')} collapsable={false}>
             <DeploymentDatabaseAccessSettings environment={detail.environment} lifetime={props.lifetime ?? null}
-              editing={editing} change={change} outcome={changeOutcome('database-access')}
+              editing={editing} change={change} controllerMachineName={controllerMachineName}
               environmentTitle={props.environmentTitle} />
           </View>
         ) : null}

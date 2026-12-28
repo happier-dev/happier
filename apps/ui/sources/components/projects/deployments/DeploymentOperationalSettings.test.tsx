@@ -81,8 +81,10 @@ it('saves Environment database editing and agent access in one reviewed revision
     serverIdentityId: context.serverIdentityId!, accountId: context.accountId, machineId: detail.environment.controllerMachineId,
     actionId: 'deployments.environments.update', tokenEpoch: 0, execute: raw => {
       const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);
+      if (input.expectedRevision !== detail.environment.revision) return { ok: false, error: 'deployment_conflict' };
       writes.push({ expectedRevision: input.expectedRevision, patch: input.patch });
-      detail = { ...detail, environment: { ...detail.environment, revision: revision + 1,
+      detail = { ...detail, environment: { ...detail.environment, revision: detail.environment.revision + 1,
+        dataEditors: input.patch?.dataEditors ?? detail.environment.dataEditors,
         dataEditorMode: input.patch?.dataEditorMode ?? detail.environment.dataEditorMode,
         dataAgentAccess: input.patch?.dataAgentAccess ?? detail.environment.dataAgentAccess } };
       return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision };
@@ -121,6 +123,35 @@ it('saves Environment database editing and agent access in one reviewed revision
     expect(field('editors').props.selectedId).toBe('managers');
     expect(agents().props.selectedId).toBe('none');
     expect(screen.findByTestId(`${section}.save`)?.props.disabled).toBe(true);
+
+    const people = ['account-ana', 'account-bea', 'account-cora'].map(accountId => ({ kind: 'account' as const, accountId }));
+    const [ana, bea, cora] = people;
+    const personRow = (accountId: string) => `project-deployments.environment.permissions.chosen.account.${accountId}`;
+    detail = { ...detail, environment: { ...detail.environment, revision: revision + 2, dataEditorMode: 'chosen', dataEditors: people } };
+    await screen.update(element());
+    await screen.pressByTestIdAsync(`${personRow(bea.accountId)}.remove`);
+    expect(screen.findByTestId(personRow(ana.accountId))).not.toBeNull();
+    expect(screen.findByTestId(personRow(bea.accountId))).toBeNull();
+
+    // Someone else removes Ana while the first editor's changes are still a draft.
+    detail = { ...detail, environment: { ...detail.environment, revision: revision + 3, dataEditors: [bea, cora] } };
+    await screen.update(element());
+    await screen.pressByTestIdAsync(`${section}.save`);
+    const conflict = 'project-deployments.outcome.refused.other';
+    await vi.waitFor(() => expect(screen.findByTestId(conflict)).not.toBeNull());
+    expect(writes).toHaveLength(1);
+    expect(detail.environment.dataEditors).toEqual([bea, cora]);
+
+    await screen.pressByTestIdAsync(`${conflict}.action`);
+    expect(onChanged).toHaveBeenCalledTimes(2);
+    expect(screen.findByTestId(conflict)).toBeNull();
+    expect(screen.findByTestId(personRow(ana.accountId))).toBeNull();
+    expect(screen.findByTestId(personRow(bea.accountId))).not.toBeNull();
+    expect(screen.findByTestId(`${section}.save`)?.props.disabled).toBe(true);
+
+    await screen.pressByTestIdAsync(`${personRow(bea.accountId)}.remove`);
+    await screen.pressByTestIdAsync(`${section}.save`);
+    await vi.waitFor(() => expect(writes.at(-1)).toEqual({ expectedRevision: revision + 3, patch: { dataEditors: [cora] } }));
   } finally { controller.retire(); context.dispose(); }
 });
 

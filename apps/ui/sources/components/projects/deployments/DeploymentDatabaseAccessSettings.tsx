@@ -15,6 +15,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
 import { DeploymentEnvironmentPeople, deployersLabel } from './DeploymentDeployerFields';
 import type { DeploymentEnvironmentEditing } from './DeploymentEnvironmentSettingsPanel';
 import type { useDeploymentChangePress } from './deploymentActionOutcome';
@@ -26,13 +27,14 @@ const copy = 'projects.deployments.settingsSections.databaseAccess';
 const noEditors: readonly PrincipalRefV1[] = [];
 type Environment = DeploymentEnvironmentReadDetailV1['environment'];
 type Patch = NonNullable<Parameters<DeploymentEnvironmentEditing['actions']['updateEnvironment']>[1]>;
+type DraftValues = Pick<Patch, 'dataEditorMode' | 'dataEditors' | 'dataAgentAccess'>;
 
 export function DeploymentDatabaseAccessSettings(props: Readonly<{
     environment: Environment;
     lifetime: ServerAccountScopeLifetime | null;
     editing: DeploymentEnvironmentEditing | null;
     change: ReturnType<typeof useDeploymentChangePress>;
-    outcome: React.ReactNode;
+    controllerMachineName: string | null;
     environmentTitle: (id: string) => string | null;
 }>) {
     const router = useRouter();
@@ -50,14 +52,19 @@ export function DeploymentDatabaseAccessSettings(props: Readonly<{
     return <DatabaseAccessForm key={environment.id} {...props} />;
 }
 
-function DatabaseAccessForm({ environment, lifetime, editing, change, outcome }: Omit<React.ComponentProps<typeof DeploymentDatabaseAccessSettings>, 'environmentTitle'>) {
-    const [draft, setDraft] = React.useState<Pick<Patch, 'dataEditorMode' | 'dataEditors' | 'dataAgentAccess'>>({});
-    const currentMode = environment.dataEditorMode ?? 'off';
-    const currentLevel = environment.dataAgentAccess ?? 'read';
-    const currentEditors = environment.dataEditors ?? noEditors;
-    const mode = draft.dataEditorMode ?? currentMode;
-    const level = draft.dataAgentAccess ?? currentLevel;
-    const editors = draft.dataEditors ?? currentEditors;
+function DatabaseAccessForm({ environment, lifetime, editing, change, controllerMachineName }: Omit<React.ComponentProps<typeof DeploymentDatabaseAccessSettings>, 'environmentTitle'>) {
+    const [draft, setDraft] = React.useState<{ base: Environment; values: DraftValues } | null>(null);
+    const base = draft?.base ?? environment;
+    const currentMode = base.dataEditorMode ?? 'off';
+    const currentLevel = base.dataAgentAccess ?? 'read';
+    const currentEditors = base.dataEditors ?? noEditors;
+    const mode = draft?.values.dataEditorMode ?? currentMode;
+    const level = draft?.values.dataAgentAccess ?? currentLevel;
+    const editors = draft?.values.dataEditors ?? currentEditors;
+    const edit = (values: DraftValues) => setDraft(previous => ({
+        base: previous?.base ?? environment,
+        values: { ...previous?.values, ...values },
+    }));
     const editable = editing !== null;
     const choosePeople = editable && mode === 'chosen';
     const source = useProjectSource(choosePeople ? lifetime : null, choosePeople ? environment.projectSourceId : null).source?.source ?? null;
@@ -78,32 +85,41 @@ function DatabaseAccessForm({ environment, lifetime, editing, change, outcome }:
     };
     async function save() {
         if (!editing || disabled || !Object.keys(patch).length) return;
-        const ok = await change.press(() => editing.actions.updateEnvironment(environment, patch), section);
-        if (ok) setDraft({});
+        const ok = await change.press(() => editing.actions.updateEnvironment(base, patch), section);
+        if (ok) setDraft(null);
     }
+    const outcome = change.outcomeAt === section ? change.outcome : null;
+    const banner = outcome?.kind === 'refused' && outcome.code === 'deployment_conflict' ? {
+        ...change.banner,
+        retry: async () => {
+            change.dismissOutcome();
+            setDraft(null);
+            editing?.onChanged();
+        },
+    } : change.banner;
     return <ItemGroup testID={testID} title={t(`${copy}.title`)}
         action={editable ? <SectionActionButton testID={`${testID}.save`} title={t('common.save')}
             disabled={disabled || !Object.keys(patch).length} onPress={save} /> : undefined}>
-        {outcome}
+        {outcome && editing ? <DeployOutcomeBanner controller={banner} machine={controllerMachineName} copy="setting" /> : null}
         {editable ? <DropdownMenu testID={`${testID}.editors`} open={editorsOpen} onOpenChange={setEditorsOpen}
             items={modeItems} selectedId={mode} search={false}
             itemTrigger={{ title: t(`${copy}.editors`), itemProps: { disabled } }}
             onSelect={id => {
                 setEditorsOpen(false);
                 const dataEditorMode = DeploymentEnvironmentDataEditorModeV1Schema.options.find(option => option === id);
-                if (dataEditorMode) setDraft(previous => ({ ...previous, dataEditorMode }));
+                if (dataEditorMode) edit({ dataEditorMode });
             }} /> :
             <Item title={t(`${copy}.editors`)} detail={editorLabel(mode)} mode="info" />}
         {mode === 'chosen' && lifetime ? <DeploymentEnvironmentPeople scope={lifetime.scope} lifetime={lifetime}
             source={source} owner={environment.owner} principals={editors} editable={editable && !disabled} wholeTeams
-            onChangePrincipals={next => setDraft(previous => ({ ...previous, dataEditors: [...next] }))} /> : null}
+            onChangePrincipals={next => edit({ dataEditors: [...next] })} /> : null}
         {editable ? <DropdownMenu testID={`${testID}.agents`} open={agentsOpen} onOpenChange={setAgentsOpen}
             items={agentItems} selectedId={level} search={false}
             itemTrigger={{ title: t(`${copy}.agents`), itemProps: { disabled } }}
             onSelect={id => {
                 setAgentsOpen(false);
                 const dataAgentAccess = DatabaseAgentLevelV1Schema.options.find(option => option === id);
-                if (dataAgentAccess) setDraft(previous => ({ ...previous, dataAgentAccess }));
+                if (dataAgentAccess) edit({ dataAgentAccess });
             }} /> :
             <Item title={t(`${copy}.agents`)} detail={deploymentDatabaseAgentLevelLabel(level)} mode="info" />}
     </ItemGroup>;
