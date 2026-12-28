@@ -402,7 +402,9 @@ describe('own-server target at the Action host boundary', () => {
         `native deployment admission, finite execution and retained C1 observation: ${scenario}`, trackNativeScenario(scenario, async ({ task }) => {
         const startedAt = Date.now();
         const telemetry = scenario.startsWith('telemetry_');
-        const remoteCollector = scenario === 'telemetry_delivery';
+        // The serving release was started with telemetry on; it is turned off before the next operation.
+        const telemetryTurnedOff = scenario === 'candidate_start_first_removed_secret' || scenario === 'public_backup_run_after_edit';
+        const remoteCollector = scenario === 'telemetry_delivery' || telemetryTurnedOff;
         const collectorReadReceiptIds: string[] = [];
         const deliveredTelemetryHash = createHash('sha256').update('review-secret-value-sentinel').digest('hex');
         const telemetrySettlements: Readonly<{ telemetryMachineId?: string | null; telemetryTokenHash?: string | null }>[] = [];
@@ -492,6 +494,7 @@ describe('own-server target at the Action host boundary', () => {
             }),
             ...(firstStateful || reviewStateful ? { volumes: [{ type: 'bind', source: root, target: '/data' }] } : {}),
             environment: { PRIVATE_INPUT: 'sensitive-host-value',
+                ...(telemetryTurnedOff ? { OTEL_EXPORTER_OTLP_ENDPOINT: null } : {}),
                 ...(telemetry ? { OTEL_EXPORTER_OTLP_ENDPOINT: scenario === 'telemetry_own_collector'
                     ? 'https://project-collector.example' : null,
                     ...(scenario !== 'telemetry_no_header' ? { OTEL_EXPORTER_OTLP_HEADERS: null } : {}),
@@ -653,6 +656,17 @@ describe('own-server target at the Action host boundary', () => {
             }
             environment.environment.revision++;
         };
+        const saveTelemetryOff = () => {
+            const grantRefs = environment.content.bindings.flatMap(binding => binding.purpose === 'variable'
+                && binding.managedBy === 'telemetry' && binding.grantRef ? [binding.grantRef] : []);
+            expect(grantRefs.length).toBeGreaterThan(0);
+            environment.content.bindings = environment.content.bindings.filter(binding =>
+                binding.purpose !== 'variable' || binding.managedBy !== 'telemetry');
+            runtimeGrants = runtimeGrants.filter(grant => grant.kind !== 'environmentValues'
+                || !('grantRef' in grant.binding) || !grantRefs.includes(grant.binding.grantRef));
+            environment.environment.telemetryMachineId = null;
+            environment.environment.revision++;
+        };
         const saveDatabaseUsername = async (value: string) => {
             const previous = environment.content.bindings.find(binding => binding.purpose === 'variable' && binding.name === 'DB_USER');
             if (previous?.purpose === 'variable') {
@@ -682,6 +696,7 @@ describe('own-server target at the Action host boundary', () => {
             }
         }
         if (remoteCollector) {
+            environment.environment.telemetryMachineId = 'collector-machine';
             const definition = { kind: 'deploymentFact' as const, fact: 'telemetryEndpoint' as const };
             const grantRef = randomUUID();
             const binding = { purpose: 'variable' as const, phase: 'runtime' as const, grantRef };
@@ -2034,6 +2049,7 @@ describe('own-server target at the Action host boundary', () => {
                     phase('backup-run');
                     if (scenario === 'public_backup_run_after_edit') {
                         await saveAppSecretChange('replace');
+                        saveTelemetryOff();
                         await saveDatabaseUsername('next-user');
                     }
                     const beforeRunCommands = await docker.readInvocations();
@@ -4252,6 +4268,7 @@ describe('own-server target at the Action host boundary', () => {
                     return;
                 }
                 if (scenario === 'public_restore') for (const mode of ['unknown', 'otherEnvironment', 'foreignSnapshot', 'noBackup', 'placeChanged', 'nativeFailure', 'recorded', 'unverified'] as const) {
+                    const restores = mode === 'recorded' || mode === 'unverified';
                     // The backups moved between the failed migration and the way back; the current credentials open the new place.
                     environment.content.backup = mode !== 'placeChanged' ? capture.configuration : { ...capture.configuration,
                         configRevision: 2, config: { ...capture.configuration.config, bucket: 'moved' } };
@@ -4267,14 +4284,18 @@ describe('own-server target at the Action host boundary', () => {
                     receipt.deployment = { ...receipt.deployment, id: `recovery-${mode}`, actionOperationId: `recovery-${mode}`,
                         contentArtifactId: `content-${mode}`, revision: 1, state: 'running' };
                     receipt.content = structuredClone(serving.content);
-                    receipt.content.ownServer = { approvedInputBasis: serving.content.ownServer!.approvedInputBasis };
+                    // The way back starts the earlier version with the saved variables, while the running one still has the replaced secret.
+                    if (mode === 'unverified') await saveAppSecretChange('replace');
+                    receipt.content.ownServer = { approvedInputBasis: mode === 'unverified'
+                        ? { ...serving.content.ownServer!.approvedInputBasis, bindings: structuredClone(environment.content.bindings) }
+                        : serving.content.ownServer!.approvedInputBasis };
                     receipt.content.steps = [];
                     request = { ...originalRequest, actionId: 'deployments.rollback', input: { ...originalRequest.input,
                         contentArtifactId: receipt.deployment.contentArtifactId, deploymentId: serving.deployment.id,
                         restoreBackupId: mode === 'unknown' ? 'f'.repeat(64) : capture.source.snapshot.snapshotId },
                         receipt: { ...originalRequest.receipt, deploymentId: receipt.deployment.id, state: 'running' },
                         context: { ...originalRequest.context, operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } };
-                    if (mode === 'nativeFailure' || mode === 'recorded' || mode === 'unverified') {
+                    if (mode === 'nativeFailure' || restores) {
                         const nativeState = JSON.parse(await readFile(boundary.stateFile, 'utf8'));
                         await writeFile(boundary.stateFile, JSON.stringify({ ...nativeState,
                             // Data already stands there, so the way back saves it first.
@@ -4284,10 +4305,10 @@ describe('own-server target at the Action host boundary', () => {
                     const before = (await docker.readInvocations()).filter(call => call.args.includes('up')).length;
                     const result = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                         phase: 'activate', selectedDeploymentId: receipt.deployment.id });
-                    expect(result).toMatchObject(mode === 'recorded' || mode === 'unverified' ? { ok: true } : mode === 'nativeFailure' ? { ok: false } : {
+                    expect(result, JSON.stringify({ result, failure: receipt.content.failure })).toMatchObject(restores ? { ok: true } : mode === 'nativeFailure' ? { ok: false } : {
                         ok: false, errorCode: mode === 'otherEnvironment' ? 'stale_input'
                             : mode === 'placeChanged' ? 'backup_destination_changed' : 'backup_required' });
-                    expect((await docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(before + (mode === 'recorded' || mode === 'unverified' ? 1 : 0));
+                    expect((await docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(before + (restores ? 1 : 0));
                     if (mode === 'nativeFailure' || mode === 'recorded') {
                         const headers = [...stored.values()].map(row => decodePlainArtifactStoredContent(String(row.header)));
                         expect(headers).toContainEqual(expect.objectContaining({ type: 'update',
@@ -4301,7 +4322,7 @@ describe('own-server target at the Action host boundary', () => {
                         failedRollback.deployment.state = 'failed';
                     }
                     // A database without amcheck: the step keeps its short name, its log says what wasn't checked.
-                    if (mode === 'recorded' || mode === 'unverified') expect(receipt.content.steps).toContainEqual({
+                    if (restores) expect(receipt.content.steps).toContainEqual({
                         id: 'own-server-database-restore', label: 'Restore recorded database backup', state: 'succeeded' });
                     if (mode === 'recorded') {
                         const safety = receipt.content.ownServer?.preMigrationBackup;
@@ -5194,6 +5215,7 @@ describe('own-server target at the Action host boundary', () => {
                 if (startFirst || replacesStartFirst) environment.content.ownServer!.rollout = startFirst ? 'startFirst' : 'recreate';
                 if (changedAppSecret) {
                     await saveAppSecretChange(changedAppSecret);
+                    if (telemetryTurnedOff) saveTelemetryOff();
                     request.input.expectedRevision = environment.environment.revision;
                 }
                 if (scenario === 'candidate_start_first_changed_secret') {
@@ -6134,6 +6156,21 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 } : {}]);
                 expect(JSON.stringify(receipt.content)).not.toContain('review-secret-value-sentinel');
                 expect(JSON.stringify(receipt.content)).not.toContain('private-test-value');
+                if (delivered) {
+                    Object.assign(serving, structuredClone(receipt));
+                    serving.deployment.state = 'succeeded';
+                    environment.targetLinks[0].targetLink.activeDeploymentId = serving.deployment.id;
+                    receipt.deployment = { ...receipt.deployment, id: 'after-telemetry-off', state: 'queued' };
+                    receipt.content = { ...receipt.content, ownServer: undefined, machineResults: [], steps: [], onFailure: 'rollbackAll' };
+                    const readReview = () => target.review({ actionId: request.actionId, input: { ...request.input,
+                        expectedRevision: environment.environment.revision }, content: receipt.content, context: sourceContext });
+                    expect((await readReview()).reviewedEffect).not.toHaveProperty('automaticRecoveryUnavailable');
+                    saveTelemetryOff();
+                    const collectorReads = collectorReadReceiptIds.length;
+                    expect((await readReview()).reviewedEffect).toMatchObject({ automaticRecoveryUnavailable: {
+                        errorCode: 'required_fact_unavailable', details: { requiredFact: 'servingReleaseVariables' } } });
+                    expect(collectorReadReceiptIds).toHaveLength(collectorReads);
+                }
                 return;
             }
             if (scenario !== 'retained_health_first_deploy') expect(stored.size).toBe(0);

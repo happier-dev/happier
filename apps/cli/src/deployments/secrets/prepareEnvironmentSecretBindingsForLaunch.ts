@@ -205,6 +205,18 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         }
     }
     const values = new Map<EnvironmentSecretBindingV1, string>();
+    const useLookupOrReportMissing = (name: string) => {
+        const lookup = input.phase === 'runtime' ? input.missingRuntimeVariableLookups?.get(name) : undefined;
+        if (lookup === undefined) {
+            missingRequiredSecretNames.add(name);
+            return;
+        }
+        // This only supplies Compose's lookup. Reference logins and
+        // operational operands still require genuine material.
+        env[name] = lookup;
+        availableSecretNames.add(name);
+        redact(lookup);
+    };
     for (const binding of uses) {
         const base = { v: 1 as const, machineId: input.machineId, installationId: input.installationId,
             environmentId: input.environmentId };
@@ -217,16 +229,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
             const grant = grants.get(key);
             if (!grant) {
                 if (binding.purpose !== 'variable') return missing();
-                const lookup = input.phase === 'runtime' ? input.missingRuntimeVariableLookups?.get(binding.name) : undefined;
-                if (lookup !== undefined) {
-                    // This only supplies Compose's lookup. Reference logins and
-                    // operational operands still require genuine material.
-                    env[binding.name] = lookup;
-                    availableSecretNames.add(binding.name);
-                    redact(lookup);
-                } else {
-                    missingRequiredSecretNames.add(binding.name);
-                }
+                useLookupOrReportMissing(binding.name);
                 continue;
             }
             // Current binding admission already selected each use; shared
@@ -243,13 +246,17 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
         } else {
             if (binding.purpose !== 'variable') return missing();
             const definition = binding.source;
-            if (!input.useRecordedRuntimeVariables || input.phase !== 'runtime'
-                || definition.kind === 'deploymentFact' && definition.fact === 'telemetryEndpoint') {
+            const telemetryEndpoint = definition.kind === 'deploymentFact' && definition.fact === 'telemetryEndpoint';
+            if (!input.useRecordedRuntimeVariables || input.phase !== 'runtime' || telemetryEndpoint) {
                 const subjectBase = { ...base, kind: 'environmentValues' as const };
                 const subject = binding.grantRef
                     ? { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, grantRef: binding.grantRef } }
                     : { ...subjectBase, binding: { purpose: 'variable' as const, phase: binding.phase, name: binding.name } };
                 const grant = grants.get(machineSecretGrantSubjectKey(subject));
+                if (!grant && telemetryEndpoint) {
+                    useLookupOrReportMissing(binding.name);
+                    continue;
+                }
                 if (!grant) return missing();
                 const opened = await custody.open(grant);
                 if (!opened || opened.kind !== 'environmentValues'
