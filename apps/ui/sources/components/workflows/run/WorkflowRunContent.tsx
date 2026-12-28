@@ -98,6 +98,7 @@ import { DetailsTabHeader } from '@/components/appShell/panes/details/header/Det
 import { usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderScroll';
 import { useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
+import { VisibleSessionStartFailureContext } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { SessionInPane } from '@/components/sessions/panes/SessionInPane';
 import { useSessionInteractionSource } from '@/sync/domains/state/storage';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -572,9 +573,12 @@ function WorkflowSelectedDetail(props: Readonly<{
             contentContainerStyle={[styles.inspectorContent, inspectorClearance]}>
             <WorkflowInvocationDetail {...detail} />
         </ScrollView>}
-        {props.sessionId === null ? null : <SessionInPane sessionId={props.sessionId}
+        {props.sessionId === null ? null : <VisibleSessionStartFailureContext.Provider value={
+            detail.recovery.failureCause?.kind === 'reported_failure' && detail.recovery.failureCause.providerKeyRefused
+                && detail.recovery.failureCause.headline ? detail.recovery.failureCause.runtimeIssue ?? null : null
+        }><SessionInPane sessionId={props.sessionId}
             serverId={props.serverId} active={active && !reviewOpen} composer
-            composerPlaceholder={t('workflows.run.stepComposerPlaceholder')} />}
+            composerPlaceholder={t('workflows.run.stepComposerPlaceholder')} /></VisibleSessionStartFailureContext.Provider>}
     </View>);
 }
 

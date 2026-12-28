@@ -1755,6 +1755,7 @@ export function createNativeAgentSessionInteractionOperations(params: Readonly<{
     capabilities: AgentSessionCapabilities;
     connectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
     initialConfiguration?: AgentSessionConfigurationSnapshot;
+    providerBinding?: AgentSessionOpenRequest['providerBinding'];
     expectedProviderSessionId?: string;
     usagePublisher?: NativeAgentSessionUsagePublisher;
     publications?: NativeAgentSessionPublications;
@@ -1773,6 +1774,7 @@ export function createNativeAgentSessionInteractionOperations(params: Readonly<{
             context: params.context,
             cwd: params.cwd,
             connectedAccounts: params.connectedAccounts ?? [],
+            providerBinding: params.providerBinding,
             goals: resolveNativeAgentSessionGoals(params.session, capabilities),
             keepPartialTurnResult: params.keepPartialTurnResult,
             capabilities,

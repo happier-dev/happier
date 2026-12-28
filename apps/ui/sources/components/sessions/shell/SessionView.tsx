@@ -2481,6 +2481,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     companionEdge: SessionCompanionEdge;
     openWorkStateRequestKey: number | null;
 } & SessionComposerView) {
+    const visibleFailure = React.useContext(VisibleSessionStartFailureContext);
     const { theme } = useUnistyles();
     const input = hasComposerInput ? <SessionComposerSlot renderComposer={renderComposer} /> : null;
     const presence = useSessionSurfacePresenceSignal();
@@ -2710,7 +2711,9 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
       const disabledPluginId = startFailureRecovery?.kind === 'plugin_disabled' ? startFailureRecovery.pluginId : null;
       const startFailureSignInRoute = startFailureNotice
           ? createSessionAgentSignInRoute(startFailureNotice.issue, ownerMetadata?.machineId, session.serverId) : null;
-      const startFailureBanner = startFailureNotice
+      const failureAlreadyVisible = visibleFailure?.code === startFailureNotice?.issue.code
+          && visibleFailure?.occurredAt === startFailureNotice?.issue.occurredAt;
+      const startFailureBanner = startFailureNotice && !failureAlreadyVisible
           ? <SessionStartFailureBanner notice={startFailureNotice} retry={startFailureRetry}
               {...(startFailureSignInRoute ? { signIn: () => router.push(startFailureSignInRoute as never) } : {})}
               {...(startFailureSignInRoute || startFailureNotice.recovery === 'choose_account'
@@ -2763,7 +2766,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
           </>
       );
       const content = (
-          <VisibleSessionStartFailureContext.Provider value={startFailureBanner ? startFailureNotice?.issue ?? null : null}>
+          <VisibleSessionStartFailureContext.Provider value={startFailureBanner ? startFailureNotice?.issue ?? visibleFailure : visibleFailure}>
               <SessionTranscriptContent
                   sessionId={sessionId}
                   sessionSurfaceKey={sessionSurfaceKey}

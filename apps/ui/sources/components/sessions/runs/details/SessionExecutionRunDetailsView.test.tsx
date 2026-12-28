@@ -1727,6 +1727,27 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.getTextContent()).toContain('req-quota-fixture');
         expect(screen.findByTestId('session-run-details-turn-failure')).not.toBeNull();
     });
+    it('opens the refused connection from a kept background Run', async () => {
+        const { ProviderConnectionIdSchema } = await import('@happier-dev/protocol/providers/ids');
+        runState = createRun({ status: 'failed', finishedAtMs: 2, error: {
+            code: 'provider_endpoint_unauthorized',
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+                code: 'provider_endpoint_unauthorized', source: 'auth_error', failureCause: {
+                    phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
+                } },
+        }, resolvedSelection: { source: 'explicit', modelSelection: {
+            agentTargetKey: 'agent:codex', providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'gpt-test',
+        } } });
+        const { router } = await import('expo-router');
+        vi.mocked(router.push).mockClear();
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } }); await loaded();
+        const text = screen.getTextContent();
+        expect(text).toContain(t('settingsProviders.errors.unauthorizedTitle'));
+        expect(text).toContain(t('settingsProviders.errors.unauthorizedDescription'));
+        await screen.pressByTestIdAsync('provider-key-recovery');
+        expect(router.push).toHaveBeenCalledWith(expect.stringContaining('/(app)/settings/providers/pc_work?'));
+    });
+
     it.each(['runs', 'machine'] as const)('dismisses the detached failed Run opened from %s before navigating to Credentials', async surface => {
         // J3's real detached native failure: no Session, and provider authentication failed with HTTP 401.
         runState = createRun({ status: 'failed', finishedAtMs: 2, error: {

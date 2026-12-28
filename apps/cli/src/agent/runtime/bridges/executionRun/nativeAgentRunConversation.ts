@@ -6,6 +6,7 @@ import type {
     AgentExecutionRunConversationRuntimeV1,
     AgentExecutionRunConversationSendOptionsV1,
     AgentSessionInput,
+    AgentSessionProviderBinding,
     AgentSessionRuntime,
     AgentSessionSendResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -17,6 +18,7 @@ import { logger } from '@/ui/logger';
 export function createNativeAgentRunConversation(params: Readonly<{
     runId: string;
     providerConversationId?: string;
+    providerBinding?: AgentSessionProviderBinding;
     signal: AbortSignal;
     runtime: AgentExecutionRunConversationRuntimeV1;
     supportsSteer?: boolean;
@@ -70,6 +72,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
         session,
         expectedSessionId: runId,
         expectedProviderSessionId: params.providerConversationId,
+        initialProviderBinding: params.providerBinding,
         keepPartialTurnResult: params.keepPartialTurnResult,
         conversation: {
             signal,

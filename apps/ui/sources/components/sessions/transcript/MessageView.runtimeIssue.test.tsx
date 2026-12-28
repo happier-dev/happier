@@ -118,8 +118,8 @@ describe('MessageView runtime failure rows', () => {
         ['provider_endpoint_unreachable', null, 'session.providerEndpointFailure.unreachable', null],
         ['provider_endpoint_unavailable', null, 'session.providerEndpointFailure.unavailable', null],
         ['provider_endpoint_auth_required', null, 'session.providerEndpointFailure.authRequired', null],
-        ['provider_endpoint_unauthorized', null, 'session.providerEndpointFailure.unauthorized', null],
-        ['nested provider_endpoint_unauthorized', null, 'session.providerEndpointFailure.unauthorized', 'provider_endpoint_unauthorized'],
+        ['provider_endpoint_unauthorized', null, 'settingsProviders.errors.unauthorizedTitle', null],
+        ['nested provider_endpoint_unauthorized', null, 'settingsProviders.errors.unauthorizedTitle', 'provider_endpoint_unauthorized'],
     ] as const)('recovers the committed input for %s only on an explicit action', async (scenario, providerErrorCode, endpointCopy, endpointCause) => {
         const code = endpointCause ? 'agent_session_error' : scenario;
         const endpointCode = endpointCause ?? code;
@@ -491,6 +491,44 @@ describe('MessageView runtime failure rows', () => {
         expect(screen.getTextContent()).not.toContain(reason);
         await screen.pressByTestIdAsync('transcript-event-runtime-issue-details-toggle');
         expect(screen.getTextContent()).toContain(reason);
+    });
+
+    it('opens the refused connection for the Session owner and hides the action from a participant', async () => {
+        const { MessageView } = await import('./MessageView');
+        const { createSessionAccessFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', code: 'provider_endpoint_unauthorized',
+            source: 'auth_error', occurredAt: 2_000, failureCause: {
+                phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
+            } } as const;
+        const messages = projectPersistedRows([{ id: 'key-failure', data: { type: 'message', message: 'Provider failed' },
+            meta: { source: 'runtime', runtimeIssueV1: issue } }]);
+        const owner = createSessionFixture({ id: 'key-session', serverId: 'home-a', access: createSessionAccessFixture() });
+        const session = { ...owner, metadata: { ...owner.metadata!, providerBindingV1: {
+            v: 1 as const, connectionId: 'pc_work', contributionKey: null, connectionRevision: 1,
+            protocol: 'openai-chat' as const, materialization: 'spawnEnv' as const,
+            compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'binding',
+            displaySnapshot: { providerName: 'Gateway', connectionName: 'Work', connectionRole: 'default' as const,
+                connectionDisplayNameMode: 'automatic' as const },
+        } } };
+        storage.getState().applySessions([session]);
+        const navigate = vi.fn();
+        const source = { ...createTestSessionTranscriptSource({ sessionId: session.id, serverId: session.serverId, messages, navigate }),
+            kind: 'app' as const };
+        const row = <MessageView message={messages[0]!} metadata={null} sessionId={session.id} serverId={session.serverId} />;
+        const screen = await renderScreen(row, source);
+        expect(screen.getTextContent()).toContain('settingsProviders.errors.unauthorizedTitle');
+        await screen.pressByTestIdAsync('provider-key-recovery');
+        expect(navigate).toHaveBeenCalledWith('/(app)/settings/providers/pc_work?serverId=home-a');
+        await screen.update(<VisibleSessionStartFailureContext.Provider value={issue}>
+            {row}
+        </VisibleSessionStartFailureContext.Provider>);
+        expect(screen.findByTestId('transcript-event-runtime-issue')).toBeNull();
+        await act(() => storage.getState().applySessions([{ ...session, updatedAt: session.updatedAt + 1,
+            access: createSessionAccessFixture('edit') }]));
+        await screen.update(row);
+        expect(screen.getTextContent()).toContain('settingsProviders.errors.unauthorizedTitle');
+        expect(screen.findByTestId('provider-key-recovery')).toBeNull();
     });
 
     it('shows a public startup failure even when a private Session with the same failure is cached', async () => {

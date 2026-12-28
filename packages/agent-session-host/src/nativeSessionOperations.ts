@@ -45,7 +45,7 @@ import { createAgentSessionTurnInvariant } from './agentSessionTurnInvariant.js'
 import { AsyncLock } from './asyncLock.js';
 import { createCloudTranscriptObservation } from './cloudTranscriptObservation.js';
 import type { NativeAgentSessionPublications } from './nativeAgentSessionPublications.js';
-import { createNativeAgentRuntimeEndedError, NATIVE_AGENT_RUNTIME_ENDED_CODE, projectPublicNativeAgentRuntimeEvent } from './nativeRuntimeDiagnostic.js';
+import { createNativeAgentRuntimeEndedError, NATIVE_AGENT_RUNTIME_ENDED_CODE, projectBoundProviderKeyRefusal, projectPublicNativeAgentRuntimeEvent } from './nativeRuntimeDiagnostic.js';
 import type { AgentSessionCapabilities, NativeAgentSessionCancellation, NativeAgentSessionCompaction, NativeAgentSessionConfiguration } from './nativeSessionCapabilities.js';
 import { applyNativeAgentConfigurationUpdate, diagnosticMessage, toHostConfigurationOutcome } from './nativeSessionConfiguration.js';
 import {
@@ -285,6 +285,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     onProviderStopAccepted?: (turnId: string) => Promise<void>;
     usagePublisher?: NativeRuntimeUsagePort;
     initialConfiguration?: AgentSessionConfigurationSnapshot;
+    initialProviderBinding?: AgentSessionOpenRequest['providerBinding'];
     abortSessionScope?: () => void;
     directFacets?: NativeAgentSessionDirectFacets;
     keepPartialTurnResult?: () => boolean;
@@ -426,7 +427,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     let nativeTurnOrdinal = 0;
     let runtimeEndedIssue: SessionRuntimeIssueV1 | null = null;
     let configuration = initialConfiguration;
-    let providerBinding = directFacets?.providerBinding;
+    let providerBinding = directFacets?.providerBinding ?? params.initialProviderBinding;
     const projectModelSnapshot = (snapshot: AgentSessionModelsSnapshot): AgentSessionModelsSnapshot => {
         const projected = directFacets?.projectModelId
             ? { ...snapshot, currentModelId: directFacets.projectModelId(snapshot.currentModelId) }
@@ -966,7 +967,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             return;
         }
         if (observation.status === 'ignored') return;
-        const event = observation.event;
+        let event = observation.event;
+        if (event.kind === 'turn-failed' || event.kind === 'input-rejected') {
+            const diagnostic = projectBoundProviderKeyRefusal(event.diagnostic, providerBinding);
+            if (diagnostic !== event.diagnostic) event = { ...event, diagnostic };
+        }
         const terminalAdmissionWitness = isNativeAgentTurnTerminal(event)
             ? [continuationTurnAuthority, activeTurnAuthority].find(record => record?.admitted.turnId === event.turnId)?.admitted ?? null
             : null;

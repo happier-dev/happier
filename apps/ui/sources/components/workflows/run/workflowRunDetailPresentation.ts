@@ -188,6 +188,7 @@ export type WorkflowInvocationRecoveryPresentation = Readonly<{
         headline: string | null;
         /** Source-owned sanitized issue, including the reported usage-limit resetAtMs. */
         runtimeIssue?: SessionRuntimeIssueV1 | null;
+        providerKeyRefused?: boolean;
         /** Producer-owned code-only diagnostics, retained for Technical details. */
         diagnostics?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'] | null;
         reset?: string | null;
@@ -443,6 +444,7 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
                 : visibleHeadline,
             reset: issue.reset,
             runtimeIssue: params.progress.reason.runtimeIssueV1 ?? null,
+            ...(issue.providerKeyError ? { providerKeyRefused: true } : {}),
             diagnostics: params.progress.reason.failureCause ?? null,
             at: params.progress.timing?.finishedAt ?? null }
         : rootFailureCode != null && runProblem !== null

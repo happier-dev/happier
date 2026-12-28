@@ -38,7 +38,7 @@ import { teamCredentialReconnectPresentation, teamCredentialShareRefusalForMembe
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { nowServerMs } from '@/sync/runtime/time';
-import { createProviderErrorV1, ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, ProviderErrorCodeV1Schema, type ProviderErrorCodeV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
@@ -277,9 +277,8 @@ function resolveSessionStartupFailureCause(
     const provider = ProviderErrorCodeV1Schema.safeParse(code);
     if (provider.success) {
         // The cause first (its title), then what to do: a one-line reader shows the cause.
-        const presented = presentProviderError(createProviderErrorV1(provider.data,
+        return presentProviderFailureCopy(createProviderErrorV1(provider.data,
             failureCause?.actionCause ? { failureCause: failureCause.actionCause } : {}));
-        return `${t(presented.titleKey)}\n${t(presented.descriptionKey)}`;
     }
     const startup = readAgentStartupFailureCode(code);
     if (startup === 'role_policy_unenforceable') return t('errors.rolePolicyUnenforceable');
@@ -500,6 +499,7 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     reset: string | null;
     recovery: string | null;
     modelDetails?: ReturnType<typeof presentSessionRuntimeIssue>['technicalLines'];
+    providerKeyError?: ProviderErrorV1;
 }> | null {
     if (!error) return null;
     const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
@@ -517,13 +517,16 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     if (error.runtimeIssueV1) {
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         const message = readExecutionRunIssueReason(issue, error.runtimeIssueV1)
-            ?? (issue.unexplained ? issue.summary : issue.message)
+            ?? (issue.providerKeyError ? issue.summary : issue.unexplained ? issue.summary : issue.message)
             ?? presentExecutionRunTurnFailure(error.runtimeIssueV1.failureCause);
         if (message) return {
             message, reset: issue.reset, recovery: issue.recovery,
+            ...(issue.providerKeyError ? { providerKeyError: issue.providerKeyError } : {}),
             ...(issue.recoveryAction === 'choose_model' ? { modelDetails: issue.technicalLines } : {}),
         };
     }
+    const keyRefusal = presentProviderKeyRefusal(error.code);
+    if (keyRefusal) return { message: keyRefusal.message, providerKeyError: keyRefusal.error, reset: null, recovery: null };
     const unreadableAnswer = readUnreadableRunAnswer(error);
     if (unreadableAnswer) return { message: unreadableAnswer, reset: null, recovery: null };
     return {
@@ -734,8 +737,18 @@ const PROVIDER_ENDPOINT_TRANSCRIPT_COPY: Readonly<Partial<Record<ProviderErrorCo
     provider_endpoint_unreachable: 'session.providerEndpointFailure.unreachable',
     provider_endpoint_unavailable: 'session.providerEndpointFailure.unavailable',
     provider_endpoint_auth_required: 'session.providerEndpointFailure.authRequired',
-    provider_endpoint_unauthorized: 'session.providerEndpointFailure.unauthorized',
-} satisfies Record<Extract<ProviderErrorCodeV1, `provider_endpoint_${string}`>, TranslationKeyNoParams>;
+};
+
+function presentProviderFailureCopy(error: ProviderErrorV1): string {
+    const presented = presentProviderError(error);
+    return `${t(presented.titleKey)}\n${t(presented.descriptionKey)}`;
+}
+
+function presentProviderKeyRefusal(code: string | undefined) {
+    if (code !== 'provider_endpoint_unauthorized') return null;
+    const error = createProviderErrorV1(code);
+    return { error, message: presentProviderFailureCopy(error) };
+}
 
 /** Every Agent's provider says it this way; only Claude also has its own code. */
 function needsProviderCredit(code: unknown, cause: SessionRuntimeIssueV1['failureCause']): boolean {
@@ -809,12 +822,14 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     recovery: string | null;
     recoveryAction: 'choose_model' | null;
     providerFailure?: Readonly<{ sourceLabel: string; recovery: ProviderConnectionReviewRecovery }>;
+    providerKeyError?: ProviderErrorV1;
 }> {
     const providerCode = ProviderErrorCodeV1Schema.safeParse(issue?.code);
     const modelTransition = readSessionModelTransitionFailureStatus(issue?.code);
     const directTranscriptCopy = providerCode.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[providerCode.data] : undefined;
     const carriedCauseCode = directTranscriptCopy ? undefined : issue?.failureCause?.code;
     const carriedProviderCode = carriedCauseCode ? ProviderErrorCodeV1Schema.safeParse(carriedCauseCode) : undefined;
+    const keyRefusal = modelTransition ? null : presentProviderKeyRefusal(providerCode.success ? providerCode.data : carriedCauseCode);
     const cursorBillingCause = issue?.code === 'cursor_payment_method_required'
         ? t('session.runtimeFailure.cursorPaymentMethodRequired') : null;
     const lostProviderConnection = readProviderConnectionLostPreview(issue?.code)
@@ -824,7 +839,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         && !readSessionRuntimeIssueNativeAuthAgentId(issue);
     const transcriptCopy = directTranscriptCopy
         ?? (carriedProviderCode?.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[carriedProviderCode.data] : undefined)
-        ?? (credentialRefused ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY.provider_endpoint_unauthorized : undefined);
+        ?? (credentialRefused ? 'session.providerEndpointFailure.unauthorized' : undefined);
     const credentialRecovery = credentialRefused && transcriptCopy ? t(transcriptCopy) : null;
     const nestedProviderCode = ProviderErrorCodeV1Schema.safeParse(`provider_${issue?.failureCause?.providerErrorCode}`);
     const providerRecovery = providerCode.success ? createProviderErrorV1(providerCode.data).action
@@ -859,7 +874,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const spendLimitReason = issue?.source === 'usage_limit' && issue.failureCause?.providerErrorMessage
         && readCodexSpendLimitCode(issue.failureCause.providerErrorCode) !== undefined
         ? presentExecutionRunTurnFailure(issue.failureCause) : null;
-    const localized = outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const localized = keyRefusal?.message ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         })
@@ -902,8 +917,9 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     return {
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
+        ...(keyRefusal ? { providerKeyError: keyRefusal.error } : {}),
         summary,
-        transcriptSummary: teamAccountNotRestored ? null : outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        transcriptSummary: teamAccountNotRestored ? null : keyRefusal?.message ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
         transcriptModelDetail: !rejectedTurnModel && issue?.code === 'provider_model_not_found'
             ? issue.failureCause?.providerErrorMessage ?? null : null,
         unexplained: summary === t('errors.agentStoppedWithError'),

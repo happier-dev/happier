@@ -37,6 +37,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import {
     createFiniteExecutionRunHostRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectBoundProviderKeyRefusal } from '@happier-dev/agent-session-host/nativeRuntimeDiagnostic';
 import { createNativeAgentRunConversation } from './nativeAgentRunConversation';
 import type { WorkStateService } from '@happier-dev/plugin-sdk/sessions/work-state';
 import { randomUUID } from 'node:crypto';
@@ -1993,10 +1994,15 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     ...(request.causalPermissionAuthority ? { causalPermissionAuthority: request.causalPermissionAuthority } : {}),
                 };
                 if (opened.kind === 'finite') {
-                    watchDisposable = opened.runtime.watch(event => { if (nativeRuntime === opened) handleEvent(event); });
+                    watchDisposable = opened.runtime.watch(event => {
+                        if (nativeRuntime !== opened) return;
+                        handleEvent(event.kind === 'run-failed' && event.diagnostic
+                            ? { ...event, diagnostic: projectBoundProviderKeyRefusal(event.diagnostic, request.providerBinding) }
+                            : event);
+                    });
                 } else {
                     opened.conversation = createNativeAgentRunConversation({
-                        runId, runtime: opened.runtime, signal, supportsSteer,
+                        runId, runtime: opened.runtime, signal, supportsSteer, providerBinding: request.providerBinding,
                         keepPartialTurnResult: () => keepsPartialExecutionRunResult(params.options),
                         ...(request.kind === 'resume' ? { providerConversationId: request.checkpointId } : {}),
                         publish: function publish(event, runtimeEndedDuringTurn = false) {
@@ -2611,6 +2617,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     sessionId: context.session.id,
                     cwd: params.options.cwd,
                     context,
+                    providerBinding: request.providerBinding,
                     capabilities: params.sessionCapabilities,
                     keepPartialTurnResult: () => keepsPartialExecutionRunResult(params.options),
                     ...(sessionContext.publications ? { publications: sessionContext.publications } : {}),

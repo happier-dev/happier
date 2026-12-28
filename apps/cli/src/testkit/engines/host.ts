@@ -69,6 +69,7 @@ import { createPluginInteractionsService } from '@/plugins/runtime/invocation/se
 import { projectAgentCliSessionCommandCatalogEntry, projectAgentConnectedAccountLaunchCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import type { ProviderBindingLaunchHandoffV1 } from '@/plugins/runtime/providerBindings/handoff';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
 import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/identity/metadata/subscription';
@@ -369,6 +370,7 @@ export async function openSession(
   permissionMode: PermissionMode = 'default',
   closedTranscript: readonly unknown[] = [],
   storedAgentState?: AgentState,
+  providerHandoff?: ProviderBindingLaunchHandoffV1,
 ): Promise<EngineConversation & {
   readMetadata(): Metadata | null;
   readMetadataWrites(): readonly (Metadata | null)[];
@@ -469,6 +471,7 @@ export async function openSession(
   const readState = () => session.getAgentStateSnapshot() ?? {};
   // Happier's own instructions have their own owner and tests; without them the vendor gets just the person's text.
   const resolveFreshSessionSystemPrompt = (async () => '') as unknown as SessionPromptPlanResolver;
+  const bound = providerHandoff?.sessionBindingMetadata;
   const configured = await readConfigured(engine);
   const nativeHome = await resolveAgentNativeHomeLaunchEnvironment({
     agent: agent.catalogEntry, settings: {}, environment: engine.env ?? {}, directory: engine.cwd,
@@ -483,6 +486,9 @@ export async function openSession(
     sessionInput: buildPluginSessionBindingInput({
       credentials, directory: engine.cwd,
       backendTarget: configured?.agentTarget ?? { kind: 'backend', backendId: agent.id }, ...(configured ? { runtimeDescriptorV1: configured.runtimeDescriptorV1 } : {}), modelId: engine.model, permissionMode,
+      ...(bound?.runtimeBindingBasis && bound.model ? { modelSelection: { v: 1, updatedAt: 1, ref: {
+        agentTargetKey: bound.runtimeBindingBasis.agentTargetKey, providerConnectionId: bound.connectionId, modelId: bound.model.id,
+      } } } : {}),
       sessionModeId: engine.acpSessionModeId,
       ...(stored ? {} : { sessionConfigOptionOverrides: options(engine) }),
       ...(resume ? { resume } : {}),
@@ -491,6 +497,7 @@ export async function openSession(
   });
   const opened = await plan.config.createSessionRuntime({
     directory: engine.cwd, metadata: stored ?? {}, machineId: homeSession?.machineId ?? 'machine', session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: {},
+    ...(providerHandoff ? { providerBindingLaunchHandoff: providerHandoff } : {}),
     permissionHandler, getPermissionMode: () => permissionMode,
     ...(engine.workspaceWrites ? { getWorkspaceWrites: () => engine.workspaceWrites } : {}),
     setThinking: () => undefined, readCredentials: async () => credentials, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,

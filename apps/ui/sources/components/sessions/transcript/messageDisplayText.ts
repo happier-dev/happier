@@ -1,4 +1,5 @@
 import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { AgentTextMessage, UserTextMessage } from '@happier-dev/session-core/messages';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { normalizeVoiceAgentTurnTranscriptText } from '@happier-dev/agents';
@@ -46,6 +47,7 @@ export type TranscriptMessageDisplayText = Readonly<{
     text: string | null;
     unsupportedContentText: string | null;
     isVoiceAgentTurn: boolean;
+    providerKeyError?: ProviderErrorV1;
 }>;
 
 export function resolveTranscriptMessageDisplayText(
@@ -65,7 +67,7 @@ export function resolveTranscriptMessageDisplayText(
         return { text: null, unsupportedContentText, isVoiceAgentTurn };
     }
     const text = unsupportedContentText ?? prepared.text;
-    return { text, unsupportedContentText, isVoiceAgentTurn };
+    return { text, unsupportedContentText, isVoiceAgentTurn, providerKeyError: prepared.providerKeyError };
 }
 
 /** The host's failure line ends in the bare code when the Agent gave no words (`runtimeFailureTranscript`). */
@@ -78,7 +80,7 @@ function rowSaysOnlyTheCode(issue: SessionRuntimeIssueV1, text: string): boolean
 export function prepareTranscriptMessageBody(
     message: UserTextMessage | AgentTextMessage,
     options: TranscriptMessageBodyOptions = {},
-): Pick<TranscriptMessageDisplayText, 'text' | 'isVoiceAgentTurn'> {
+): Pick<TranscriptMessageDisplayText, 'text' | 'isVoiceAgentTurn' | 'providerKeyError'> {
     if (message.kind === 'user-text') {
         return prepareUserTextMessageBody(message, options);
     }
@@ -99,6 +101,7 @@ export function prepareTranscriptMessageBody(
     const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: options.sessionRestart, nowMs: options.nowMs }) : null;
     const usageLimitIssue = isUsageLimitedRuntimeIssue(runtimeIssue) ? presentedIssue : null;
     const showNativeReason = message.meta?.runtimeIssueHasNativeReason
+        && !presentedIssue?.providerKeyError
         && !(runtimeIssue?.source === 'auth_error' && presentedIssue?.transcriptSummary);
     // Every failure row reads as one line through the line owner: what failed · its cause, ending as a sentence.
     const runtimeFailure = !message.isThinking && isEmbedWindowContext() && isRuntimeIssueMessageMeta(message.meta)
@@ -141,7 +144,7 @@ export function prepareTranscriptMessageBody(
     if (text !== null) {
         text = readableMessageText(text);
     }
-    return { text, isVoiceAgentTurn };
+    return { text, isVoiceAgentTurn, providerKeyError: presentedIssue?.providerKeyError };
 }
 
 export function resolveUnsupportedContentText(params: Readonly<{

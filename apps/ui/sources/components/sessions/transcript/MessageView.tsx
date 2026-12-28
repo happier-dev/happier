@@ -84,6 +84,13 @@ import { isAgentsAtOnceLimitIssue, isUsageLimitedRuntimeIssue } from '@/componen
 import { nowServerMs } from '@/sync/runtime/time';
 import { TurnFailureRecovery } from '@/components/sessions/transcript/events/TurnFailureRecovery';
 import { TeamCredentialDenialRecovery } from '@/components/sessions/transcript/events/TeamCredentialDenialRecovery';
+import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { ProviderKeyRecovery } from '@/components/sessions/presentation/ProviderKeyRecovery';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { useSessionSelector } from '@/sync/domains/state/storage';
+import { resolveSessionProviderRecoveryTarget } from '@/providers/connection/recovery';
 import { AgentAuthRequiredRecovery } from '@/components/sessions/transcript/events/AgentAuthRequiredRecovery';
 import { VisibleSessionStartFailureContext } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { useTranscriptRuntimeIssueRepeatCount } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
@@ -994,6 +1001,20 @@ function TranscriptReactionTargetLink(props: Readonly<{
   </>;
 }
 
+function SessionProviderKeyRecovery({ error, sessionId, serverId, navigate }: Readonly<{
+  error: ProviderErrorV1;
+  sessionId: string;
+  serverId: string | null;
+  navigate: (href: string) => void;
+}>) {
+  const session = useSessionSelector(sessionId, serverId ?? undefined, session => session);
+  if (!session || !isSessionAccessOwner(session.access, session.accessLevel)) return null;
+  const metadata = readSessionOwnerMetadataView(session);
+  const binding = readSessionProviderBindingMetadataV1(metadata);
+  return <ProviderKeyRecovery error={error} connectionId={binding?.connectionId ?? null}
+    machine={resolveSessionProviderRecoveryTarget(session, metadata?.machineId)} serverId={serverId} navigate={navigate} />;
+}
+
 /** Host notices reuse the event row without changing the persisted agent-input role. */
 function TranscriptTextNoticeRow(props: Readonly<{
   message: AgentTextMessage | UserTextMessage;
@@ -1020,22 +1041,27 @@ function TranscriptTextNoticeRow(props: Readonly<{
     localResetAtMs !== null && localResetAtMs > now ? localResetAtMs : null, [localResetAtMs]);
   const localNowMs = useSessionListRuntimeDeadlineNowMs(readResetWake, localResetAtMs !== null && localResetAtMs > Date.now());
   // The row reads what Find and copy read: the display owner's text (a decided approval reads as its receipt).
-  const messageText = props.displayText ?? resolveTranscriptMessageDisplayText(props.message, {
+  const presentation = props.displayText === undefined ? resolveTranscriptMessageDisplayText(props.message, {
     accountActorViewerScope: props.accountActorViewerScope,
     sessionRestart,
     nowMs: localNowMs + serverOffsetMs,
-  }).text ?? '';
+  }) : null;
+  const messageText = props.displayText ?? presentation?.text ?? '';
   // One row stands for a run of identical failures; the suffix keeps Find's ranges over the text intact.
   const displayText = repeatCount === null ? messageText
     : `${messageText} · ${t('session.transcriptFailureRepeated', { count: repeatCount })}`;
   const event = React.useMemo<AgentEvent>(() => ({ type: 'message', message: displayText }), [displayText]);
   const sessionAddress = transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null;
   // Recovery sits below the display text that Find and copy read.
+  const keyError = presentation?.providerKeyError;
+  const providerRecovery = keyError && sessionAddress && transcriptSource.kind === 'app'
+    && transcriptSource.navigate
+    ? <SessionProviderKeyRecovery error={keyError} sessionId={props.sessionId} serverId={transcriptSource.serverId}
+        navigate={transcriptSource.navigate} /> : null;
   const recovery = runtimeIssue?.source === 'team_credential'
     ? <TeamCredentialDenialRecovery issue={runtimeIssue} address={sessionAddress} />
-    : runtimeIssue?.source === 'auth_error' ? <AgentAuthRequiredRecovery issue={runtimeIssue} /> : runtimeIssue && (runtimeIssue?.failureCause?.phase === 'turn' || isAgentsAtOnceLimitIssue(runtimeIssue)) ? <TurnFailureRecovery issue={runtimeIssue} address={sessionAddress} /> : null;
-  // A start failure is said once, by the composer notice (with its action and Details) while it stands;
-  // the row reads as history once the Session recovers.
+    : runtimeIssue?.source === 'auth_error' && !keyError ? <AgentAuthRequiredRecovery issue={runtimeIssue} /> : runtimeIssue && (runtimeIssue?.failureCause?.phase === 'turn' || isAgentsAtOnceLimitIssue(runtimeIssue)) ? <TurnFailureRecovery issue={runtimeIssue} address={sessionAddress} /> : null;
+  // The host can already be showing this failure in its composer or Workflow card.
   const visibleStartFailure = React.useContext(VisibleSessionStartFailureContext);
   if (runtimeIssue && visibleStartFailure?.code === runtimeIssue.code && visibleStartFailure.occurredAt === runtimeIssue.occurredAt) return null;
   return (
@@ -1051,7 +1077,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
           sessionId={props.sessionId} />
       ) : props.tone === 'failure' ? (
         // Every typed failure keeps its raw cause one press away (Details), under any recovery it offers.
-        <TranscriptFailureNotice text={displayText} findSourceRanges={findSourceRanges} issue={runtimeIssue} recovery={recovery}
+        <TranscriptFailureNotice text={displayText} findSourceRanges={findSourceRanges} issue={runtimeIssue} recovery={providerRecovery ? <>{providerRecovery}{recovery}</> : recovery}
           agentText={props.message.text === messageText ? null : props.message.text} />
       ) : (
         <TranscriptEventRow

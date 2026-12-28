@@ -136,7 +136,11 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { useSessionRealtimeTranscriptConsumer } from '@/hooks/session/useSessionRealtimeTranscriptConsumer';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
-import { presentExecutionRunFailure, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { ProviderKeyRecovery } from '@/components/sessions/presentation/ProviderKeyRecovery';
+import { providerConnectionRouteTargetForAddress } from '@/components/settings/providers/collection/providerCollectionModel';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { formatSessionFailureLine, presentExecutionRunFailure, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionUsageLimitRecoveryCard } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
@@ -1154,6 +1158,20 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             router.push('/(app)/settings/connected-services');
         }}
     /> : null;
+    const ownerCanRecoverKey = props.sessionId === null ? actionScopeIsCurrent()
+        : session !== null && isSessionAccessOwner(session.access, session.accessLevel);
+    const runModel = modelRun?.resolvedSelection?.modelSelection;
+    const keyRecovery = turnFailure?.providerKeyError && ownerCanRecoverKey && runModel ? <ProviderKeyRecovery
+        error={turnFailure.providerKeyError} connectionId={readSessionModelRefProviderConnectionId(runModel)}
+        serverId={runActivityServerId ?? null}
+        machine={providerConnectionRouteTargetForAddress({
+            serverId: runActivityServerId ?? null, machineId: runActivityMachineId ?? session?.metadata?.machineId ?? null,
+        }).machine}
+        navigate={href => {
+            props.onRequestClose?.();
+            router.push(href as never);
+        }}
+    /> : null;
     const sessionRecovery = showInTranscript ? {
         title: t('runPage.menu.showInTranscript'), onPress: showInTranscript,
     } : props.presentation === 'screen' && leadSessionId !== null ? {
@@ -1362,13 +1380,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         <TranscriptFailureNotice
                             text={[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
                             issue={turnIssue ?? null}
-                            recovery={accountRecovery ?? (sessionRecovery ? <RoundButton
+                            recovery={keyRecovery ?? accountRecovery ?? (sessionRecovery ? <RoundButton
                                 testID="session-run-details-turn-failure-action" size="small" display="secondary"
                                 style={{ alignSelf: 'flex-start' }} title={sessionRecovery.title} onPress={sessionRecovery.onPress}
                             /> : null)}
                         />
                     </View>
-                ) : turnFailure && !transcriptStatesFailure && !conversationStatesFailure(runTranscriptMessages, turnFailure.message) ? <>
+                ) : turnFailure && !transcriptStatesFailure && !conversationStatesFailure(runTranscriptMessages, turnFailure.providerKeyError
+                    ? formatSessionFailureLine([turnFailure.message]) : turnFailure.message) ? <>
                     <Text testID="session-run-details-turn-failure" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
                         {[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
                     </Text>
@@ -1378,7 +1397,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         lines={turnFailure.modelDetails}
                     /> : null}
                 </> : null}
-                {failedBeforeReply ? null : accountRecovery}
+                {failedBeforeReply ? null : keyRecovery ?? accountRecovery}
                 {showPreMarkerState ? (
                     <View
                         testID="session-run-details-pre-marker-state"
