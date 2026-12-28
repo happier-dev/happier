@@ -149,7 +149,7 @@ describe("resolveAuthFeature (auth.methods)", () => {
     });
 
     it("tells the operator when the encryption settings leave no kind of account to create", () => {
-        const misconfigFor = (keylessAccounts: string) => resolveAuthFeature({
+        const misconfigFor = (keylessAccounts?: string) => resolveAuthFeature({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "plaintext_only",
             HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: keylessAccounts,
         } as NodeJS.ProcessEnv)?.capabilities?.auth?.misconfig ?? [];
@@ -158,6 +158,7 @@ describe("resolveAuthFeature (auth.methods)", () => {
             code: "auth_no_account_mode",
             envVars: ["HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED"],
         })]);
+        expect(misconfigFor()).toEqual([]);
         expect(misconfigFor("1")).toEqual([]);
     });
 

@@ -59,10 +59,11 @@ Force plaintext only (for deployments that prioritize server-side features):
 
 ```bash
 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=plaintext_only
-HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED=1
 ```
 
-Set both. Without the second line, the server allows neither encrypted nor unencrypted new accounts, so new people can't sign up by email or with a provider.
+This setting alone allows new plaintext accounts through the Home's permitted sign-in methods. Set `HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED=0` to turn off new plaintext accounts.
+
+If your `plaintext_only` Home already had sign-in without a key or certificate sign-in configured to create accounts automatically, those methods can now create plaintext accounts as configured.
 
 ## Account encryption mode
 
