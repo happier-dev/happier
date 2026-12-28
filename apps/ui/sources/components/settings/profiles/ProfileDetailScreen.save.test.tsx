@@ -879,7 +879,7 @@ describe('Profile editor acknowledged save', () => {
         expect(JSON.parse(artifacts.readPlainBody(stored.id)!)).toEqual(content);
     });
 
-    it('saves a named secret requirement and deletes the reviewed Team Preset without a private row', async () => {
+    it.each(['secret', 'config'] as const)('saves and reopens a named %s requirement on a Team Preset', async (kind) => {
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team' });
         const artifacts = teamPresetArtifactBoundary(team, []);
         const shared = { ...createEmptyCustomProfile(), name: 'Team setup' };
@@ -895,15 +895,37 @@ describe('Profile editor acknowledged save', () => {
         await setupAcknowledgedSave({ teams: true, artifacts });
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: shared.id }} />);
         await screen.pressByTestIdAsync('profile-environment-add');
-        await act(async () => screen.tree.changeTextByTestId('profile-environment-add-name', 'DEPLOY_TOKEN'));
-        await act(async () => screen.findByTestId('profile-environment-add-vault')!.props.onValueChange(true));
+        const requirementName = kind === 'secret' ? 'DEPLOY_TOKEN' : 'RELEASE_CHANNEL';
+        await act(async () => screen.changeTextByTestId('profile-environment-add-name', requirementName));
+        const switchId = kind === 'secret' ? 'profile-environment-add-vault' : 'profile-environment-add-required';
+        await act(async () => screen.findByTestId(switchId)!.props.onValueChange(true));
         await screen.pressByTestIdAsync('profile-environment-add-save');
         await screen.pressByTestIdAsync('settings.profiles.detail.save');
 
+        await vi.waitFor(() => {
+            const saved = JSON.parse(artifacts.readPlainBody(stored.id) ?? 'null');
+            expect(saved.profile.envVarRequirements, JSON.stringify(alerts.mock.calls))
+                .toEqual([{ name: requirementName, kind, required: true }]);
+        });
         const saved = JSON.parse(artifacts.readPlainBody(stored.id) ?? 'null');
-        expect(saved.profile.envVarRequirements).toEqual([{ name: 'DEPLOY_TOKEN', kind: 'secret', required: true }]);
         expect(saved.profile.extraEnvironmentVariables ?? []).toEqual([]);
         expect(saved.secretBindings).toEqual({});
+
+        const reopened = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: shared.id }} />);
+        const { Item } = await import('@/components/ui/lists/Item');
+        await vi.waitFor(() => expect(reopened.findAllByType(Item).some(row => row.props.title === requirementName)).toBe(true));
+        if (kind === 'config') {
+            await reopened.pressByTestIdAsync('profile-environment-add');
+            await act(async () => reopened.changeTextByTestId('profile-environment-add-name', 'RELEASE_CHANNEL_OVERRIDE'));
+            const input = reopened.findAll(node => node.props.placeholder === t('profiles.environmentVariables.card.valueInputPlaceholder')
+                && typeof node.props.onChangeText === 'function').at(0)!;
+            await act(async () => input.props.onChangeText('preview'));
+            await reopened.pressByTestIdAsync('profile-environment-add-save');
+            await reopened.pressByTestIdAsync('settings.profiles.detail.save');
+            await vi.waitFor(() => expect(reopened.findByTestId('settings.profiles.detail.saveRefusal')).not.toBeNull());
+            expect(JSON.parse(artifacts.readPlainBody(stored.id)!)).toEqual(saved);
+        }
+        await reopened.unmount();
 
         vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
         const actions: React.ComponentProps<typeof PageHeaderMenu>['actions'] = screen.findByType(PageHeaderMenu).props.actions;

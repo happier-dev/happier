@@ -279,17 +279,15 @@ export function EnvironmentVariablesList({
         } satisfies EnvironmentVariableCardProps;
     };
 
-    // Published Profiles carry requirements without environment-value rows.
-    // Keep their private default picker reachable without manufacturing a value
-    // that would later be saved into the shared definition.
+    // Shared definitions carry requirements independently of environment-value rows.
     const representedRequirements = new Set(environmentVariables.map(variable =>
         (parseEnvVarTemplate(variable.value)?.sourceVar ?? variable.name).trim().toUpperCase()));
-    const secretOnlyRequirements = allowSourceRequirements ? Object.entries(sourceRequirementsByName)
-        .filter(([name, requirement]) => requirement?.useSecretVault && !representedRequirements.has(name)) : [];
+    const standaloneRequirements = allowSourceRequirements ? Object.entries(sourceRequirementsByName)
+        .flatMap(([name, requirement]) => requirement && !representedRequirements.has(name) ? [{ name, requirement }] : []) : [];
 
     // Variables render as their own cards; until there is one, the section is one sheet whose only
     // row adds the first (like every other "add" in a settings sheet), not an action above nothing.
-    const hasCards = environmentVariables.length > 0 || secretOnlyRequirements.length > 0;
+    const hasCards = environmentVariables.length > 0 || standaloneRequirements.length > 0;
 
     return (
         <View>
@@ -306,14 +304,15 @@ export function EnvironmentVariablesList({
                     onPress={() => { if (isAddExpanded) resetAddDraft(); else setIsAddExpanded(true); }}
                 /> : undefined}
             >
-                {secretOnlyRequirements.map(([name]) => (
+                {standaloneRequirements.map(({ name, requirement }) => (
                     <Item
                         key={`requirement:${name}`}
-                        testID={`profile-requirement-secret-${name}`}
+                        testID={requirement.useSecretVault ? `profile-requirement-secret-${name}` : undefined}
                         title={name}
-                        subtitle={t('profiles.environmentVariables.card.defaultSecretLabel')}
-                        detail={getDefaultSecretNameForSourceVar(name) ?? t('secrets.noneTitle')}
-                        onPress={() => onPickDefaultSecretForSourceVar(name)}
+                        subtitle={requirement.useSecretVault ? t('profiles.environmentVariables.card.defaultSecretLabel')
+                            : requirement.required ? t('profiles.environmentVariables.card.requirementRequiredLabel') : undefined}
+                        detail={requirement.useSecretVault ? getDefaultSecretNameForSourceVar(name) ?? t('secrets.noneTitle') : undefined}
+                        onPress={requirement.useSecretVault ? () => onPickDefaultSecretForSourceVar(name) : undefined}
                     />
                 ))}
             {environmentVariables.length > 0 && (

@@ -184,7 +184,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
 
     const usesSharedBody = Boolean(props.profile.artifactId || props.teamId);
     const addEnvironmentVariable = React.useCallback(({ variable, requirement }: EnvironmentVariableAddition) => {
-        if (!(usesSharedBody && requirement?.useSecretVault && variable.value === '')) {
+        if (!(usesSharedBody && requirement && variable.value === '')) {
             setExtraEnvironmentVariables(existing => [...existing, variable]);
         }
         if (requirement) updateSourceRequirement(requirement.name, requirement, requirement.secretId);

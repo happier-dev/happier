@@ -494,6 +494,7 @@ export function EnvironmentVariableCard({
                         showChevron={false}
                         rightElement={(
                             <Switch
+                                testID={testIDPrefix ? `${testIDPrefix}-required` : undefined}
                                 value={Boolean(effectiveSourceRequirement?.required)}
                                 onValueChange={(next) => {
                                     if (!onUpdateSourceRequirement) return;

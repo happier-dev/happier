@@ -168,10 +168,13 @@ export function useLegacyProfileSecretRequirements(params: Readonly<{
             return updated;
         });
         if (!next?.useSecretVault || secretId !== undefined) {
-            setProfileSecretBindings(existing => applyProfileSecretBindingSelectionV1(existing, normalized,
-                next?.useSecretVault && secretId ? { kind: 'reference', reference: secretId } : { kind: 'none' }));
+            setProfileSecretBindings(existing => {
+                if (next && !next.useSecretVault && !existing[normalized] && !profile.secretBindings?.[normalized]) return existing;
+                return applyProfileSecretBindingSelectionV1(existing, normalized,
+                    next?.useSecretVault && secretId ? { kind: 'reference', reference: secretId } : { kind: 'none' });
+            });
         }
-    }, []);
+    }, [profile.secretBindings]);
 
     return {
         sourceRequirementsByName,
