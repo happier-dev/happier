@@ -2,15 +2,16 @@ import * as React from 'react';
 import type { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit';
+import { flattenTestStyle, renderScreen } from '@/dev/testkit';
 import type { MediaStageItem } from './mediaStageItems';
 import { MediaStage } from './MediaStage';
 import { MediaPicture } from '../MediaPicture';
-import { StageAnnotateActions } from './MediaStageAnnotate';
+import { StageAnnotateActions, StageCopyChooser } from './MediaStageAnnotate';
 import { BaseModal } from '@/modal/components/BaseModal';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { ModalProvider } from '@/modal';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
+import { t } from '@/text';
 import { ENTER_FROM_RECT_MS } from '@/components/ui/motion/rectFlight';
 
 const windowSize = vi.hoisted(() => ({ width: 1024, height: 900 }));
@@ -25,7 +26,7 @@ vi.mock('react-native', async () => {
 });
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
-    return createReanimatedModuleMock({ settleTimingCallbacks: true });
+    return createReanimatedModuleMock({ settleTimingCallbacks: true, reactiveReactions: true });
 });
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -37,6 +38,15 @@ vi.mock('@shopify/react-native-skia', async () => {
 });
 // Bundled font acquisition is a native asset boundary; keep the annotation owner real.
 vi.mock('expo-asset', () => ({ Asset: { fromModule: () => ({ localUri: 'file:///inter.ttf' }) } }));
+
+type StageGesture = {
+    __config?: { testId?: string };
+    __handlers?: Record<string, (event: Record<string, number>, success?: boolean) => void>;
+    gestures?: StageGesture[];
+};
+function stagePan(gesture: StageGesture): StageGesture['__handlers'] {
+    return gesture.__config?.testId === 'media-pan' ? gesture.__handlers : gesture.gestures?.map(stagePan).find(Boolean);
+}
 
 describe('canonical media stage opener', () => {
     it('closes once when origin measurement never replies and ignores the late opening reply', async () => {
@@ -195,6 +205,94 @@ describe('canonical media stage opener', () => {
             expect(screen.findAllByType(MediaStage)).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
+    it('keeps the annotation controls visible after a drag that normally dismisses the stage', async () => {
+        setReducedMotionPreferenceOverride(true);
+        const original = { uri: 'blob:drag-original', width: 100, height: 100, scale: 1 };
+        const items: readonly MediaStageItem[] = [{ kind: 'image', title: 'Drag.png',
+            source: { enabled: true, source: { kind: 'uri', uri: original.uri } },
+            edit: { original: async () => original, commit: async () => ({ ok: true, status: 'replaced' }), revert: async () => ({ ok: true, status: 'reverted' }) },
+        }];
+        const onClose = vi.fn();
+        const stage = () => <InjectedAuthProvider credentials={null}><MediaStage initialIndex={0} items={items} onClose={onClose} /></InjectedAuthProvider>;
+        const screen = await renderScreen(stage());
+        const drag = async () => {
+            const pan = screen.findAllByType('GestureDetector').map(node => stagePan(node.props.gesture)).find(Boolean)!;
+            const event = { numberOfPointers: 1, translationX: 0, translationY: 400, velocityX: 0, velocityY: 900 };
+            await act(async () => { pan.onStart!(event); pan.onUpdate!(event); pan.onEnd!(event); pan.onFinalize!(event, true); });
+        };
+        const chromeOpacity = () => {
+            let node = screen.findByTestId('media-stage-close') ?? null;
+            while (node) {
+                const opacity = flattenTestStyle(node.props.style)?.opacity;
+                if (typeof opacity === 'number') return opacity;
+                node = node.parent;
+            }
+        };
+        try {
+            await act(async () => screen.findByTestId('media-stage-image')!.props.onLoad({ source: { width: 100, height: 100 } }));
+            await screen.pressByTestIdAsync('media-stage-annotate');
+            expect(screen.findByTestId('media-stage-annotate-done')).not.toBeNull();
+            await screen.update(stage());
+            expect(chromeOpacity()).toBe(1);
+            await drag();
+            await screen.update(stage());
+            expect(chromeOpacity()).toBe(1);
+            expect(onClose).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('media-stage-close');
+            await drag();
+            expect(onClose).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); setReducedMotionPreferenceOverride(null); }
+    });
+
+    it('shows a refused Done on a phone, keeps the marks and lets Done succeed on retry', async () => {
+        windowSize.width = 390; windowSize.height = 844;
+        const original = { uri: 'blob:phone-original', width: 100, height: 100, scale: 1 };
+        const commit = vi.fn<NonNullable<MediaStageItem['edit']>['commit']>()
+            .mockResolvedValueOnce({ ok: false, reason: 'annotation.targetUnavailable' })
+            .mockResolvedValueOnce({ ok: true, status: 'replaced' });
+        const onClose = vi.fn();
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><MediaStage initialIndex={0} onClose={onClose}
+            items={[{ kind: 'image', title: 'Phone.png', source: { enabled: true, source: { kind: 'uri', uri: original.uri } },
+                edit: { original: async () => original, commit, revert: async () => ({ ok: true, status: 'reverted' }) } }]} /></InjectedAuthProvider>);
+        try {
+            await act(async () => screen.findByTestId('media-stage-image')!.props.onLoad({ source: { width: 100, height: 100 } }));
+            await screen.pressByTestIdAsync('media-stage-annotate');
+            const { annotator } = screen.findByType(StageAnnotateActions).props;
+            await act(async () => annotator.apply([{ kind: 'mark.add', mark: { id: 'blur', kind: 'blur', rect: { x: 0, y: 0, width: 20, height: 20 }, size: 's' } }]));
+            await screen.pressByTestIdAsync('media-stage-annotate-done');
+            expect(screen.getTextContent()).toContain(t('files.annotate.doneFailed'));
+            expect(annotator.store.getState().document.marks).toHaveLength(1);
+            expect(onClose).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('media-stage-annotate-done');
+            expect(commit.mock.calls[1]?.[0].document.marks).toHaveLength(1);
+            await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        } finally { windowSize.width = 1024; windowSize.height = 900; await screen.unmount(); }
+    });
+
+    it('lets a phone retry Copy after the chosen Home is unavailable', async () => {
+        windowSize.width = 390; windowSize.height = 844;
+        const onClose = vi.fn();
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider>
+            <MediaStage initialIndex={0} onClose={onClose} items={[{
+                kind: 'image', title: 'Read only.png', source: { enabled: true, source: { kind: 'uri', uri: 'blob:read-only' } },
+            }]} />
+        </ModalProvider></InjectedAuthProvider>);
+        try {
+            await act(async () => screen.findByTestId('media-stage-image')!.props.onLoad({ source: { width: 100, height: 100 } }));
+            await screen.pressByTestIdAsync('media-stage-annotate');
+            const { annotator } = screen.findByType(StageAnnotateActions).props;
+            await act(async () => annotator.apply([{ kind: 'mark.add', mark: { id: 'blur', kind: 'blur', rect: { x: 0, y: 0, width: 20, height: 20 }, size: 's' } }]));
+            await screen.pressByTestIdAsync('media-stage-annotate-done');
+            await act(async () => screen.findByType(StageCopyChooser).props.onChoose({ serverId: 'unavailable-home', sessionId: 'destination' }));
+            expect(screen.findAllByType(StageCopyChooser)).toHaveLength(0);
+            expect(screen.getTextContent()).toContain(t('files.annotate.doneFailed'));
+            expect(annotator.store.getState().document.marks).toHaveLength(1);
+            expect(onClose).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('media-stage-annotate-done');
+            expect(screen.findAllByType(StageCopyChooser)).toHaveLength(1);
+        } finally { windowSize.width = 1024; windowSize.height = 900; await screen.unmount(); }
+    });
+
     it('shows a phone gallery its strip above the bottom bar and pages from a thumb (lab pr974 ST1)', async () => {
         const { openMediaStage } = await import('./useMediaStage');
         windowSize.width = 390; windowSize.height = 844;

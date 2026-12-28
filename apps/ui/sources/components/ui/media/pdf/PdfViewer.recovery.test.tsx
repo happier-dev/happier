@@ -14,6 +14,10 @@ import { createSessionFilesViewFixture, prepareSessionFilesViewTestkit } from '@
 import { transferMachine } from '@/components/sessions/files/sessionFileTransferTestkit';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { FindBar } from '@/components/ui/find/FindBar';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { KeyboardShortcutProvider, useFindSurfaceRuntime, useKeyboardCommand } from '@/keyboard/KeyboardShortcutProvider';
+import type { PdfZoom } from './pdfZoom';
 import { createPdfSliceAssembler } from './pdfNativeBridge';
 import { PdfViewer as NativePdfViewer } from './PdfViewer';
 import { PdfViewer as WebPdfViewer } from './PdfViewer.web';
@@ -23,7 +27,7 @@ const files = vi.hoisted(() => new Map<string, { exists: boolean; bytes: number[
 const pages = vi.hoisted(() => [] as Array<{
     loaded: boolean; scripts: string[]; opened: Uint8Array | null; documentId: string | null;
 }>);
-const protectedDocument = vi.hoisted(() => ({ active: false, webLoads: 0 }));
+const protectedDocument = vi.hoisted(() => ({ active: false, webLoads: 0, textPages: [''] as string[] }));
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeNativeMock({ platformOS: 'ios' });
@@ -104,9 +108,9 @@ vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
     PasswordResponses: { NEED_PASSWORD: 1, INCORRECT_PASSWORD: 2 },
     getDocument: () => {
         protectedDocument.webLoads++;
-        const document = { numPages: 1,
-        getPage: async () => ({ getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale }),
-            getTextContent: async () => ({ items: [] }), render: () => ({ promise: Promise.resolve(), cancel() {} }) }),
+        const document = { numPages: protectedDocument.textPages.length,
+        getPage: async (page: number) => ({ getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale }),
+            getTextContent: async () => ({ items: [{ str: protectedDocument.textPages[page - 1]! }] }), render: () => ({ promise: Promise.resolve(), cancel() {} }) }),
         };
         const ready = createDeferred<typeof document>();
         const task = { promise: ready.promise, onPassword: undefined as ((answer: (password: string) => void, reason: number) => void) | undefined,
@@ -119,7 +123,19 @@ vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
         else ready.resolve(document);
         return task;
     },
-    TextLayer: class { textDivs: HTMLElement[] = []; render = async () => {}; cancel() {} },
+    TextLayer: class {
+        textDivs: HTMLElement[] = [];
+        constructor(private readonly input: { container: HTMLElement; textContentSource: { items: { str: string }[] } }) {}
+        async render() {
+            for (const item of this.input.textContentSource.items) {
+                const span = document.createElement('span');
+                span.textContent = item.str;
+                this.input.container.append(span);
+                this.textDivs.push(span);
+            }
+        }
+        cancel() {}
+    },
 }));
 
 describe('PDF rendered recovery', () => {
@@ -129,7 +145,7 @@ describe('PDF rendered recovery', () => {
     beforeAll(prepareSessionFilesViewTestkit);
     beforeEach(() => {
         Platform.OS = 'ios'; files.clear(); pages.length = 0;
-        protectedDocument.active = false; protectedDocument.webLoads = 0;
+        protectedDocument.active = false; protectedDocument.webLoads = 0; protectedDocument.textPages = [''];
     });
     const setupWorkspace = async (platform: 'web' | 'ios' = 'ios') => {
         Platform.OS = platform;
@@ -336,6 +352,84 @@ describe('PDF rendered recovery', () => {
         expect(screen.findByTestId('pdf-viewer-failed')).toBeNull();
         expect(screen.findByTestId('pdf-viewer-loading')).toBeNull();
         await screen.unmount();
+    });
+
+    async function renderWebStage() {
+        Platform.OS = 'web';
+        vi.stubGlobal('fetch', async () => ({ ok: true, arrayBuffer: async () => bytes.buffer }));
+        let notify!: IntersectionObserverCallback;
+        vi.stubGlobal('IntersectionObserver', class {
+            constructor(callback: IntersectionObserverCallback) { notify = callback; }
+            observe() {} disconnect() {}
+        });
+        const container = document.createElement('div');
+        Object.defineProperties(container, { clientWidth: { value: 800 }, clientHeight: { value: 900 } });
+        const source = { enabled: true, source: { kind: 'uri' as const, uri: 'blob:pdf-stage' } };
+        let openFind!: ReturnType<typeof useFindSurfaceRuntime>['open'];
+        let execute!: ReturnType<typeof useKeyboardCommand>;
+        function Reader() {
+            const [zoom, setZoom] = React.useState<PdfZoom>('fit-page');
+            openFind = useFindSurfaceRuntime().open;
+            execute = useKeyboardCommand();
+            return <WebPdfViewer {...base} presentation="stage" source={source} zoom={zoom} onZoomChange={setZoom} />;
+        }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}>
+            <PluginSurfaceFocusEligibilityProvider active><Reader /></PluginSurfaceFocusEligibilityProvider>
+        </KeyboardShortcutProvider>, { createNodeMock: ({ props }) => props.dataSet ? container : null });
+        const page = (index = 1) => container.querySelector<HTMLElement>(`[data-pdf-page="${index}"]`)!;
+        await vi.waitFor(() => expect(page()).not.toBeNull());
+        const mountPage = (index: number) => notify([{ target: page(index), isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+        return { screen, container, page, mountPage, openFind, execute };
+    }
+
+    it('reveals the newly selected Find mark in both directions and when wrapping to a page that still has to render', async () => {
+        protectedDocument.textPages = ['needle and needle', 'needle'];
+        const { screen, container, page, mountPage, openFind } = await renderWebStage();
+        // Browser layout places the two marks at distinct vertical positions.
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            if (!this.matches('[data-pdf-find-match]')) return new DOMRect();
+            const matchIndex = [...this.closest('.pdf-page')!.querySelectorAll('[data-pdf-find-match]')].indexOf(this);
+            return new DOMRect(0, this.closest('.pdf-page') === page(2) ? 450 : 500 + 200 * matchIndex, 0, 0);
+        });
+        Object.defineProperty(page(2), 'offsetTop', { value: 850 });
+        try {
+            await act(async () => { mountPage(1); expect(openFind(base.findSurfaceId)).toBe(true); });
+            const findBar = () => screen.findByType(FindBar).props;
+            await vi.waitFor(() => expect(findBar()).toBeTruthy());
+            await act(async () => findBar().onQueryChange('needle'));
+            await vi.waitFor(() => expect(findBar().status).toMatchObject({ kind: 'results', current: 1, total: 3 }));
+            expect(container.scrollTop).toBe(200);
+            const step = async (direction: -1 | 1) => {
+                container.scrollTop = 0;
+                await act(async () => findBar().onStep(direction));
+            };
+            await step(1);
+            expect(container.scrollTop).toBe(400);
+            await step(-1);
+            expect(container.scrollTop).toBe(200);
+            await step(-1);
+            expect(container.scrollTop).toBe(550);
+            await act(async () => mountPage(2));
+            await vi.waitFor(() => expect(container.scrollTop).toBe(700));
+            await step(1);
+            expect(container.scrollTop).toBe(200);
+        } finally { await screen.unmount(); }
+    });
+
+    it('applies the stage zoom keys to PDF pages starting from their real fitted scale', async () => {
+        const { screen, page, execute } = await renderWebStage();
+        try {
+            expect(page().style.width).toBe('675px');
+            const scenarios = [
+                ['media.zoomIn', '750px'], ['media.zoomOut', '600px'],
+                ['media.actualSize', '600px'], ['media.fit', '675px'],
+                ['media.actualSize', '600px'],
+            ] as const;
+            for (const [command, width] of scenarios) {
+                await act(async () => { expect(execute(command)).toBe(true); });
+                expect(page().style.width).toBe(width);
+            }
+        } finally { await screen.unmount(); }
     });
 
     it('re-fits a fit-width web PDF when its column narrows, and leaves a chosen zoom alone', async () => {

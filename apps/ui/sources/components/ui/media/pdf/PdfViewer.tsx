@@ -3,6 +3,7 @@ import { View, type TextInput } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { useMediaStageZoomKeyboard } from '../stage/useMediaStageKeyboard';
 import { FindBar } from '@/components/ui/find/FindBar';
 import {
   FindBarPlacement,
@@ -175,6 +176,13 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
     if (state.status === 'ready')
       inject(`window.__pdfZoom(${JSON.stringify(props.zoom)});true;`);
   }, [inject, props.zoom, state.status]);
+
+  useMediaStageZoomKeyboard(props.presentation === 'stage' && props.isActive && state.status === 'ready' ? {
+    zoomIn: () => inject('window.__pdfStepZoom(1);true;'),
+    zoomOut: () => inject('window.__pdfStepZoom(-1);true;'),
+    fit: () => props.onZoomChange('fit-page'),
+    actualSize: () => props.onZoomChange(1),
+  } : null);
 
   const submitToWebView = React.useCallback((password: string) => {
     inject(`window.__pdfUnlock(${JSON.stringify(documentId)},${JSON.stringify(password)});true;`);

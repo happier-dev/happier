@@ -17,6 +17,7 @@ declare global {
         __pdfOpen(): Promise<void>;
         __pdfFind(query: string, matchCase?: boolean): void;
         __pdfStep(direction: 1 | -1): void;
+        __pdfStepZoom(direction: -1 | 1): void;
         __pdfZoom(zoom: PdfZoom, anchor?: { x: number; y: number }): void;
         __pdfGoToPage(page: number): void;
         __pdfRestore(position: PdfViewPosition | null): void;
@@ -117,6 +118,7 @@ window.__pdfOpen = async () => {
 };
 window.__pdfFind = (query, matchCase = false) => { find.setOptions({ regex: false, matchCase }); find.setQuery(query); };
 window.__pdfStep = direction => find.step(direction);
+window.__pdfStepZoom = direction => viewer?.stepZoom(direction);
 window.__pdfZoom = (next, anchor) => { zoom = next; if (viewer) viewer.setScale(scaleFor(), anchor); emit('happier-pdf-zoom', next); };
 window.__pdfGoToPage = page => viewer?.goToPage(page);
 window.__pdfRestore = next => { restorePosition = next; };

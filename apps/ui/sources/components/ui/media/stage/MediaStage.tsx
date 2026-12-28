@@ -66,7 +66,7 @@ import { dismissPresentation, resolveZoomBounds } from '../zoom/zoomGeometry';
 import type { MediaStageItem, MediaStageProps } from './mediaStageItems';
 import { hideStageOrigin } from './hideStageOrigin';
 import { useMediaStageGallery } from './useMediaStageGallery';
-import { useMediaStageKeyboard } from './useMediaStageKeyboard';
+import { useMediaStageKeyboard, useMediaStageZoomKeyboard } from './useMediaStageKeyboard';
 import { useMediaStageAnnotation } from './useMediaStageAnnotation';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -270,7 +270,7 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
       hasPrevious,
       hasNext,
       pageGap: theme.space.s24,
-      onDismiss: annotating ? () => {} : onDismiss,
+      ...(!annotating ? { onDismiss } : {}),
       ...(props.items.length > 1 && !annotating
         ? { onPage: (direction: -1 | 1) => onPage(direction) }
         : {}),
@@ -533,6 +533,7 @@ function StagePhoneAnnotateDock(props: Readonly<{
   annotator: ImageAnnotator;
   steps: boolean;
   stepsMaxHeight: number;
+  failure: boolean;
   onRoom: (room: number) => void;
 }>) {
   const { theme } = useUnistyles();
@@ -563,6 +564,11 @@ function StagePhoneAnnotateDock(props: Readonly<{
             </ScrollView>
           </GlassPanel>
         </View>
+      ) : null}
+      {props.failure ? (
+        <Text variant="meta" accessibilityLiveRegion="polite" style={stageStyles.phoneAnnotationFailure}>
+          {t('files.annotate.doneFailed')}
+        </Text>
       ) : null}
       <AnnotatorPalette annotator={props.annotator} layout="phone" surface="glass" />
     </Animated.View>
@@ -1102,14 +1108,17 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
       ? {
           previous: () => { if (!annotation) goTo(gallery.index - 1); },
           next: () => { if (!annotation) goTo(gallery.index + 1); },
-          zoomIn: () => viewerRef.current?.zoomIn(),
-          zoomOut: () => viewerRef.current?.zoomOut(),
-          fit: () => viewerRef.current?.fit(),
-          actualSize: () => viewerRef.current?.actual(),
           ...(annotatable && !annotation ? { annotate: enterAnnotate } : {}),
         }
       : null,
   );
+
+  useMediaStageZoomKeyboard(phase !== 'closing' && isPicture(item) ? {
+    zoomIn: () => viewerRef.current?.zoomIn(),
+    zoomOut: () => viewerRef.current?.zoomOut(),
+    fit: () => viewerRef.current?.fit(),
+    actualSize: () => viewerRef.current?.actual(),
+  } : null);
 
   const chromeStyle = useAnimatedStyle(() => ({
     opacity: chromeValue.value * Math.max(0, 1 - dragProgress.value * 4),
@@ -1366,7 +1375,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
         </View>
         {annotation && phone ? (
           <StagePhoneAnnotateDock annotator={annotation.annotator} steps={stepsShown}
-            stepsMaxHeight={window.height / 3} onRoom={setPhoneDockRoom} />
+            stepsMaxHeight={window.height / 3} failure={stageAnnotation.failure !== null} onRoom={setPhoneDockRoom} />
         ) : null}
         {annotation && !phone ? (
           <Animated.View
@@ -1614,6 +1623,10 @@ const stageStyles = StyleSheet.create((theme) => ({
     left: theme.space.s12,
     right: theme.space.s12,
     gap: theme.space.s8,
+  },
+  phoneAnnotationFailure: {
+    color: theme.colors.text.destructive,
+    textAlign: 'center',
   },
   phoneSteps: {
     padding: theme.space.s12,

@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { PixelRatio, StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
+import { JSDOM } from 'jsdom';
 import { describe, expect, it, vi } from 'vitest';
 import { flattenTestStyle, renderScreen } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { KeyboardShortcutProvider, useKeyboardCommand } from '@/keyboard/KeyboardShortcutProvider';
 import { MediaStage } from './MediaStage';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 
@@ -54,6 +56,45 @@ describe('Media stage desktop small-picture zoom', () => {
             expect(flattenTestStyle(screen.findByTestId('media-stage-image')!.props.style).imageRendering).toBeUndefined();
         } finally { await screen.unmount(); setReducedMotionPreferenceOverride(null); }
     });
+    it('zooms, fits and shows actual size through the picture stage shortcuts', async () => {
+        setReducedMotionPreferenceOverride(true);
+        let execute!: ReturnType<typeof useKeyboardCommand>;
+        function Keys() { execute = useKeyboardCommand(); return null; }
+        const dom = new JSDOM();
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+                <KeyboardShortcutProvider handlers={{}}>
+                    <Keys />
+                    <MediaStage initialIndex={0} onClose={() => {}}
+                        items={[{ kind: 'image', title: 'hero.png', source: { enabled: true, source: { kind: 'uri', uri: 'blob:hero-keys' } } }]} />
+                </KeyboardShortcutProvider>
+            </InjectedAuthProvider>);
+            const image = screen.findByTestId('media-stage-image')!;
+            await act(async () => image.props.onLoad({ source: { width: 2000, height: 2000 } }));
+            const command = async (id: Parameters<typeof execute>[0]) => {
+                await act(async () => { expect(execute(id)).toBe(true); });
+            };
+            const percentage = () => screen?.getTextContent().match(/\b\d+%/)?.[0];
+            expect(percentage()).toBeUndefined();
+            await command('media.zoomIn');
+            expect(percentage()).toBeDefined();
+            await command('media.zoomOut');
+            expect(percentage()).toBeUndefined();
+            await command('media.actualSize');
+            expect(percentage()).toBe('100%');
+            await command('media.fit');
+            expect(percentage()).toBeUndefined();
+        } finally {
+            await screen?.unmount();
+            setReducedMotionPreferenceOverride(null);
+            vi.unstubAllGlobals();
+            dom.window.close();
+        }
+    });
+
     it.each([['pdf', false], ['image', true]] as const)('takes the plain wheel over a full-screen %s: %s', async (kind, taken) => {
         const nodes: EventTarget[] = [];
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}><MediaStage initialIndex={0} onClose={() => {}}

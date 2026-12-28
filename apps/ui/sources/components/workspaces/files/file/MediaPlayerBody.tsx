@@ -221,10 +221,7 @@ export function MediaPlayerBody(props: MediaPlayerBodyProps) {
     ...props.source,
     enabled: props.source.enabled && lifecycle.enabled && !stopped,
     // A retry asks for fresh bytes; the first attempt keeps the page's identity so cached bytes are reused.
-    cacheKey:
-      props.source.cacheKey != null && attempt > 0
-        ? `${props.source.cacheKey}:retry:${attempt}`
-        : props.source.cacheKey,
+    retryCount: (props.source.retryCount ?? 0) + attempt,
   });
   // Reset the old source before the mounted player can report a decode failure in its effect.
   React.useLayoutEffect(() => setPlaybackError(null), [attempt, preview.uri]);
