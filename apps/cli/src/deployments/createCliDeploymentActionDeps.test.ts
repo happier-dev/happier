@@ -50,8 +50,11 @@ it.each(DEPLOYMENT_ACTION_IDS_V1.filter(actionId => getActionSpec(actionId).side
         const deps = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test', admitAccount: async () => null,
             resolveRequestHeaders: (_context, effect) => { signedEffects.push(effect); return {}; },
             async dispatchReceipt() { throw new Error('Approval preparation cannot dispatch'); } });
-        const input = { serverId: environment.serverId, environmentId: environment.id, projectSourceId: environment.projectSourceId,
-            environment: { kind: 'existing', environmentId: environment.id } };
+        const input = actionId === 'deployments.prepare'
+            ? { projectSourceId: environment.projectSourceId, workspace: { serverId: environment.serverId },
+                target: { environmentId: environment.id } }
+            : { serverId: environment.serverId, environmentId: environment.id, projectSourceId: environment.projectSourceId,
+                environment: { kind: 'existing', environmentId: environment.id } };
         expect(await deps.resolveEnvironmentApprovalScope!({ actionId, input, context: { serverId: environment.serverId }, phase: 'prepare' }))
             .toEqual({ scope: { kind: 'environment', environmentId: environment.id } });
         expect(signedEffects).toEqual([metadataOnly || actionId === 'deployments.environments.update' || actionId === 'deployments.bindings.set'

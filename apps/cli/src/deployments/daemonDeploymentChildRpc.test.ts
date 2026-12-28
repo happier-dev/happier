@@ -140,6 +140,8 @@ describe('installed deployment child ingress', () => {
         const deployRootInput = { serverId: environment.environment.serverId, environmentId: environment.environment.id,
             ...(mismatch === 'implicit link' ? {} : { targetLinkId: link.id }), requestKey: 'event-A',
             ...(mismatch === 'pr selector' ? { sourceIntent: selected } : { sha: selected.sha }) };
+        const catalogRequestKey = 'catalog-allocation';
+        const prepareRequestKey = create ? catalogRequestKey : 'private-deployment-request';
         const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind, actionId: rollback ? 'deployments.rollback' : 'deployments.deploy', machineId: 'receiver',
             installationId: 'receiver-installation', ...(kind === 'prepare' ? { expectedRevision: environment.environment.revision, expectedTargetLinkRevision: link.revision }
                 : kind === 'review' ? {} : { deploymentId: 'deployment',
@@ -152,10 +154,10 @@ describe('installed deployment child ingress', () => {
                 } : { expectedRevision: environment.environment.revision, expectedTargetLinkRevision: link.revision,
                     ...(rollback ? { deploymentId: 'retained' } : {}),
                     contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 }),
-                requestKey: kind === 'prepare' ? 'private-deployment-request' : 'event-A' } });
+                requestKey: kind === 'prepare' ? prepareRequestKey : 'event-A' } });
         const channel = await createRequesterCurrentnessSocketHarness();
         const rootInput = kind === 'prepare' ? {
-            serverId: environment.environment.serverId, projectSourceId: selected.projectSourceId, requestKey: 'catalog-allocation',
+            serverId: environment.environment.serverId, projectSourceId: selected.projectSourceId, requestKey: catalogRequestKey,
             name: 'Catalog app', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
             definition: { from: 'catalogApp', templateRef: { sourceId: 'catalog', itemId: 'app', version: '1',
                 ref: { kind: 'content', digest: `sha256:${'c'.repeat(64)}` } } },

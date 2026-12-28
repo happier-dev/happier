@@ -1284,7 +1284,7 @@ describe('retained Environment service recovery on first use', () => {
             if (listed.kind === 'snapshot') expect(listed.services).toEqual([]);
             else expect(listed.kind).toBe('unavailable');
             expect(await fixture.reads('deployments.health.read', fixture.readInput, fixture.context))
-                .toMatchObject({ ok: false, errorCode: 'service_unavailable' });
+                .toMatchObject({ ok: false, errorCode: 'target_mismatch' });
             expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(1);
         } finally { await fixture.dispose(); }
     });

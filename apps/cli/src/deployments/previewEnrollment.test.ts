@@ -1059,12 +1059,13 @@ it.each([
     const { credentials, rows } = createPlainAccountArtifactHttpBoundary();
     for (const [id, defaults] of [
         ['preview-child-content', createDeploymentEnvironmentDetailV1().content],
+        ['preview-template-content', f.environment.content],
         ['preview-teardown-content', createDeploymentReceiptDetailV1().content],
         ['preview-domain-content', {}],
     ] as const) {
         const response = readRecord(await execute('artifact.get', { artifactId: id }));
         const artifact = readRecord(response.artifact);
-        const content = { ...defaults, ...readRecord(JSON.parse(String(artifact.body))) };
+        const content = id === 'preview-template-content' ? defaults : { ...defaults, ...readRecord(JSON.parse(String(artifact.body))) };
         rows.set(id, { id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(artifact.header),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }), headerVersion: 1, bodyVersion: 1,
@@ -1084,6 +1085,8 @@ it.each([
             data: await execute('deployments.receipts.get', { serverId, deploymentId: 'preview-teardown', environmentId: 'preview-child' }) };
         if (path === '/v1/deployments/environments/preview-child') return { status: 200,
             data: await execute('deployments.environments.get', { serverId, environmentId: 'preview-child' }) };
+        if (path === '/v1/deployments/environments/preview-template') return { status: 200,
+            data: await execute('deployments.environments.get', { serverId, environmentId: 'preview-template' }) };
         if (path === '/v1/deployments/environments/preview-child/domains') return { status: 200,
             data: await execute('deployments.domains.list', { serverId, environmentId: 'preview-child' }) };
         throw new Error(`Unexpected native Deployment read: ${path}`);
