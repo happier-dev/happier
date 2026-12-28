@@ -189,7 +189,8 @@ describe('connected-service machine targeting', () => {
             connectedServicesV2: [{
                 serviceId: 'openai-codex',
                 profiles: [],
-                groups: [{ groupId: 'pool-1', displayName: null, activeProfileId: 'pool-default', generation: 1, memberCount: 3 }],
+                groups: [{ groupId: 'pool-1', displayName: null, activeProfileId: 'pool-default', generation: 1,
+                    memberProfileIds: ['applied', 'authored', 'pool-default'] }],
             }],
         });
         expect(target?.machineId ?? null).toBe(expected);

@@ -58,6 +58,7 @@ import { startDaemonProviderBrokerRuntimeWithCustody } from './startDaemonProvid
 import { PROVIDER_BROKER_PRIVATE_CLOSE_PATH, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
   PROVIDER_BROKER_MODEL_ID_HEADER, PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from './providerBrokerPrivateProtocol';
 import { createBrokerProviderRegistry, requestThroughApplicationTarget as requestThroughBrokerApplication } from './providerBroker.testkit';
+import type { ProviderConnectionRegistryReader } from './providerConnectionSource';
 import { createTeamCredentialQuotaReader } from './teamCredentialQuotaClient';
 import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { createTeamCredentialQuotaContributionReader } from './teamCredentialQuotaRead';
@@ -820,8 +821,8 @@ describe('startDaemonProviderBrokerRuntime', () => {
       projectTargetAccounts: unused,
       assertTargetAccountMaterializable: unused,
     });
-    const connectedSource = { withRegistry: async <T>(read: (registry: ReturnType<typeof createBrokerProviderRegistry>) => Promise<T>) =>
-      await read(createBrokerProviderRegistry()), resolveBindingIntentSelection: bindings.resolveBindingIntentSelection };
+    const withRegistry: ProviderConnectionRegistryReader = async read => await read(createBrokerProviderRegistry());
+    const connectedSource = { withRegistry, resolveBindingIntentSelection: bindings.resolveBindingIntentSelection };
     const runtime = await startDaemonProviderBrokerRuntime({
       shareAdmission: plainShareAdmission(), machineId: 'broker-machine',
       resolveTrustRoots: () => [],

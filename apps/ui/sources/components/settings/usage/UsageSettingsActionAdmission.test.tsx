@@ -384,14 +384,12 @@ describe('Usage settings UI Action admission', () => {
             })) } }, bundledUsageModelPriceCatalog);
         const finding = coach.findings[0]!;
         const slice = { ...seedSlice, coach };
-        const identity = { query, authority: authority.scope };
-        const model: UsageWidgetBodyModel = { requestedQuery: identity, shownQuery: identity, slice, pending: false, error: null,
-            freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
+        const model = { refresh: async () => {} };
         const renderCoach = (shownCoach: typeof coach) => {
             const shownSlice = { ...slice, coach: shownCoach };
             return <UsageWidgetPageAuthorityContext.Provider value={authority}>
                 <UsageCoachWidget id="usage_coach" testID="coach" serverId={other} query={query} slice={shownSlice}
-                    model={{ ...model, slice: shownSlice }} />
+                    model={model} />
             </UsageWidgetPageAuthorityContext.Provider>;
         };
         const screen = await renderScreen(renderCoach(coach));

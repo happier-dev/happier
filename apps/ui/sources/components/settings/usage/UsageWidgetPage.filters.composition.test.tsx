@@ -3113,7 +3113,7 @@ describe('mounted Usage page scope commands', () => {
         });
         await waitForHomeGovernance(() => {
             const context = reader?.readCurrentUiContext();
-            expect(context?.commands.map(command => command.title), context?.detail).toContain(t(getUsagePeriodDefinition('30days').translationKey));
+            expect(context?.commands.map(command => command.title), JSON.stringify(context?.detail)).toContain(t(getUsagePeriodDefinition('30days').translationKey));
             expect(reader?.readCurrentSessionRouteHydration?.()).toMatchObject({ kind: 'available', sessionId, serverId: server.id });
         });
         // The group also contains the Models source. Read each card's own slot by its full ID.

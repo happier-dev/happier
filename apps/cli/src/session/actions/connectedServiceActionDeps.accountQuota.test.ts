@@ -44,9 +44,10 @@ it.each([
   { surface: 'cli', mode: 'plain', consent: 'off', want: 'quota_fetch_disabled', service: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE },
 ] as const)('refreshes computer-free quota on $surface for a $mode Account with consent $consent ($want) $service', async scenario => {
   const { surface, mode, consent, want } = scenario;
-  const codex = 'service' in scenario;
+  const service = 'service' in scenario ? scenario.service : undefined;
+  const codex = service !== undefined;
   const manifest = codex ? codexManifest : devinManifest;
-  const account = { service: 'service' in scenario ? scenario.service : { pluginId: devinManifest.id, localId: 'devin-account' }, accountId: 'work' };
+  const account = { service: service ?? { pluginId: devinManifest.id, localId: 'devin-account' }, accountId: 'work' };
   const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins', codex ? 'codex' : 'devin');
   const source = { ref: account, bindingKind: 'account' as const };
   const home = 'https://account-quota.test';

@@ -5,6 +5,7 @@ import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import {
@@ -233,7 +234,7 @@ const getSessionRunnerRuntimeStatusSpy = vi.hoisted(() =>
   vi.fn<(_request: unknown) => Promise<unknown>>(async () => null),
 );
 const actionExecuteSpy = vi.hoisted(() => vi.fn<(...input: unknown[]) => void>());
-const actionExecutions = vi.hoisted(() => [] as Array<{ actionId: string; result: Promise<unknown> }>);
+const actionExecutions = vi.hoisted((): Array<{ actionId: string; result: Promise<ActionExecuteResult> }> => []);
 const modalAlertSpy = vi.hoisted(() => vi.fn());
 const modalConfirmSpy = vi.hoisted(() => vi.fn(async () => true));
 const chatListPropsSpy = vi.hoisted(() => vi.fn());
@@ -7468,13 +7469,14 @@ describe('SessionView (direct sessions)', () => {
       }
       const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
       const detail = await renderScreen(findAgentInput(screen).props.modelContentOverride);
-      const picker = detail.findByType(ExistingSessionModelPicker);
+      const pickerProps: React.ComponentProps<typeof ExistingSessionModelPicker> = detail.findByType(ExistingSessionModelPicker).props;
       // Stand in for the external model catalog. Keep the saved card lookup and the
       // Session's real selection callback on either side of the rendered press.
-      const overlay = await renderScreen(<ExistingSessionModelPicker {...picker.props}
+      const overlay = await renderScreen(<ExistingSessionModelPicker {...pickerProps}
         providerGroups={projection.groups} providerProtocols={['openai-responses']} providerProjectionAuthoritative
         combinedProjection={{ savedConnections: { status: 'success', groupCount: 0 }, managedSources: { status: 'success' } }} />);
-      const favorite = overlay.findByType(SelectionList).props.rootStep.sections
+      const selectionListProps: React.ComponentProps<typeof SelectionList> = overlay.findByType(SelectionList).props;
+      const favorite = selectionListProps.rootStep.sections
         .flatMap(section => section.kind === 'static' && section.id === 'favorites' ? section.options : [])[0];
       expect(favorite).toBeDefined();
       expect(favorite?.disabled).toBeFalsy();

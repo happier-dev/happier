@@ -73,7 +73,7 @@ it.each([['EUR', 'EUR', 390], ['USD', 'USD', 720], ['EUR', 'USD', 720]] as const
   const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value }],
     howYouWork: [{ query, asOfMs: endMs, detail: { status: 'available', facts: [] } }],
   }, bundledUsageModelPriceCatalog).results[0]!;
-  const props = { query, slice, serverId: 'home', model: { refresh: async () => {} }, id: 'usage_rhythm' };
+  const props = { query, slice, serverId: 'home', model: { refresh: async () => {} }, id: 'usage_rhythm' as const };
   for (const [suffix, Body] of [['skyChart', UsageSkyStyleBody], ['tideChart', UsageWeekTideStyleBody],
     ['daylightChart', UsageDaylightStyleBody], ['riverChart', UsageRiverStyleBody]] as const) {
     const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'wide',
@@ -102,7 +102,7 @@ it.each([['EUR', 'EUR', 390], ['USD', 'USD', 720], ['EUR', 'USD', 720]] as const
         }
       }
       expect(point, suffix).toBeDefined();
-      await React.act(async () => plot.findByType(Pressable).props.onPress(
+      await React.act(async () => plot.findByType(Pressable).props.onPress!(
         createNativePressEvent({ locationX: point!.x, locationY: point!.y }),
       ));
       expect.soft(screen.findByTestId(chart)!.findAll(node =>

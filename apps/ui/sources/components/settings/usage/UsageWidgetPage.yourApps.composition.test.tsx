@@ -208,7 +208,7 @@ async function mountUsagePageWithApps(
     const callCount = items.reduce((sum, item) => sum + item.callCount, 0);
     const reportedCostCallCount = items.reduce((sum, item) => sum + (item.reportedCost ? item.callCount : 0), 0);
     const collector = createTelemetryCollectorActionBoundary({ machineId: 'collector-1', accountId: 'account-a',
-      serverIdentityId, readCosts: (input) => options?.collectorUnavailable?.(input.source.environmentId)
+      serverIdentityId, readCosts: (input) => input.source.kind === 'environment' && options?.collectorUnavailable?.(input.source.environmentId)
         ? { ok: false, status: 'unavailable', code: 'collector_unavailable', reason: 'Collector unavailable' }
         : ({ ok: true, source: input.source, since: input.since,
         until: input.until, items: [...items],

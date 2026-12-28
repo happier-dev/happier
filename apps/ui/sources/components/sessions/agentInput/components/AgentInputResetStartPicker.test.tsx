@@ -20,7 +20,7 @@ import { buildProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_MS, P
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, type QualifiedProviderAccountUsageRecordResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import AgentInputResetStartPicker from './AgentInputResetStartPicker';
 
@@ -79,7 +79,7 @@ it('reads and selects only the addressed Session Home’s witnessed reset while 
             meters: [{ meterId: `window-${key}`, label: `Window ${key}`, used: 40, limit: 100, usedPct: 40, utilizationPct: 40,
                 unit: 'count', status: 'ok', resetsAt: now + resetInMs, windowDurationMs: 18_000_000 }],
         });
-        const record = { content: { t: 'plain', v: snapshot },
+        const record: ReturnType<typeof QualifiedProviderAccountUsageRecordResponseV4Schema.parse> = { content: { t: 'plain', v: snapshot },
             metadata: { fetchedAt: now, staleAfterMs: 600_000, status: 'ok' }, sources: [source] };
         const resolution = { source, recordId: snapshot.recordId, providerAccountId: ref.accountId,
             fetchedAt: now, staleAfterMs: 600_000 };
