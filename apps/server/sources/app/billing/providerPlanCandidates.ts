@@ -179,7 +179,7 @@ async function selectDueAccountBillingIds(
             const matches = (currentPolarPlan || storeOrTeamPlan) && products.every(product => product.planId !== null
                 && snapshot?.candidates.some(candidate => candidate.source === "polar"
                     && candidate.planId === product.planId && (candidate.interval ?? "month") === product.interval
-                    && (storeOrTeamPlan || (candidate.subscriptionId === product.subscriptionId
+                    && (planSource === "team" || (candidate.subscriptionId === product.subscriptionId
                         && candidate.renews === product.renews
                         && candidate.voiceBillingBlocked === product.voiceBillingBlocked))));
             if (!matches) return true;

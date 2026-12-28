@@ -265,7 +265,7 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
         live.set(returning.id, plusProductId);
         live.set(switching.id, memberProductId);
         reads.length = 0;
-        worker = startBillingReconciliationWorker({ env: mappedEnv, fetchImpl });
+        worker = startBillingReconciliationWorker({ env: { ...mappedEnv, REVENUECAT_SECRET_KEY: "fixture" }, fetchImpl });
         await vi.waitFor(async () => expect(await readGlobalLockExpiryMs(lockKey)).toBe(dayStart + DAY_MS), { timeout: 10_000 });
         expect(await readReturning()).toMatchObject({ plan: "plus", planSource: "polar", planEndsAt: periodEnd, planRenews: true });
         await expect(db.account.findUniqueOrThrow({ where: { id: switching.id } })).resolves.toMatchObject({
@@ -281,11 +281,19 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
                 candidates: [{ subscriptionId: subscriptionIds.get(account.id) }],
             });
         }
-        expect(reads.filter(id => [current.id, store.id, formerTeamMember.id].includes(id))).toHaveLength(0);
+        expect(reads.filter(id => [current.id, formerTeamMember.id].includes(id))).toHaveLength(0);
+        // The web plan under a Store plan has its own row on Plans.
+        await expect(db.account.findUniqueOrThrow({ where: { id: store.id } })).resolves.toMatchObject({
+            planSource: "app_store", planEndsAt: storePeriodEnd, planRenews: true,
+        });
+        const storeSnapshot = await db.simpleCache.findUniqueOrThrow({ where: { key: snapshotKey(store.id) } });
+        expect(JSON.parse(storeSnapshot.value).candidates).toContainEqual(expect.objectContaining({
+            source: "polar", renews: false, voiceBillingBlocked: true,
+        }));
         await expect(db.account.findUniqueOrThrow({ where: { id: formerTeamMember.id } })).resolves.toMatchObject({
             planSource: "team", planEndsAt: at(2),
         });
-        expect(reads.slice().sort()).toEqual([returning.id, switching.id, ...subscribers.map(({ account }) => account.id)].sort());
+        expect(reads.slice().sort()).toEqual([returning.id, switching.id, store.id, ...subscribers.map(({ account }) => account.id)].sort());
     } finally {
         await worker?.stop();
         vi.useRealTimers();
