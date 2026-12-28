@@ -344,6 +344,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             : readiness.kind === 'needsSetup' ? t('managedMachines.add.status.needsSetup')
             : readiness.kind === 'unavailable' ? t('managedMachines.add.status.unavailable')
             : t('managedMachines.add.status.checking');
+        // The catalog's notice covers all its cards. Isolation's single-kind setup has no catalog notice.
         const hint = offline || placement.requiresController || needsApp || readiness.homeUnreachable || readiness.kind === 'ready' ? undefined
             : needsManage ? (!allCards ? t('toolView.actionOutcome.cause.machineManageRequired') : undefined)
             : readiness.status ? managedProvisionerStatusHint(localized(provisioner.contribution.pluginId, readiness.status), statusLabel)
@@ -408,6 +409,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     });
     const controllerNames = useMachineListForServer(props.serverId, Boolean(scope.machine), true, 'name');
     const controllerName = scope.machine ? getMachineSentenceName(scope.machine, undefined, controllerNames ?? []) : '';
+    const managedFromChoice = scope.chip && (!controller || (scope.selection?.candidates.length ?? 0) > 1) ? scope.chip : undefined;
     // A kind whose own check failed says so on its tile, with its Retry; the sheet speaks only when every one of
     // several kinds failed to answer, a cause they share (REREVIEW-E-1208 defect 10: one cause, said once).
     const checkResults = Object.values(checks);
@@ -429,7 +431,15 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             title={t('managedMachines.add.controllerOffline', { controller: controllerName })} />
         : catalogNeedsManage || (!catalog.error && checkNeedsManage)
             ? <SurfaceStateCard testID="managed-picker.unavailable" kind="unavailable" size="line"
-                diagnosticCode={MACHINE_MANAGE_REQUIRED} title={t('toolView.actionOutcome.cause.machineManageRequired')} />
+                diagnosticCode={MACHINE_MANAGE_REQUIRED}
+                title={managedFromChoice
+                    ? t('managedMachines.add.controllerManageChooseAnother', {
+                        computer: controllerName || t('machine.thisMachineInSentence'),
+                        managedFrom: t('managedMachines.config.managedFrom'),
+                    })
+                    : t('managedMachines.add.controllerManageAskForAccess', {
+                        computer: controllerName || t('machine.thisMachineInSentence'),
+                    })} />
         : failure ? <SurfaceStateCard testID="managed-picker.unavailable" kind="error" size="line" diagnosticCode={failure}
             diagnosticDetail={failure ? describeManagedProvisionerFailure(failure) : undefined}
             title={t(partialRead ? 'managedMachines.add.checksUnreadable' : 'managedMachines.add.controllerUnreadable', { controller: controllerName })}
@@ -459,12 +469,12 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     // What the folded computer-run kinds wait for: a computer added at all, one online, or a choice among online ones.
     const waitingFor: 'computer' | 'online' | 'choice' = !scope.hasCandidates ? 'computer' : scope.hasOnlineCandidate ? 'choice' : 'online';
     return { approval, router, cards, waiting, waitingFor, scope, scopeState, homeUnreachable, catalog, compact, localDescription,
-        sectionScope, shown, reading, pageSections, retryMachineList, setUpThisComputer, controllerName, controller };
+        sectionScope, shown, reading, pageSections, retryMachineList, setUpThisComputer, controllerName, controller, managedFromChoice };
 }
 
 function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
     const { approval, router, cards, waiting, waitingFor, scope, scopeState, homeUnreachable, catalog, compact, localDescription,
-        sectionScope, shown, reading, pageSections, retryMachineList, setUpThisComputer, controllerName, controller } = useMachineProvisionerCatalog(props);
+        sectionScope, shown, reading, pageSections, retryMachineList, setUpThisComputer, controllerName, controller, managedFromChoice } = useMachineProvisionerCatalog(props);
     const flow = props.flow;
     const [chosenId, setChosenId] = React.useState<string | null>(flow?.chosen ?? null);
     const chosen = chosenId === null ? undefined : cards.find(card => card.id === chosenId);
@@ -487,7 +497,7 @@ function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
     } : undefined;
     // Several Machines can run the local kinds: which one stays a choice, drawn as the flow's field, not a card;
     // one Machine needs none, and the "On <machine>" group names it (lab o-1). The first read draws it too.
-    const flowManagedFrom = flow && scope.chip && (!controller || (scope.selection?.candidates.length ?? 0) > 1) ? scope.chip : undefined;
+    const flowManagedFrom = flow ? managedFromChoice : undefined;
     const openApproval = () => router.push(buildApprovalHref(approval.approvalId!, props.serverId) as never);
     const homeCaveat = homeUnreachable ? <SurfaceStateCard testID="managed-picker.caveat" kind="warning" size="line" title={t('managedMachines.add.homeUnreachable')}
         action={{ label: t('homeGovernance.reach.setAddress'), onPress: () => router.push(homeAdministrationReachPath(props.serverId) as never) }} /> : null;

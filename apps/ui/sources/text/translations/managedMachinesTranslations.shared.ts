@@ -162,6 +162,8 @@ export const managedMachinesEn = {
             accountsNote: "Each service bills you directly. Cloud accounts live in Credentials, on the machine where you connected them. Happier never sends their keys to your Home.",
             accountsNoteShort: "Each service bills you directly. Cloud accounts live in Credentials, on the machine where you connected them.",
             controllerOffline: ({ controller }: { controller: string }) => `${controller} is offline, so it can’t list what it can create. Choose another machine or bring it online.`,
+            controllerManageChooseAnother: ({ computer, managedFrom }: { computer: string; managedFrom: string }) => `You can use ${computer}, but not create computers from it. Choose another computer under ${managedFrom}.`,
+            controllerManageAskForAccess: ({ computer }: { computer: string }) => `You can use ${computer}, but not create computers from it. Ask someone with Manage access to grant it to you.`,
             controllerUnreadable: ({ controller }: { controller: string }) => `Couldn’t load what ${controller} can create.`,
             checksUnreadable: ({ controller }: { controller: string }) => `Couldn’t check some options on ${controller}.`,
             homeUnreachable: "This Home needs a connection new machines can reach.",

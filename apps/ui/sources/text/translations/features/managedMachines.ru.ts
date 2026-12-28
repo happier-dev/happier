@@ -147,6 +147,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             accountsNote: "Каждый сервис выставляет счёт вам напрямую. Облачные учётные записи хранятся в разделе «Учётные данные» на машине, где вы их подключили. Happier никогда не отправляет их ключи в ваш Home.",
             accountsNoteShort: "Каждый сервис выставляет счёт вам напрямую. Облачные учётные записи хранятся в разделе «Учётные данные» на машине, где вы их подключили.",
             controllerOffline: ({ controller }: { controller: string }) => `${controller} не в сети и не может показать, что может создать. Выберите другую машину или подключите её.`,
+            controllerManageChooseAnother: ({ computer, managedFrom }: { computer: string; managedFrom: string }) => `Вы можете использовать ${computer}, но не можете создавать с него другие компьютеры. Выберите другой компьютер в разделе «${managedFrom}».`,
+            controllerManageAskForAccess: ({ computer }: { computer: string }) => `Вы можете использовать ${computer}, но не можете создавать с него другие компьютеры. Попросите того, у кого есть право «Управлять», предоставить вам это право.`,
             controllerUnreadable: ({ controller }: { controller: string }) => `Не удалось загрузить, что может создать ${controller}.`,
             checksUnreadable: ({ controller }: { controller: string }) => `Не удалось проверить некоторые варианты на ${controller}.`,
             homeUnreachable: "Этому Home нужно подключение, доступное новым машинам.",

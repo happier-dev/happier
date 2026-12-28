@@ -147,6 +147,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             accountsNote: "Ogni servizio ti addebita direttamente. Gli account cloud sono in Credenziali, sulla macchina dove li hai connessi. Happier non invia mai le loro chiavi alla tua Home.",
             accountsNoteShort: "Ogni servizio ti addebita direttamente. Gli account cloud sono in Credenziali, sulla macchina dove li hai connessi.",
             controllerOffline: ({ controller }: { controller: string }) => `${controller} è offline, quindi non può elencare cosa può creare. Scegli un’altra macchina o riportala online.`,
+            controllerManageChooseAnother: ({ computer, managedFrom }: { computer: string; managedFrom: string }) => `Puoi usare ${computer}, ma non puoi creare computer da lì. Scegli un altro computer in «${managedFrom}».`,
+            controllerManageAskForAccess: ({ computer }: { computer: string }) => `Puoi usare ${computer}, ma non puoi creare computer da lì. Chiedi a chi ha il permesso «Gestisci» di concedertelo.`,
             controllerUnreadable: ({ controller }: { controller: string }) => `Impossibile caricare cosa può creare ${controller}.`,
             checksUnreadable: ({ controller }: { controller: string }) => `Impossibile verificare alcune opzioni su ${controller}.`,
             homeUnreachable: "Questa Home ha bisogno di una connessione raggiungibile dalle nuove macchine.",

@@ -147,6 +147,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             accountsNote: "Cada servei et factura directament. Els comptes al núvol són a Credencials, a la màquina on els vas connectar. Happier mai envia les seves claus a la teva Home.",
             accountsNoteShort: "Cada servei et factura directament. Els comptes al núvol són a Credencials, a la màquina on els vas connectar.",
             controllerOffline: ({ controller }: { controller: string }) => `${controller} està fora de línia i no pot llistar què pot crear. Tria una altra màquina o torna-la a connectar.`,
+            controllerManageChooseAnother: ({ computer, managedFrom }: { computer: string; managedFrom: string }) => `Pots fer servir ${computer}, però no hi pots crear ordinadors. Tria un altre ordinador a «${managedFrom}».`,
+            controllerManageAskForAccess: ({ computer }: { computer: string }) => `Pots fer servir ${computer}, però no hi pots crear ordinadors. Demana a algú amb el permís «Gestiona» que te’l concedeixi.`,
             controllerUnreadable: ({ controller }: { controller: string }) => `No s’ha pogut carregar què pot crear ${controller}.`,
             checksUnreadable: ({ controller }: { controller: string }) => `No s’han pogut comprovar algunes opcions a ${controller}.`,
             homeUnreachable: "Aquesta Home necessita una connexió accessible per a les màquines noves.",

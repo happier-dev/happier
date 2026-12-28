@@ -147,6 +147,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             accountsNote: "各サービスから直接請求されます。クラウドアカウントは、接続したマシンの「認証情報」にあります。Happier がそのキーを Home に送ることはありません。",
             accountsNoteShort: "各サービスから直接請求されます。クラウドアカウントは、接続したマシンの「認証情報」にあります。",
             controllerOffline: ({ controller }: { controller: string }) => `${controller} はオフラインのため、作成できるものを一覧できません。別のマシンを選ぶか、オンラインにしてください。`,
+            controllerManageChooseAnother: ({ computer, managedFrom }: { computer: string; managedFrom: string }) => `${computer} は使用できますが、そこからコンピューターを作成することはできません。「${managedFrom}」で別のコンピューターを選んでください。`,
+            controllerManageAskForAccess: ({ computer }: { computer: string }) => `${computer} は使用できますが、そこからコンピューターを作成することはできません。「管理」権限を持つ人に、その権限を付与してもらってください。`,
             controllerUnreadable: ({ controller }: { controller: string }) => `${controller} が作成できるものを読み込めませんでした。`,
             checksUnreadable: ({ controller }: { controller: string }) => `${controller} の一部のオプションを確認できませんでした。`,
             homeUnreachable: "この Home には、新しいマシンからアクセスできる接続が必要です。",

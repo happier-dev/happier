@@ -147,6 +147,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             accountsNote: "Jeder Dienst rechnet direkt mit dir ab. Cloud-Konten liegen unter Zugangsdaten, auf dem Rechner, auf dem du sie verbunden hast. Happier sendet ihre Schlüssel nie an dein Home.",
             accountsNoteShort: "Jeder Dienst rechnet direkt mit dir ab. Cloud-Konten liegen unter Zugangsdaten, auf dem Rechner, auf dem du sie verbunden hast.",
             controllerOffline: ({ controller }: { controller: string }) => `${controller} ist offline und kann nicht auflisten, was es erstellen kann. Wähle einen anderen Rechner oder bring es online.`,
+            controllerManageChooseAnother: ({ computer, managedFrom }: { computer: string; managedFrom: string }) => `Du kannst ${computer} nutzen, aber darüber keine Rechner erstellen. Wähle unter „${managedFrom}“ einen anderen Rechner.`,
+            controllerManageAskForAccess: ({ computer }: { computer: string }) => `Du kannst ${computer} nutzen, aber darüber keine Rechner erstellen. Bitte jemanden mit der Berechtigung „Verwalten“, sie dir zu erteilen.`,
             controllerUnreadable: ({ controller }: { controller: string }) => `Konnte nicht laden, was ${controller} erstellen kann.`,
             checksUnreadable: ({ controller }: { controller: string }) => `Einige Optionen auf ${controller} konnten nicht geprüft werden.`,
             homeUnreachable: "Dieses Home braucht eine Verbindung, die neue Rechner erreichen können.",

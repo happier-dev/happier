@@ -147,6 +147,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             accountsNote: "各服務直接向你收費。雲端帳號存放在「憑證」中，位於你連接它們的那台機器上。Happier 絕不會將其金鑰傳送到你的 Home。",
             accountsNoteShort: "各服務直接向你收費。雲端帳號存放在「憑證」中，位於你連接它們的那台機器上。",
             controllerOffline: ({ controller }: { controller: string }) => `${controller} 離線，無法列出可建立的內容。請選擇其他機器或讓它重新上線。`,
+            controllerManageChooseAnother: ({ computer, managedFrom }: { computer: string; managedFrom: string }) => `你可以使用 ${computer}，但無法透過它建立電腦。請在「${managedFrom}」中選擇另一台電腦。`,
+            controllerManageAskForAccess: ({ computer }: { computer: string }) => `你可以使用 ${computer}，但無法透過它建立電腦。請有「管理」權限的人授予你這項權限。`,
             controllerUnreadable: ({ controller }: { controller: string }) => `無法載入 ${controller} 可建立的內容。`,
             checksUnreadable: ({ controller }: { controller: string }) => `無法檢查 ${controller} 上的部分選項。`,
             homeUnreachable: "此 Home 需要新機器可以存取的連線。",

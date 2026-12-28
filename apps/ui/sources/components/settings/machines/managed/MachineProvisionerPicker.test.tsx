@@ -2395,6 +2395,10 @@ describe('provisioner picker demand', () => {
     });
     const first = { machineId: 'controller', installationId: 'controller-installation' };
     const shared = { machineId: 'other', installationId: 'other-installation' };
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
+    const hasAlternative = read === 'check';
+    const sharedName = 'Shared computer';
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
     const { projectExternalActionHttpError } = await import('@happier-dev/protocol/actions/externalActionApi');
     const { MACHINE_MANAGE_REQUIRED } = await import('@happier-dev/protocol/machines/machineAccessV1');
@@ -2403,8 +2407,10 @@ describe('provisioner picker demand', () => {
     const footers: React.ReactNode[] = [];
     const flow = { chosen: 'custom.compute/gamma', onLeave: vi.fn(),
       setFooter: (footer: React.ReactNode | null) => { if (footer) footers.push(footer); } };
+    const onSelectController = vi.fn();
     const picker = (controller: typeof first) =>
-      <MachineProvisionerPicker serverId={serverId} controller={controller} flow={flow} onSelectProvisioner={onSelect} />;
+      <MachineProvisionerPicker serverId={serverId} flow={flow} onSelectProvisioner={onSelect}
+        draftControllerSelection={{ choice: { scope, controller }, select: onSelectController }} />;
     const pendingList = createDeferred<void>();
     const screen = await renderPicker(picker(first));
     const localTile = 'managed-picker.provisioners.local.custom.compute/gamma';
@@ -2416,9 +2422,15 @@ describe('provisioner picker demand', () => {
     };
     try {
       await waitForHomeGovernance(() => expect(footerEnabled()).toBe(true));
+      const sharedMachine = createControllerMachineFixture({ id: shared.machineId, installationId: shared.installationId,
+        activeAt: Date.now(), kind: 'persistent',
+        metadata: { ...createControllerMachineFixture().metadata!, displayName: sharedName } });
+      await publishMachineInventoryForTest({ serverId, accountId: scope.accountId }, hasAlternative
+        ? [createControllerMachineFixture({ id: first.machineId, installationId: first.installationId, activeAt: Date.now(), kind: 'persistent' }), sharedMachine]
+        : [sharedMachine]);
       const foreign = { ...shared, tokenEpoch: 0, requesterInvocation: 'optional' as const,
         custodian: { accountId: 'another-owner', displayName: 'Another owner' }, sharedMachineRole: 'use' as const,
-        accessClass: 'full' as const, machine: createControllerMachineFixture() };
+        accessClass: 'full' as const, machine: sharedMachine };
       await answerExternalActionAccountForHome(harness, serverId, { ...foreign,
         actionId: 'machines.provisioners.list', execute: () => ({ controller: shared, provisioners }) });
       await answerExternalActionAccountForHome(harness, serverId, { ...foreign,
@@ -2439,7 +2451,13 @@ describe('provisioner picker demand', () => {
         const notice = screen.tree.root.findAll(node =>
           node.props.testID === 'managed-picker.unavailable' && node.props.diagnosticCode === MACHINE_MANAGE_REQUIRED);
         expect(notice.length).toBeGreaterThan(0);
-        expect(text(t('toolView.actionOutcome.cause.machineManageRequired')).length).toBeGreaterThan(0);
+        expect(screen.findHostByTestId('managed-picker.controller.chip') !== null).toBe(hasAlternative);
+        const nextStep = hasAlternative
+          ? 'Choose another computer under Managed from.'
+          : 'Ask someone with Manage access to grant it to you.';
+        const guidance = `You can use ${sharedName}, but not create computers from it. ${nextStep}`;
+        expect(text(guidance), `Expected chooser guidance: ${guidance}`).toHaveLength(1);
+        expect(text(t('toolView.actionOutcome.cause.machineManageRequired'))).toHaveLength(0);
       });
       const footer = await renderScreen(<>{footers.at(-1)}</>);
       try {

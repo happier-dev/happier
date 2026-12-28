@@ -148,6 +148,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             accountsNote: "Każda usługa rozlicza Cię bezpośrednio. Konta chmurowe są w Danych logowania, na maszynie, na której je połączono. Happier nigdy nie wysyła ich kluczy do Twojego Home.",
             accountsNoteShort: "Każda usługa rozlicza Cię bezpośrednio. Konta chmurowe są w Danych logowania, na maszynie, na której je połączono.",
             controllerOffline: ({ controller }: { controller: string }) => `${controller} jest offline, więc nie pokaże, co może utworzyć. Wybierz inną maszynę lub przywróć ją do sieci.`,
+            controllerManageChooseAnother: ({ computer, managedFrom }: { computer: string; managedFrom: string }) => `Możesz używać komputera ${computer}, ale nie możesz z niego tworzyć komputerów. Wybierz inny komputer w sekcji „${managedFrom}”.`,
+            controllerManageAskForAccess: ({ computer }: { computer: string }) => `Możesz używać komputera ${computer}, ale nie możesz z niego tworzyć komputerów. Poproś osobę z uprawnieniem „Zarządzaj” o nadanie Ci tego uprawnienia.`,
             controllerUnreadable: ({ controller }: { controller: string }) => `Nie udało się wczytać, co może utworzyć ${controller}.`,
             checksUnreadable: ({ controller }: { controller: string }) => `Nie udało się sprawdzić niektórych opcji na ${controller}.`,
             homeUnreachable: "Ten Home potrzebuje połączenia dostępnego dla nowych maszyn.",
