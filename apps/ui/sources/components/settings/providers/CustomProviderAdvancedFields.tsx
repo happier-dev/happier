@@ -131,16 +131,7 @@ export const CustomProviderAdvancedFields = React.memo(function CustomProviderAd
                             }}
                         />
                     ) : null}
-                    <Item
-                        title={t('settingsProviders.authoring.requiresApiKey')}
-                        subtitle={endpoint.requiresApiKey
-                            ? t('settingsProviders.authoring.requiresApiKeyYes')
-                            : t('settingsProviders.authoring.requiresApiKeyNo')}
-                        showChevron={false}
-                        rightElement={<Switch accessibilityLabel={controlLabel(t('settingsProviders.authoring.requiresApiKey'))} value={endpoint.requiresApiKey} onValueChange={(requiresApiKey) => update(endpoint.protocol, { requiresApiKey })} />}
-                        rightElementOutsidePressable
-                    />
-                    {endpoint.requiresApiKey ? (
+                    {props.draft.requiresApiKey ? (
                         <>
                             <DropdownMenu
                                 open={credentialMenu === endpoint.protocol}

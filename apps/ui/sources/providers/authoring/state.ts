@@ -12,7 +12,6 @@ export type CustomProviderAdvancedEndpointDraft = Readonly<{
     protocol: CustomProviderPreset;
     enabled: boolean;
     baseUrl: string;
-    requiresApiKey: boolean;
     credentialStyle: CustomProviderCredentialStyleV1;
     credentialHeader: string;
     publicHeadersText: string;
@@ -60,7 +59,6 @@ function endpointDraft(protocol: CustomProviderPreset, enabled: boolean, baseUrl
         protocol,
         enabled,
         baseUrl,
-        requiresApiKey: true,
         credentialStyle: defaults.credentialStyle,
         credentialHeader: '',
         publicHeadersText: protocol === 'anthropic' ? 'anthropic-version: 2023-06-01' : '',
@@ -146,7 +144,6 @@ export function updateCustomProviderDraftAdvanced(
                 ...endpoint,
                 enabled: true,
                 baseUrl: draft.baseUrl,
-                requiresApiKey: draft.requiresApiKey,
                 credentialStyle: draft.credentialStyle,
                 credentialHeader: draft.credentialHeader,
                 probePathsText: draft.catalog === 'probe' ? draft.modelsPath.trim() || null : '',
@@ -159,7 +156,6 @@ export function updateCustomProviderDraftAdvanced(
         advanced,
         ...(endpoint ? {
             baseUrl: endpoint.baseUrl,
-            requiresApiKey: endpoint.requiresApiKey,
             credentialStyle: endpoint.credentialStyle,
             credentialHeader: endpoint.credentialHeader,
             catalog: customProviderAdvancedEndpointHasProbe(endpoint) ? 'probe' as const : 'manual' as const,
@@ -207,7 +203,7 @@ export function buildCustomProviderTemplate(draft: CustomProviderDraft): CustomP
                 ...(endpoint.publicHeadersText.trim()
                     ? { publicHeaders: parsePublicHeaders(endpoint.publicHeadersText) }
                     : {}),
-                ...(endpoint.requiresApiKey ? {
+                ...(draft.requiresApiKey ? {
                     credentialStyle: endpoint.credentialStyle,
                     ...(endpoint.credentialStyle === 'custom-header' || endpoint.credentialStyle === 'custom-header-bearer'
                         ? { credentialHeader: endpoint.credentialHeader }
@@ -288,7 +284,6 @@ export function createCustomProviderDraftFromTemplate(template: CustomProviderTe
         if (!isBundledProviderCatalogParserV1(parser)) return null;
         endpointDrafts.push({
             ...endpointDraft(protocol, true, endpoint.baseUrl ?? ''),
-            requiresApiKey: transport !== undefined,
             ...(transport ? credentialStyleFromDestination(transport.destination) : {}),
             publicHeadersText: Object.entries(endpoint.publicHeaders ?? {}).map(([name, value]) => `${name}: ${value}`).join('\n'),
             probePathsText: ownProbes.map((probe) => probe.path).join('\n'),
@@ -298,6 +293,7 @@ export function createCustomProviderDraftFromTemplate(template: CustomProviderTe
     const advanced: CustomProviderDraft = {
         ...createCustomProviderDraft(first.protocol),
         name: template.name,
+        requiresApiKey: template.credential !== undefined,
         advanced: true,
         endpoints: endpointDrafts,
     };

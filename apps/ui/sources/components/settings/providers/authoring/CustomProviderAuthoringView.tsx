@@ -32,7 +32,6 @@ export type CustomProviderAuthoringViewModel = Readonly<{
     invalidEndpointProtocols?: ReadonlySet<string>;
     localEndpoint: string | null;
     enableAfterSaving: boolean;
-    draftRequiresApiKey: boolean;
     secretSelected: boolean;
     selectedSecretName?: string | null;
     savedSecretSelectionEnabled: boolean;
@@ -90,7 +89,7 @@ export function CustomProviderAuthoringView(props: Readonly<{
     const { draft } = model;
     const hosted = React.useContext(AddDialogHostContext);
     const { theme } = useUnistyles();
-    const saveBlocked = model.draftRequiresApiKey && !model.savedSecretSelectionEnabled;
+    const saveBlocked = draft.requiresApiKey && !model.savedSecretSelectionEnabled;
     // A failed test shows once, with its recovery, in the problem section below the header.
     const probeResult = model.probeError || model.editing
         ? null
@@ -240,17 +239,14 @@ export function CustomProviderAuthoringView(props: Readonly<{
                         onChangeText={actions.onBaseUrlChange}
                     />
                 ) : null}
-                {/* The key is asked for in the details (PA1); its header format lives with each endpoint in Advanced. */}
-                {!draft.advanced ? (
-                    <Item
-                        title={t('settingsProviders.authoring.requiresApiKey')}
-                        subtitle={draft.requiresApiKey ? t('settingsProviders.authoring.requiresApiKeyYes') : t('settingsProviders.authoring.requiresApiKeyNo')}
-                        showChevron={false}
-                        rightElement={<Switch testID="settings-provider-authoring-requires-api-key" accessibilityLabel={t('settingsProviders.authoring.requiresApiKey')} value={draft.requiresApiKey} onValueChange={(requiresApiKey) => actions.onDraftChange((current) => ({ ...current, requiresApiKey }))} />}
-                        rightElementOutsidePressable
-                    />
-                ) : null}
-                {model.draftRequiresApiKey && !model.editing ? <CustomProviderKeyEntry model={model} actions={actions} /> : null}
+                <Item
+                    title={t('settingsProviders.authoring.requiresApiKey')}
+                    subtitle={draft.requiresApiKey ? t('settingsProviders.authoring.requiresApiKeyYes') : t('settingsProviders.authoring.requiresApiKeyNo')}
+                    showChevron={false}
+                    rightElement={<Switch testID="settings-provider-authoring-requires-api-key" accessibilityLabel={t('settingsProviders.authoring.requiresApiKey')} value={draft.requiresApiKey} onValueChange={(requiresApiKey) => actions.onDraftChange((current) => ({ ...current, requiresApiKey }))} />}
+                    rightElementOutsidePressable
+                />
+                {draft.requiresApiKey && !model.editing ? <CustomProviderKeyEntry model={model} actions={actions} /> : null}
                 <Item
                     title={t('settingsProviders.authoring.advancedSetup')}
                     subtitle={draft.advanced ? t('settingsProviders.authoring.advancedSetupEnabled') : t('settingsProviders.authoring.advancedSetupDisabled')}

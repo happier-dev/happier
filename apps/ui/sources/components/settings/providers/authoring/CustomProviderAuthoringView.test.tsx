@@ -24,7 +24,6 @@ function Editor(props: Readonly<{
         machineId: 'machine-a', currentMachineName: 'Mac', draft,
         presets: [], presetOpen: false,
         invalidField: null, localEndpoint: null, enableAfterSaving: false,
-        draftRequiresApiKey: draft.advanced ? draft.endpoints.some(endpoint => endpoint.enabled && endpoint.requiresApiKey) : draft.requiresApiKey,
         secretSelected: false, savedSecretSelectionEnabled: true,
         manualModelsError: null, contextWindowError: null, draftHasProbe: true, probeState: 'idle', savePending: false,
         error: null, probeError: props.probeError ?? null, secondaryTextColor: '#777',

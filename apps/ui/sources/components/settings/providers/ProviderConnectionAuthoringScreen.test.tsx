@@ -1797,6 +1797,70 @@ describe('ProviderConnectionAuthoringScreen', () => {
             ]);
     });
 
+    it.each([
+        { keyMode: 'keyed', requiresApiKey: true },
+        { keyMode: 'unkeyed', requiresApiKey: false },
+    ])('saves and reopens two Advanced endpoints as a $keyMode connection', async ({ requiresApiKey }) => {
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { ProviderConnectionAuthoringScreen, ProviderCustomConnectionEditScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const secretRef = requiresApiKey ? await publishProviderKey() : null;
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);
+        const keyRows = (view: RenderedScreen) => view.findAllByType(Item)
+            .filter(item => item.props.title === 'settingsProviders.authoring.requiresApiKey');
+        const formats = (view: RenderedScreen) => view.findAllByType(DropdownMenu)
+            .filter(menu => menu.props.itemTrigger?.title === 'settingsProviders.authoring.credentialStyleTitle');
+        const setField = (testID: string, value: string) => screen.findAllByType(FieldTextInput)
+            .find(field => field.props.testID === testID)!.props.onChangeText(value);
+        await React.act(async () => {
+            setField('settings-provider-authoring-name', 'Gateway');
+            setField('settings-provider-authoring-base-url', 'https://responses.example/v1');
+            keyRows(screen)[0]!.props.rightElement.props.onValueChange(requiresApiKey);
+        });
+        if (secretRef) {
+            const sheet = await openProviderKeySheet(screen);
+            await React.act(async () => { sheet.onResult({ kind: 'selected', secretRef }); });
+        }
+        await React.act(async () => {
+            screen.findByTestId('settings-provider-authoring-advanced')!.props.onValueChange(true);
+        });
+        const chatEnabled = screen.findAllByType(Item).find(item => item.props.rightElement?.props?.accessibilityLabel ===
+            'settingsProviders.authoring.protocol.openai-chat.title, settingsProviders.authoring.endpointEnabled')!;
+        await React.act(async () => chatEnabled.props.rightElement.props.onValueChange(true));
+        await React.act(async () => setField('settings-provider-authoring-base-url:openai-chat', 'https://chat.example/v1'));
+        if (requiresApiKey) {
+            expect(formats(screen)).toHaveLength(2);
+            await React.act(async () => formats(screen)[1]!.props.onSelect('custom-header'));
+            await React.act(async () => setField('settings-provider-authoring-credential-header:openai-chat', 'x-gateway-key'));
+        }
+
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(stored.writes, screen.getTextContent()).toBe(1));
+        const saved = stored.catalog.connections[0]!;
+        if (saved.source.kind !== 'custom') throw new Error('Expected a custom Provider');
+        expect(saved.source.template.endpointTemplates).toMatchObject([
+            { protocol: 'openai-responses', baseUrl: 'https://responses.example/v1' },
+            { protocol: 'openai-chat', baseUrl: 'https://chat.example/v1' },
+        ]);
+        if (requiresApiKey) {
+            expect(saved.source.template.credential).toMatchObject({ required: true, transports: [
+                { protocols: ['openai-responses'], destination: { name: 'authorization', format: 'bearer' } },
+                { protocols: ['openai-chat'], destination: { name: 'x-gateway-key', format: 'raw' } },
+            ] });
+        } else {
+            expect(saved.source.template.credential).toBeUndefined();
+        }
+        expect(keyRows(screen).map(row => row.props.rightElement.props.value)).toEqual([requiresApiKey]);
+        await screen.unmount();
+        const reopened = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={saved.id} />);
+        await waitForHomeGovernance(() => expect(keyRows(reopened).map(row => row.props.rightElement.props.value)).toEqual([requiresApiKey]));
+        expect(formats(reopened).map(menu => menu.props.selectedId)).toEqual(requiresApiKey ? ['bearer', 'custom-header'] : []);
+        if (requiresApiKey) {
+            expect(reopened.findAllByType(FieldTextInput)
+                .find(field => field.props.testID === 'settings-provider-authoring-credential-header:openai-chat')?.props.value)
+                .toBe('x-gateway-key');
+        }
+    });
+
     it('returns an invalid advanced-header probe to its preserved draft without routing', async () => {
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);

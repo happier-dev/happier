@@ -127,14 +127,14 @@ function draftProbeObservationFacts(draft: CustomProviderDraft): Readonly<Record
         return {
             advanced: true,
             manualModelsText,
+            requiresApiKey: draft.requiresApiKey,
             endpoints: draft.endpoints.filter((endpoint) => endpoint.enabled).map((endpoint) => ({
                 protocol: endpoint.protocol,
                 baseUrl: endpoint.baseUrl,
                 publicHeadersText: endpoint.publicHeadersText,
                 probePathsText: endpoint.probePathsText,
                 probeParser: endpoint.probeParser,
-                requiresApiKey: endpoint.requiresApiKey,
-                ...(endpoint.requiresApiKey ? {
+                ...(draft.requiresApiKey ? {
                     credentialStyle: endpoint.credentialStyle,
                     credentialHeader: endpoint.credentialHeader,
                 } : {}),
@@ -361,9 +361,7 @@ export function useProviderConnectionEditor(
     const customBaseUrlInvalid = !draft.advanced && isInvalidEnteredProviderAddress(draft.baseUrl);
     const invalidAddress = invalidContributionEndpoints.size > 0 || invalidCustomEndpoints.size > 0 || customBaseUrlInvalid;
     const contributionEndpointOverridesKey = JSON.stringify(contributionEndpointOverrides);
-    const draftRequiresApiKey = draft.advanced
-        ? draft.endpoints.some((endpoint) => endpoint.enabled && endpoint.requiresApiKey)
-        : draft.requiresApiKey;
+    const draftRequiresApiKey = draft.requiresApiKey;
     const draftHasProbe = draft.advanced
         ? draft.endpoints.some((endpoint) => endpoint.enabled && customProviderAdvancedEndpointHasProbe(endpoint))
         : draft.catalog === 'probe';
@@ -1060,7 +1058,6 @@ export function useProviderConnectionEditor(
                 localEndpoint,
                 enableAfterSaving,
                 editing: props.edit !== undefined,
-                draftRequiresApiKey,
                 secretSelected: selectedSecretObservation?.status === 'present',
                 selectedSecretName: selectedSecretObservation?.status === 'present' ? selectedSecretObservation.name : null,
                 savedSecretSelectionEnabled: selectedTargetServerMatchesActiveAccount,
