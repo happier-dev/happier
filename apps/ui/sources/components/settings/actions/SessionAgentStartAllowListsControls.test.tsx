@@ -16,6 +16,8 @@ import { applyAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } from '@/syn
 import { resetAcpCatalogEngineForTests } from '@/sync/engine/settings/acpCatalogEngine';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SessionAgentStartAllowListsControls } from './SessionAgentStartAllowListsControls';
+import { Modal } from '@/modal';
+import { getStorage } from '@/sync/domains/state/storageStore';
 import { invalidateRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -74,6 +76,17 @@ it('keeps All Roles until coverage is complete, then excludes a visible Role', a
     await vi.waitFor(() => expect(account.persistedSettings.sessionAgentStartAllowListsV1.allowedRoleIds)
         .toEqual(expect.arrayContaining(['reviewer'])));
     expect(account.persistedSettings.sessionAgentStartAllowListsV1.allowedRoleIds).not.toContain('builder');
+});
+
+it.each(['roles', 'agents'] as const)('says so when the %s choice cannot be saved', async list => {
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const screen = await renderSettingsView(<SessionAgentStartAllowListsControls rawAllowLists={null} />);
+    await screen.pressByTestIdAsync(`settings-actions:session-start-allow-lists:${list}`);
+    await act(async () => { getStorage().setState({ settingsVersion: null }); });
+    await act(async () => { screen.findAll(node => node.type === DropdownMenu)[0].props.onSelect('none'); });
+    await vi.waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
+    expect(account.settingsWrites).toHaveLength(0);
+    alert.mockRestore();
 });
 
 describe('session start Agent allow-list catalog readiness', () => {

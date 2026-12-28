@@ -12,6 +12,7 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { SettingRow } from '@/components/settings/shell/SettingRow';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { withItemGroupDividers } from '@/components/ui/lists/ItemGroup';
 import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
@@ -39,9 +40,15 @@ export function SessionAgentStartAllowListsControls(props: Readonly<{
 }>) {
     const lists = SessionAgentStartAllowListsV1Schema.parse(props.rawAllowLists ?? {});
     const writeSetting = useSettingActionWriter();
+    const save = async (key: ListKey, selected: string[] | null) => {
+        try {
+            const result = await writeSetting(ACTIONS_CREATE_SESSION_SETTINGS.settings[key], selected);
+            if (!result.ok) presentSettingWriteFailure(result);
+        } catch (error) { presentSettingWriteFailure(error); }
+    };
     return <>{withItemGroupDividers((['allowedRoleIds', 'allowedAgentTargetKeys'] as const).map((key) => (
         <AllowListField key={key} listKey={key} selected={lists[key]} disabled={props.disabled}
-            onChange={(selected) => { void writeSetting(ACTIONS_CREATE_SESSION_SETTINGS.settings[key], selected); }} />
+            onChange={(selected) => { void save(key, selected); }} />
     )), { first: false, last: props.showDivider === false })}</>;
 }
 
