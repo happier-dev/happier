@@ -42,7 +42,10 @@ import {
 } from '@happier-dev/protocol/plugins/ui';
 
 import { PluginSurfaceInteractionBoundary } from '@/components/plugins/shared/PluginSurfaceInteractionBoundary';
-import { PluginSettingDaemonSecretField } from '@/components/settings/plugins/detail/PluginDetailGenericSettingsSection';
+import {
+    PluginSettingDaemonSecretField,
+    presentAccountPluginSecretCleanupWarning,
+} from '@/components/settings/plugins/detail/PluginDetailGenericSettingsSection';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { isSegmentedChoiceOptionCount, SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -1194,6 +1197,8 @@ export function DeclarativePluginSurface(props: Readonly<{
                 fieldId,
                 mutation,
                 ...(writeCurrentness ? { isCurrent: writeCurrentness } : {}),
+            }).then((result) => {
+                if (props.accountLifetime?.isCurrent()) presentAccountPluginSecretCleanupWarning(result);
             });
         };
         const settingsState = scopedSettings?.state ?? EMPTY_DECLARATIVE_SCOPED_SETTINGS_STATE;

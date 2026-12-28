@@ -44,6 +44,7 @@ import {
     type ScopedPluginSettingsMutation,
     type ScopedPluginSettingsScope,
     type ScopedPluginSettingsTarget,
+    type ScopedPluginSettingsWriteResult,
 } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
 import {
     projectScopedPluginSettingsField,
@@ -87,6 +88,12 @@ const stylesheet = StyleSheet.create(() => ({
 
 const ACCOUNT_PLUGIN_SETTINGS_SCOPE: ScopedPluginSettingsScope = Object.freeze({ kind: 'account' });
 const DAEMON_PLUGIN_SETTINGS_SCOPE: ScopedPluginSettingsScope = Object.freeze({ kind: 'daemon' });
+
+export function presentAccountPluginSecretCleanupWarning(result: ScopedPluginSettingsWriteResult | null): void {
+    if (result?.cleanup === 'incomplete') {
+        Modal.alert(t('common.warning'), t('settingsPlugins.accountDataErase.savedSecretKept'));
+    }
+}
 
 function compareSettingsFields(
     left: PluginProjectionEditableSettingField,
@@ -523,6 +530,7 @@ function PluginSettingAccountSecretField(props: Readonly<{
                 || operationIdRef.current !== operationId
                 || !accountScopeIsCurrent()
             ) return;
+            presentAccountPluginSecretCleanupWarning(result);
             if (result?.status === 'declined') {
                 setSaving(false);
                 return;

@@ -288,6 +288,7 @@ const PluginSettingsAdministrationAccountSecretMutationResultDataV1Schema = lazy
   target: PluginSettingsAdministrationAccountTargetV1Schema,
   revision: ExpectedRevisionSchema,
   application: PluginSettingsAdministrationLiveApplicationV1Schema,
+  cleanup: z.optional(z.literal('incomplete')),
 }));
 const PluginSettingsAdministrationDaemonSecretDeleteResultDataV1Schema = lazyZodSchema(() => z.strictObject({
   localId: PluginSettingFieldIdV2Schema,
@@ -327,8 +328,8 @@ export function readDaemonPluginSecretConflictDetailsV1(code: string | undefined
 
 /**
  * The public administration result vocabulary is action-specific and closed.
- * Secret actions can carry only custody, current target, status, and revision;
- * no raw secret material has a schema path.
+ * Secret actions expose custody, target, status, revision and any incomplete
+ * cleanup. The schema has no field for secret material.
  */
 export const PluginSettingsAdministrationActionOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({

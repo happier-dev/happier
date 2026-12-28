@@ -4678,6 +4678,12 @@ Settings publication. If the requester cannot use that publication, the Action
 returns `permission_denied`. The shared Machine's sign-in supplies no custody
 for a guest's request.
 
+In 0.3 development, the App's successful Account secret mutation receipt can
+include `cleanup: 'incomplete'` when cleanup of a Saved Secret fails after the
+binding change has committed. The App keeps the mutation result and points the
+person to Saved Secrets. This optional field is part of the matching 0.3 Action
+schema for Account secret mutations.
+
 Portable artifacts use the SDK's existing universal CommonJS compiler (including
 its Node-builtin rejection), the UI's existing client executable module host,
 and the CLI's existing plugin module loader. Hermes compiles the app evaluator's

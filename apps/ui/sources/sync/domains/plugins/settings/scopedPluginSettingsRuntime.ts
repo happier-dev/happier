@@ -66,7 +66,7 @@ import {
     type ScopedPluginSettingsWatchInput,
 } from './scopedPluginSettingsAdapter';
 import {
-    cleanupErasedAccountPluginSecretResources,
+    cleanupAccountPluginSecretResources,
     createAccountPluginSecretSettingsAdapter,
     eraseAccountPluginSecretSettingsBindings,
     type AccountPluginSecretSettingsBoundary,
@@ -333,7 +333,7 @@ export async function eraseCurrentAccountPluginSecretBindings(input: Readonly<{
             }, { rebaseOnConflict: false, observeOutcome: true });
             if (result.status === 'conflict') return { status: 'conflict' };
             if (result.status === 'outcomeUnknown') return { status: 'outcomeUnknown' };
-            const cleanup = await cleanupErasedAccountPluginSecretResources(resourcesToDelete, ref =>
+            const cleanup = await cleanupAccountPluginSecretResources(resourcesToDelete, ref =>
                 deletePluginCreatedResource(account.accountLifetime.scope, ref, () => {
                     input.signal?.throwIfAborted();
                     account.assertCurrent();
