@@ -104,7 +104,7 @@
 .ed--scenes .ed-spot--wide .ed-spot__text h3 { max-width: 21ch; margin-inline: auto; font-size: var(--t1); line-height: 1.08; letter-spacing: -.042em; }
 .ed--scenes .ed-spot--wide .ed-spot__text > p { max-width: 68ch; margin-inline: auto; }
 .ed--scenes .ed-spot--wide .ed-spot__fig { margin-inline: calc(-1 * min(var(--out) - var(--gutter), 60px)); }
-.ed--scenes .ed-spot--wide .ed-spot__pic > .ed-fit { width: min(100%, var(--nat-w) * 1.1px); margin-inline: auto; }
+.ed--scenes .ed-spot--wide :is(.ed-spot__pic, .ed-spot__pic > .only-wide) > .ed-fit { width: min(100%, var(--nat-w) * 1.1px); margin-inline: auto; }
 .ed--scenes .ed-spot--wide > .ed-spot__pts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 18px 48px; margin: 0; max-width: none; }
 /* What scenes are made of */
 .ed--scenes .mk svg { fill: currentColor; }

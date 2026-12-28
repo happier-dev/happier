@@ -374,7 +374,7 @@
   visibility: hidden; opacity: 0; transition: opacity .3s var(--ease-out), visibility 0s .3s; }
 .ed--workflows .wfa__panel[data-on] { visibility: visible; opacity: 1; transition: opacity .3s var(--ease-out); }
 .ed--workflows .wfa__panel--quiet { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
-.ed--workflows .wfa__copy h3 { margin: 0; font-size: clamp(22px, 2vw, 28px); font-weight: 400; line-height: 1.15; letter-spacing: -0.026em; color: var(--fg); text-wrap: balance; }
+.ed--workflows .wfa__copy h3 { margin: 0; font-size: var(--t2); font-weight: 400; line-height: 1.15; letter-spacing: -0.026em; color: var(--fg); text-wrap: balance; }
 .ed--workflows .wfa__copy p { margin: 12px 0 0; max-width: 44ch; font-size: var(--fs-lede); line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
 .ed--workflows .wfa__copy .wf-more { margin-top: 16px; }
 .ed--workflows .wfa__ui { width: 100%; max-width: 520px; justify-self: center; }
@@ -470,55 +470,67 @@
 .ed--workflows .wfm__head b { font-size: 15px; font-weight: 600; }
 .ed--workflows .wfm__head small { font-size: 12px; color: var(--fg-3); }
 .ed--workflows .wfm__map { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 12px 16px 6px; list-style: none; counter-reset: wfm; }
-.ed--workflows .wfm__node { position: relative; display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 11px 12px; border-radius: 12px; background: var(--aui-fill); }
-.ed--workflows .wfm__node--gate { background: color-mix(in srgb, var(--sun) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sun) 40%, transparent); }
+.ed--workflows .wfm__node { min-width: 0; }
+.ed--workflows .wfm__node button { position: relative; display: flex; align-items: flex-start; gap: 10px; width: 100%; height: 100%; padding: 11px 12px; border-radius: 12px; text-align: left; color: inherit; background: var(--aui-fill); transition: box-shadow .2s; }
+.ed--workflows .wfm__node button:hover { box-shadow: inset 0 0 0 1px var(--line-2); }
+.ed--workflows .wfm__node--gate button { background: color-mix(in srgb, var(--sun) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sun) 40%, transparent); }
 .ed--workflows .wfm__g { display: grid; flex: none; place-items: center; width: 22px; height: 22px; color: var(--fg-2); }
 .ed--workflows .wfm__node--gate .wfm__g { color: var(--attention); }
 .ed--workflows .wfm__t { display: grid; gap: 1px; min-width: 0; }
-.ed--workflows .wfm__t small { font-size: 11px; color: var(--fg-3); }
+.ed--workflows .wfm__t small { font-size: 12.5px; color: var(--fg-3); }
 .ed--workflows .wfm__node--gate .wfm__t small { color: var(--attention); }
-.ed--workflows .wfm__t b { font-size: 13.5px; font-weight: 600; line-height: 1.3; }
-.ed--workflows .wfm__t span { font-size: 12px; color: var(--fg-3); }
-.ed--workflows .wfm__pin { position: absolute; top: -8px; right: -6px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50% 50% 50% 4px; font: 600 10px/1 var(--sans); color: #fff; background: #6d5bd0; box-shadow: 0 0 0 2px var(--aui-bg); }
-.ed--workflows .wfm__branch { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 16px 12px; font-size: 12px; color: var(--fg-3); }
+.ed--workflows .wfm__t b { font-size: 15px; font-weight: 600; line-height: 1.3; }
+.ed--workflows .wfm__t span { font-size: 13px; color: var(--fg-3); }
+.ed--workflows .wfm__pin { transform: scale(0); transition: transform .3s cubic-bezier(.2, .9, .25, 1.4); position: absolute; top: -8px; right: -6px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50% 50% 50% 4px; font: 600 10px/1 var(--sans); color: #fff; background: #6d5bd0; box-shadow: 0 0 0 2px var(--aui-bg); }
+.ed--workflows .wfm__node button[aria-pressed="true"] .wfm__pin { transform: none; }
+.ed--workflows .wfm__branch { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 16px 12px; font-size: 13px; color: var(--fg-3); }
 .ed--workflows .wfm__cmt { display: grid; gap: 6px; margin: 0 16px 16px; padding: 12px; border-radius: 12px; background: var(--aui-menu); box-shadow: var(--aui-menu-sh); }
 .ed--workflows .wfm__who { display: flex; align-items: center; gap: 8px; margin: 0; }
 .ed--workflows .wfm__who i { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font: 600 10px/1 var(--sans); font-style: normal; color: #fff; background: #6d5bd0; }
 .ed--workflows .wfm__who b { font-size: 13px; font-weight: 600; }
 .ed--workflows .wfm__who small { font-size: 12px; color: var(--fg-3); }
-.ed--workflows .wfm__say { margin: 0; font-size: 13px; line-height: 1.5; color: var(--fg); }
+.ed--workflows .wfm__say { min-height: 1.5em; margin: 0; font-size: 15px; line-height: 1.5; color: var(--fg); }
 /* Phones: three nodes in one column (Trigger, Approval gate, Deploy) and the comment under them. */
 @media (max-width: 720px) {
   .ed--workflows .wfm-stage { padding: 14px 10px; }
   .ed--workflows .wfm__map { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 12px 4px; }
   .ed--workflows .wfm__node--wide { display: none; }
-  .ed--workflows .wfm__node { padding: 9px 11px; }
+  .ed--workflows .wfm__node button { padding: 9px 11px; }
   .ed--workflows .wfm__head { padding: 12px 12px 2px; }
   .ed--workflows .wfm__branch { padding: 6px 12px 10px; }
   .ed--workflows .wfm__cmt { margin: 0 12px 12px; }
 }
 
-/* ── PR checks and check-first Runs (#pr-checks-and-check-first): a Run card, its facts on one sheet, actions last. ───── */
-.wfc .aui-run { padding-bottom: 10px; }
-.wfc .aui-body { padding-top: 4px; }
-
 /* ── The live scenes (src/r11/scenes/workflows) ── */
-.ed--workflows { --opencode: #c9c3b8; }
-:root[data-theme="light"] .ed--workflows { --opencode: #57534c; }
+.ed--workflows { --opencode: #c9c3b8; --when: #7fd1c4; --what: #a9b6ff; }
+:root[data-theme="light"] .ed--workflows { --opencode: #57534c; --when: #0b7568; --what: #3b4fc4; }
+.ed--workflows .sg { display: block; width: 24px; height: 24px; }
+/* Which part of the page a chapter belongs to: the sign and colour of automations, of workflows, or of runs */
+.ed--workflows .ed-head > .ed-eyebrow { display: flex; align-items: center; justify-content: center; gap: 9px; margin: 0 0 18px; font: 500 16.5px/1 var(--sans); letter-spacing: -.012em; text-transform: none; color: var(--part, var(--fg-3)); }
+.ed--workflows .ed-head > .ed-eyebrow::before { content: ""; width: 20px; height: 20px; background: currentColor; -webkit-mask: var(--sign) center / contain no-repeat; mask: var(--sign) center / contain no-repeat; }
+.ed--workflows :is(#anywhere, #week, #sentence, #pr-checks-and-check-first) { --part: var(--when); --sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E"); }
+.ed--workflows :is(#program, #between, #one-run, #side-by-side, #in-session, #gate, #approvals, #patterns, #recipes) { --part: var(--what); --sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='3' width='20' height='4.6' rx='1.5'/%3E%3Crect x='2' y='9.7' width='9' height='4.6' rx='1.5'/%3E%3Crect x='13' y='9.7' width='9' height='4.6' rx='1.5'/%3E%3Crect x='2' y='16.4' width='20' height='4.6' rx='1.5'/%3E%3C/svg%3E"); }
+.ed--workflows :is(#every-run, #runs, #more) { --sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12h4l3 7 4-14 3 7h4'/%3E%3C/svg%3E"); }
 .ed--workflows .mk--opencode { color: var(--opencode); }
 /* One sentence, and the workflow its words turn into */
 .ed--workflows .sp { position: relative; width: 100vw; margin-left: calc(50% - 50vw); padding: 0 var(--gutter); text-align: center; }
-.ed--workflows .sp__c { position: absolute; left: 0; top: 0; width: 100%; height: 440px; }
-.ed--workflows .sp__q { position: absolute; z-index: 1; inset: 0 var(--gutter) auto; height: 400px; margin: 0; display: flex; flex-wrap: wrap; align-content: center; justify-content: center; gap: 0 .24em; font-size: clamp(30px, min(4.9vw, 9svh), 92px); font-weight: 400; line-height: 1.13; letter-spacing: -.045em; color: var(--fg); pointer-events: none; }
+.ed--workflows .sp__c { position: absolute; left: 0; top: 0; width: 100%; height: 372px; }
+.ed--workflows .sp__q { position: absolute; z-index: 1; inset: 0 var(--gutter) auto; height: 250px; max-width: 1400px; margin: 0 auto; display: flex; flex-wrap: wrap; align-content: center; justify-content: center; gap: 0 .24em; font-size: var(--t1); font-weight: 400; line-height: 1.13; letter-spacing: -.045em; color: var(--fg); pointer-events: none; }
 .ed--workflows .sp__q span { display: block; white-space: nowrap; transform-origin: 0 0; opacity: 0; will-change: transform; }
+.ed--workflows .sp__q span:first-child, .ed--workflows .sp__p span:first-child b { color: var(--when); }
+.ed--workflows .sp__p { position: relative; display: grid; grid-template-columns: 1fr 4fr; margin: 0; font-size: 15px; color: var(--fg-3); }
+.ed--workflows .sp__p span { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.ed--workflows .sp__p span + span::before, .ed--workflows .sp__p span + span::after { content: ""; flex: 1; height: 1px; margin: 0 14px; background: var(--line-2); }
+.ed--workflows .sp__p span + span b { color: var(--what); }
+.ed--workflows .sp__p b { font-weight: 500; }
 .ed--workflows .sp__q .rest { opacity: 0; font-style: normal; }
-.ed--workflows .sp ol { position: relative; list-style: none; margin: 0; padding: 0; height: 440px; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
-.ed--workflows .sp li { display: grid; grid-template-rows: 64px 260px 1fr; justify-items: center; min-width: 0; }
+.ed--workflows .sp ol { position: relative; list-style: none; margin: 0; padding: 0; height: 350px; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.ed--workflows .sp li { display: grid; grid-template-rows: 46px 232px 1fr; justify-items: center; min-width: 0; }
 .ed--workflows .sp li > b { align-self: end; font-size: clamp(16px, 1.5vw, 22px); font-weight: 400; line-height: 1.13; letter-spacing: -.045em; white-space: nowrap; color: var(--fg); }
-.ed--workflows .sp__n { align-self: center; display: grid; justify-items: center; gap: 52px; }
-.ed--workflows .sp__n > :is(.mk, canvas) { box-sizing: content-box; width: 34px; height: 34px; padding: 12px; border-radius: 50%; background: var(--bg); transition: opacity .3s; }
+.ed--workflows .sp__n { align-self: center; display: grid; justify-items: center; gap: 26px; }
+.ed--workflows .sp__n > :is(.mk, canvas, .sg) { box-sizing: content-box; width: 34px; height: 34px; padding: 12px; border-radius: 50%; background: var(--bg); transition: opacity .3s; }
 .ed--workflows .sp__n--3 > .mk { width: 28px; height: 28px; padding: 9px; }
-.ed--workflows .sp li:not([data-s="run"], [data-s="done"]) .sp__n > :is(.mk, canvas) { opacity: .4; }
+.ed--workflows .sp li:not([data-s="run"], [data-s="done"]) .sp__n > :is(.mk, canvas, .sg) { opacity: .4; }
 .ed--workflows .sp .go { height: 54px; padding: 0 24px; border-radius: 27px; font-size: 17px; font-weight: 500; white-space: nowrap; transition: background .3s, color .3s, box-shadow .3s; }
 .ed--workflows .sp li[data-s="you"] .go { background: var(--sun); color: var(--on-sun, #1c1204); box-shadow: 0 0 0 8px color-mix(in srgb, var(--sun) 18%, transparent); }
 :root[data-theme="dark"] .ed--workflows .sp li[data-s="you"] .go { color: #1c1204; }
@@ -528,10 +540,334 @@
 .ed--workflows .sp li em { display: block; font-style: normal; font-size: 16px; font-weight: 500; color: var(--fg); opacity: 0; transition: opacity .35s; }
 .ed--workflows .sp li:is([data-s="done"], [data-s="you"]) em { opacity: 1; }
 .ed--workflows .sp li[data-s="you"] em { color: var(--attention); }
-.ed--workflows .sp__k { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 30px; }
+.ed--workflows .sp__k { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 18px; }
 .ed--workflows :is(.sp__k, .wd__k) button { min-height: 42px; padding: 0 16px; border-radius: 13px; font-size: 15px; font-weight: 500; color: var(--fg-3); transition: background .25s, color .25s; }
 .ed--workflows :is(.sp__k, .wd__k) button:hover { color: var(--fg); }
 .ed--workflows :is(.sp__k, .wd__k) button[aria-pressed="true"] { background: var(--fill-2); color: var(--fg); }
+/* The two parts, side by side */
+.ed--workflows .pt { display: grid; grid-template-columns: 1fr 1fr; padding: 0 max(var(--gutter), (100vw - 1420px) / 2); }
+.ed--workflows .pt__h { --part: var(--when); padding: 8px clamp(28px, 4vw, 72px) 8px 0; }
+.ed--workflows .pt__h--what { --part: var(--what); padding: 8px 0 8px clamp(28px, 4vw, 72px); border-left: 1px solid var(--line-2); }
+.ed--workflows .pt__q { margin: 0; font-size: 18px; color: var(--fg-3); }
+.ed--workflows .pt h3 { margin: 4px 0 0; font-size: var(--t2); font-weight: 400; line-height: 1.1; letter-spacing: -.04em; color: var(--part); }
+.ed--workflows .pt__q + h3 + p { max-width: 52ch; margin: 12px 0 0; font-size: 18px; line-height: 1.5; color: var(--fg-2); }
+.ed--workflows .pt__m { margin: 8px 0 0; font-size: 16.5px; font-weight: 500; }
+.ed--workflows .pt__m a { color: var(--part); }
+.ed--workflows .pt__m a:hover { text-decoration: underline; text-underline-offset: 4px; }
+.ed--workflows .pt__l { margin: 24px 0 14px; font-size: 14.5px; color: var(--fg-3); }
+.ed--workflows .pt :is(ul, ol) { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px 20px; }
+.ed--workflows .pt__h--when ul { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.ed--workflows .pt ol { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 24px; }
+.ed--workflows .pt__h--what > div { display: grid; grid-template-columns: 5fr 4fr; gap: 28px; }
+.ed--workflows .pt__h--what ul { display: flex; flex-wrap: wrap; gap: 12px 18px; }
+.ed--workflows .pt li { display: flex; align-items: center; gap: 11px; font-size: 16.5px; line-height: 1.25; color: var(--fg-2); transition: color .35s; }
+.ed--workflows .pt__h--what ul li { font-size: 15px; gap: 8px; }
+.ed--workflows .pt li > :is(svg, canvas) { flex: none; width: 30px; height: 30px; fill: currentColor; transition: color .35s; }
+.ed--workflows .pt__h--what li > svg { width: 22px; height: 22px; }
+.ed--workflows .pt li > .sg { fill: none; width: 26px; height: 26px; }
+.ed--workflows .pt small { display: block; margin-top: 2px; font-size: 13.5px; color: var(--fg-3); }
+.ed--workflows .pt li[data-on] { color: var(--part); }
+.ed--workflows .pt__e { grid-column: 1 / -1; min-height: 1.5em; margin: 32px 0 0; text-align: center; text-wrap: balance; font-size: var(--t3); letter-spacing: -.024em; color: var(--fg-2); }
+.ed--workflows .pt__e b { font-weight: 400; color: var(--when); }
+/* The same "when" on very different things */
+.ed--workflows .aw__k { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 0 var(--gutter); }
+.ed--workflows .aw__k button { display: inline-flex; align-items: center; gap: 9px; height: 44px; padding: 0 17px; border-radius: 13px; font-size: 16px; font-weight: 500; color: var(--fg-3); transition: background .25s, color .25s; }
+.ed--workflows .aw__k :is(.sg, .aw__o) { width: 20px; height: 20px; }
+.ed--workflows .aw__k button:hover { color: var(--fg); }
+.ed--workflows .aw__k button[aria-pressed="true"] { background: color-mix(in srgb, var(--when) 17%, transparent); color: var(--when); }
+.ed--workflows .aw__o { --k: 72; flex: none; display: block; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+.ed--workflows .aw__o circle { opacity: .28; }
+.ed--workflows .aw__o circle + circle { opacity: 1; stroke-dasharray: 72 100; transform: rotate(-90deg); transform-origin: center; }
+.ed--workflows .aw__n { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 14px; min-height: 1.4em; margin: 12px 0 22px; padding: 0 var(--gutter); font-size: 16.5px; color: var(--fg-3); }
+.ed--workflows .aw__n b { font-weight: 500; color: var(--fg); }
+.ed--workflows .aw__f { display: grid; grid-template-columns: minmax(0, 1fr) 440px minmax(0, 1fr); align-items: center; gap: clamp(12px, 2vw, 44px); padding: 0 clamp(12px, 1.6vw, 36px); }
+.ed--workflows .aw__side { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ed--workflows .aw__p { display: grid; justify-items: center; align-content: start; min-width: 0; height: 142px; padding: 16px 6px 0; border-radius: 20px; text-align: center; color: var(--fg-3); transition: background .25s, color .3s; }
+.ed--workflows .aw__p:hover { background: var(--fill); }
+.ed--workflows .aw__g { position: relative; width: 44px; height: 44px; }
+.ed--workflows .aw__g > :is(canvas, svg:first-child) { display: block; width: 44px; height: 44px; fill: currentColor; transition: transform .5s cubic-bezier(.2, .9, .25, 1.4); }
+.ed--workflows .aw__g > svg:first-child:not(.aw__o) { padding: 5px; box-sizing: border-box; }
+.ed--workflows .aw__g .aw__o { position: absolute; right: -15px; top: -9px; box-sizing: content-box; padding: 3px; border-radius: 50%; background: var(--bg); color: var(--when); transform: scale(0); transition: transform .4s cubic-bezier(.2, .9, .25, 1.4); }
+.ed--workflows .aw__p[data-on] .aw__o { transform: none; }
+.ed--workflows .aw__p .aw__o circle + circle { stroke-dasharray: calc(var(--k, 0) * 100) 100; }
+.ed--workflows .aw__o path { transform: rotate(calc(var(--k, .25) * 360deg)); transform-origin: center; }
+.ed--workflows .aw__k .aw__o path, .ed--workflows .aw__t .aw__o path { transform: rotate(75deg); }
+.ed--workflows .aw__p b { margin-top: 13px; max-width: 100%; font-size: 16px; font-weight: 500; line-height: 1.25; letter-spacing: -.014em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg-2); }
+.ed--workflows .aw__p small { margin-top: 4px; max-width: 19ch; font-size: 14px; line-height: 1.3; }
+.ed--workflows .aw__p[data-on] { color: var(--fg-2); }
+.ed--workflows .aw__p[data-on] small { color: var(--when); }
+.ed--workflows .aw__p[data-lit] { background: color-mix(in srgb, var(--when) 20%, transparent); }
+.ed--workflows .aw__p[data-lit] :is(b, small) { color: var(--fg); }
+.ed--workflows .aw__p[data-lit] .aw__g > :first-child { transform: scale(1.12); }
+.ed--workflows :is(.aw__p, .aw__a button)[data-lit] .aw__o { color: var(--fg); }
+.ed--workflows :is(.aw__p, .aw__a button)[data-event]:not([data-lit]) .aw__o circle { opacity: 1; stroke-dasharray: 4 7.9; }
+.ed--workflows .aw__s { height: 442px; padding: 22px 22px 0; overflow: hidden; border-radius: 22px; background: var(--card); box-shadow: var(--rise); }
+.ed--workflows .aw__h { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 14.5px; color: var(--fg-3); }
+.ed--workflows .aw__h b { font-size: 17px; font-weight: 500; color: var(--fg); }
+.ed--workflows .aw__h span { margin-left: auto; }
+.ed--workflows .aw__a { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 16px 0 18px; }
+.ed--workflows .aw__a button { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 56px; padding: 7px 10px; border-radius: 13px; text-align: left; font-size: 14px; line-height: 1.3; color: var(--fg-3); background: var(--fill); transition: background .25s, opacity .25s; }
+.ed--workflows .aw__a button .aw__o { color: var(--when); }
+.ed--workflows .aw__a .aw__o circle + circle { stroke-dasharray: calc(var(--k, 0) * 100) 100; }
+.ed--workflows .aw__a b { display: block; font-weight: 500; color: var(--fg); }
+.ed--workflows .aw__a button[data-lit] { background: color-mix(in srgb, var(--when) 24%, transparent); }
+.ed--workflows .aw__a button[aria-pressed="false"] { opacity: .5; }
+.ed--workflows .aw__a button[aria-pressed="false"] .aw__o { color: var(--fg-3); }
+.ed--workflows .aw__t { list-style: none; margin: 0; padding: 16px 0 0; border-top: 1px solid var(--line); }
+.ed--workflows .aw__t li { padding-bottom: 16px; animation: aw-in .5s cubic-bezier(.2, .8, .2, 1); }
+.ed--workflows .aw__t li span { display: flex; align-items: center; gap: 7px; font-size: 14px; color: var(--when); }
+.ed--workflows .aw__t .aw__o { width: 16px; height: 16px; }
+.ed--workflows .aw__t p { margin: 4px 0 0; font-size: 16px; line-height: 1.4; color: var(--fg); }
+@keyframes aw-in { from { opacity: 0; margin-top: -58px; } }
+/* A real workflow: the program on one side, the step at work on the other, and every night of it below */
+.ed--workflows #program { --claude: #f0a07c; --codex: #ffffff; --opencode: #d8d2c6; --part: #b8c3ff; overflow: clip; margin-top: clamp(104px, 12.5vw, 184px); padding: clamp(72px, 4.6vw, 88px) 0 0; background: #17205c; color: #fff; }
+.ed--workflows #program .ed-head { margin-bottom: 30px; }
+.ed--workflows #program h2 { color: #fff; }
+.ed--workflows #program .ed-lede { color: #c9d2ff; }
+.ed--workflows #program + .ed-sec { padding-top: clamp(96px, 9vw, 144px); }
+.ed--workflows .en { --soft: #c9d2ff; --hair: rgba(201, 210, 255, .16); --bar: rgba(201, 210, 255, .1); --ask: #ffc35c; }
+.ed--workflows .en__m { display: grid; grid-template-columns: minmax(0, 9fr) minmax(0, 11fr); gap: clamp(24px, 2.8vw, 52px); max-width: 1360px; margin: 0 auto; padding: 0 var(--gutter); }
+.ed--workflows .en :is(ol, ul) { list-style: none; margin: 0; padding: 0; }
+.ed--workflows .en__p { display: grid; gap: 3px; }
+.ed--workflows .en__p > li { overflow: hidden; border-radius: 10px; background: var(--bar); color: var(--soft); transition: background .3s, color .3s, opacity .3s, height .4s, margin .4s; }
+.ed--workflows .en__p > li > button { display: grid; grid-template-columns: 24px auto minmax(0, 1fr) auto; align-items: center; gap: 0 11px; width: 100%; height: 40px; padding: 0 14px 0 11px; text-align: left; font-size: 16px; color: inherit; }
+.ed--workflows .en__p .sg { width: 21px; height: 21px; }
+.ed--workflows .en__p b { font-weight: 500; letter-spacing: -.014em; white-space: nowrap; }
+.ed--workflows .en__p small { font-size: 14px; opacity: .72; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed--workflows .en__p em { font: 400 14px/1 var(--mono); font-style: normal; letter-spacing: -.02em; color: #9fe0b8; white-space: nowrap; }
+.ed--workflows .en__p > li:hover { background: rgba(201, 210, 255, .17); }
+.ed--workflows .en__p > li[data-s="done"] { color: #fff; }
+.ed--workflows .en__p > li[data-s="run"] { background: #fff; color: #17205c; }
+.ed--workflows .en__p > li[data-s="you"] { background: var(--ask); color: #1c1204; }
+.ed--workflows .en__p > li:is([data-s="you"], [data-s="run"]) em { color: inherit; }
+.ed--workflows .en__p > li[data-s="skip"] { opacity: .5; }
+.ed--workflows .en__p > li[data-s="skip"] b { text-decoration: line-through; text-decoration-thickness: 1px; }
+.ed--workflows .en__p > li[data-s="skip"] em { color: inherit; }
+.ed--workflows .en__p > li[data-look] { box-shadow: inset 0 0 0 1.5px #fff; }
+.ed--workflows .en__p > li[data-off] { height: 0; margin-top: -3px; opacity: 0; }
+.ed--workflows .en__p > li:first-child { background: none; box-shadow: inset 0 0 0 1.5px var(--hair); margin-bottom: 6px; }
+.ed--workflows .en__p > li:first-child .sg { color: #8fe0d2; }
+.ed--workflows .en__p > li[data-s="run"]:first-child { background: #8fe0d2; }
+.ed--workflows .en__p > li[data-s="run"]:first-child .sg { color: inherit; }
+.ed--workflows .en__p > li:last-child { margin-top: 6px; background: none; box-shadow: inset 0 0 0 1.5px var(--hair); }
+.ed--workflows .en__p > li[data-s="run"]:last-child { background: #fff; }
+.ed--workflows .en__l { display: grid; gap: 3px; height: 76px; padding: 0 6px 6px; }
+.ed--workflows .en__l span { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 11px; border-radius: 7px; font-size: 14.5px; background: rgba(201, 210, 255, .12); transition: background .3s, color .3s; }
+.ed--workflows li[data-lanes] .en__l { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ed--workflows .en__l b { font-weight: 500; }
+.ed--workflows .en__l small { margin-left: auto; font: 400 13.5px/1 var(--mono); letter-spacing: -.03em; opacity: .8; }
+.ed--workflows .en__m > div:first-child { position: relative; }
+.ed--workflows .en__v { position: absolute; z-index: 2; right: 8px; top: 0; padding: 5px 9px; border-radius: 8px; font: 400 14px/1 var(--mono); font-style: normal; letter-spacing: -.02em; white-space: nowrap; background: #9fe0b8; color: #0f2a1b; opacity: 0; pointer-events: none; }
+.ed--workflows .en__l .mk { width: 15px; height: 15px; }
+.ed--workflows .en__p > li[data-s="run"] .en__l span { background: rgba(23, 32, 92, .09); }
+.ed--workflows .en__p > li .en__l span[data-k="on"] { background: #f0a07c; color: #1b1206; }
+.ed--workflows .en__p > li .en__l span[data-k="on"] .mk { color: inherit; }
+.ed--workflows .en__p > li .en__l span[data-k="ok"] { background: #9fe0b8; color: #0f2a1b; }
+.ed--workflows .en__p > li .en__l span[data-k="ok"] .mk { color: inherit; }
+.ed--workflows .en__p > li[data-s="run"] .en__l span[data-k=""] .mk { color: inherit; }
+.ed--workflows .en__r { display: flex; flex-direction: column; min-width: 0; }
+.ed--workflows .en__s { height: 326px; overflow: hidden; padding: 18px 26px; border-radius: 16px; background: #0e1540; }
+.ed--workflows .en__s header { display: flex; align-items: center; gap: 11px; margin: 0 0 15px; font-size: 14.5px; color: var(--soft); }
+.ed--workflows .en__s header .sg { width: 22px; height: 22px; }
+.ed--workflows .en__s header b { font-size: 17px; font-weight: 500; color: #fff; }
+.ed--workflows .en__s header small { margin-left: auto; font-size: 14.5px; }
+.ed--workflows .en__s p { margin: 16px 0 0; max-width: 58ch; font-size: 16.5px; line-height: 1.5; color: var(--soft); }
+.ed--workflows .en__s .en__big { margin: 0; font-size: var(--t3); line-height: 1.3; letter-spacing: -.024em; color: #fff; }
+.ed--workflows .en__s mark { padding: 1px 7px; border-radius: 6px; background: rgba(159, 224, 184, .16); color: #9fe0b8; }
+.ed--workflows .en__s pre { margin: 0; font: 400 15px/1.65 var(--mono); letter-spacing: -.02em; color: #e8ecff; overflow: hidden; }
+.ed--workflows .en__s pre span { display: block; margin: 0 -26px; padding: 0 26px; white-space: pre-wrap; transition: background .2s; }
+.ed--workflows .en__s pre span[data-on] { background: rgba(201, 210, 255, .18); }
+.ed--workflows .en__s pre u { text-decoration: none; color: #f0a07c; }
+.ed--workflows .en__s pre i { font-style: normal; color: #9fe0b8; }
+.ed--workflows .en__s pre b { font-weight: 400; color: #a3aee6; }
+.ed--workflows .en__s .en__ret { font-size: 14px; margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--hair); }
+.ed--workflows .en__s .en__ret[data-wait] span { visibility: hidden; }
+.ed--workflows .en__s .en__ask { display: flex; gap: 12px; margin: 0; font-size: 18px; color: #fff; }
+.ed--workflows .en__s .en__ask .mk { margin-top: 3px; }
+.ed--workflows .en__two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 20px !important; }
+.ed--workflows .en__two li { padding: 14px 16px; border-radius: 12px; font-size: 16px; line-height: 1.45; color: var(--soft); background: var(--bar); opacity: .55; }
+.ed--workflows .en__two li b { display: block; margin-bottom: 4px; font-weight: 500; color: #fff; }
+.ed--workflows .en__two li[data-on] { opacity: 1; box-shadow: inset 0 0 0 1.5px #fff; }
+.ed--workflows .en__pk { display: grid; gap: 8px; }
+.ed--workflows .en__pk li { display: grid; grid-template-columns: 22px 70px 100px minmax(0, 1fr) auto; align-items: center; gap: 12px; height: 54px; padding: 0 16px; border-radius: 12px; font-size: 15.5px; color: var(--soft); background: var(--bar); transition: background .3s; }
+.ed--workflows .en__pk li b { font-size: 16.5px; font-weight: 500; color: #fff; }
+.ed--workflows .en__pk li > span { font: 400 14px/1 var(--mono); letter-spacing: -.03em; white-space: nowrap; }
+.ed--workflows .en__pk em { font-style: normal; }
+.ed--workflows .en__pk li[data-ok] em { color: #9fe0b8; }
+.ed--workflows .en__pk li > i:last-child { display: flex; gap: 5px; }
+.ed--workflows .en__pk s { width: 20px; height: 7px; border-radius: 4px; background: rgba(201, 210, 255, .2); }
+.ed--workflows .en__pk s[data-on] { background: #f0a07c; animation: en-on 1s ease-in-out infinite; }
+.ed--workflows .en__pk s[data-no] { background: #ef7f7f; }
+.ed--workflows .en__pk s[data-ok] { background: #9fe0b8; }
+@keyframes en-on { 50% { opacity: .45; } }
+.ed--workflows .en__in { display: grid; gap: 8px; }
+.ed--workflows .en__in li, .ed--workflows .en__try li { padding: 11px 16px; border-radius: 10px; font-size: 16px; color: var(--soft); background: var(--bar); transition: background .3s, color .3s; }
+.ed--workflows .en__in li[data-on] { background: #fff; color: #17205c; }
+.ed--workflows .en__in li[data-ok] { color: #fff; box-shadow: inset 3px 0 #9fe0b8; }
+.ed--workflows .en__try { display: grid; gap: 8px; }
+.ed--workflows .en__try b { display: inline-block; width: 64px; font-weight: 500; color: #fff; }
+.ed--workflows .en__try li[data-no] { box-shadow: inset 3px 0 #ef7f7f; }
+.ed--workflows .en__try li[data-ok] { box-shadow: inset 3px 0 #9fe0b8; }
+.ed--workflows .en__try li[data-off] { opacity: .45; }
+.ed--workflows .en__ch { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px !important; }
+.ed--workflows .en__ch button { height: 46px; padding: 0 18px; border-radius: 13px; font-size: 16px; font-weight: 500; background: rgba(255, 195, 92, .18); color: var(--ask); transition: background .2s, color .2s, opacity .2s; }
+.ed--workflows .en__ch button:is(:hover:not(:disabled), [data-on]) { background: var(--ask); color: #1c1204; }
+.ed--workflows .en__ch button:disabled:not([data-on]) { opacity: .4; }
+.ed--workflows .en__s .en__msg { max-width: none; margin: 0; padding: 18px 20px; border-radius: 12px; font-size: 18px; line-height: 1.6; color: #fff; background: var(--bar); }
+.ed--workflows .en__msg b { display: block; font-size: 15px; font-weight: 500; color: var(--soft); }
+.ed--workflows .en__k { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 24px; margin-top: 18px; }
+.ed--workflows .en__k > div { display: flex; flex-wrap: wrap; align-items: center; gap: 0 2px; }
+.ed--workflows .en__k span { width: 100%; font-size: 14.5px; color: var(--soft); }
+.ed--workflows .en__k button { height: 40px; padding: 0 14px; border-radius: 11px; font-size: 15.5px; font-weight: 500; color: var(--soft); transition: background .2s, color .2s; }
+.ed--workflows .en__k button:first-of-type { margin-left: -14px; }
+.ed--workflows .en__k button:first-of-type[aria-pressed="true"] { margin-left: 0; }
+.ed--workflows .en__k button:hover { color: #fff; }
+.ed--workflows .en__k button[aria-pressed="true"] { background: rgba(201, 210, 255, .2); color: #fff; }
+.ed--workflows .en__e { display: flex; align-items: center; gap: 14px; margin: auto 0 0; padding-top: 14px; font-size: 16px; color: var(--soft); }
+.ed--workflows .en__e b { flex: none; font-size: var(--t3); font-weight: 500; letter-spacing: -.024em; color: #fff; }
+.ed--workflows .en__e span { flex: 1; }
+.ed--workflows .en__e button { flex: none; height: 40px; font-size: 15px; color: var(--soft); text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 1px; transition: opacity .3s; }
+.ed--workflows .en__e button[inert] { opacity: 0; }
+.ed--workflows .en :is(button):focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.ed--workflows .en__n { margin-top: 34px; }
+.ed--workflows .en__n canvas { display: block; width: 100%; height: 118px; }
+.ed--workflows .en__n p { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 28px; margin: 0; padding: 14px var(--gutter) 26px; font-size: 15px; color: var(--soft); background: #0e1540; }
+.ed--workflows .en__n p b { font-weight: 500; color: #fff; }
+.ed--workflows .en__n i { display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 2px; background: var(--c); }
+/* Everything that goes in between */
+.ed--workflows .bt { display: grid; gap: 52px; }
+.ed--workflows .bt h3 { margin: 0 0 24px; font-size: var(--t3); font-weight: 400; letter-spacing: -.026em; color: var(--what); }
+.ed--workflows .bt ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 32px clamp(24px, 3vw, 44px); }
+.ed--workflows .bt li { align-content: start; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 4px 13px; }
+.ed--workflows .bt li .sg { color: var(--what); }
+.ed--workflows .bt li > b { font-size: 17px; font-weight: 500; line-height: 24px; letter-spacing: -.012em; }
+.ed--workflows .bt li p { grid-column: 2; margin: 0; font-size: 15px; line-height: 1.5; color: var(--fg-2); }
+/* The checks of one pull request, and what the workflow does with them */
+.ed--workflows .ck__r { text-align: center; }
+.ed--workflows .ck__r p { margin: 0 0 12px; font-size: 16.5px; color: var(--fg-3); }
+.ed--workflows .ck__r p b { margin-right: 6px; font-weight: 500; color: var(--fg); }
+.ed--workflows .ck__r > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.ed--workflows .ck__r button { height: 44px; padding: 0 16px 0 14px; border-radius: 13px; font: 500 15px/1 var(--mono); letter-spacing: -.02em; color: var(--fg); background: color-mix(in srgb, var(--live) 14%, transparent); transition: background .25s; }
+.ed--workflows .ck__r button::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 10px; border-radius: 50%; background: var(--live); }
+.ed--workflows .ck__r button[aria-pressed="true"] { background: color-mix(in srgb, var(--rose) 22%, transparent); }
+.ed--workflows .ck__r button[aria-pressed="true"]::before { background: var(--rose); }
+.ed--workflows .ck__two { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(32px, 5vw, 88px); margin-top: 40px; }
+.ed--workflows .ck__c { padding: 20px 24px 14px; border-radius: 18px; background: var(--card); box-shadow: var(--rise); transition: opacity .4s; }
+.ed--workflows .ck:not([data-red]) .ck__a--red .ck__c, .ed--workflows .ck[data-red] .ck__a--green .ck__c { opacity: .38; }
+.ed--workflows .ck__c > p { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; margin: 0 0 10px; font-size: 17px; }
+.ed--workflows .ck__c b { font-weight: 500; }
+.ed--workflows .ck__c em { font-style: normal; font-size: 15px; font-weight: 500; color: var(--attention); }
+.ed--workflows .ck__a--green em { color: var(--live); }
+.ed--workflows .ck__c dl { margin: 0; }
+.ed--workflows .ck__c dl > div { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 15.5px; }
+.ed--workflows .ck__c dt { color: var(--fg-3); }
+.ed--workflows .ck__c dd { margin: 0; text-align: right; }
+.ed--workflows .ck__a > h3 { margin: 32px 0 0; font-size: var(--t3); font-weight: 400; line-height: 1.25; letter-spacing: -.026em; }
+.ed--workflows .ck__a > p { margin: 12px 0 0; font-size: 16.5px; line-height: 1.5; color: var(--fg-2); }
+/* Two runs, side by side */
+.ed--workflows .cp { display: grid; grid-template-columns: minmax(0, 4.4fr) minmax(0, 7.6fr); align-items: center; gap: clamp(36px, 4.6vw, 72px); }
+.ed--workflows .cp__w h3 { margin: 0; max-width: 16ch; font-size: var(--t2); font-weight: 400; line-height: 1.1; letter-spacing: -.04em; text-wrap: balance; }
+.ed--workflows .cp__w > p { margin: 18px 0 0; font-size: 18px; line-height: 1.5; color: var(--fg-2); }
+.ed--workflows .cp__c { padding: 18px 26px 22px; border-radius: 18px; background: var(--card); box-shadow: var(--rise); }
+.ed--workflows .cp__k { display: flex; gap: 4px; margin: 0 0 14px -8px; }
+.ed--workflows .cp__k button { height: 42px; padding: 0 16px; border-radius: 13px; font-size: 15.5px; font-weight: 500; color: var(--fg-3); transition: background .2s, color .2s; }
+.ed--workflows .cp__k button[aria-pressed="true"] { background: var(--fill-2); color: var(--fg); }
+.ed--workflows .cp table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 15.5px; }
+.ed--workflows .cp:not([data-v="2"]) table { table-layout: auto; }
+.ed--workflows .cp:not([data-v="2"]) tbody th:not([colspan]) { width: 40%; }
+.ed--workflows .cp caption { padding: 0 0 6px; text-align: left; font-size: 14.5px; color: var(--fg-3); }
+.ed--workflows .cp :is(th, td) { padding: 9px 12px 9px 0; text-align: left; font-weight: 400; vertical-align: top; }
+.ed--workflows .cp thead th { font-size: 17px; font-weight: 500; }
+.ed--workflows .cp thead th span { font-size: 0; }
+.ed--workflows .cp thead em { display: block; font-style: normal; font-size: 14.5px; font-weight: 400; color: var(--live); }
+.ed--workflows .cp [data-bad] { color: var(--rose) !important; }
+.ed--workflows .cp tbody tr + tr { border-top: 1px solid var(--line); }
+.ed--workflows .cp tbody th { color: var(--fg-3); }
+.ed--workflows .cp tbody th[colspan] { padding-top: 16px; font-size: 14.5px; color: var(--fg); }
+.ed--workflows .cp[data-v="0"] :is(th:not([colspan]), td):nth-child(3), .ed--workflows .cp[data-v="1"] :is(th:not([colspan]), td):nth-child(2) { display: none; }
+.ed--workflows .cp[data-v="2"] [data-diff] :is(td, th) { background: color-mix(in srgb, var(--sun) 15%, transparent); box-shadow: -8px 0 color-mix(in srgb, var(--sun) 15%, transparent); }
+.ed--workflows .cp[data-v="2"] [data-diff] td { box-shadow: none; }
+@media (min-width: 1041px) and (max-width: 1320px) {
+  .ed--workflows .aw__f { grid-template-columns: minmax(0, 1fr) 372px minmax(0, 1fr); gap: 10px; padding: 0 10px; }
+  .ed--workflows .aw__side { gap: 4px; }
+  .ed--workflows .aw__p b { font-size: 15px; }
+  .ed--workflows .aw__p small { font-size: 13.5px; }
+  .ed--workflows .aw__s { padding: 18px 16px 0; }
+  .ed--workflows .aw__a { grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 12px 0 14px; }
+  .ed--workflows .aw__a button { min-height: 42px; }
+  .ed--workflows .aw__a b { display: inline; margin-right: 6px; }
+  .ed--workflows .pt :is(ol, ul) li { font-size: 15px; gap: 8px; }
+  .ed--workflows .pt ol { gap: 14px 10px; }
+  .ed--workflows .en__s { padding: 18px 20px; }
+  .ed--workflows .en__s pre { font-size: 13.5px; }
+  .ed--workflows .en__s pre span { margin: 0 -20px; padding: 0 20px; }
+  .ed--workflows .en__s .en__ret { font-size: 13px; }
+  .ed--workflows .en__s p { font-size: 16px; }
+  .ed--workflows .en__k { gap: 12px 10px; }
+  .ed--workflows .en__k button { padding: 0 11px; font-size: 15px; }
+}
+@media (max-width: 1040px) {
+  .ed--workflows .pt { grid-template-columns: minmax(0, 1fr); gap: 56px; }
+  .ed--workflows .pt__h { padding: 0; }
+  .ed--workflows .pt__h--what { padding: 0; border: 0; }
+  .ed--workflows .pt__e { margin-top: 0; min-height: 3em; }
+  .ed--workflows .aw__f { grid-template-columns: 1fr 1fr; gap: 28px 8px; }
+  .ed--workflows .aw__s { grid-area: 1 / 1 / 2 / 3; justify-self: center; width: 100%; max-width: 560px; }
+  .ed--workflows .aw__p { padding-inline: 2px; }
+  .ed--workflows .en__m { grid-template-columns: minmax(0, 1fr); max-width: 720px; }
+  .ed--workflows .en__e { padding-top: 24px; }
+  .ed--workflows .bt ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ed--workflows .cp { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 819px) {
+  .ed--workflows .pt__h--when ul { grid-template-columns: 1fr 1fr; }
+  .ed--workflows .pt ol { grid-template-columns: 1fr 1fr; }
+  .ed--workflows .pt__h--what > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .ed--workflows .pt li { font-size: 16px; }
+  .ed--workflows .pt__q + h3 + p { font-size: 17px; }
+  .ed--workflows .aw__k { display: grid; grid-template-columns: 1fr 1fr; }
+  .ed--workflows .aw__k button { justify-content: center; padding: 0 8px; font-size: 14.5px; gap: 7px; line-height: 1.15; }
+  .ed--workflows .aw__n { min-height: 3em; align-content: start; }
+  .ed--workflows .aw__n span { flex-basis: 100%; text-align: center; }
+  .ed--workflows .aw__f { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .ed--workflows .aw__s { grid-area: 1 / 1; margin-bottom: 14px; padding: 18px 14px 0; }
+  .ed--workflows .aw__p { height: 136px; }
+  .ed--workflows .aw__p:nth-child(n + 7) { display: none; }
+  .ed--workflows .aw__p b { font-size: 15px; }
+  .ed--workflows .aw__p small { font-size: 13.5px; }
+  .ed--workflows .en__p small, .ed--workflows .en__l small { display: none; }
+  .ed--workflows .en__p > li > button { grid-template-columns: 24px minmax(0, 1fr) auto; font-size: 15.5px; }
+  .ed--workflows .en__p em { font-size: 13px; }
+  .ed--workflows .en__s { height: 372px; padding: 16px; }
+  .ed--workflows .en__s pre { font-size: 13px; line-height: 1.6; }
+  .ed--workflows .en__s pre span { margin: 0 -16px; padding: 0 16px; }
+  .ed--workflows .en__s .en__ret { font-size: 13px; }
+  .ed--workflows .en__s p { font-size: 16px; margin-top: 12px; }
+  .ed--workflows .en__pk li { grid-template-columns: 20px minmax(0, 1fr) auto; gap: 2px 10px; height: 60px; align-content: center; padding: 0 12px; }
+  .ed--workflows .en__pk li > span { display: none; }
+  .ed--workflows .en__pk em { grid-area: 2 / 2; font-size: 14.5px; }
+  .ed--workflows .en__pk li > i:last-child { grid-area: 1 / 3 / 3 / 4; align-self: center; }
+  .ed--workflows .en__two { gap: 8px; }
+  .ed--workflows .en__two li { padding: 12px; font-size: 15px; }
+  .ed--workflows .en__ch button { height: 42px; padding: 0 13px; font-size: 15px; }
+  .ed--workflows .en__k { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .ed--workflows .en__k > div { justify-content: space-between; flex-wrap: nowrap; }
+  .ed--workflows .en__k span { width: auto; margin-right: auto; }
+  .ed--workflows .en__k button { padding: 0 11px; font-size: 14.5px; white-space: nowrap; }
+  .ed--workflows .en__k button:first-of-type, .ed--workflows .en__k button:first-of-type[aria-pressed="true"] { margin-left: 0; }
+  .ed--workflows .en__e { flex-wrap: wrap; gap: 0 14px; min-height: 96px; align-content: start; }
+  .ed--workflows .en__e b { flex: 1; }
+  .ed--workflows .en__e span { flex: 1 0 100%; order: 3; }
+  .ed--workflows .bt ul { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .ed--workflows .ck__two { grid-template-columns: minmax(0, 1fr); gap: 56px; }
+  .ed--workflows .cp__c { padding: 14px 16px 18px; }
+  .ed--workflows .cp table { font-size: 14.5px; }
+  .ed--workflows .cp__k button { padding: 0 12px; }
+  .ed--workflows .sp__p { display: none; }
+  .ed--workflows .aw__a { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .ed--workflows .aw__a button { min-height: 42px; }
+  .ed--workflows .aw__a b { display: inline; margin-right: 6px; }
+}
 /* Five lanes and one check */
 .ed--workflows .ln { position: relative; }
 .ed--workflows .ln__c { position: absolute; left: 0; top: 0; width: 100%; height: 580px; }
@@ -546,14 +882,14 @@
 .ed--workflows .ln li button { position: absolute; right: 0; top: 0; height: 40px; padding: 0 14px; border-radius: 12px; font-size: 14.5px; font-weight: 500; color: var(--fg-2); background: var(--bg); box-shadow: 0 0 0 1px var(--line-2); transition: opacity .3s, color .2s; }
 .ed--workflows .ln li button:hover { color: var(--fg); }
 .ed--workflows .ln li button[inert] { opacity: 0; }
-.ed--workflows .ln__r { position: relative; min-height: 2.6em; text-wrap: balance; margin: 40px 0 0; padding: 0 var(--gutter); text-align: center; font-size: clamp(20px, 2vw, 28px); letter-spacing: -.03em; color: var(--fg-2); transition: color .3s; }
+.ed--workflows .ln__r { position: relative; min-height: 1.4em; text-wrap: balance; margin: 26px 0 0; padding: 0 var(--gutter); text-align: center; font-size: var(--t3); letter-spacing: -.03em; color: var(--fg-2); transition: color .3s; }
 .ed--workflows .ln[data-over] .ln__r { color: var(--fg); }
 /* A week, filling up */
 .ed--workflows .wd { padding: 0 var(--gutter); }
-.ed--workflows .wd__s p { margin: 0 0 30px; text-align: center; text-wrap: balance; font-size: clamp(20px, 2vw, 28px); letter-spacing: -.03em; color: var(--fg-3); }
+.ed--workflows .wd__s p { margin: 0 0 24px; text-align: center; text-wrap: balance; font-size: var(--t3); letter-spacing: -.03em; color: var(--fg-3); }
 .ed--workflows .wd__s b { font-weight: 400; color: var(--fg); }
 .ed--workflows .wd__s .wd__e { display: none; }
-.ed--workflows .wd__g { position: relative; height: 620px; margin: 0 calc(-1 * var(--gutter)); padding-top: 52px; overflow: clip; }
+.ed--workflows .wd__g { position: relative; height: 540px; margin: 0 calc(-1 * var(--gutter)); padding-top: 52px; overflow: clip; }
 .ed--workflows .wd__g > :is(ul, .wd__h, .wd__t) { position: absolute; }
 .ed--workflows .wd__g > ul, .ed--workflows .wd__h { inset: 52px 0 0; }
 .ed--workflows .wd ol, .ed--workflows .wd ul { list-style: none; margin: 0; padding: 0; }
@@ -564,7 +900,7 @@
 .ed--workflows .wd__h i { position: absolute; left: 0; right: 0; height: 1px; background: var(--line); }
 .ed--workflows .wd__h span { position: absolute; right: 12px; bottom: 4px; font-style: normal; font-size: 12.5px; color: var(--fg-3); }
 .ed--workflows .wd__t { left: calc(var(--d, 0) * 100% / 7); width: calc(100% / 7); height: 2px; margin-top: 52px; background: var(--sun); z-index: 2; }
-.ed--workflows .wd__g ul li { --hue: var(--fg-3); position: absolute; left: calc(var(--d) * 100% / 7 + 8px); top: calc(var(--h) * 100%); width: calc(100% / 7 - 16px); height: 34px; overflow: hidden; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 11px; font-size: 14px; white-space: nowrap; color: var(--fg-2); background: color-mix(in srgb, var(--live) 13%, var(--bg)); opacity: var(--o, 1); transform: translateY(var(--y, 0)); transition: background .4s, color .4s; }
+.ed--workflows .wd__g ul li { position: absolute; left: calc(var(--d) * 100% / 7 + 8px); top: calc(var(--h) * 100%); width: calc(100% / 7 - 16px); height: 32px; overflow: hidden; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 11px; font-size: 14px; white-space: nowrap; color: var(--fg-2); background: color-mix(in srgb, var(--live) 13%, var(--bg)); opacity: var(--o, 1); transform: translateY(var(--y, 0)); transition: background .4s, color .4s; }
 .ed--workflows .wd__g ul li > :is(svg, canvas) { width: 16px; height: 16px; flex: none; fill: currentColor; position: relative; }
 .ed--workflows .wd__g ul li span { position: relative; overflow: hidden; text-overflow: ellipsis; }
 .ed--workflows .wd__g ul li[data-s="next"] { background: var(--bg); box-shadow: inset 0 0 0 1px var(--line-2); color: var(--fg-3); }
@@ -573,12 +909,12 @@
 .ed--workflows .wd__g ul li[data-s="run"] { z-index: 3; color: var(--fg); background: color-mix(in srgb, var(--sun) 26%, var(--bg)); }
 .ed--workflows .wd__g ul li[data-s="run"]::before { content: ""; position: absolute; inset: 0; background: color-mix(in srgb, var(--sun) 46%, var(--bg)); transform: scaleX(var(--k)); transform-origin: left; }
 .ed--workflows .wd__g ul li[data-off] { visibility: hidden; }
-.ed--workflows .wd__k { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 1200px; margin: 0 auto 34px; }
+.ed--workflows .wd__k { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 1200px; margin: 26px auto 0; }
 .ed--workflows .wd__k button { display: inline-flex; align-items: center; gap: 9px; }
 .ed--workflows .wd__k :is(svg, canvas) { width: 18px; height: 18px; fill: currentColor; }
 .ed--workflows .wd__k button[aria-pressed="false"] { opacity: .7; text-decoration: line-through; text-decoration-color: var(--fg-3); }
 /* Everything stops: the section is the waiting colour, and turns when you answer */
-.ed--workflows #gate { overflow: clip; margin-top: clamp(104px, 12.5vw, 184px); padding: clamp(84px, 9vw, 132px) 0 clamp(56px, 5vw, 80px); background: #f6b04a; color: #1c1204; transition: background .7s, color .7s; }
+.ed--workflows #gate { --part: #6b4300; overflow: clip; margin-top: clamp(104px, 12.5vw, 184px); padding: clamp(84px, 9vw, 132px) 0 clamp(56px, 5vw, 80px); background: #f6b04a; color: #1c1204; transition: background .7s, color .7s; }
 .ed--workflows #gate[data-s="open"] { background: #7fcf9a; }
 .ed--workflows #gate[data-s="stop"] { background: #cfc7ba; }
 .ed--workflows #gate :is(h2, .ed-lede) { color: inherit; }
@@ -588,10 +924,10 @@
 .ed--workflows .gt__w button { height: 42px; margin-left: 4px; padding: 0 16px; border-radius: 13px; font-size: 16.5px; font-weight: 500; color: inherit; transition: background .25s; }
 .ed--workflows .gt__w button:hover { background: rgba(28, 18, 4, .08); }
 .ed--workflows .gt__w button[aria-pressed="true"] { background: #1c1204; color: #ffe7bd; }
-.ed--workflows .gt__a { margin: 34px 0 0; padding: 0 var(--gutter); font-size: clamp(22px, 2.2vw, 32px); line-height: 1.2; letter-spacing: -.034em; }
-.ed--workflows .gt__s { position: relative; height: 540px; margin: 26px 0 18px; }
+.ed--workflows .gt__a { margin: 24px 0 0; padding: 0 var(--gutter); font-size: var(--t3); line-height: 1.25; letter-spacing: -.026em; }
+.ed--workflows .gt__s { position: relative; height: 440px; margin: 18px 0 14px; }
 .ed--workflows .gt__s canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.ed--workflows .gt__b { position: absolute; left: 50%; top: 50%; width: 232px; height: 232px; border-radius: 50%; transform: translate(-50%, -50%); background: #1c1204; color: #ffe7bd; font-size: 40px; letter-spacing: -.045em; transition: transform .5s cubic-bezier(.2, .9, .25, 1.15), background .4s, color .4s, box-shadow .4s; box-shadow: 0 0 0 0 rgba(28, 18, 4, .14); }
+.ed--workflows .gt__b { position: absolute; left: 50%; top: 50%; width: 128px; height: 128px; border-radius: 50%; transform: translate(-50%, -50%); background: #1c1204; color: #ffe7bd; font-size: var(--t3); letter-spacing: -.026em; transition: transform .5s cubic-bezier(.2, .9, .25, 1.15), background .4s, color .4s, box-shadow .4s; box-shadow: 0 0 0 0 rgba(28, 18, 4, .14); }
 .ed--workflows .gt__b b { font-weight: 400; }
 .ed--workflows .gt__b:hover { box-shadow: 0 0 0 14px rgba(28, 18, 4, .14); }
 .ed--workflows .gt__b:active { transform: translate(-50%, -50%) scale(.95); }
@@ -603,11 +939,11 @@
 .ed--workflows .gt__r button[inert] { opacity: 0; }
 /* Ten patterns: one large, ten small */
 .ed--workflows .tn__s { display: grid; grid-template-columns: minmax(0, 1.62fr) minmax(0, 1fr); align-items: center; gap: clamp(28px, 4vw, 72px); padding-right: var(--gutter); }
-.ed--workflows .tn__c { display: block; width: 100%; height: clamp(360px, 35vw, 600px); }
+.ed--workflows .tn__c { display: block; width: 100%; height: clamp(340px, 26vw, 440px); }
 .ed--workflows .tn__w { display: grid; }
 .ed--workflows .tn__w > div { grid-area: 1 / 1; align-self: center; visibility: hidden; opacity: 0; transition: opacity .35s, visibility 0s .35s; }
 .ed--workflows .tn__w > div[data-on] { visibility: visible; opacity: 1; transition: opacity .35s; }
-.ed--workflows .tn__w h3 { font-size: clamp(28px, 2.8vw, 42px); font-weight: 400; line-height: 1.1; letter-spacing: -.04em; }
+.ed--workflows .tn__w h3 { font-size: var(--t2); font-weight: 400; line-height: 1.1; letter-spacing: -.04em; }
 .ed--workflows .tn__w p { max-width: 46ch; margin: 16px 0 0; font-size: 17px; line-height: 1.5; color: var(--fg-2); }
 .ed--workflows .tn__w ul { display: grid; gap: 9px; margin: 20px 0 0; padding: 0; list-style: none; }
 .ed--workflows .tn__w li { display: flex; gap: 11px; font-size: 15.5px; line-height: 1.4; }
@@ -626,34 +962,34 @@
 .ed--workflows .tn__t button[aria-checked="true"] i { opacity: .7; }
 .ed--workflows .tn__n { margin: 26px 0 0; text-align: center; font-size: 15.5px; color: var(--fg-3); }
 /* Every run, sized by how much it needs you */
-.ed--workflows .rw { height: 980px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 82%, transparent); mask-image: linear-gradient(#000 82%, transparent); }
-.ed--workflows .rw__b { display: grid; grid-template-columns: clamp(150px, 17vw, 300px) minmax(0, 1fr); padding: 26px var(--gutter) 30px; }
-.ed--workflows .rw__b > p:first-child { margin: 0; font-size: 16px; color: var(--fg-3); }
-.ed--workflows .rw__b > p > b { display: block; font-weight: 400; font-size: clamp(56px, 7vw, 116px); line-height: .92; letter-spacing: -.06em; color: var(--fg); }
+.ed--workflows .rw { height: 716px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 82%, transparent); mask-image: linear-gradient(#000 82%, transparent); }
+.ed--workflows .rw__b { display: grid; grid-template-columns: 170px minmax(0, 1fr); padding: 14px var(--out) 18px; }
+.ed--workflows .rw__b > p:first-child { margin: 0; padding-top: 14px; font-size: 16px; color: var(--fg-3); }
+.ed--workflows .rw__b > p > b { display: block; font-weight: 400; font-size: var(--t2); line-height: 1; letter-spacing: -.05em; color: var(--fg); }
 .ed--workflows .rw__b ul { list-style: none; margin: 0; padding: 0; min-width: 0; }
 .ed--workflows .rw__b--needs { background: #f6b04a; color: #1c1204; transition: background .6s, color .6s; }
 .ed--workflows .rw__b--needs > p:first-child, .ed--workflows .rw__b--needs > p > b { color: inherit; }
 .ed--workflows .rw[data-calm] .rw__b--needs { background: var(--fill); color: var(--fg-2); }
-.ed--workflows .rw__b--needs li { height: 96px; display: flex; align-items: center; gap: 18px; overflow: hidden; border-bottom: 1px solid rgba(28, 18, 4, .16); transition: height .55s cubic-bezier(.3, .8, .3, 1), opacity .3s, border-color .3s; }
+.ed--workflows .rw__b--needs li { height: 74px; display: flex; align-items: center; gap: 18px; overflow: hidden; border-bottom: 1px solid rgba(28, 18, 4, .16); transition: height .55s cubic-bezier(.3, .8, .3, 1), opacity .3s, border-color .3s; }
 .ed--workflows .rw__b--needs li:last-child { border-color: transparent; }
 .ed--workflows .rw li[data-off] { height: 0; opacity: 0; border-color: transparent; }
-.ed--workflows .rw__b--needs .mk { width: 34px; height: 34px; color: inherit; }
+.ed--workflows .rw__b--needs .mk { width: 26px; height: 26px; color: inherit; }
 .ed--workflows .rw__b--needs li div { flex: 1; min-width: 0; }
-.ed--workflows .rw__b--needs li div b { display: block; font-size: clamp(22px, 2.5vw, 38px); font-weight: 400; line-height: 1.12; letter-spacing: -.038em; }
+.ed--workflows .rw__b--needs li div b { display: block; font-size: var(--t3); font-weight: 500; line-height: 1.2; letter-spacing: -.024em; }
 .ed--workflows .rw__b--needs li div span { font-size: 15px; opacity: .74; }
 .ed--workflows .rw__b--needs li p { flex: none; display: flex; gap: 8px; margin: 0; }
-.ed--workflows .rw__b--needs button { height: 46px; padding: 0 18px; border-radius: 13px; font-size: 15.5px; font-weight: 500; white-space: nowrap; color: #1c1204; background: rgba(28, 18, 4, .1); }
+.ed--workflows .rw__b--needs button { height: 42px; padding: 0 18px; border-radius: 13px; font-size: 15.5px; font-weight: 500; white-space: nowrap; color: #1c1204; background: rgba(28, 18, 4, .1); }
 .ed--workflows .rw__b--needs .go { background: #1c1204; color: #ffe7bd; }
 .ed--workflows .rw__b--needs button:focus-visible { outline: 3px solid #1c1204; outline-offset: 2px; }
-.ed--workflows .rw__z { grid-column: 2; height: 0; margin: 0; overflow: hidden; font-size: clamp(22px, 2.5vw, 38px); letter-spacing: -.038em; opacity: 0; transition: height .55s, opacity .4s; }
-.ed--workflows .rw[data-calm] .rw__z { height: 96px; line-height: 96px; opacity: 1; margin-top: -8px; }
-.ed--workflows .rw__b--work li { position: relative; display: flex; align-items: center; gap: 13px; height: 56px; overflow: hidden; transition: height .55s cubic-bezier(.3, .8, .3, 1), opacity .4s; }
-.ed--workflows .rw__b--work li b { font-size: 19px; font-weight: 500; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed--workflows .rw__z { grid-column: 2; height: 0; margin: 0; overflow: hidden; font-size: var(--t3); letter-spacing: -.024em; opacity: 0; transition: height .55s, opacity .4s; }
+.ed--workflows .rw[data-calm] .rw__z { height: 74px; line-height: 74px; opacity: 1; }
+.ed--workflows .rw__b--work li { position: relative; display: flex; align-items: center; gap: 13px; height: 46px; overflow: hidden; transition: height .55s cubic-bezier(.3, .8, .3, 1), opacity .4s; }
+.ed--workflows .rw__b--work li b { font-size: 17px; font-weight: 500; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ed--workflows .rw__b--work li span { margin-left: auto; font-size: 15px; color: var(--fg-3); white-space: nowrap; }
 .ed--workflows .rw__b--work li i:last-child { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--fill-2); }
 .ed--workflows .rw__b--work li i:last-child::after { content: ""; position: absolute; inset: 0; background: var(--fg); transform: scaleX(var(--k)); transform-origin: left; }
-.ed--workflows .rw__b--done > p > b { font-size: clamp(34px, 3.6vw, 56px); color: var(--fg-2); }
-.ed--workflows .rw__b--done ul { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 2px 26px; padding-top: 6px; }
+.ed--workflows .rw__b--done > p > b { color: var(--fg-2); }
+.ed--workflows .rw__b--done ul { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 2px 26px; padding-top: 14px; }
 .ed--workflows .rw__b--done li { height: 27px; font-size: 14.5px; line-height: 27px; white-space: nowrap; color: var(--fg-3); transition: opacity .5s, color 2s; }
 .ed--workflows .rw__b--done li::before { content: ""; display: inline-block; width: 9px; height: 4px; margin-right: 9px; border: solid var(--live); border-width: 0 0 1.6px 1.6px; transform: translateY(-4px) rotate(-45deg); }
 .ed--workflows .rw__b--done li[data-off] { display: none; }
@@ -678,24 +1014,20 @@
   .ed--workflows .wd__g ul li { padding: 0; justify-content: center; }
   .ed--workflows .wd__g ul li span { display: none; }
 }
-@media (min-width: 1100px) {
-  .ed--workflows #runs-p-run .ed-fit { width: min(100%, 640px) !important; }
-  .ed--workflows #workflows-wall .ed-eco__wall { flex-wrap: nowrap; column-gap: 8px; }
-  .ed--workflows #workflows-wall .ed-eco__fig { width: clamp(96px, 8.4vw, 122px); }
-}
 /* The demos of a chapter, with room to breathe */
 .ed--workflows #recipes .wfr__top, .ed--workflows #recipes .wfr__cli { padding: 0 var(--out); }
 .ed--workflows #recipes .wfr__grid { margin: 0; padding: 4px var(--out) 40px; grid-auto-columns: clamp(min(300px, 78vw), 21vw, 330px); gap: 14px; scroll-padding-inline: var(--out); scrollbar-width: none; }
 @media (min-width: 820px) {
-  .ed--workflows #one-run .ed-loop__fig { margin-right: calc(-1 * var(--out)); }
   .ed--workflows #one-run .ed-layer { --pad: 0px; padding: 0; }
-  .ed--workflows #one-run .ed-layer > .ed-fit { margin-inline: auto 0; }
+  .ed--workflows #one-run .ed-layer > .ed-fit { width: min(100%, var(--nat-w) * 1.1px, 480px * var(--ar, 1.5)); margin-inline: auto; }
+  .ed--workflows #one-run .ed-loop__say h3 { font-size: var(--t2); }
 }
 .ed--workflows #in-session .ed-edge { padding: 0 var(--gutter); }
 .ed--workflows #in-session .wfi { max-width: 1520px; margin: 0 auto; }
 @media (max-width: 819px) {
   .ed--workflows .sp { text-align: left; }
-  .ed--workflows .sp__c, .ed--workflows .sp ol { height: 600px; }
+  .ed--workflows .sp__c { height: 640px; }
+  .ed--workflows .sp ol { height: 600px; }
   .ed--workflows .sp__q { height: 480px; align-content: flex-start; justify-content: flex-start; padding-top: 24px; font-size: clamp(26px, 8.1vw, 44px); line-height: 1.22; }
   .ed--workflows .sp ol { grid-template-columns: minmax(0, 1fr); grid-template-rows: 88px 104px 128px 104px 1fr; }
   .ed--workflows .sp li { grid-template: auto 1fr / 132px minmax(0, 1fr); justify-items: start; align-content: center; column-gap: 16px; }
@@ -714,7 +1046,7 @@
   .ed--workflows .ln li > div { left: var(--gutter); right: calc(var(--gutter) + 26px); top: 34px; }
   .ed--workflows .ln em { font-size: 15px; }
   .ed--workflows .ln li button { top: -34px; }
-  .ed--workflows .wd__g { height: 620px; }
+  .ed--workflows .wd__g { height: 560px; }
   .ed--workflows .wd__d li { padding: 4px 0 0; text-align: center; font-size: 0; }
   .ed--workflows .wd__d li::first-letter { font-size: 16px; }
   .ed--workflows .wd__h span { display: none; }
@@ -725,17 +1057,16 @@
   .ed--workflows .sp__k button { flex: none; padding: 0 11px; font-size: 14px; }
   .ed--workflows .wd__k button { gap: 6px; padding: 0 9px; font-size: 13px; }
   .ed--workflows .wd__k :is(svg, canvas) { width: 16px; height: 16px; }
-  .ed--workflows .gt__s { height: 460px; }
-  .ed--workflows .gt__b { width: 168px; height: 168px; font-size: 30px; }
-  .ed--workflows .gt__w button { padding: 0 12px; font-size: 15px; }
+  .ed--workflows .gt__s { height: 420px; }
+    .ed--workflows .gt__w button { padding: 0 12px; font-size: 15px; }
   .ed--workflows .gt__a { min-height: 2.4em; }
   .ed--workflows .tn__s { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 0 var(--gutter); }
   .ed--workflows .tn__c { width: calc(100% + 2 * var(--gutter)); height: 58vw; margin: 0 calc(-1 * var(--gutter)); }
   .ed--workflows .tn__w > div { align-self: start; }
   .ed--workflows .tn__t { display: flex; gap: 6px; margin-top: 26px; padding: 0 var(--gutter); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding-inline: var(--gutter); }
   .ed--workflows .tn__t button { flex: none; width: 148px; scroll-snap-align: start; }
-  .ed--workflows .rw { height: 1180px; }
-  .ed--workflows .rw__b { grid-template-columns: minmax(0, 1fr); row-gap: 14px; padding-block: 22px 24px; }
+  .ed--workflows .rw { height: 980px; }
+  .ed--workflows .rw__b { grid-template-columns: minmax(0, 1fr); row-gap: 8px; padding-block: 12px 18px; }
   .ed--workflows .rw__b > p:first-child { display: flex; align-items: baseline; gap: 10px; }
   .ed--workflows .rw__b--needs li { height: 126px; flex-wrap: wrap; align-content: center; gap: 10px 14px; }
   .ed--workflows .rw__b--needs li div { flex: 1 1 calc(100% - 60px); }

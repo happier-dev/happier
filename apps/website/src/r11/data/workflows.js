@@ -1,17 +1,25 @@
-// Workflows: say what you want done, and agents run every step, side by side, until the one that is yours. A live scene opens each chapter
-// (../scenes/workflows); the working demos, real screenshots and details follow it, and the reference part closes the page.
-// Accuracy: the one-off journey (#in-session) follows the host Action workflow.run.start (inline definition, origin Session, per-step
-// agentTarget, ordinary start approval) and the built-in Workflows skill. Before-Action checks "run before" an Action. Inbound webhooks are
-// signed GitHub deliveries or a webhook Event source; a conversation starts a Run through its binding. No capacity, timeout or budget promises.
+// Workflows: one page, two parts. Automations say when work starts and can sit on almost anything; Workflows say what happens, any step after
+// another. Then every run in one place. A live scene opens each chapter (../scenes/workflows); demos and screenshots follow, reference closes.
+// Accuracy: step kinds and what holds them together follow packages/protocol/src/workflows/workflowV1.ts; a Code step is JavaScript with
+// `steps`, `input` and `trigger` (apps/cli/src/codeMode/runWorkflowCodeStep.ts, 30 s unless set). The one-off journey (#in-session) follows
+// the host Action workflow.run.start (inline definition, origin Session, per-step agentTarget, ordinary start approval) and the built-in
+// Workflows skill. Before-Action checks "run before" an Action. Inbound webhooks are signed GitHub deliveries or a webhook Event source; a
+// conversation starts a Run through its binding. No capacity, timeout or budget promises.
 import { WORKFLOW_STARTERS } from '../generated/workflow-starters.js';
-import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, composer as auiComposer, run as auiRun, row as auiRow, group as auiGroup, btn as auiBtn, notice as auiNotice } from '../engines/aui.js';
+import { icon as auiIcon, mark as auiMark, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, composer as auiComposer } from '../engines/aui.js';
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { stepRailHTML, armStepRail, stepTabIds } from '../engines/step-rail.js';
 import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
 import { reserveIn, reserveHTML } from '../engines/reserve.js';
+import * as anywhere from '../scenes/workflows/anywhere.js';
+import * as between from '../scenes/workflows/between.js';
+import * as checks from '../scenes/workflows/checks.js';
+import * as compare from '../scenes/workflows/compare.js';
 import * as gate from '../scenes/workflows/gate.js';
 import * as lanes from '../scenes/workflows/lanes.js';
+import * as parts from '../scenes/workflows/parts.js';
+import * as program from '../scenes/workflows/program.js';
 import * as spoken from '../scenes/workflows/spoken.js';
 import * as ten from '../scenes/workflows/ten.js';
 import * as wall from '../scenes/workflows/wall.js';
@@ -32,21 +40,20 @@ const PHONE_REVIEW = { r11: 'workflows/rsheet-R4', size: [780, 1688] };
 
 // The whole Run: header, Map | Steps | Activity, Step 1, the If → Step 2 repair, Step 3 waiting, "Review the result".
 const WHOLE_RUN = [880, 28, 1628, 1468];
-// Activity: header, tabs and all seven timeline rows (If, repair, three changelog lanes, review), ending on empty canvas.
-const TIMELINE = [880, 28, 1628, 988];
-// Sentence view: the GitHub trigger, two parallel lanes, and the first Agent step.
-const TRIGGER = [600, 188, 1680, 1180];
-// Steps 1 and 2 with the If between them, stopping on the gap above Step 3.
-const REPAIR = [880, 260, 1628, 872];
-// R13: the review drawer alone (Step 2 · Changelog lane, Waiting for your review, the result's Version, Summary and
-// Highlights, Use this result and Generate result and continue), so the controls the text names are readable.
-const HELD = [1990, 40, 890, 1500];
-// The failed Run: Run again and Retry step, the failure sentence, the lanes, and What went wrong with its own Retry step.
-const FAILURE = [496, 0, 2384, 1520];
-// The Pre-deploy checks trigger card (Before an Action, Wait for its result, Refuse / Let a person approve) and Step 1.
-const GUARD = [904, 80, 1736, 1736];
-// The Production Environment's Automations section, through "Also runs here".
-const ENV_AUTOMATIONS = [1024, 1812, 1468, 1000];
+// Activity: header, tabs and all seven timeline rows (If, repair, three changelog lanes, review).
+const TIMELINE = [890, 28, 1600, 960];
+// Sentence view: the GitHub trigger, the first step and the two parallel checks, up to the gap above the step card.
+const TRIGGER = [640, 200, 990, 610];
+// Steps 1 and 2 with the If between them, from below the tabs to the gap above Step 3.
+const REPAIR = [890, 278, 1600, 830];
+// The lower half of the review drawer, from a divider: Highlights, Use this result, Generate result and continue.
+const HELD = [2004, 818, 850, 704];
+// The failed step's own panel: what went wrong, Retry step, its conversation and workspace.
+const FAILURE = [2004, 116, 852, 1074];
+// The trigger card alone: Before an Action, Wait for its result, Refuse or Let a person approve.
+const GUARD = [968, 384, 1580, 852];
+// The Production Environment's Automations section, through "Also runs here", with the page around it.
+const ENV_AUTOMATIONS = [1018, 1812, 1480, 1014];
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const dotIcon = (name, size) => `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"></canvas>`;
@@ -655,74 +662,35 @@ function mountApprovals(sec) {
    Product truth: packages/protocol/src/workflows/workMapProjectionV1.ts#projectWorkMapV1 (a read-only map of triggers,
    branches and approval points; no run access, no Machine credentials). Owner ruling 2026-12-07: clients comment on a
    shared Workflow without signing up. One idea: a partner reads the release map and leaves one note on its approval
-   step. Static. */
+   step, and pressing another step moves the note there. */
 const WFM_NODES = [
-  { id: 'trigger', g: 'tag', k: 'Trigger', t: 'Tag pushed', d: 'v* on main' },
-  { id: 'tests', g: 'terminal', k: 'Step', t: 'Run checkout tests', d: 'Agent · CI checks', wide: true },
-  { id: 'approve', g: 'user', k: 'Approval', t: 'Approve release', d: 'A person decides', gate: true },
-  { id: 'deploy', g: 'workflow', k: 'Step', t: 'Deploy to production', d: 'After approval' },
+  { id: 'trigger', g: 'tag', k: 'Trigger', t: 'Tag pushed', d: 'v* on main', say: 'Does a hotfix tag start this too?' },
+  { id: 'tests', g: 'terminal', k: 'Step', t: 'Run checkout tests', d: 'Agent · CI checks', wide: true, say: 'Do these tests cover paying with a voucher?' },
+  { id: 'approve', g: 'user', k: 'Approval', t: 'Approve release', d: 'A person decides', gate: true, say: 'Who approves when the release goes out on a weekend?' },
+  { id: 'deploy', g: 'workflow', k: 'Step', t: 'Deploy to production', d: 'After approval', say: 'Can we get a message when this is done?' },
 ];
 const wfmNode = (n) =>
-  `<li class="wfm__node${n.gate ? ' wfm__node--gate' : ''}${n.wide ? ' wfm__node--wide' : ''}" data-n="${n.id}"><span class="wfm__g">${auiIcon(n.g, 15)}</span><span class="wfm__t"><small>${n.k}</small><b>${n.t}</b><span>${n.d}</span></span>${n.gate ? '<span class="wfm__pin" aria-hidden="true">P</span>' : ''}</li>`;
-const publicMapHTML = () => `<div class="aui wfm" role="img" aria-label="A read-only map of the Release Workflow in a browser, opened without an account: Tag pushed, Run checkout tests, Approve release where a person decides, then Deploy to production, with a client comment pinned to the approval step.">
+  `<li class="wfm__node${n.gate ? ' wfm__node--gate' : ''}${n.wide ? ' wfm__node--wide' : ''}" data-n="${n.id}"><button type="button" aria-pressed="${!!n.gate}"><span class="wfm__g">${auiIcon(n.g, 15)}</span><span class="wfm__t"><small>${n.k}</small><b>${n.t}</b><span>${n.d}</span></span><span class="wfm__pin" aria-hidden="true">P</span></button></li>`;
+const publicMapHTML = () => `<div class="aui wfm" role="group" aria-label="A read-only map of the Release Workflow in a browser, opened without an account: Tag pushed, Run checkout tests, Approve release where a person decides, then Deploy to production. Press a step to move the client’s comment to it.">
   <div class="wfm__url"><span>${auiIcon('globe', 14)}</span><code>happier.dev/w/release-map</code><span class="wfm__ro">${auiIcon('eye', 13)}Read-only</span></div>
   <div class="wfm__head"><b>Release</b><small>Shared by Northwind · no account needed</small></div>
   <ol class="wfm__map">${WFM_NODES.map(wfmNode).join('')}</ol>
   <p class="wfm__branch">${auiIcon('branch', 14)}<span>If the release is not approved, the Run stops and nothing deploys.</span></p>
   <div class="wfm__cmt">
-    <p class="wfm__who"><i>P</i><b>Priya</b><small>Client · on Approve release</small></p>
-    <p class="wfm__say">Who approves when the release goes out on a weekend?</p>
+    <p class="wfm__who"><i>P</i><b>Priya</b><small>Client · on <span data-wfm-on>Approve release</span></small></p>
+    <p class="wfm__say" data-wfm-say aria-live="polite">Who approves when the release goes out on a weekend?</p>
   </div>
 </div>`;
+
+function mountPublicMap(sec) {
+  const nodes = [...sec.querySelectorAll('.wfm__node button')], on = sec.querySelector('[data-wfm-on]'), say = sec.querySelector('[data-wfm-say]');
+  nodes.forEach((b, i) => { b.onclick = () => { nodes.forEach((n) => n.setAttribute('aria-pressed', String(n === b))); on.textContent = WFM_NODES[i].t; say.textContent = WFM_NODES[i].say; }; });
+}
 
 /* ── Runs (#runs): the real Runs surfaces as focused crops: Runs › Now (Needs you first, then the Automation slots on
    every Machine), one Workflow's Runs table, and a single Run's Steps. */
 const RUNS_NOW = { r11: 'software-factory/runs-now', size: [2880, 1392] };
 const RUNS_LIST = { r11: 'software-factory/runs-list', size: [2880, 1520] };
-
-/* ── PR checks and check-first Runs (#pr-checks-and-check-first): a failing check on a watched PR head opens an
-   investigation Run; a check-first Run with nothing to do settles as Skipped with zero agent turns. Truth: the Investigate a
-   failing PR check starter and GitHub check outcomes (packages/protocol/src/workflows/builtins), Code steps
-   (apps/cli/src/daemon/workflows/coordinator.ts runWorkflowCodeStep). App recreations on the shared .aui primitives until
-   captures exist. Static; the tabs switch. */
-const PRC_FAIL = `<div class="aui wfc" role="img" aria-label="Investigate a failing PR check: test (ubuntu) failed on the head of pull request 2481; the Run is investigating on build-1 with the failing job log.">
-  ${auiRun({ m: 'm:github', title: 'Investigate a failing PR check', sub: '#2481 · test (ubuntu) failed on 9f3b2c1', st: auiState({ fixed: 'run', run: 'Investigating' }) })}
-  <div class="aui-body">
-    ${auiGroup({ rows: [
-      auiRow({ g: 'activity', title: 'Trigger', meta: 'Check failed' }),
-      auiRow({ g: 'monitor', title: 'Runs on', meta: 'build-1' }),
-      auiRow({ g: 'list', title: 'Evidence', meta: 'Failing job log' }),
-    ] })}
-    <div class="aui-acts">${auiBtn('Hand to a session')}${auiBtn('Open Run', 'primary')}</div>
-  </div>
-</div>`;
-const PRC_QUIET = `<div class="aui wfc" role="img" aria-label="Nightly dependency check, Skipped: the script found no outdated packages, so the agent step never started and the Run used zero agent turns.">
-  ${auiRun({ m: 'clock', title: 'Nightly dependency check', sub: 'Scheduled · 02:00 on build-1', st: auiState({ fixed: 'done', done: 'Skipped' }) })}
-  <div class="aui-body">
-    ${auiGroup({ rows: [
-      auiRow({ g: 'terminal', title: 'Check packages', sub: 'Script on build-1', meta: 'All current' }),
-      auiRow({ g: 'sparkle', title: 'Open an update PR', sub: 'Agent step', meta: 'Not started' }),
-    ] })}
-    ${auiNotice({ tone: 'quiet', title: 'Skipped · 0 agent turns', text: 'Every package is current, so the agent step never started. History keeps this note.' })}
-  </div>
-</div>`;
-
-/* ── What a Run used (#run-used): one finished Run with the frozen Agent, Machine, inputs and the result fields the
-   Workflow requires. Shared .aui run header + ItemGroup rows. ── */
-const runUsedHTML = `<div class="aui aui--sheet" role="img" aria-label="Run 218 of Weekly dependency bump, finished: it used Codex with high reasoning on build-01 at revision 14, with its two inputs, and returned both required result fields.">
-  ${auiRun({ m: 'm:codex', title: 'Weekly dependency bump · Run 218', sub: 'Schedule · Mon 06:00 · rev 14', st: auiState({ fixed: 'done', done: 'Finished in 12 min' }) })}
-  <div class="aui-body">
-    ${auiGroup({ title: 'Used', rows: [
-      auiRow({ g: 'm:codex', title: 'Codex', sub: 'High reasoning' }),
-      auiRow({ g: 'monitor', title: 'build-01', sub: 'Fresh worktree' }),
-      auiRow({ g: 'list', title: 'Inputs', sub: 'repo storefront · scope minor', meta: '2' }),
-    ] })}
-    ${auiGroup({ title: 'Required result', rows: [
-      auiRow({ g: 'check', title: 'Pull request', sub: '#2290 · checks passed' }),
-      auiRow({ g: 'check', title: 'Packages updated', meta: '7' }),
-    ] })}
-  </div>
-</div>`;
 
 export default {
   docs: 'https://docs.happier.dev/extras/automations',
@@ -733,137 +701,32 @@ export default {
 
   hero: {
     layout: 'center',
-    title: 'Say it once.<br>Agents run every step.',
-    lede: 'Happier turns your sentence into a workflow. Many agents work side by side, check each other’s results and stop for you exactly where you said. Liked it? Run it again, or every Friday.',
+    title: 'Say it once.<br>It runs every time.',
+    lede: 'Automations say when: at a time, every 30 minutes, or when something happens. Workflows say what happens then: agents, your own code, commands, and a stop exactly where you want to be asked.',
     scene: spoken.html,
     mount: (host) => spoken.mount(host, paintIcons),
   },
 
   sections: [
     {
-      type: 'ecosystem',
+      type: 'custom',
       id: 'workflows-wall',
-      title: 'Works with what you already use.',
-      lede: 'Your triggers start it, any agent runs it, and the result arrives where your team already talks.',
-      groups: [
-        { label: 'Starts from your triggers', items: [
-          { icon: 'clock', label: 'Schedules' },
-          { mark: 'github', label: 'GitHub', note: 'PRs · checks · issues' },
-          { mark: 'sentry', label: 'Sentry' },
-          { mark: 'posthog', label: 'PostHog' },
-          { icon: 'sessions', label: 'After a turn' },
-          { icon: 'lock', label: 'Before & after Actions' },
-          { icon: 'pulse', label: 'Health checks & deploys' },
-          { mark: 'postgres', label: 'Databases' },
-          { icon: 'terminal', label: 'CI & CLI' },
-        ] },
-        { label: 'Runs with any agent', items: [
-          { mark: 'claude', label: 'Claude Code' },
-          { mark: 'codex', label: 'Codex' },
-          { mark: 'antigravity', label: 'Antigravity' },
-          { mark: 'opencode', label: 'OpenCode' },
-          { mark: 'custom-acp', label: 'Any agent', note: 'per step' },
-        ] },
-        { label: 'Reports where your team works', items: [
-          { mark: 'discord', label: 'Discord' },
-          { mark: 'telegram', label: 'Telegram' },
-          { mark: 'slack', label: 'Slack', note: 'with integration' },
-          { mark: 'email', label: 'Email' },
-        ] },
-      ],
-    },
-
-    {
-      type: 'custom',
-      id: 'side-by-side',
-      title: 'Many agents.<br>One finish line.',
-      lede: 'Give each part of a big job to its own agent. They work side by side, each in its own copy of the code. Another agent checks what arrives, and sends back what isn’t right.',
-      html: lanes.html,
-      mount: lanes.mount,
-      bleed: true,
-    },
-
-    {
-      type: 'spotlights',
-      id: 'follow',
-      label: 'Follow every step',
-      items: [
-        {
-          id: 'follow-a-run',
-          wide: true,
-          title: 'Follow every step as it happens.',
-          text: 'This is one approval-gated workflow preparing a release. Claude checked the build, a branch repaired what failed, and the release notes are held for a person to review. Every Run executes on your own machines and pauses for your approval wherever it matters.',
-          points: [
-            '<strong>One Run, several agents</strong>: parallel steps, repair branches and a review by a person, in one place.',
-            '<strong>Results, not prose</strong>: a step hands exact fields to the next one, such as Passed, Failures and Version.',
-            '<strong>Open any step</strong>: read what the agent did, step by step, and steer it from its own conversation.',
-          ],
-          pic: { ...RUN, crop: WHOLE_RUN, mcrop: [880, 28, 1000, 1240], alt: 'Prepare a release running in Happier Workflows: Step 1 Check the build finished in 33 seconds, an If branch ran Step 2 Fix the failures in 5 minutes 12 seconds, and Step 3 Write the release notes is Waiting for your review.' },
-        },
-      ],
-    },
-
-    {
-      type: 'loop',
-      id: 'one-run',
-      title: 'It branches, repairs<br>and waits for you.',
-      lede: 'Branch, repair, run in parallel, and pause where you want. Toggle Pause for review on any step. Independent lanes keep moving while risky actions wait for your tap.',
-      gateLabel: 'Pause for review',
-      stops: [
-        { id: 'trigger', label: 'Trigger', icon: 'branch', marks: [{ mark: 'github', label: 'GitHub' }], title: 'Trigger', text: 'A pull request opens and the saved version of the Workflow starts on your Machine. A schedule, a CI job or Run now starts the same Run.', pic: { ...SENTENCE, crop: TRIGGER, mcrop: [620, 188, 1000, 1000], alt: 'Workflow Sentence view showing a GitHub pull request trigger, a first review step and two parallel checks.' } },
-        { id: 'check', label: 'Check the build', icon: 'terminal', marks: [{ mark: 'claude', label: 'Claude Code' }], title: 'Check the build', text: 'An Agent step runs the release checks and returns a typed result: Passed, Failures and Version. Later steps read those fields, never pasted prose.' },
-        { id: 'fix', label: 'If it failed: fix it', icon: 'branch', title: 'If it failed: fix it', text: 'An If step reads Check the build · Passed. When it is No, Fix the failures gets the exact list of failures and repairs them.', pic: { ...RUN, crop: REPAIR, mcrop: [880, 260, 1000, 872], alt: 'Check the build returns passed, failures and version; the If step reads Check the build · Passed and Fix the failures reads Check the build · Failures.' } },
-        { id: 'lanes', label: 'Side by side', icon: 'subagents', marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }], title: 'Side by side', text: 'Three changelog lanes run in parallel, each with its own agent and, if you like, its own Git worktree. Roles for this run swaps the agent behind a role for one Run.', pic: { ...ACTIVITY, crop: TIMELINE, mcrop: [880, 28, 1000, 988], alt: 'Prepare a release Activity: Check the build, If Passed is No then ran, Fix the failures in 5 minutes 12 seconds, three Update the changelog lanes for server, mobile and desktop, and Write the release notes waiting for your review.' } },
-        { id: 'review', label: 'Review the notes', icon: 'review', gateDefault: true, title: 'Review the notes', text: 'Use this result, Edit result, Discuss, or Generate result and continue. Later steps get exactly the version you approve, from your desk or your phone.', pic: { ...REVIEW, crop: HELD, alt: 'Prepare the 0.3 release running, with Write changelog waiting for your review: the result drawer shows Version, Summary and Highlights, with Use this result and Generate result and continue.' } },
-        { id: 'result', label: 'Result', icon: 'check', title: 'Result', text: 'Posted back to the Session and to #releases. A Notify me step can ping you when there is news.' },
-      ],
-    },
-
-    {
-      type: 'custom',
-      id: 'in-session',
-      title: 'One big job?<br>Your agent starts one itself.',
-      lede: 'The multi&#8209;agent workflows people love in Claude, for every&nbsp;agent. Ask any session for a multi-part job: your agent drafts the stages and you approve, then subagents on any engine, cross-engine reviews, parallel lanes, Runs and Happier Actions work together live in your thread. Steer or pause any step, get one result back, and save it as a reusable Workflow whenever you want to run it again.',
-      html: inSessionHTML(),
-      mount: mountInSession,
+      title: 'One says when.<br>One says what.',
+      lede: 'Together they carry everything Happier does by itself. They work with what you already use: your triggers start it, any agent runs it, and the result arrives where your team already talks.',
+      html: parts.html,
+      mount: (sec) => parts.mount(sec, paintIcons),
       bleed: true,
     },
 
     {
       type: 'custom',
-      id: 'week',
-      title: 'Choose when.<br>The week fills itself.',
-      lede: 'A time, a push, a red check, a message or a webhook: pick what can start a workflow, and the runs happen without you.',
-      html: week.html,
-      mount: week.mount,
+      id: 'anywhere',
+      eyebrow: 'Automations',
+      title: 'Put a “when”<br>on anything.',
+      lede: 'Pick a time, an interval or an event and put it on anything you run, also inside a session. From then on the work starts by itself.',
+      html: anywhere.html,
+      mount: (sec) => anywhere.mount(sec, paintIcons),
       bleed: true,
-    },
-
-    {
-      type: 'custom',
-      id: 'sentence',
-      title: 'Say when it starts.<br>Say what it does.',
-      lede: 'Automations in plain English. Describe it and an agent drafts the steps, build it in one readable sentence, or click a live event from your repo or servers to wire it up in seconds. Open it in Steps or Flow view anytime, use Side Chat to revise the draft, and test-run it in place: nothing saves until you do.',
-      html: sentenceHTML(),
-      mount: mountSentence,
-    },
-
-    {
-      type: 'tabs',
-      id: 'pr-checks-and-check-first',
-      title: 'Red check? Already on it.<br>All green? Not a word.',
-      lede: 'Investigate failing PR checks, and skip agent turns when nothing is wrong. React when CI turns red on a watched pull request, and put a fast script ahead of an agent so quiet checks finish with zero model turns. <a href="/features/software-factory">See the full Software Factory →</a>',
-      railLabel: 'PR checks and check-first runs',
-      items: [
-        { id: 'pr-check', label: 'Failing PR check', icon: 'issue', title: 'Open an investigation when a check fails.',
-          text: 'Bind the <b>Investigate a failing PR check</b> starter to GitHub check outcomes. Approve the check’s exact PR head before Happier prepares its checkout at that commit.',
-          points: ['Reacts to check outcomes on the pull requests you watch', 'The Run starts with the failing job’s log and annotations', 'Run triggers on your own online machine at no platform cost, or let Happier Cloud receive webhooks and <a href="/features/always-on">wake a configured target when your laptop is closed</a>'],
-          pic: { html: PRC_FAIL, ar: 1.25, w: 520 } },
-        { id: 'check-first', label: 'Check first', icon: 'clock', title: 'Run a deterministic check before starting an agent turn.',
-          text: 'Filter the event before starting a machine, or run a read-only check on that machine when the data is private. When nothing matches, Happier skips quietly and leaves the reason in History.',
-          points: ['Start from a schedule or an event such as a repo or server trigger', 'Pass the evidence to the agent when the check finds work'],
-          pic: { html: PRC_QUIET, ar: 1.25, w: 520 } },
-      ],
     },
 
     {
@@ -891,21 +754,33 @@ export default {
 
     {
       type: 'custom',
-      id: 'gate',
-      title: 'Everything stops here.<br>Until you say go.',
-      lede: 'You choose the step that needs a person. The workflow stops exactly there, on your desk and on your phone, and carries on once you answer.',
-      html: gate.html,
-      mount: gate.mount,
+      id: 'week',
+      eyebrow: 'Automations',
+      title: 'Choose when.<br>The week fills itself.',
+      lede: 'A time, a push, a red check, a message or a webhook: pick what can start a workflow, and the runs happen without you.',
+      html: week.html,
+      mount: week.mount,
       bleed: true,
     },
 
     {
       type: 'custom',
-      id: 'approvals',
-      title: 'A person decides<br>exactly where it matters.',
-      lede: 'One release Run, start to finish. It runs on its own and stops only at the amber steps, where you answer from your desk or your phone.',
-      html: approvalsHTML(),
-      mount: mountApprovals,
+      id: 'sentence',
+      eyebrow: 'Automations',
+      title: 'Say when it starts.<br>Say what it does.',
+      lede: 'Automations in plain English. Describe it and an agent drafts the steps, build it in one readable sentence, or click a live event from your repo or servers to wire it up in seconds. Open it in Steps or Flow view anytime, use Side Chat to revise the draft, and test-run it in place: nothing saves until you do.',
+      html: sentenceHTML(),
+      mount: mountSentence,
+    },
+
+    {
+      type: 'custom',
+      id: 'pr-checks-and-check-first',
+      eyebrow: 'Automations',
+      title: 'Red check? Already on it.<br>All green? Not a word.',
+      lede: 'Investigate failing PR checks, and skip agent turns when nothing is wrong. React when CI turns red on a watched pull request, and put a fast script ahead of an agent so quiet checks finish with zero model turns. <a href="/features/software-factory">See the full Software Factory →</a>',
+      html: checks.html,
+      mount: checks.mount,
     },
 
     {
@@ -923,7 +798,7 @@ export default {
             'Wait for a structured pass/fail verdict, refuse with a clear reason, or let a person approve',
             'Run on the acting person’s machine, and ask again if a shared check’s steps ever change',
           ],
-          pic: { ...BEFORE, crop: GUARD, mcrop: [904, 80, 1000, 1200], alt: 'Pre-deploy checks: Before a deploy to Production, wait for this workflow. When Before an Action, Action Deploy an app, Environment This environment · Production, While it runs Wait for its result or Just notify, If it fails Refuse or Let a person approve, then Run the release tests with Claude.' },
+          pic: { ...BEFORE, crop: GUARD, mcrop: [960, 384, 1124, 730], alt: 'Pre-deploy checks: Before a deploy to Production, wait for this workflow. When Before an Action, Action Deploy an app, Environment This environment · Production, While it runs Wait for its result or Just notify, If it fails Refuse or Let a person approve.' },
           cap: 'Checks run on the acting person’s machine before an Action proceeds.',
         },
       ],
@@ -931,7 +806,108 @@ export default {
 
     {
       type: 'custom',
+      id: 'program',
+      eyebrow: 'Workflows',
+      title: 'Agents, code and you.<br>One real workflow.',
+      lede: 'A step can be anything, and hands exact values to the next. This one keeps a small shop up to date. Swap a step and see what changes.',
+      html: program.html,
+      mount: program.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'between',
+      eyebrow: 'Workflows',
+      title: 'Put anything<br>in between.',
+      lede: 'Sixteen parts, in any order and as deep as you like: a repeat inside a lane, a question inside a repeat, a workflow inside a workflow.',
+      html: between.html,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'follow',
+      label: 'Follow every step',
+      items: [
+        {
+          id: 'follow-a-run',
+          wide: true,
+          title: 'Follow every step as it happens.',
+          text: 'This is one approval-gated workflow preparing a release. Claude checked the build, a branch repaired what failed, and the release notes are held for a person to review. Every Run executes on your own machines and pauses for your approval wherever it matters.',
+          points: [
+            '<strong>One Run, several agents</strong>: parallel steps, repair branches and a review by a person, in one place.',
+            '<strong>Results, not prose</strong>: a step hands exact fields to the next one, such as Passed, Failures and Version.',
+            '<strong>Open any step</strong>: read what the agent did, step by step, and steer it from its own conversation.',
+          ],
+          pic: { ...RUN, crop: WHOLE_RUN, mcrop: [880, 28, 1000, 1240], alt: 'Prepare a release running in Happier Workflows: Step 1 Check the build finished in 33 seconds, an If branch ran Step 2 Fix the failures in 5 minutes 12 seconds, and Step 3 Write the release notes is Waiting for your review.' },
+        },
+      ],
+    },
+
+    {
+      type: 'loop',
+      id: 'one-run',
+      eyebrow: 'Workflows',
+      title: 'Press a step.<br>Look inside it.',
+      lede: 'The same Run, stop by stop: branch, repair, run in parallel, and pause where you want. Toggle Pause for review on any step. Independent lanes keep moving while risky actions wait for your tap.',
+      gateLabel: 'Pause for review',
+      stops: [
+        { id: 'trigger', label: 'Trigger', icon: 'branch', marks: [{ mark: 'github', label: 'GitHub' }], title: 'Trigger', text: 'A pull request opens and the saved version of the Workflow starts on your Machine. A schedule, a CI job or Run now starts the same Run.', pic: { ...SENTENCE, crop: TRIGGER, alt: 'Workflow Sentence view showing a GitHub pull request trigger, a first review step and two parallel checks.' } },
+        { id: 'check', label: 'Check the build', icon: 'terminal', marks: [{ mark: 'claude', label: 'Claude Code' }], title: 'Check the build', text: 'An Agent step runs the release checks and returns a typed result: Passed, Failures and Version. Later steps read those fields, never pasted prose.' },
+        { id: 'fix', label: 'If it failed: fix it', icon: 'branch', title: 'If it failed: fix it', text: 'An If step reads Check the build · Passed. When it is No, Fix the failures gets the exact list of failures and repairs them.', pic: { ...RUN, crop: REPAIR, mcrop: [880, 278, 1000, 830], alt: 'Check the build returns passed, failures and version; the If step reads Check the build · Passed and Fix the failures reads Check the build · Failures.' } },
+        { id: 'lanes', label: 'Side by side', icon: 'subagents', marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }], title: 'Side by side', text: 'Three changelog lanes run in parallel, each with its own agent and, if you like, its own Git worktree. Roles for this run swaps the agent behind a role for one Run.', pic: { ...ACTIVITY, crop: TIMELINE, mcrop: [880, 28, 1000, 988], alt: 'Prepare a release Activity: Check the build, If Passed is No then ran, Fix the failures in 5 minutes 12 seconds, three Update the changelog lanes for server, mobile and desktop, and Write the release notes waiting for your review.' } },
+        { id: 'review', label: 'Review the notes', icon: 'review', gateDefault: true, title: 'Review the notes', text: 'Use this result, Edit result, Discuss, or Generate result and continue. Later steps get exactly the version you approve, from your desk or your phone.', pic: { ...REVIEW, crop: HELD, alt: 'Prepare the 0.3 release running, with Write changelog waiting for your review: the result drawer shows the Highlights, with Show full result, Use this result and Generate result and continue.' } },
+        { id: 'result', label: 'Result', icon: 'check', title: 'Result', text: 'Posted back to the Session and to #releases. A Notify me step can ping you when there is news.' },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'side-by-side',
+      eyebrow: 'Workflows',
+      title: 'Many agents.<br>One finish line.',
+      lede: 'Give each part of a big job to its own agent. They work side by side, each in its own copy of the code. Another agent checks what arrives, and sends back what isn’t right.',
+      html: lanes.html,
+      mount: lanes.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'in-session',
+      eyebrow: 'Workflows',
+      title: 'One big job?<br>Your agent starts one itself.',
+      lede: 'The multi&#8209;agent workflows people love in Claude, for every&nbsp;agent. Ask any session for a multi-part job: your agent drafts the stages and you approve, then subagents on any engine, cross-engine reviews, parallel lanes, Runs and Happier Actions work together live in your thread. Steer or pause any step, get one result back, and save it as a reusable Workflow whenever you want to run it again.',
+      html: inSessionHTML(),
+      mount: mountInSession,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'gate',
+      eyebrow: 'Workflows',
+      title: 'Everything stops here.<br>Until you say go.',
+      lede: 'You choose the step that needs a person. The workflow stops exactly there, on your desk and on your phone, and carries on once you answer.',
+      html: gate.html,
+      mount: gate.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'approvals',
+      eyebrow: 'Workflows',
+      title: 'A person decides<br>exactly where it matters.',
+      lede: 'One release Run, start to finish. It runs on its own and stops only at the amber steps, where you answer from your desk or your phone.',
+      html: approvalsHTML(),
+      mount: mountApprovals,
+    },
+
+    {
+      type: 'custom',
       id: 'patterns',
+      eyebrow: 'Workflows',
       title: 'Ten ways agents<br>work as a team.',
       lede: 'Ten proven multi-agent patterns, ready in one click. Start from parallel implementations across worktrees, review-and-converge loops, specialist panels, or debates, and save any great Discussion as a reusable pattern.',
       html: ten.html,
@@ -942,6 +918,7 @@ export default {
     {
       type: 'custom',
       id: 'recipes',
+      eyebrow: 'Workflows',
       title: 'Start from a recipe.',
       lede: `Or give any session an Automation. ${WORKFLOW_STARTERS.length} editable starters come pre-wired with a trigger you can change, and you can test the current draft or the saved copy in place. Inside a session, Automations keep the work moving after every turn.`,
       html: recipesHTML(),
@@ -952,6 +929,7 @@ export default {
     {
       type: 'custom',
       id: 'every-run',
+      eyebrow: 'Runs',
       title: 'What needs you<br>comes first.',
       lede: 'Every run in one place, sized by how much it wants from you. Questions are large. Work in progress is calm. What’s finished steps aside.',
       html: wall.html,
@@ -962,46 +940,38 @@ export default {
     {
       type: 'tabs',
       id: 'runs',
+      eyebrow: 'Runs',
       title: 'Open any run.<br>See who did what.',
       lede: 'What needs you, what’s running, what finished. Runs gathers every automated and manual Run across your Machines and sandboxes. Questions and reviews come first, then live work on each Machine, then the history of every Workflow.',
       railLabel: 'Runs',
       items: [
         { id: 'now', label: 'Needs you first', icon: 'bell', title: 'Questions, reviews and sign-ins at the top.', text: 'Runs › Now opens on what is waiting for you: an agent’s question, a fix ready in Reviews, a Team sign-in an unattended Run needs. Answer it in place.',
           points: ['Each item opens straight to its question, review or sign-in', 'A parked Run gives its Machine slot back while it waits', 'The same items wait in Inbox and on your phone'],
-          pic: { ...RUNS_NOW, crop: [760, 270, 1600, 600], mcrop: [760, 270, 940, 600], alt: 'Runs, Needs you with 3 waiting: a question on #1502 Export CSV drops emoji, a TypeError fix whose review is ready in Reviews, and a Team sign-in an unattended run needs before it can rotate a secret.' } },
+          pic: { ...RUNS_NOW, crop: [752, 262, 1504, 594], mcrop: [760, 262, 940, 590], alt: 'Runs, Needs you with 3 waiting: a question on #1502 Export CSV drops emoji, a TypeError fix whose review is ready in Reviews, and a Team sign-in an unattended run needs before it can rotate a secret.' } },
         { id: 'slots', label: 'Live on every Machine', icon: 'machines', title: 'See what runs on each Machine and sandbox.', text: 'Automation slots show each laptop, server and cloud sandbox with the Runs it holds and its free slots. Pause all stops new starts while active Runs finish.',
           points: ['Slots per Machine come from its Run settings', 'Offline Machines queue Runs until they are back', 'Pause all skips new triggers; it never replays them later'],
-          pic: { ...RUNS_NOW, crop: [740, 880, 1520, 490], mcrop: [740, 880, 940, 490], alt: 'Automation slots: build-1 with one parked run, build-2 full with two runs, a Daytona sandbox with one run, and build-3 offline.' } },
+          pic: { ...RUNS_NOW, crop: [752, 862, 1536, 510], mcrop: [740, 880, 940, 490], alt: 'Automation slots: build-1 with one parked run, build-2 full with two runs, a Daytona sandbox with one run, and build-3 offline.' } },
         { id: 'history', label: 'Every Run of a Workflow', icon: 'clock', title: 'Every Run of a Workflow, filtered by state.', text: 'Each Workflow keeps its own Runs: who or what started each one, when, how long it took, and where it is now. Filter to Working, Waiting, Finished or Flawed. <a class="ed-inline-link" href="#run-used">See what a Run used ↑</a>',
           points: ['Started by a label, a schedule, a person or CI', 'Step 2 of 3 tells you where a Run is without opening it', 'Keep history forever, or clear it'],
-          pic: { ...RUNS_LIST, crop: [760, 830, 1990, 660], mcrop: [760, 830, 940, 660], alt: 'Work the agent-ok queue, All runs filtered to the last 7 days: Working runs started by Issue labelled and Task ready, at Step 2 of 3 making the change and Step 3 of 3 watching CI.' } },
+          pic: { ...RUNS_LIST, crop: [752, 826, 1408, 574], mcrop: [752, 826, 940, 574], alt: 'Work the agent-ok queue, All runs filtered to the last 7 days: two Working runs, Sidebar flickers on resize started by Issue labelled and Add retry to the webhook sender started by Task ready, with when they started and how long they took.' } },
         { id: 'run', label: 'One Run, step by step', icon: 'workflow', title: 'Open any Run to see each step and its agent.', text: 'A Run shows its steps in Map, Steps or Activity, with the agent behind each one and its own conversation. When you replay from a failed step, the Map marks visible completed prerequisites as Reused. A Run keeps the version it started with.',
           points: ['Open any step’s conversation to steer it', 'Retry one step, or run it again with another agent', 'The same Run on desktop, web and phone'],
-          pic: { real: 'workflow-run.hero', crop: [700, 300, 1520, 1260], mcrop: [700, 300, 1000, 1260], alt: 'Ship the checkout update, Running on MacBook Pro: Prepare changes with Claude completed, Review changes with Codex completed, and Deploy preview with Claude running, each with Open conversation.' } },
+          pic: { real: 'workflow-run.hero', crop: [700, 290, 1520, 1290], mcrop: [700, 290, 1000, 1290], alt: 'Ship the checkout update, Running on MacBook Pro: Prepare changes with Claude completed, Review changes with Codex completed, and Deploy preview with Claude running, each with Open conversation.' } },
       ],
     },
 
     {
-      type: 'spotlights',
+      type: 'custom',
       id: 'run-used',
       label: 'What a Run used',
-      items: [
-        {
-          flip: true,
-          title: 'See what a run actually used.',
-          text: 'Each Run keeps the Agent, Machine, inputs and Workflow revision it started with, and the result fields the Workflow requires. Edits you make later apply to the next Run, never to this record.',
-          points: [
-            '<b>Required fields, checked.</b> A Run that misses one is marked Flawed instead of Finished.',
-            '<b>Compare two Runs.</b> See which input, revision or Machine changed between them.',
-          ],
-          pic: { html: runUsedHTML, ar: 1, w: 460 },
-        },
-      ],
+      html: compare.html,
+      mount: compare.mount,
     },
 
     {
       type: 'tabs',
       id: 'more',
+      eyebrow: 'Runs',
       title: 'In your repo, in CI,<br>on your phone.',
       lede: 'Version in Git, run from CI, and steer from your phone. See how Workflows fit into your repo, CI pipelines, mobile approvals and failure recovery.',
       railLabel: 'Ship and operate',
@@ -1037,7 +1007,7 @@ export default {
             'Choose a step result for the Run Report and copy the recorded value',
             'Distinguish clearly between interrupted runs and uncertain outcomes after a restart',
           ],
-          pic: { ...FAILED, crop: FAILURE, mcrop: [540, 60, 1000, 1200], alt: 'Prepare the 0.3 release Failed: Run test suite ended without a valid result. The Tests lane shows the failure, the inspector explains the missing Passed field, with Retry step, Run again, Conversation, Workspace and Technical details.' } },
+          pic: { ...FAILED, crop: FAILURE, alt: 'Prepare the 0.3 release: Run test suite Failed with Codex. What went wrong explains the missing Passed field, with Retry step, Conversation, Workspace and Technical details.' } },
       ],
     },
 
@@ -1046,6 +1016,7 @@ export default {
       id: 'public-map',
       label: 'Share a Workflow map',
       html: `<div class="ed-spot wfm-split"><div class="ed-spot__text" data-quiet><h3 id="public-map-h">Show how it works, without an account.</h3><p>Share a Workflow as a read&#8209;only map. Send an unlisted link. Clients and partners inspect its steps and branches in a browser and comment when you allow it. Nobody can run it from the link, the same as <a class="ed-inline-link" href="/features/artifacts#public-link">Artifact links</a>.</p><ul class="ed-spot__pts"><li>Visitors open a read-only map showing triggers, branches, and approval gates without signing up, without permission to run the Workflow, and without seeing your machine credentials. Run history has its own authorization.</li><li>When enabled on the link, reviewers can leave comments and reactions without signing up. Review their notes inside Happier, revise the Workflow in the editor or Side Chat, and revoke or expire the link when done.</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage wfm-stage" data-palette="glacier" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${publicMapHTML()}</div></figure></div>`,
+      mount: mountPublicMap,
     },
 
     {
@@ -1054,6 +1025,8 @@ export default {
       title: 'Everything in Workflows.',
       lede: 'Pick one to jump to how it works.',
       items: [
+        { icon: 'clock', href: '#anywhere', title: 'Automations anywhere', text: 'A time, an interval or an event on a session, a machine, a database, a Bot and more.' },
+        { icon: 'blocks', href: '#between', title: 'Any kind of step', text: 'Agents, code, commands, Actions, conditions, repeats, retries, waits and cleanup in one Run.' },
         { icon: 'workflow', href: '#side-by-side', title: 'Agents side by side', text: 'Each part of the job gets its own agent and, if you like, its own Git worktree. A check joins them again.' },
         { icon: 'branch', href: '#one-run', title: 'Branches and repairs', text: 'An If step reads the result before it, and sends the exact failures to the agent that fixes them.' },
         { icon: 'agent', href: '#in-session', title: 'One-off workflows', text: 'Ask in any session. Your agent drafts the stages, you approve, and one result comes back.' },
@@ -1078,9 +1051,6 @@ export default {
       id: 'everything-else',
       title: 'Small things that add up.',
       items: [
-        { icon: 'plan', href: '#one-run', title: 'Wait for you and Run a workflow', text: 'Ask a person mid-Run for a yes or a value, or run another Workflow as one step.' },
-        { icon: 'bell', href: '/features/channels', title: 'Notify me, only when there’s news', text: 'A Notify me step can stay quiet unless the agent reported something.' },
-        { icon: 'pointer', href: '#one-run', title: 'Call a webhook', text: 'A step that posts JSON to any service, keeps the response and fails on an error status.' },
         { icon: 'gauge', href: '/features/machines', title: 'Run settings per Machine', text: 'Choose how many Runs may start at once on each Machine; extra Runs wait their turn.' },
         { icon: 'clock', href: '#specs', title: 'History you control', text: 'Each trigger’s History shows what fired and who edited it. Keep run history forever, or clear it.' },
         { icon: 'inbox', href: '/features/decisions', title: 'Questions in one inbox', text: 'A Run that waits for you shows up beside your agents’ questions, on every device.' },

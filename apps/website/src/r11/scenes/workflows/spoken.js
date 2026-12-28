@@ -1,14 +1,15 @@
 // One sentence across the screen. Its words come apart, each becomes a step, and threads of work run through them from edge to edge
-// until they reach the one step that is yours.
+// until they reach the one step that is yours. The first phrase is the automation, the rest is the workflow.
 import { mark } from '../markup.js';
 import { STILL, clamp, ease, ink, lerp, press, run, set, typed } from '../scene.js';
+import { sign } from './signs.js';
 import { tone } from './tone.js';
 
 /** A sentence is five phrases: when, one step, three agents at once, one step, you. Each has the words that become its title, who does it and what comes out. */
 const SENTENCES = [
   { pick: 'Every Friday', yes: 'Publish them', done: 'Published. See you next Friday.', steps: [
     ['Every Friday at four,', '', 'Starts by itself', 'Friday, 16:00'],
-    ['check the build,', 'claude', 'Claude runs every check', '3 things are broken'],
+    ['run every check,', 'command', 'A command, no agent needed', '3 things are broken'],
     ['fix what’s broken,', ['codex', 'claude', 'opencode'], 'Three agents, one fix each', 'All three fixed'],
     ['write the release notes', 'antigravity', 'Antigravity writes them', 'Version 2.4 is ready'],
     ['and wait for my yes.', 'you', 'Nothing goes out without you', 'Waiting for you']] },
@@ -22,22 +23,23 @@ const SENTENCES = [
     ['Just this once,', '', 'Starts when you ask', 'From your session'],
     ['list every old page,', 'antigravity', 'Antigravity goes through them', '36 pages found'],
     ['move them side by side,', ['claude', 'codex', 'claude'], 'Three agents share the pages', '36 pages moved'],
-    ['test each one', 'codex', 'Codex opens every page', 'All 36 work'],
+    ['test each one', 'code', 'Your own code opens each page', 'All 36 work'],
     ['and show me the result.', 'you', 'You see it before anyone else', 'Waiting for you']] },
 ];
 const FLY = 3, B = 4.3, AUTO = B + 17; // the words take off, the work begins, somebody pressed
 /** When each step starts and is done, in seconds after the work begins. */
 const RUNS = [[0.5, 1], [1.8, 3.6], [4.3, 7.4], [8.3, 10.2], [10.9, Infinity]], FAN = [6, 7.4, 5.2];
 
-const node = (who, yes) => (who === 'you' ? `<button type="button" class="go">${yes}</button>` : (who ? [who].flat() : ['clock']).map((id) => (id === 'clock' ? '<canvas data-dot-icon="clock" data-size="34" aria-hidden="true"></canvas>' : mark(id))).join(''));
+const node = (who, yes) => (who === 'you' ? `<button type="button" class="go">${yes}</button>` : (who ? [who].flat() : ['clock']).map((id) => (id === 'clock' ? '<canvas data-dot-icon="clock" data-size="34" aria-hidden="true"></canvas>' : id === 'command' || id === 'code' ? sign(id) : mark(id))).join(''));
 const stepsOf = (s) => s.steps.map(([words, who, doing, out], i) => `<li data-s="${i < 4 ? 'done' : 'you'}"><b>${words.replace(/[,.]$/, '')}</b><span class="sp__n${Array.isArray(who) ? ' sp__n--3' : ''}">${node(who, s.yes)}</span><p>${doing}<em>${out}</em></p></li>`).join('');
 
 export const html = `<div class="sp"><canvas class="sp__c" aria-hidden="true"></canvas><p class="sp__q" aria-hidden="true">${SENTENCES[0].steps.map(([words]) => `<span>${words}</span> `).join('')}</p>
+  <p class="sp__p"><span><b>Automation</b> says when</span><span><b>Workflow</b> says what happens</span></p>
   <ol>${stepsOf(SENTENCES[0])}</ol>
   <div class="sp__k" role="group" aria-label="Say something else">${SENTENCES.map((s, i) => `<button type="button" aria-pressed="${!i}">${s.pick}</button>`).join('')}</div></div>`;
 
 export function mount(host, paintIcons) {
-  const el = host.querySelector('.sp'), canvas = el.querySelector('.sp__c'), quote = el.querySelector('.sp__q'), words = [...quote.children], list = el.querySelector('ol'), picks = [...el.querySelectorAll('.sp__k button')];
+  const el = host.querySelector('.sp'), canvas = el.querySelector('.sp__c'), quote = el.querySelector('.sp__q'), words = [...quote.children], list = el.querySelector('ol'), labels = el.querySelector('.sp__p'), picks = [...el.querySelectorAll('.sp__k button')];
   let now = 0, said = 0, items = [], ends = [], W = 0, H = 0, down = false, at = [], mid = 0, fan = [];
 
   /** Where the threads run: along the page through the middle of each step, or down it on a phone. */
@@ -82,8 +84,9 @@ export function mount(host, paintIcons) {
         if (i === 2) [...item.children[1].children].forEach((m, k) => m.toggleAttribute('data-done', work > FAN[k]));
         if (i === 4) { item.querySelector('button').inert = state !== 'you'; set(item.querySelector('em'), said ? s.done : 'Waiting for you'); }
       });
+      labels.style.opacity = ease((t - FLY - 1) / 0.6) * out;
       if (out <= 0 || t < FLY) return;
-      const long = down ? H : W, shown = ease((t - FLY - 0.4) / 1.1), line = down ? (c2, a, b) => c2.lineTo(b, a) : (c2, a, b) => c2.lineTo(a, b), wide = down ? 2.4 : 7;
+      const long = down ? H : W, shown = ease((t - FLY - 0.4) / 1.1), line = down ? (c2, a, b) => c2.lineTo(b, a) : (c2, a, b) => c2.lineTo(a, b), wide = down ? 2.4 : 5;
       const pinch = (x) => ease(Math.min(...at.map((n2) => Math.abs(x - n2))) / (down ? 60 : 120)), open = (x) => (x < at[2] ? ease((x - at[1]) / (at[2] - at[1])) : ease((at[3] - x) / (at[3] - at[2])));
       for (let i = 0; i < 9; i++) {
         const lane = Math.floor(i / 3), tip = front(lane, work), lit = i % 3 === 1 ? s.steps[2][1][lane] : '', y = (x) => mid + fan[lane] * open(x) + ((i - 4) * wide * (1 - open(x)) + (i % 3 - 1) * wide * open(x)) * (0.12 + 0.88 * pinch(x)) + Math.sin(x * 0.011 + i * 1.7 + (STILL ? 0 : t * 0.9)) * (down ? 1.5 : 6) * pinch(x);

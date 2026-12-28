@@ -23,10 +23,10 @@ const sign = (t, px) => (t.logo ? logo(t.logo) : `<canvas data-dot-icon="${t.ico
 const total = (on) => RUNS.filter((r) => on.has(r.i)).length;
 const sum = (n) => `${n} ${n === 1 ? 'run' : 'runs'} this week.`;
 
-export const html = `<div class="wd"><div class="wd__k" role="group" aria-label="What may start a run">${TRIGGERS.map((t) => `<button type="button" aria-pressed="true">${sign(t, 18)}${t.name}</button>`).join('')}</div>
-  <div class="wd__s"><p><b class="tnum">${sum(RUNS.length)}</b> <span>You started none of them.</span></p><p class="wd__e" aria-hidden="true"><span>${TRIGGERS[2].name}</span> <b>${TRIGGERS[2].does}</b></p></div>
+export const html = `<div class="wd"><div class="wd__s"><p><b class="tnum">${sum(RUNS.length)}</b> <span>You started none of them.</span></p><p class="wd__e" aria-hidden="true"><span>${TRIGGERS[2].name}</span> <b>${TRIGGERS[2].does}</b></p></div>
   <div class="wd__g"><ol class="wd__d">${DAYS.map((d) => `<li>${d}</li>`).join('')}</ol><div class="wd__h" aria-hidden="true">${[6, 12, 18].map((h) => `<i style="top:${(h / 24) * 100}%"><span>${h}:00</span></i>`).join('')}</div><i class="wd__t" aria-hidden="true"></i>
-    <ul>${RUNS.map((r) => `<li data-s="done" style="--d:${r.day};--h:${(r.hour / 24).toFixed(4)}">${sign(TRIGGERS[r.i], 16)}<span>${TRIGGERS[r.i].does}</span></li>`).join('')}</ul></div></div>`;
+    <ul>${RUNS.map((r) => `<li data-s="done" style="--d:${r.day};--h:${(r.hour / 24).toFixed(4)}">${sign(TRIGGERS[r.i], 16)}<span>${TRIGGERS[r.i].does}</span></li>`).join('')}</ul></div>
+  <div class="wd__k" role="group" aria-label="What may start a run">${TRIGGERS.map((t) => `<button type="button" aria-pressed="true">${sign(t, 18)}${t.name}</button>`).join('')}</div></div>`;
 
 export function mount(host) {
   const el = host.querySelector('.wd'), pills = [...el.querySelectorAll('.wd__g ul li')], days = [...el.querySelectorAll('.wd__d li')], buttons = [...el.querySelectorAll('.wd__k button')], line = el.querySelector('.wd__t'), count = el.querySelector('.wd__s b'), rest = el.querySelector('.wd__s span'), [cause, effect] = el.querySelector('.wd__e').children, on = new Set(TRIGGERS.keys());
