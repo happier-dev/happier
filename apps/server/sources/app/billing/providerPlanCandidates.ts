@@ -185,8 +185,10 @@ async function selectDueAccountBillingIds(
             if (!matches) return true;
         }
         if (canVerifyPolar && snapshot?.verified) {
+            // A Keep may have cleared a pending switch at Polar without updating this snapshot.
+            // Notice delivery uses the verified subscription to decide whether it still renews yearly.
             const yearly = snapshot.candidates.flatMap(candidate => candidate.source === "polar" && candidate.interval === "year"
-                && candidate.renews && candidate.nextInterval !== "month" && candidate.endsAtMs !== null
+                && candidate.renews && candidate.endsAtMs !== null
                 ? [{ subscriptionId: candidate.subscriptionId ?? "", endsAtMs: candidate.endsAtMs }] : []);
             if (yearly.some(({ endsAtMs }) => isYearlyPlusRenewalNoticeDue(endsAtMs, nowMs))) upcomingRenewals.set(id, yearly);
         }

@@ -1,4 +1,4 @@
-import type { AccountPlanSwitchEstimateV1, PlansConfigV1 } from '@happier-dev/protocol';
+import type { AccountPlanSwitchEstimateV1, BillingPlanChangeInputV1, PlansConfigV1 } from '@happier-dev/protocol';
 
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
@@ -168,35 +168,46 @@ export async function changePolarAccountPlanSubscription(
     config: PlansConfigV1,
     productId: string,
     env: NodeJS.ProcessEnv,
-    { effectiveAt, admitIntake, mayRenew }: Readonly<{
+    { effectiveAt, admitIntake, intervalChange, mayRenew }: Readonly<{
         effectiveAt?: 'now' | 'renewal';
+        intervalChange?: BillingPlanChangeInputV1['intervalChange'];
         admitIntake?: (currentPlanId: string | undefined) => Promise<boolean>;
         mayRenew: boolean;
     }>,
 ): Promise<PolarPlanRefusal
-    | Readonly<{ status: 'capacity_reached' }> | Readonly<{ status: 'renewal_not_agreed' }>
+    | Readonly<{ status: 'capacity_reached' }> | Readonly<{ status: 'renewal_not_agreed' }> | Readonly<{ status: 'interval_review_required' }>
     | Readonly<{ status: 'changed'; subscriptionId: string }> | Readonly<{ status: 'unchanged'; subscriptionId: string }>> {
     const found = await readPolarAccountPlanSubscription(polar, accountId, config, env);
     if (found.status === 'ambiguous' || found.status === 'unrecognized') return found;
     if (found.status === 'none') {
-        if (admitIntake && !await admitIntake(undefined)) return { status: 'capacity_reached' };
+        if (intervalChange !== 'keep' && admitIntake && !await admitIntake(undefined)) return { status: 'capacity_reached' };
         return found;
     }
     const subscription = found.subscription;
-    if (subscription.cancel_at_period_end === true && !mayRenew) return { status: 'renewal_not_agreed' };
     const current = readPolarAccountPlanFacts(subscription, config.plans);
     if (!current) return { status: 'unrecognized' };
     const holdsProduct = subscription.product_id === productId;
-    if (holdsProduct || (subscription.pending_update?.product_id === productId && effectiveAt === undefined)) {
+    const keepsInterval = holdsProduct && effectiveAt === undefined && current.nextInterval !== undefined;
+    if (intervalChange === 'keep') {
+        if (keepsInterval) await polar.clearPendingSubscriptionUpdate(subscription.id);
+        return { status: keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
+    }
+    const targetPlan = config.plans.find(plan => plan.prices.some(price => price.polarProductId === productId));
+    const targetPrice = targetPlan?.prices.find(price => price.polarProductId === productId);
+    const alreadyPending = subscription.pending_update?.product_id === productId && effectiveAt === undefined;
+    const changesInterval = !holdsProduct && targetPlan?.id === current.planId && targetPrice?.interval !== current.interval;
+    // Older Apps send the same request for Keep and for a confirmed interval switch.
+    if (changesInterval && !alreadyPending && effectiveAt === undefined && intervalChange !== 'reviewed') {
+        return { status: 'interval_review_required' };
+    }
+    if (subscription.cancel_at_period_end === true && !mayRenew) return { status: 'renewal_not_agreed' };
+    if (holdsProduct || alreadyPending) {
         const resumes = subscription.cancel_at_period_end === true;
-        const keepsInterval = holdsProduct && effectiveAt === undefined && current.nextInterval !== undefined;
         if (resumes) await polar.resumeSubscription(subscription.id);
         if (keepsInterval) await polar.clearPendingSubscriptionUpdate(subscription.id);
         return { status: resumes || keepsInterval ? 'changed' : 'unchanged', subscriptionId: subscription.id };
     }
     if (admitIntake && !await admitIntake(current.planId)) return { status: 'capacity_reached' };
-    const targetPlan = config.plans.find(plan => plan.prices.some(price => price.polarProductId === productId));
-    const targetPrice = targetPlan?.prices.find(price => price.polarProductId === productId);
     const timing = effectiveAt ?? (targetPlan && targetPrice ? effectivePlanSwitchTime(current, targetPlan.id, targetPrice) : 'now');
     // A dearer plan is paid for when it starts; otherwise ending it before the next bill would leave it unpaid.
     // Polar's own amount is after a discount, so the catalog price of the current product counts where it has one.

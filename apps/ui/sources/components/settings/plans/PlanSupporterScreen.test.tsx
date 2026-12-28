@@ -1575,7 +1575,7 @@ describe('PlanSupporterScreen', () => {
         checkoutId: string;
         refresh: (input: unknown) => object;
         status?: () => number;
-    }, checkoutRequests: unknown[] = [], options: { ringRequests?: unknown[]; onPlanRead?: () => void; checkoutPrice?: (url: URL) => object } = {}) {
+    }, checkoutRequests: unknown[] = [], options: { ringRequests?: unknown[]; onPlanRead?: () => void; checkoutPrice?: (url: URL) => object; change?: () => { body: object; status?: number } } = {}) {
         const accountId = 'plan-catalog-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -1608,7 +1608,7 @@ describe('PlanSupporterScreen', () => {
         }
         homes.answer(serverId, 'POST /v1/billing/plan-switch', { select: input => {
             changeRequests.push(input);
-            return { body: { status: 'changed' } };
+            return options.change?.() ?? { body: { status: 'changed' } };
         } });
         homes.answer(serverId, 'POST /v1/billing/refresh', {
             select: input => ({ status: receipt?.status?.(), body: receipt?.refresh(input) ?? { ok: true } }),
@@ -1827,6 +1827,42 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
+    it.each(['year', 'month'] as const)('refreshes a stale Keep %s before the next priced switch', async interval => {
+        const next = interval === 'year' ? 'month' : 'year';
+        const changeRequests: unknown[] = [];
+        const plan = {
+            id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 11, 12),
+            renews: true, graceEndsAt: null, overdue: false, interval, nextInterval: next,
+        } satisfies NonNullable<AccountPlanResponseV1['plan']>;
+        let current: NonNullable<AccountPlanResponseV1['plan']> = plan;
+        const cleanup = await bindPlanCheckout(() => ({ ...freeOnCloud([yearlyPlus]), plan: current }),
+            changeRequests, undefined, [], {
+                change: () => {
+                    current = { ...plan, interval: next, nextInterval: undefined };
+                    return { body: { status: 'unchanged' } };
+                },
+                checkoutPrice: () => ({ estimate: { amountMinor: 350, currency: 'usd' } }),
+            });
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+            await vi.waitFor(() => expect(screen.findHostByTestId('plan-ladder-switch-interval')).not.toBeNull());
+            const before = modal.show!.mock.calls.length;
+            await screen.pressByTestIdAsync('plan-ladder-switch-interval');
+            await vi.waitFor(() => expect(changeRequests).toEqual([
+                { offerId: 'plus', ...(interval === 'year' && { interval }), intervalChange: 'keep' },
+            ]));
+            await vi.waitFor(() => expect(screen.findHostByTestId('plan-ladder-switch-interval')).toBeNull());
+            expect(modal.show!.mock.calls).toHaveLength(before);
+            await screen.pressByTestIdAsync('plan-interval:' + interval);
+            await screen.pressByTestIdAsync('plan-ladder-switch-interval');
+            expect(sheetSince(before)).toMatchObject({ interval, billedInterval: next, intent: 'change' });
+            expect(changeRequests).toHaveLength(1);
+            await screen.unmount();
+        } finally {
+            await cleanup();
+        }
+    });
+
     it.each([{ renews: true }, { renews: false }])('opens on how the person pays, and changes the period of their plan (renews: $renews) through the billed change, without a thank-you', async ({ renews }) => {
         const changeRequests: unknown[] = [];
         const estimates: string[] = [];
@@ -1856,7 +1892,7 @@ describe('PlanSupporterScreen', () => {
                 expect(estimates).toEqual(['plan:plus:year', 'plan:plus:year']);
                 const opened = modal.show!.mock.calls.length;
                 await review.pressByTestIdAsync('plan-upgrade-confirm');
-                await vi.waitFor(() => expect(changeRequests).toEqual([{ offerId: 'plus', interval: 'year', ...(renews ? {} : { renewalShown: true }) }]));
+                await vi.waitFor(() => expect(changeRequests).toEqual([{ offerId: 'plus', interval: 'year', intervalChange: 'reviewed', ...(renews ? {} : { renewalShown: true }) }]));
                 expect(modal.show!.mock.calls.length).toBe(opened);
                 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
                 await act(async () => { retireActiveServerAccountScopeLifetime(); });

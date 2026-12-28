@@ -404,7 +404,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   {
     id: BILLING_PLAN_CHANGE_ACTION_ID_V1,
     title: 'Change billed plan',
-    description: 'Change an active Polar plan or Backup Vault subscription. This changes billing directly and can incur an immediate prorated charge. A plan set to end renews again only with renewalShown: true; ask the person first.',
+    description: 'Change an active Polar plan or Backup Vault subscription. This changes billing directly and can incur an immediate prorated charge. Moving the same plan between monthly and yearly needs intervalChange: reviewed after the person agreed to the price; intervalChange: keep only drops a waiting move. A plan set to end renews again only with renewalShown: true; ask the person first.',
     safety: 'danger',
     sideEffectClass: 'external',
     approval: { result: 'required' },

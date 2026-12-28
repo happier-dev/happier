@@ -7,7 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, normalizePlanBillingSource, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, normalizePlanBillingSource, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1, type BillingPlanChangeInputV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
@@ -237,6 +237,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     const startCheckout = React.useCallback(async (
         chosenId: string, interval: PlanInterval, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false, expectedStorePrice?: string, renewalShown?: true,
+        intervalChange?: BillingPlanChangeInputV1['intervalChange'],
     ): Promise<PlanUpgradeConfirmation> => {
         if (!scope?.isCurrent()) return 'unavailable';
         setBusyPlanId(chosenId);
@@ -247,6 +248,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             if (changeSubscription) {
                 const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
                     offerId: chosenId, ...(interval === 'year' ? { interval } : {}), ...(renewalShown ? { renewalShown } : {}),
+                    ...(intervalChange && { intervalChange }),
                 }, context);
                 if (!scope.isCurrent()) return 'unavailable';
                 if (!result.ok) return planCheckoutActionFailure(result.errorCode);
@@ -616,14 +618,17 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             ...(storeCheckout && !hostedCheckout && checkoutScope ? {
                 loadStorePrice: (period: PlanInterval, signal: AbortSignal) => readNativePlanPrice(chosenId, period, checkoutScope, signal),
             } : {}),
-            onConfirm: (period, expectedStorePrice, renewalShown) => startCheckout(chosenId, period, checkoutScope, changeSubscription, expectedStorePrice, renewalShown),
+            onConfirm: (period, expectedStorePrice, renewalShown) => startCheckout(
+                chosenId, period, checkoutScope, changeSubscription, expectedStorePrice, renewalShown,
+                changeSubscription && chosenId === planId && period !== billedInterval ? 'reviewed' : undefined,
+            ),
             checkout: sheetCheckout,
         });
     };
     const switchInterval = (period: PlanInterval) => {
         if (!planId) return;
         // Keeping the period they already pay only drops the change that was waiting: nothing to weigh up first.
-        if (period === billedInterval) void startCheckout(planId, period, undefined, true).then(reportCheckout);
+        if (period === billedInterval) void startCheckout(planId, period, undefined, true, undefined, undefined, 'keep').then(reportCheckout);
         else choosePlan(planId, period);
     };
     const planBilling = {

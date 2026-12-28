@@ -169,6 +169,67 @@ describe("Polar billing end to end on a real database", () => {
         return app;
     }
 
+    it.each(["year", "month"] as const)("keeps %s only while the other billing period is pending", async interval => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const polar = createFakePolar();
+        const other = interval === "year" ? "month" : "year";
+        const products = { month: randomUUID(), year: randomUUID() };
+        const amounts = { month: 699, year: 6900 };
+        const prices = (["month", "year"] as const).map(period => ({
+            interval: period, amountMinor: amounts[period], currency: "usd", polarProductId: products[period],
+        }));
+        const sub = subscription(account.id, "plus", {
+            product_id: products[interval], recurring_interval: interval, recurring_interval_count: 1,
+            amount: amounts[interval], currency: "usd", current_period_end: new Date(Date.now() + DAY_MS).toISOString(),
+            pending_update: { product_id: products[other] },
+        });
+        polar.state.subscriptions.push(sub);
+        const writes: unknown[] = [];
+        const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 0, plans: [{ ...PLUS, prices }], teams: null, supporter: null,
+        }) }, async (input, init) => {
+            if (new URL(String(input)).pathname === '/v1/subscriptions/' + sub.id && init?.method === "PATCH") {
+                const change = JSON.parse(String(init.body));
+                writes.push(change);
+                if (change.pending_update === null) sub.pending_update = null;
+                return Response.json(sub);
+            }
+            return polar.fetchImpl(input, init);
+        });
+        const headers = { "x-test-user-id": account.id };
+        const change = (intervalChange?: "keep" | "reviewed") => app.inject({
+            method: "POST", url: "/v1/billing/plan-switch", headers,
+            payload: { offerId: "plus", ...(interval === "year" && { interval }), ...(intervalChange && { intervalChange }) },
+        });
+        const read = async () => AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json());
+        try {
+            expect((await change()).json()).toEqual({ status: "changed" });
+            expect(writes.splice(0)).toEqual([{ pending_update: null }]);
+            Object.assign(sub, {
+                product_id: products[other], recurring_interval: other, amount: amounts[other], pending_update: null,
+            });
+            expect((await change()).json()).toEqual({ error: "plan_change_unavailable" });
+            expect((await change("keep")).json()).toEqual({ status: "unchanged" });
+            expect(writes).toEqual([]);
+            const plan = (await read()).plan;
+            expect(plan).toMatchObject({ id: "plus", source: "polar" });
+            expect(plan?.interval ?? "month").toBe(other);
+            expect((await change("reviewed")).json()).toEqual({ status: "changed" });
+            expect(writes.splice(0)).toEqual([{ product_id: products[interval], proration_behavior: interval === "year" ? "invoice" : "next_period" }]);
+
+            Object.assign(sub, {
+                product_id: products[interval], recurring_interval: interval, amount: amounts[interval],
+                pending_update: { product_id: products[other] }, cancel_at_period_end: true,
+            });
+            expect((await change("keep")).json()).toEqual({ status: "changed" });
+            expect((await change("keep")).json()).toEqual({ status: "unchanged" });
+            expect(writes).toEqual([{ pending_update: null }]);
+            expect(sub.cancel_at_period_end).toBe(true);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("buys yearly Plus, resets allowances monthly, switches in both directions and keeps the paid term with the offer removed", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const fake = createFakePolar();
@@ -243,7 +304,7 @@ describe("Polar billing end to end on a real database", () => {
             product: "plan:plus:year", returnUrl: "https://app.happier.dev/settings/plan",
         });
         const check = () => post("/v1/billing/refresh", { checkoutId });
-        const switchTo = (interval: "month" | "year", yes: object = {}) => post("/v1/billing/plan-switch", { offerId: "plus", interval, ...yes });
+        const switchTo = (interval: "month" | "year", yes: object = {}) => post("/v1/billing/plan-switch", { offerId: "plus", interval, intervalChange: "reviewed", ...yes });
         const estimate = (interval: "month" | "year") => app.inject({
             method: "GET", url: `/v1/billing/plan-switch/estimate?product=plan:plus:${interval}`, headers,
         });

@@ -1029,6 +1029,17 @@ and reconciles the plan. Older clients omit
 the confirmation and cannot resume an ending plan through a change. Reload
 matching 0.3 clients and Home before sending the new field.
 
+`intervalChange: keep` can clear a pending Polar interval change for the
+currently billed offer. A stale Keep returns `unchanged`, and the App reloads
+the plan before offering another change. Same-plan changes to the other
+billing period use `intervalChange: reviewed` after price confirmation. An
+older App can still clear a pending switch, but an unmarked request that
+would switch periods receives `404 plan_change_unavailable`. Older Homes
+reject the new field through strict request validation. During the existing
+yearly notice window, the daily Home sweep verifies with Polar even when its
+last snapshot shows a monthly switch. Notice delivery uses the switch state
+from that read.
+
 Home Billing reset preview and apply accept the People `nearLimit` filter.
 Cancellation accepts an explicit `grant` or `polar` target. When a caller omits
 the target, the server selects a billable Polar subscription before considering

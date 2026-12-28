@@ -27,7 +27,7 @@ beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix
 afterAll(async () => { await harness?.close(); });
 
 it('sends and retries annual notices on the existing daily billing sweep and skips non-yearly renewals', async () => {
-    const accounts = await Promise.all(['yearly', 'cancelled', 'switching', 'monthly', 'too-late'].map(async kind => ({
+    const accounts = await Promise.all(['yearly', 'cancelled', 'switching', 'kept', 'monthly', 'too-late'].map(async kind => ({
         kind, account: await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } }),
     })));
     const subscriptions = new Map(accounts.map(({ kind, account }) => [account.id, {
@@ -37,11 +37,17 @@ it('sends and retries annual notices on the existing daily billing sweep and ski
         cancel_at_period_end: false,
         product: { metadata: { happier_kind: 'plus', happier_interval: kind === 'monthly' ? 'month' : 'year' } },
         customer: { external_id: account.id, email: `${kind}@example.test` },
-        amount: 6900, currency: 'usd', pending_update: null as { product_id: string } | null,
+        amount: 6900, currency: 'usd', pending_update: kind === 'switching' || kind === 'kept' ? { product_id: monthlyProduct } : null,
     }]));
     const subscriptionReads: string[] = [];
-    const fetchImpl: typeof fetch = async input => {
+    const fetchImpl: typeof fetch = async (input, init) => {
         const url = new URL(String(input));
+        if (url.pathname === '/v1/subscriptions/subscription-kept' && init?.method === 'PATCH') {
+            expect(JSON.parse(String(init.body))).toEqual({ pending_update: null });
+            const kept = [...subscriptions.values()].find(item => item.id === 'subscription-kept')!;
+            kept.pending_update = null;
+            throw new Error('The Keep response was lost after Polar applied it');
+        }
         const accountId = url.searchParams.get('metadata[reference_id]') ?? '';
         const subscription = subscriptions.get(accountId);
         // The daily pass also lists the plan products once; only a read of one Account counts here.
@@ -86,9 +92,11 @@ it('sends and retries annual notices on the existing daily billing sweep and ski
     vi.setSystemTime(new Date('2026-12-30T00:00:00.000Z'));
     try {
         for (const { account } of accounts) await reconcileBillingForRef(account.id, { env, polar });
-        const [yearly, cancelled, switching] = [...subscriptions.values()];
+        const [yearly, cancelled] = [...subscriptions.values()];
+        const keptAccount = accounts.find(({ kind }) => kind === 'kept')!.account.id;
+        const switchingAccount = accounts.find(({ kind }) => kind === 'switching')!.account.id;
         cancelled.cancel_at_period_end = true;
-        switching.pending_update = { product_id: monthlyProduct };
+        await expect(polar.clearPendingSubscriptionUpdate('subscription-kept')).rejects.toThrow();
         subscriptionReads.length = 0;
         await dailyPass('2026-12-30T00:00:00.000Z');
         expect(subscriptionReads).toEqual([]);
@@ -98,25 +106,24 @@ it('sends and retries annual notices on the existing daily billing sweep and ski
         deliveryFails = false;
         subscriptionReads.length = 0;
         await dailyPass('2027-01-02T00:00:00.000Z');
-        expect(mails.map(mail => mail.to)).toEqual(['yearly@example.test', 'second-yearly@example.test']);
-        expect(subscriptionReads).toEqual([accounts[0].account.id]);
-        expect(mails[0].text).toContain('$69.00');
-        expect(mails[0].text).toContain('31 January 2027');
-        expect(mails[0].html).toContain(DEFAULT_PLAN_RETURN_URL);
+        expect(mails.map(mail => mail.to).sort()).toEqual(['kept@example.test', 'second-yearly@example.test', 'yearly@example.test']);
+        expect(subscriptionReads.sort()).toEqual([accounts[0].account.id, keptAccount, switchingAccount].sort());
+        const yearlyNotice = mails.find(mail => mail.to === 'yearly@example.test');
+        expect(yearlyNotice?.text).toContain('$69.00');
+        expect(yearlyNotice?.text).toContain('31 January 2027');
+        expect(yearlyNotice?.html).toContain(DEFAULT_PLAN_RETURN_URL);
 
         subscriptionReads.length = 0;
         await dailyPass('2027-01-03T00:00:00.000Z');
-        expect(subscriptionReads).toEqual([]);
-        expect(mails).toHaveLength(2);
+        expect(subscriptionReads).toEqual([switchingAccount]);
+        expect(mails).toHaveLength(3);
 
         yearly.current_period_end = '2028-01-31T00:00:00.000Z';
         vi.setSystemTime(new Date('2027-01-31T00:00:00.000Z'));
         await reconcileBillingForRef(accounts[0].account.id, { env, polar });
         await dailyPass('2028-01-01T00:00:00.000Z');
-        expect(mails.map(mail => mail.to)).toEqual([
-            'yearly@example.test', 'second-yearly@example.test', 'yearly@example.test', 'second-yearly@example.test',
-        ]);
-        expect(mails[2].text).toContain('31 January 2028');
+        expect(mails.slice(3).map(mail => mail.to)).toEqual(['yearly@example.test', 'second-yearly@example.test']);
+        expect(mails[3].text).toContain('31 January 2028');
     } finally {
         vi.useRealTimers();
     }

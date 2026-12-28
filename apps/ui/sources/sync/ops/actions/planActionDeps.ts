@@ -180,10 +180,14 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             }),
         [BILLING_PLAN_CHANGE_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             try {
-                return await postBillingPlanChange(input, account.request, signal);
+                const result = await postBillingPlanChange(input, account.request, signal);
+                if (input.intervalChange === 'keep' && !signal?.aborted) {
+                    await refreshAccountPlan({ serverId: account.serverId });
+                }
+                return result;
             } catch (error) {
                 if (!(error instanceof PlanSurfaceRequestError) || !error.code) throw error;
-                if (error.code === 'plan_ending' && !signal?.aborted) {
+                if ((error.code === 'plan_ending' || (input.intervalChange === 'keep' && error.code === 'plan_change_unavailable')) && !signal?.aborted) {
                     await refreshAccountPlan({ serverId: account.serverId });
                 }
                 return refusal(error.code);
