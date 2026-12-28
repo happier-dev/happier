@@ -227,11 +227,13 @@ function requesterMarkerScope(requesterAccountId: string | undefined) {
 }
 
 async function listRetainedExecutionRuns(sessionId: string, requesterAccountId?: string): Promise<readonly ExecutionRunPublicState[]> {
+    const restingRuns = new Set<string>();
     return (await reconcileRetainedExecutionRunRecords({
         nowMs: Date.now(),
         ...(requesterAccountId !== undefined ? { scope: { sessionId, requesterAccountId } } : {}),
+        onRestingWithoutHost: (record) => { restingRuns.add(record.state.runId); },
     }))
-        .filter((record) => record.state.sessionId === sessionId && record.state.status !== 'running')
+        .filter(({ state }) => state.sessionId === sessionId && (state.status !== 'running' || restingRuns.has(state.runId)))
         .map((record) => projectExecutionRunPublicState(record.state));
 }
 
@@ -252,11 +254,15 @@ async function getRetainedExecutionRun(
         nowMs: Date.now(),
         ...(requesterAccountId !== undefined ? { scope: { sessionId, requesterAccountId } } : {}),
     };
-    const record = await reconcileRetainedExecutionRunRecord(params.request.runId, reconciliation);
+    let restingWithoutHost = false;
+    const record = await reconcileRetainedExecutionRunRecord(params.request.runId, {
+        ...reconciliation,
+        onRestingWithoutHost: () => { restingWithoutHost = true; },
+    });
     if (record === 'unavailable') return requesterAccountId === undefined
         ? { ok: false, code: 'execution_run_target_unavailable' } : executionRunNotFound();
     if (!record || record.state.sessionId !== params.sessionId) return executionRunNotFound();
-    if (record.state.status === 'running') return { ok: false, code: 'execution_run_target_unavailable' };
+    if (record.state.status === 'running' && !restingWithoutHost) return { ok: false, code: 'execution_run_target_unavailable' };
     const data = await projectExecutionRunGetResponse(record.state, { ...params.request, includeStartEnvironmentReceipt: true }, {
         projectPublicState: projectExecutionRunPublicState,
         // Later follow-up Runs of the same Session settle findings, as they do while it runs.

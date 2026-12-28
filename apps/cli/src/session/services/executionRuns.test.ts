@@ -56,6 +56,7 @@ import {
     executeExecutionRunAction,
     listExecutionRuns,
     normalizeExecutionRunRpcPayload,
+    listRetainedAttachedExecutionRuns,
     readRetainedAttachedExecutionRun,
     sendExecutionRunMessage,
     startExecutionRun,
@@ -414,6 +415,46 @@ describe('listExecutionRuns', () => {
         expect(await get('run-requester', runId)).toMatchObject({
             ok: true, data: { run: { runId, lifecycle: { state: 'recoverable' } }, startEnvironmentReceipt: receipt },
         });
+    });
+
+    it("reads a guest's idle Run and kept choices only after its Session host is gone", async () => {
+        const { retainExecutionRunState } = await vi.importActual<typeof import('@/daemon/executionRunRegistry')>('@/daemon/executionRunRegistry');
+        const sessionId = 'sess-idle-after-restart';
+        const runId = 'run-idle-after-restart';
+        const backendTarget = readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'codex' });
+        const receipt = Buffer.from('guest-kept-choices').toString('base64');
+        const last = { turnId: 'first-turn', inputIds: ['first-input'], state: 'completed' } as const;
+        const latestToolResult = { summary: 'The first reply' };
+        await retainExecutionRunState({
+            runId, callId: 'call', sidechainId: 'side', sessionId, depth: 0, intent: 'agent', backendId: 'codex',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Work', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+            turnInFlight: false, inputTurns: { occurrenceId: 'first-host', last: { ...last, inputIds: [...last.inputIds] } },
+            latestToolResult, resumeHandle: { kind: 'provider_session.v1', backendTarget, providerSessionId: 'guest-provider-session' },
+            launch: { cwd: '/workspace', startEnvironment: { receipt, names: ['PRESET_CHOICE'] } },
+        }, undefined, { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' });
+        const get = (requesterAccountId: string) => readRetainedAttachedExecutionRun({
+            sessionId, requesterAccountId, request: { runId },
+        });
+        const list = (requesterAccountId: string) => listRetainedAttachedExecutionRuns({ sessionId, requesterAccountId, request: {} });
+        expect(await get('guest')).toMatchObject({ ok: false, code: 'execution_run_target_unavailable' });
+        expect(await list('guest')).toEqual({ ok: true, data: { runs: [] } });
+        const kill = process.kill.bind(process);
+        const probe = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+            if (pid === process.pid && signal === 0) throw Object.assign(new Error('Host exited'), { code: 'ESRCH' });
+            return kill(pid, signal);
+        });
+        try {
+            expect(await get('machine-owner')).toMatchObject({ ok: false, code: 'execution_run_not_found' });
+            expect(await list('machine-owner')).toEqual({ ok: true, data: { runs: [] } });
+            const run = { runId, status: 'running', lifecycle: { state: 'recoverable' }, turnInFlight: false };
+            expect.soft(await get('guest')).toMatchObject({
+                ok: true, data: { run, latestToolResult, startEnvironmentReceipt: receipt },
+            });
+            expect.soft(await list('guest')).toMatchObject({ ok: true, data: { runs: [run] } });
+        } finally {
+            probe.mockRestore();
+        }
     });
 
     it("keeps another person's follow-up out of a guest's Review after the Session stopped", async () => {
