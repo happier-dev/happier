@@ -111,6 +111,20 @@ describe('session file route', () => {
         });
     });
 
+    it('opens the linked file under its own name when that ends in a space', async () => {
+        const { default: FileRoute } = await import('@/app/(app)/session/[id]/file');
+        routeParams = { id: 's1', path: 'docs/notes.md ', serverId: 'home-b' };
+        await renderScreen(<FileRoute />);
+        expect(openDetailsTabSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ resource: expect.objectContaining({ kind: 'file', path: 'docs/notes.md ' }) }),
+            expect.objectContaining({ intent: 'preview' }),
+        );
+        expect(routerReplaceSpy).toHaveBeenCalledWith({
+            pathname: '/session/[id]/details',
+            params: expect.objectContaining({ details: 'file', path: 'docs/notes.md ' }),
+        });
+    });
+
     it('re-opens details when the file path param changes on the same native screen instance', async () => {
         const { default: FileRoute } = await import('@/app/(app)/session/[id]/file');
         routeParams = { id: 's1', path: 'a.txt', serverId: 'home-b' };

@@ -36,7 +36,7 @@ export function FileScreen() {
     );
     const sessionHydrated = isSessionRouteHydrationAvailable(routeHydrationState);
     const decodedFilePath = decodeSessionFilePathParam(params.path as string);
-    const filePath = isSafeWorkspaceRelativePath(decodedFilePath) ? decodedFilePath.trim() : '';
+    const filePath = isSafeWorkspaceRelativePath(decodedFilePath) ? decodedFilePath : '';
     useDestinationPageTitle(filePath.split('/').at(-1));
     const isUnsafeFilePath = Boolean(decodedFilePath) && !filePath;
     const deepLinkAnchor = React.useMemo(
