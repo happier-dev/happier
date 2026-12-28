@@ -19,6 +19,23 @@ it('dispatches internal tasks without intercepting unrelated Agent Actions', asy
     .toEqual({ ok: true, result: { ok: true, events: [], steps: [], progress: [], nextCursor: 0, done: false, outcome: null } });
 });
 
+it('executes an ordinary Task child when the host placement route declines it', async () => {
+  const taskList = { status: 'ok' as const, scope: { serverId: 'home', accountId: 'viewer' },
+    todos: [], undoneOrder: [], completedOrder: [] };
+  const taskChild = { ok: true, result: taskList };
+  let observed: unknown;
+  const executor = createActionExecutor({
+    executeOrdinaryChildAction: async () => null,
+    internalTaskAction: async () => taskList,
+    uiCommandPaletteAction: async ({ context }) => {
+      observed = await context.executeOrdinaryChildAction!('tasks.internal.list', {});
+      return { ok: true, result: { commands: [] } };
+    },
+  });
+  await executor.execute('ui.command_palette.list', {}, { surface: 'agent', authority: 'account_automation', serverId: 'home' });
+  expect(observed).toEqual(taskChild);
+});
+
 it('publishes the canonical personal-task Actions and removes the replaced todo Action identities', () => {
   for (const id of ['tasks.internal.list', 'tasks.internal.create', 'tasks.internal.edit', 'tasks.internal.transition', 'tasks.internal.reorder', 'tasks.internal.session.link']) {
     expect(ActionIdSchema.safeParse(id).success, id).toBe(true);

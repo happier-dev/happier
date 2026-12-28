@@ -422,7 +422,20 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ? { serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl }
       : {};
   const runActionOperation = params.runActionOperation;
-  const harness = createCliActionExecutorHarness(
+  const routeContributedChildAction = async (
+    request: Parameters<NonNullable<ActionExecutorDeps['routeHostChildAction']>>[0],
+    ordinary = false,
+  ): Promise<ActionExecuteResult | null> => {
+    if (request.actionId !== ACTION_INVOKE_ACTION_ID_V1) return null;
+    if (encryptionUnavailable) return ordinary ? null : encryptionUnavailable;
+    const { executeAccountPluginAction, readRoutedAccountPluginActionResult } = await import('./executeAccountPluginAction');
+    const attempt = await executeAccountPluginAction({ host: params, deps: harness.deps,
+      resolveContext: harness.resolveContext,
+      actionId: request.actionId, input: request.input, context: request.context });
+    if (ordinary && !attempt.matched && attempt.executionPlacement === 'client') return null;
+    return readRoutedAccountPluginActionResult(attempt);
+  };
+  const harness: ReturnType<typeof createCliActionExecutorHarness> = createCliActionExecutorHarness(
     {
       ...params,
       followAdmittedStartSignIn,
@@ -487,18 +500,14 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ...(params.deploymentBackupAction ? { deploymentBackupAction: params.deploymentBackupAction } : {}),
       ...(params.deploymentRestore ? { deploymentRestore: params.deploymentRestore } : {}),
       ...(params.projectReadinessRead ? { projectReadinessRead: params.projectReadinessRead } : {}),
-      routeHostChildAction: async request => {
-        if (request.actionId === 'action.invoke') {
-          if (encryptionUnavailable) return encryptionUnavailable;
-          const { executeAccountPluginAction, readRoutedAccountPluginActionResult } = await import('./executeAccountPluginAction');
-          const account = await executeAccountPluginAction({ host: params, deps: harness.deps,
-            resolveContext: harness.resolveContext,
-            actionId: request.actionId, input: request.input, context: request.context });
-          const result = readRoutedAccountPluginActionResult(account);
-          if (result) return result;
-        }
-        return await params.routeHostChildAction?.(request) ?? null;
-      },
+      routeHostChildAction: async request => await routeContributedChildAction(request)
+        ?? await params.routeHostChildAction?.(request) ?? null,
+      ...(params.pluginActionExecutionOwner === 'current_process' && params.invokeContributedAction ? {
+        executeOrdinaryChildAction: async request => {
+          const reference = readPluginActionExecutionReference(request.actionId, request.input);
+          return !reference || hasBoundMachineAction(reference) ? null : routeContributedChildAction(request, true);
+        },
+      } : {}),
       ...(managedMachineAction ? { managedMachineAction } : {}),
       ...(params.machineReachabilityAction ? { machineReachabilityAction: params.machineReachabilityAction } : {}),
       ...(params.sessionStop ? { sessionStop: params.sessionStop } : {}),

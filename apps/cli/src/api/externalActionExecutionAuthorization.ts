@@ -18,6 +18,9 @@ import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
+import { INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -3391,17 +3394,28 @@ export function createOtherComputerSignInSigner(input: Omit<Parameters<typeof cr
   });
 }
 
+const workflowTriageObservation = parseQualifiedPluginActionId(PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS.reobserve);
+
 /** Contributed handlers spend their admitted Account custody, never the daemon's Account. */
 export function resolveContributedActionRequesterHttpHeaders(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   effectActionId: string;
   authority: ActionExecutorContext['authority'];
+  caller?: ActionExecutorContext['actionCaller'];
   reviewedChild?: ReviewedActionChildHttpProofV1;
   /** A Session-placed child cleared its inherited target, so no signed carrier can prove the root's own purpose. */
   targetless?: true;
 }>): Readonly<{ ok: true; headers: Readonly<Record<string, string>> }> | ExternalActionHeaderRefusal | null {
   const binding = input.authorization.binding;
-  if (binding.actionId !== ACTION_INVOKE_ACTION_ID_V1 || (input.effectActionId === binding.actionId && !input.targetless)
+  // The Workflow's Machine proof covers Start. The Account Triage observation reads Tasks
+  // through Home's ordinary requester endpoint.
+  const workflowTriageTaskRead = binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+    && (input.effectActionId === INTERNAL_TASK_READ_ACTION_ID_V1 || input.effectActionId === INTERNAL_TASK_LIST_ACTION_ID_V1)
+    && input.caller?.kind === 'plugin' && workflowTriageObservation !== null
+    && input.caller.pluginId === workflowTriageObservation.pluginId
+    && input.caller.contributionLocalId === TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1;
+  if ((binding.actionId !== ACTION_INVOKE_ACTION_ID_V1 && !workflowTriageTaskRead)
+    || (input.effectActionId === binding.actionId && !input.targetless)
     || !('authentication' in binding) || binding.telemetryCollectorCodec) return null;
   // A database read setup's reviewed bindings child spends the signed root with its review proof:
   // Home admits that exact purpose and its opaque-content writer needs the root binding.
@@ -4159,6 +4173,7 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
   // including its Session lookup that prepares the admitted root's own purpose.
   const contributed = resolveContributedActionRequesterHttpHeaders({ authorization,
     effectActionId: input.effectActionId, authority: input.context?.authority,
+    caller: input.context?.actionCaller,
     ...(input.context?.externalActionTarget ? {} : { targetless: true as const }) });
   if (contributed) return contributed;
   // Session placement can clear an inherited routing target. Home reads for

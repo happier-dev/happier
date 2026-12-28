@@ -3883,11 +3883,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ? workflowSessionScope : null;
       }
       if (!hostInternal && deps.executeOrdinaryChildAction) {
-        return rebindDerivedChildFailure(
-          await deps.executeOrdinaryChildAction({ actionId: childId, input: childInput, context: derivedContext }),
-          parentRequestId,
-          childRequestId,
-        );
+        const routed = await deps.executeOrdinaryChildAction({ actionId: childId, input: childInput, context: derivedContext });
+        if (routed) return rebindDerivedChildFailure(routed, parentRequestId, childRequestId);
       }
       const result = await executeInvocation(childId, childInput, derivedContext, hostInternal, inheritedScope);
       const requestId = derivedContext.actionRequestId;

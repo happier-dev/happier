@@ -1,3 +1,4 @@
+import { TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../accountExecution.js';
 import { type TriageSourceDescriptorV1, TriageSourcesContributionProtocolV1, TriageSourceAdministrationActionResultV1Schema, TRIAGE_NATIVE_INVESTIGATION_KINDS_V1 } from '@happier-dev/triage-protocol/v1';
 import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
@@ -13,7 +14,6 @@ import { LIST_TASK_SUBJECTS_ACTION, taskSubjectListAction } from './automationSu
 
 const INTERNAL_TASK_LIST_INSTANCES_ACTION_ID_V1 = 'internal/tasks/list-instances-v1';
 const INTERNAL_TASK_SCAN_ACTION_ID_V1 = 'internal/tasks/scan-v1';
-const INTERNAL_TASK_GET_ACTION_ID_V1 = 'internal/tasks/get-v1';
 const INTERNAL_TASK_CREATE_ACTION_ID_V1 = 'internal/tasks/create-v1';
 const INTERNAL_TASK_EDIT_ACTION_ID_V1 = 'internal/tasks/edit-v1';
 const INTERNAL_TASK_TRANSITION_ACTION_ID_V1 = 'internal/tasks/transition-v1';
@@ -63,7 +63,7 @@ export const INTERNAL_TASK_ACTIONS_V1 = {
   [INTERNAL_TASK_SCAN_ACTION_ID_V1]: { ...read, title: { key: 'plugins.triage.text.readHappierTasks', fallback: 'Read Happier tasks' }, inputSchema: protocol.operations.scan.declaration.input.schema,
     description: 'Read a page of accessible Happier task observations from the configured source, preserving continuation and incomplete coverage.',
     resultSchema: protocol.operations.scan.declaration.resultSchema, run: scanInternalTasks },
-  [INTERNAL_TASK_GET_ACTION_ID_V1]: { ...read, title: { key: 'plugins.triage.text.readAHappierTask', fallback: 'Read a Happier task' }, inputSchema: protocol.operations.get.declaration.input.schema,
+  [TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1]: { ...read, title: { key: 'plugins.triage.text.readAHappierTask', fallback: 'Read a Happier task' }, inputSchema: protocol.operations.get.declaration.input.schema,
     description: 'Read one exact Happier task, including editable fields and task relationships, using its source-local reference.',
     resultSchema: protocol.operations.get.declaration.resultSchema, run: getInternalTask },
   [INTERNAL_TASK_CREATE_ACTION_ID_V1]: { ...taskWrite, dangerLevel: protocol.operations.create.declaration.dangerLevel, title: { key: 'plugins.triage.text.createAHappierTask', fallback: 'Create a Happier task' },
@@ -135,7 +135,7 @@ export function createInternalTaskSourceContributionV1() {
   return protocol.contribute({ descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
     operations: {
       listInstances: protocol.operations.listInstances.bind(INTERNAL_TASK_LIST_INSTANCES_ACTION_ID_V1),
-      scan: protocol.operations.scan.bind(INTERNAL_TASK_SCAN_ACTION_ID_V1), get: protocol.operations.get.bind(INTERNAL_TASK_GET_ACTION_ID_V1),
+      scan: protocol.operations.scan.bind(INTERNAL_TASK_SCAN_ACTION_ID_V1), get: protocol.operations.get.bind(TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1),
       create: protocol.operations.create.bind(INTERNAL_TASK_CREATE_ACTION_ID_V1), edit: protocol.operations.edit.bind(INTERNAL_TASK_EDIT_ACTION_ID_V1),
       transition: protocol.operations.transition.bind(INTERNAL_TASK_TRANSITION_ACTION_ID_V1),
       linkSession: protocol.operations.linkSession.bind(INTERNAL_TASK_LINK_SESSION_ACTION_ID_V1),

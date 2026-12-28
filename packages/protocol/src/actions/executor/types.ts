@@ -2370,12 +2370,12 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     media?: import('../../sessions/messages/runSessionInputHandoffV1.js').SessionInputHandoffStagedMediaV1;
   }>) => Promise<'composed' | 'composerUnavailable' | ActionExecuteFailure>;
-  /** Host front door for ordinary children whose mounted parent may already have returned. */
+  /** Routes ordinary children with distinct placement. Null keeps the child in this executor. */
   executeOrdinaryChildAction?: (args: Readonly<{
     actionId: ActionId;
     input: unknown;
     context: ActionExecutorContext;
-  }>) => Promise<ActionExecuteResult>;
+  }>) => Promise<ActionExecuteResult | null>;
   /** The answering client's existing current-context owner; absent on headless hosts. */
   uiCurrentContextAction?: (args: Readonly<{
     actionId: import('../actionIds.js').CurrentUiContextActionId;
