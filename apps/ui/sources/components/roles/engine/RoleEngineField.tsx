@@ -164,6 +164,7 @@ function RoleEnginePopover(props: Readonly<{
     }
     return (
         <>
+            {picker.readinessDemand}
             <AgentInputChipPickerPopover
                 open
                 anchorRef={props.anchorRef}
