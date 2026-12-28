@@ -49,6 +49,8 @@ export type WorkflowSentenceChipProps = Readonly<{
    * this prompt [every weekday ⌄]"), where nothing else marks it as one you can change. A `verb` always has it.
    */
   caret?: boolean;
+  /** A condition reads in full: it wraps where a name would end in an ellipsis. */
+  wraps?: boolean;
   hasPopup?: 'menu' | 'dialog' | 'listbox';
   accessibilityHint?: string;
   /**
@@ -156,6 +158,7 @@ export const WorkflowSentenceChip = React.memo(function WorkflowSentenceChip(
         onPress={props.onPress}
         style={(pressed, focused) => [
           styles.chip,
+          props.wraps ? styles.wrappingChip : null,
           compact ? styles.compactChip : null,
           { borderColor, borderWidth: props.open === true ? 1.5 : 1 },
           filled ? { backgroundColor: theme.colors.surface.selected } : null,
@@ -167,7 +170,7 @@ export const WorkflowSentenceChip = React.memo(function WorkflowSentenceChip(
         ]}
       >
         {glyph}
-        <Text numberOfLines={1} style={labelStyle}>
+        <Text numberOfLines={props.wraps ? undefined : 1} style={labelStyle}>
           {props.label}
         </Text>
         {props.kind === 'verb' || props.caret === true ? (
@@ -258,6 +261,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s10,
     maxWidth: '100%',
     minWidth: 0,
+  },
+  wrappingChip: {
+    height: 'auto',
+    minHeight: HAPPIER_PAGE_METRICS.controlHeightPx,
+    paddingVertical: theme.space.s4,
   },
   // The sentence reads at the reading size (lab round 1116c `.svl`); paths stay in the code face at meta.
   label: {

@@ -1259,7 +1259,7 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-cm .f{margin-top:4px;font-size:var(--dce-meta-size);color:var(--dce-text3)}
 .dce-cm .f i{font-style:normal;margin:0 4px}
 .dce-cm .h .rel,.dce-thread .who .rel{font-size:var(--dce-micro-size);color:var(--dce-text2);padding:0 6px;border-radius:4px;background:var(--dce-field);white-space:nowrap}
-.dce-cm .n.dot{background:none;box-shadow:inset 0 0 0 1px var(--dce-border)}
+.dce-cm .n.dot{background:radial-gradient(circle,var(--dce-text3) 2.5px,transparent 3px)}
 .dce-cm.hid .p,.dce-thread .msg.hid p{color:var(--dce-text3)}
 .dce-cmh{padding:14px 8px 6px;font-size:var(--dce-meta-size);color:var(--dce-text3)}
 .dce-thread .who .mod{display:inline-flex;gap:2px;opacity:0}

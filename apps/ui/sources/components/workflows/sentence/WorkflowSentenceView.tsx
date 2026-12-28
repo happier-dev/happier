@@ -426,6 +426,7 @@ function useWorkflowSentenceLine(props: WorkflowSentenceLineProps) {
               icon={WORKFLOW_BLOCK_KIND_GLYPH.if}
               title={t('workflows.editor.unnamedIf')}
               label={part.sentence}
+              wraps
               selected={shown && ((part.topLevel && props.selectedBlockId === null) || props.selectedBlockId === part.block.id)}
               onPress={() => props.onSelectStep(part.block.id)}
               testID={`${props.testIDPrefix}-sentence-if:${part.block.id}`}
