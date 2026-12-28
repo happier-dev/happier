@@ -975,7 +975,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
             payload: { cwd: '/repo/exact', captured: { comparisonId: id, source, sessionId, path: changedFile.path } } });
         try {
             const { t } = await import('@/text');
-            expect(screen.getTextContent()).toContain(t('loading'));
+            expect(screen.getTextContent()).toContain(t('common.loading'));
             expect(screen.getTextContent()).not.toContain(t('walkthrough.evidence.displayFailed'));
         } finally {
             await act(async () => patch.resolve());

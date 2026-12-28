@@ -58,7 +58,7 @@ export type WorkspaceScmReviewBodyProps = Readonly<{
     changeCount?: number | null;
     reading?: WalkthroughReading | null;
     readingSummary?: WalkthroughReadingSummary | null;
-    explainEvidence?: Readonly<{ present: (path: string) => void; matches: (path: string, unifiedDiff: string) => boolean }>;
+    explainEvidence?: Readonly<{ present?: (path: string) => void; matches: (path: string, unifiedDiff: string) => boolean }>;
     modelLabel?: string | null;
     /** The writing Agent's mark beside "Opus 5.5 read all 14", when its run names one. */
     analysisMark?: React.ReactNode;

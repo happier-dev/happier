@@ -520,7 +520,7 @@ export function ReviewDetailSpecimen(
           <ReviewSubmitPanel
             roundOrdinal={selectedRound}
             caption="Your 2 decisions and 1 comment go with it"
-            initialVerdict="request_changes"
+            initialVerdict={{ verdict: 'request_changes' }}
             onCancel={() => setSubmitOpen(false)}
             onSubmit={async () => {
               setSubmitOpen(false);

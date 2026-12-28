@@ -190,9 +190,9 @@ export const WalkthroughHunkCard = React.memo(function WalkthroughHunkCard(props
         : { minHeight: reservedHeight };
     const evidence = (reason: string | null, pending = false) => (
         <View testID={`walkthrough-evidence-${file.path}`} style={styles.evidenceRow}>
-            <Icon name={pending ? 'history' : reason ? 'lock' : 'file'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+            <Icon name={reason ? 'lock' : 'file'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
             <Text style={styles.evidenceText}>
-                {pending ? t('loading')
+                {pending ? t('common.loading')
                     : file.deferred ? t('common.unavailable')
                     : reason === 'invalid_diff' || reason === 'render_failed' ? t('walkthrough.evidence.displayFailed')
                     : reason === 'binary' || !reason ? t('walkthrough.evidence.binary')
