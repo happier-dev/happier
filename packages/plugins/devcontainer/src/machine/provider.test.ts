@@ -120,13 +120,14 @@ function native(overrides: Readonly<{ runtime?: 'docker' | 'podman'; networkMode
   return { requests, tools, provider: createDevcontainerProvider(tools) };
 }
 function imageNative(runtime: 'docker' | 'podman' = 'docker', options: { imageId?: string; bridgeDnsExit?: number; hostDnsExit?: number; setup?: PluginProcessResult; hostPath?: string; cleanupFailure?: boolean; runResult?: PluginProcessResult; managedId?: string;
-  /** What `cp` streams for the workspace volume, and how `volume rm` ends. */ archive?: PluginProcessResult; volumeRemoval?: PluginProcessResult } = {}) {
+  /** The Docker archive returned when the workspace is still empty. */ archive?: PluginProcessResult; lateSave?: boolean } = {}) {
   const requests: Parameters<ExecService['run']>[0][] = [];
   let running = true;
   let currentId = containerId;
   let labels: Record<string, string> = {};
   let removed = false;
   let setupFailed = false;
+  const workspaceFiles = new Map<string, string>();
   let ready = false;
   const containerImageId = options.imageId ?? 'sha256:image';
   const volume = `happier${Buffer.from(options.managedId ?? 'managed-a').toString('hex')}-workspace`;
@@ -170,14 +171,22 @@ function imageNative(runtime: 'docker' | 'podman' = 'docker', options: { imageId
     if (args[0] === 'stop') running = false;
     if (args[0] === 'start') running = true;
     if (args[0] === 'ps') return result(removed ? '' : `${currentId}\n`);
-    if (args[0] === 'rm') { if (options.cleanupFailure && setupFailed) return result('', 1); removed = true; return result(''); }
+    if (args[0] === 'rm') {
+      if (options.cleanupFailure && setupFailed) return result('', 1);
+      if (options.lateSave && running) workspaceFiles.set('notes.txt', 'last save');
+      removed = true;
+      return result('');
+    }
     if (args[0] === 'stop' || args[0] === 'start') return result('');
-    if (args[0] === 'volume') return options.volumeRemoval ?? result('');
+    if (args[0] === 'volume' && args[1] === 'rm' && args[2] === volume) {
+      workspaceFiles.clear();
+      return result('');
+    }
     throw new Error(`Unexpected image command ${args[0]}`);
   } };
   const tools = { exec, docker: { kind: 'managedDependency', id: { pluginId: 'happier.devcontainer', localId: runtime } },
     signal: new AbortController().signal, observedAt: 42 } satisfies Parameters<typeof createDevcontainerProvider>[0];
-  return { requests, spawns, tools, volume, provider: createDevcontainerProvider(tools) };
+  return { requests, spawns, tools, volume, workspaceFiles, provider: createDevcontainerProvider(tools) };
 }
 
 describe('Devcontainer native roles', () => {
@@ -513,55 +522,43 @@ describe('Devcontainer native roles', () => {
   });
 
   describe('the workspace volume on Delete', () => {
-    /** The bytes a real archive of a folder has. */
-    async function archiveOf(files: Readonly<Record<string, string>>): Promise<PluginProcessResult> {
-      const folder = join(configurationRoot, 'workspace');
-      await mkdir(folder);
-      for (const [name, content] of Object.entries(files)) await writeFile(join(folder, name), content);
-      return { ...result(''), stdout: execFileSync('tar', ['-cf', '-', '-C', configurationRoot, 'workspace']) };
-    }
-    async function made(...options: Parameters<typeof imageNative>) {
-      const native = imageNative(...options);
+    // Docker processes are the system boundary. The guest saves at the last
+    // instant before native removal, after any earlier workspace snapshot.
+    const emptyArchive = { ...result(''), stdout: new Uint8Array(1024) };
+    async function made(runtime: 'docker' | 'podman', options: Parameters<typeof imageNative>[1] = {}) {
+      const native = imageNative(runtime, { archive: emptyArchive, ...options });
       const launch = (await readDevcontainerEffectReview(native.tools, { configuration: { kind: 'image', image: 'example:latest' } })).launch;
       const acquired = await native.provider.acquire(launch, 'managed-a');
       if (acquired.kind !== 'bound') throw new Error('Expected a container');
       return { ...native, launch, resource: acquired.resource.value };
     }
-    const volumeCommands = (requests: readonly Parameters<ExecService['run']>[0][]) => requests.filter(({ args }) => args?.[0] === 'volume').map(({ args }) => args);
 
-    it.each([['docker', 'running'], ['docker', 'stopped'], ['podman', 'stopped']] as const)('goes too when it is empty (%s, %s)', async (runtime, power) => {
-      const { provider, requests, spawns, resource, volume } = await made(runtime, { archive: await archiveOf({}) });
-      if (power === 'stopped') await provider.power(resource, 'stop');
+    it.each(['docker', 'podman'] as const)('keeps the last workspace save made just before %s removes the running container', async runtime => {
+      const { provider, spawns, resource, workspaceFiles } = await made(runtime, { lateSave: true });
       expect(await provider.destroy(resource)).toEqual({ kind: 'confirmed' });
-      expect(spawns.map(({ args }) => args)).toEqual([['cp', `${containerId}:/workspace`, '-']]);
-      expect(volumeCommands(requests)).toEqual([['volume', 'rm', volume]]);
+      expect(workspaceFiles.get('notes.txt')).toBe('last save');
+      expect(spawns.map(({ args }) => args)).toEqual([]);
     });
 
-    it('goes too for a start that was never confirmed', async () => {
-      const { provider, requests, volume } = await made('docker', { archive: await archiveOf({}) });
-      expect(await provider.destroy({ managedMachineId: 'managed-a', cleanupOnly: true, nativeResourceId: containerId })).toEqual({ kind: 'confirmed' });
-      expect(volumeCommands(requests)).toEqual([['volume', 'rm', volume]]);
+    it('keeps the named workspace when Delete cleans up a failed setup', async () => {
+      const behavior = { archive: emptyArchive, lateSave: true, setup: result('', 23), cleanupFailure: true };
+      const h = imageNative('docker', behavior);
+      const reviewed = await readDevcontainerEffectReview(h.tools, { configuration: {
+        kind: 'image', image: 'example:latest', setupScript: 'touch /workspace/prepared',
+      } });
+      const acquired = DEVCONTAINER_RECONCILIATION_SCHEMAS.result.parse(await h.provider.acquire(reviewed.launch, 'managed-a'));
+      expect(acquired.kind).toBe('pending');
+      if (acquired.kind !== 'pending') throw new Error('Expected the failed setup cleanup handle');
+      behavior.cleanupFailure = false;
+      expect(await h.provider.destroy(acquired.nativeOperationRef.value)).toEqual({ kind: 'confirmed' });
+      expect(h.workspaceFiles.get('notes.txt')).toBe('last save');
     });
 
-    it.each(['one empty file', 'a file', 'an unreadable copy', 'a copy that was cut off'] as const)('stays with %s', async content => {
-      const archive = content === 'an unreadable copy' ? result('', 1)
-        : content === 'a copy that was cut off' ? { ...await archiveOf({}), stdoutTruncated: true }
-          : await archiveOf({ 'notes.txt': content === 'a file' ? 'mine' : '' });
-      const { provider, requests, resource } = await made('docker', { archive });
-      expect(await provider.destroy(resource)).toEqual({ kind: 'confirmed' });
-      expect(volumeCommands(requests)).toEqual([]);
-    });
-
-    it('never turns a Delete that worked into a failure', async () => {
-      const { provider, requests, resource } = await made('docker', { archive: await archiveOf({}), volumeRemoval: result('volume is in use', 1) });
-      expect(await provider.destroy(resource)).toEqual({ kind: 'confirmed' });
-      expect(volumeCommands(requests)).toHaveLength(1);
-    });
-
-    it('stays through a rebuild', async () => {
-      const { provider, requests, resource, launch } = await made('docker', { archive: await archiveOf({}) });
-      expect(await provider.rebuild(resource, launch.reviewedEffectDigest)).toMatchObject({ kind: 'bound' });
-      expect(volumeCommands(requests)).toEqual([]);
+    it('keeps the workspace mounted on the replacement after rebuild', async () => {
+      const { provider, resource, launch, workspaceFiles } = await made('docker', { lateSave: true });
+      const rebuilt = await provider.rebuild(resource, launch.reviewedEffectDigest);
+      expect(rebuilt).toMatchObject({ kind: 'bound', resource: { value: { containerId: 'b'.repeat(64), volumes: resource.volumes } } });
+      expect(workspaceFiles.get('notes.txt')).toBe('last save');
     });
   });
 

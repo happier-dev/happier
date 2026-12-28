@@ -28,7 +28,7 @@ export function describeManagedMachineDeleteEffect(
 ): string {
     if (isManagedMachineDefinitelyAbsent(machine)) return t('managedMachines.dependencies.helpEnded');
     // A Session's folder is copied into its sandbox, not into the volume a provider keeps, so it goes with it.
-    if (!retention?.deleteKeepsWorkspace || machine.allocation !== 'bound' || !machine.controller || managedMachineSandboxController(machine)) return t('managedMachines.dependencies.help', { name });
+    if (!retention?.deleteKeepsWorkspace || !machine.controller || managedMachineSandboxController(machine)) return t('managedMachines.dependencies.help', { name });
     return t('managedMachines.dependencies.helpKeepsWorkspace', { name, computer:
         getMachineSentenceName(resolveServerScopedMachine(storage.getState(), serverId, machine.controller.machineId)) });
 }

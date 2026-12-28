@@ -917,8 +917,8 @@ Dev Container metadata hooks are not run in image mode. The setup script runs
 as the image's default user on creation and rebuild, not on stop and start. The
 named workspace volume is retained on rebuild and container deletion, even when
 it is empty. An empty volume keeps its name and uses only filesystem and runtime
-metadata. When you no longer need a retained volume, remove it with Docker or
-Podman on the computer that ran the container.
+metadata. When you no longer need a retained volume, use `docker volume rm` or
+`podman volume rm` on the computer that ran the container.
 
 Image creation and rebuild pass the selected Home endpoint's hostname and the
 creating computer's resolved addresses to Docker or Podman through `--add-host`.
