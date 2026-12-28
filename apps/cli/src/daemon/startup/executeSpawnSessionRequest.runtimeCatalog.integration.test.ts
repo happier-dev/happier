@@ -140,6 +140,7 @@ vi.mock('@/configuration', async (importOriginal) => ({
   configuration: {
     happyHomeDir: '/tmp/happier-home',
     settingsFile: '/tmp/happier-home/settings.json',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
     get activeServerDir() { return hoisted.activeServerDir ?? '/tmp/happier-home/servers/active'; },
     activeServerId: 'dev-local',
