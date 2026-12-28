@@ -12493,6 +12493,7 @@ const machineDetailPageTranslations = { pl: translated({
                 publicSsh: "SSH z internetu",
                 publicSshOpen: ({ port, sources }) => `Włączone · port ${port} · z ${sources}`,
                 publicSshClosed: "Wyłączone. Zamknięte dla internetu.",
+                reopenSshInSetup: "Konfiguracja zapory",
                 publicSshWillClose: "Zostanie zamknięte po zastosowaniu.",
                 publicSshObservedOpen: "Otwarte dla internetu",
                 publicSshUnknown: ({ machine }) => `${machine} jeszcze tego nie zgłosił.`,

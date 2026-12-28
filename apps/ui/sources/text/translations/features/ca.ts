@@ -12458,6 +12458,7 @@ const machineDetailPageTranslations = { ca: translated({
                 publicSsh: "SSH des d’internet",
                 publicSshOpen: ({ port, sources }) => `Activat · port ${port} · des de ${sources}`,
                 publicSshClosed: "Desactivat. Tancat a internet.",
+                reopenSshInSetup: "Configuració del tallafoc",
                 publicSshWillClose: "Es tancarà quan apliquis el canvi.",
                 publicSshObservedOpen: "Obert a internet",
                 publicSshUnknown: ({ machine }) => `${machine} encara no ho ha indicat.`,

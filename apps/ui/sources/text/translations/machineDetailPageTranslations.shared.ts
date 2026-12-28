@@ -696,6 +696,7 @@ export const english = {
             publicSsh: "SSH from the internet",
             publicSshOpen: ({ port, sources }: { port: string; sources: string }) => `On · port ${port} · from ${sources}`,
             publicSshClosed: "Off. Closed to the internet.",
+            reopenSshInSetup: "Firewall setup",
             publicSshWillClose: "Will close after you apply.",
             publicSshObservedOpen: "Open to the internet",
             publicSshUnknown: ({ machine }: { machine: string }) => `${machine} hasn't said yet.`,

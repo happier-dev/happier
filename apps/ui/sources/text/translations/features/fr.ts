@@ -12491,6 +12491,7 @@ const machineDetailPageTranslations = { fr: translated({
                 publicSsh: "SSH depuis internet",
                 publicSshOpen: ({ port, sources }) => `Activé · port ${port} · depuis ${sources}`,
                 publicSshClosed: "Désactivé. Fermé à internet.",
+                reopenSshInSetup: "Configurer le pare-feu",
                 publicSshWillClose: "Sera fermé après application.",
                 publicSshObservedOpen: "Ouvert à internet",
                 publicSshUnknown: ({ machine }) => `${machine} ne l’a pas encore indiqué.`,

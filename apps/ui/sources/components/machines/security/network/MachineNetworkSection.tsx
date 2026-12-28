@@ -397,6 +397,8 @@ function ManagementGroup(
   // Only a firewall that is on can close SSH; turning it on is its own step in Machine setup.
   const turnOnFirewall = props.canReview && observation.management.publicSsh === 'open'
     && isHappierFirewallOff(observation.nativeFirewall) ? props.onOpenSetup : undefined;
+  const reopenInFirewallSetup = props.canReview && savedSsh?.kind === 'closed'
+    && observation.management.publicSsh === 'closed' ? props.onOpenSetup : undefined;
   const reviewObservedClosure = () => {
     props.controls.onPrepareChange({
       kind: 'posture',
@@ -478,7 +480,7 @@ function ManagementGroup(
           machine,
         )}
         showChevron={false}
-        accessoryLayout={turnOnFirewall || canReviewObservedClosure ? 'adaptive' : undefined}
+        accessoryLayout={turnOnFirewall || reopenInFirewallSetup || canReviewObservedClosure ? 'adaptive' : undefined}
         rightElement={turnOnFirewall ? (
             <RoundButton
               testID="machine-network-turn-on-firewall"
@@ -486,6 +488,14 @@ function ManagementGroup(
               display="secondary"
               title={t('machineDetailPage.network.turnOnFirewall')}
               onPress={turnOnFirewall}
+            />
+          ) : reopenInFirewallSetup ? (
+            <RoundButton
+              testID="machine-network-reopen-ssh-setup"
+              size="small"
+              display="secondary"
+              title={t('machineDetailPage.network.reopenSshInSetup')}
+              onPress={reopenInFirewallSetup}
             />
           ) :
           // A Use grantee reads the value in the subtitle; no switch that looks live.

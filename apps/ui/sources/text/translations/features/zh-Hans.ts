@@ -12353,6 +12353,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 publicSsh: "来自互联网的 SSH",
                 publicSshOpen: ({ port, sources }) => `开启 · 端口 ${port} · 来自 ${sources}`,
                 publicSshClosed: "关闭。不对互联网开放。",
+                reopenSshInSetup: "配置防火墙",
                 publicSshWillClose: "应用后将关闭。",
                 publicSshObservedOpen: "对互联网开放",
                 publicSshUnknown: ({ machine }) => `${machine} 尚未报告。`,

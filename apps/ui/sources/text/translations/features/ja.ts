@@ -12413,6 +12413,7 @@ const machineDetailPageTranslations = { ja: translated({
                 publicSsh: "インターネットからの SSH",
                 publicSshOpen: ({ port, sources }) => `オン · ポート ${port} · ${sources} から`,
                 publicSshClosed: "オフ。インターネットには閉じています。",
+                reopenSshInSetup: "ファイアウォール設定",
                 publicSshWillClose: "適用すると閉じます。",
                 publicSshObservedOpen: "インターネットに開いています",
                 publicSshUnknown: ({ machine }) => `${machine} からまだ報告がありません。`,

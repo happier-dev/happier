@@ -896,6 +896,25 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
     for (const change of [onDraft, onPrepareChange, onApply]) expect(change).not.toHaveBeenCalled();
   });
 
+  it('lets a manager reach Firewall Setup after saving and observing an SSH closure', async () => {
+    const read = { kind: 'settled' } as const;
+    const onOpenSetup = vi.fn();
+    const onPrepareChange = vi.fn();
+    const networkFacts: MachineNetworkFacts = {
+      ...facts,
+      posture: { ...posture, management: { ...posture.management, publicSsh: { kind: 'closed' } } },
+      observation: { ...observation, management: { ...observation.management, publicSsh: 'closed' } },
+    };
+    const screen = await render(
+      { ...model(read, true), ...presentMachineNetwork({ facts: networkFacts, read, reachable: true }) },
+      true, { kind: 'idle' }, { onPrepareChange }, vi.fn(), onOpenSetup,
+    );
+
+    await screen.pressByTestIdAsync('machine-network-reopen-ssh-setup');
+    expect(onOpenSetup).toHaveBeenCalledOnce();
+    expect(onPrepareChange).not.toHaveBeenCalled();
+  });
+
   it('says a failed apply was rolled back and verified, from the firewall owner\'s closed result', async () => {
     const absent = { kind: 'absent' as const };
     const recovery = { rules: absent, unit: absent, table: null, boot: { present: true, enabled: true, running: true } };

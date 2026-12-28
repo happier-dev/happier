@@ -12502,6 +12502,7 @@ const machineDetailPageTranslations = { ru: translated({
                 publicSsh: "SSH из интернета",
                 publicSshOpen: ({ port, sources }) => `Вкл. · порт ${port} · из ${sources}`,
                 publicSshClosed: "Выкл. Закрыто для интернета.",
+                reopenSshInSetup: "Настроить межсетевой экран",
                 publicSshWillClose: "Закроется после применения.",
                 publicSshObservedOpen: "Открыто для интернета",
                 publicSshUnknown: ({ machine }) => `${machine} пока не сообщил.`,

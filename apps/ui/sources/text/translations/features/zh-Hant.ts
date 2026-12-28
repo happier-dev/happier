@@ -12374,6 +12374,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 publicSsh: "來自網際網路的 SSH",
                 publicSshOpen: ({ port, sources }) => `開啟 · 埠 ${port} · 來自 ${sources}`,
                 publicSshClosed: "關閉。不對網際網路開放。",
+                reopenSshInSetup: "設定防火牆",
                 publicSshWillClose: "套用後將關閉。",
                 publicSshObservedOpen: "對網際網路開放",
                 publicSshUnknown: ({ machine }) => `${machine} 尚未回報。`,

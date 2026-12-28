@@ -12466,6 +12466,7 @@ const machineDetailPageTranslations = { it: translated({
                 publicSsh: "SSH da internet",
                 publicSshOpen: ({ port, sources }) => `Attivo · porta ${port} · da ${sources}`,
                 publicSshClosed: "Disattivo. Chiuso a internet.",
+                reopenSshInSetup: "Configura firewall",
                 publicSshWillClose: "Si chiuderà dopo l’applicazione.",
                 publicSshObservedOpen: "Aperto a internet",
                 publicSshUnknown: ({ machine }) => `${machine} non l’ha ancora indicato.`,
