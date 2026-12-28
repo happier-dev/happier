@@ -376,7 +376,7 @@ export type MachineConnectionActionResultById = {
                     httpPort: null | number;
                     healthy?: boolean | null | undefined;
                     startedWithCliVersion?: string | undefined;
-                    startedWithPublicReleaseChannel?: 'dev' | 'preview' | 'stable' | null | undefined;
+                    startedWithPublicReleaseChannel?: 'alpha' | 'dev' | 'preview' | 'stable' | null | undefined;
                     runtimeId?: string | undefined;
                     startupSource?: string | undefined;
                     serviceManaged?: boolean | null | undefined;
@@ -438,7 +438,7 @@ export type MachineConnectionActionResultById = {
                         path: string;
                         realPath: null | string;
                         invokerName: null | string;
-                        ring: 'dev' | 'preview' | 'stable' | null;
+                        ring: 'alpha' | 'dev' | 'preview' | 'stable' | null;
                         version: null | string;
                         installationId: null | string;
                     };
@@ -446,7 +446,7 @@ export type MachineConnectionActionResultById = {
                         id: string;
                         source: 'firstPartyManaged' | 'fromSource' | 'npmGlobal' | 'pathBinary' | 'selfHostManaged' | 'stackManaged' | 'unknown';
                         components: string[];
-                        ring: 'dev' | 'preview' | 'stable' | null;
+                        ring: 'alpha' | 'dev' | 'preview' | 'stable' | null;
                         version: null | string;
                         path: string;
                         realPath: null | string;
@@ -465,7 +465,7 @@ export type MachineConnectionActionResultById = {
                         backend: 'launchd' | 'schtasks-system' | 'schtasks-user' | 'systemd-system' | 'systemd-user';
                         label: string;
                         verification: 'candidate' | 'verified';
-                        ring: 'dev' | 'preview' | 'stable' | null;
+                        ring: 'alpha' | 'dev' | 'preview' | 'stable' | null;
                         instanceId: null | string;
                         scope: 'system' | 'user';
                         definitionPath: string;
@@ -498,7 +498,7 @@ export type MachineConnectionActionResultById = {
                 relays: {
                     [x: string]: unknown;
                     id: string;
-                    releaseChannel: 'dev' | 'preview' | 'stable';
+                    releaseChannel: 'alpha' | 'dev' | 'preview' | 'stable';
                     relayUrl: null | string;
                     version: null | string;
                     installed: boolean;
@@ -518,7 +518,7 @@ export type MachineConnectionActionResultById = {
                     scope: 'system' | 'user';
                     installed: boolean;
                     running: boolean | null;
-                    releaseChannel?: 'dev' | 'preview' | 'stable' | null | undefined;
+                    releaseChannel?: 'alpha' | 'dev' | 'preview' | 'stable' | null | undefined;
                     targetMode?: 'default-following' | 'legacy-pinned' | 'pinned' | undefined;
                     definitionPath?: null | string | undefined;
                     relayUrl?: null | string | undefined;
@@ -530,7 +530,7 @@ export type MachineConnectionActionResultById = {
                 [x: string]: unknown;
                 activeServerId: string;
                 relayUrl: string;
-                releaseChannel?: 'dev' | 'preview' | 'stable' | null | undefined;
+                releaseChannel?: 'alpha' | 'dev' | 'preview' | 'stable' | null | undefined;
                 publicRelayUrl?: string | undefined;
                 localRelayUrl?: null | string | undefined;
                 source?: string | undefined;
@@ -543,7 +543,7 @@ export type MachineConnectionActionResultById = {
                     running: boolean;
                     healthy: boolean | null;
                     serviceLabel?: null | string | undefined;
-                    releaseChannel?: 'dev' | 'preview' | 'stable' | null | undefined;
+                    releaseChannel?: 'alpha' | 'dev' | 'preview' | 'stable' | null | undefined;
                     relayUrl?: null | string | undefined;
                 };
             };

@@ -146,6 +146,7 @@ export type PlansActionInputById = {
     readonly "billing.plan.change": {
         offerId: string;
         interval?: 'month' | 'year' | undefined;
+        renewalShown?: boolean | undefined;
     } & {
         clientId?: string | undefined;
     };
