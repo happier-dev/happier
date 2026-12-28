@@ -112,20 +112,20 @@ function NextEditRows(props: Readonly<{
 }
 
 /** Settings shell composition over the Account policy and existing non-Agent Provider catalogs. */
-export function FileEditorAiSuggestionSettings(props: Readonly<{ machineId: string | null; serverId: string | null; active?: boolean }>) {
+export function FileEditorAiSuggestionSettings(props: Readonly<{ machineId: string | null; active?: boolean }>) {
     const presented = useLayoutPresentationActive();
     const active = presented && props.active !== false;
     const policy = useSetting('filesEditorAiSuggestionsV1');
-    const { setSetting } = useSettingActionFeedback();
+    const { setSetting, accountServerId } = useSettingActionFeedback();
     const [sourceOpen, setSourceOpen] = React.useState(false);
     const [modelOpen, setModelOpen] = React.useState(false);
     const router = useRouter();
     // The rows name the saved provider and model on first paint, so both reads follow the page's
     // presentation, not the dropdowns: one read per mount, shared with the opened menus.
     const sources = useProviderConnections({ enabled: true, active,
-        machineId: props.machineId, serverId: props.serverId });
+        machineId: props.machineId, serverId: accountServerId ?? null });
     const models = useProviderConnectionModels({ enabled: Boolean(policy.connectionId && props.machineId),
-        active, machineId: props.machineId, serverId: props.serverId,
+        active, machineId: props.machineId, serverId: accountServerId ?? null,
         connectionId: policy.connectionId ?? '' });
     const offeredSources = sourceOpen ? (sources.data?.connections ?? []).flatMap(connection => {
         const saved = sources.catalog?.connections.find(candidate => candidate.id === connection.connectionId);
@@ -135,7 +135,7 @@ export function FileEditorAiSuggestionSettings(props: Readonly<{ machineId: stri
         if (!operations?.length) return [];
         if (!kind || !resolveProviderModelPickerVisibility({ connectionId: connection.connectionId, kind,
             modelPickerVisibilityByConnectionId: sources.catalog?.modelPickerVisibilityByConnectionId }).shown) return [];
-        return [{ id: connection.connectionId, title: connection.displayName, disabled: !connection.authorized,
+        return [{ id: connection.connectionId, title: connection.displayName, disabled: props.machineId !== null && !connection.authorized,
             subtitle: kind === 'local' ? t('files.editing.aiSuggestions.recommended') : undefined }];
     }) : [];
     const offeredModels = modelOpen ? models.models.filter(row => !row.stale && row.descriptor && isFileEditorAiSuggestionModel(row.descriptor))
@@ -169,7 +169,7 @@ export function FileEditorAiSuggestionSettings(props: Readonly<{ machineId: stri
                 selectedId={policy.connectionId} search searchPlaceholder={t('files.editing.aiSuggestions.searchProviders')} emptyLabel={sources.loading ? t('common.loading') : t('files.editing.aiSuggestions.modelUnavailable')}
                 itemTrigger={{ title: t(rows.aiSuggestionsProvider.titleKey), detailFormatter: () => sourceName ?? (policy.connectionId && sources.loading ? t('common.loading') : t('files.editing.aiSuggestions.choose')),
                     itemProps: { testID: rows.aiSuggestionsProvider.anchor, accessoryLayout: 'adaptive' } }}
-                onSelect={(id) => { if (offeredSources.find(source => source.id === id)?.disabled) return;
+                onSelect={(id) => { if (offeredSources.find(source => source.id === id)?.disabled !== false) return;
                     void setSetting(rows.aiSuggestionsProvider, id).then(ok => { if (ok) { setSourceOpen(false); setModelOpen(true); } }); }} />
         </SettingAnchor>
         <SettingAnchor setting={rows.aiSuggestionsModel}>

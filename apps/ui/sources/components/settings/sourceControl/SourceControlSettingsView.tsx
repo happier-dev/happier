@@ -826,7 +826,8 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                     </SettingAnchor>
                 ) : null}
             </ItemGroup>
-            <FileEditorAiSuggestionSettings machineId={executionTarget?.machine.id ?? null} serverId={executionTarget?.serverId ?? null} />
+            <FileEditorAiSuggestionSettings machineId={administrationTargetSelection.selectedTargetServerMatchesActiveAccount
+                ? executionTarget?.machine.id ?? null : null} />
         </ItemList>
     );
 });

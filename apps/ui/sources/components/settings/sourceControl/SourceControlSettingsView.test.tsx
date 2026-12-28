@@ -5,6 +5,9 @@ import type { ReactTestInstance } from 'react-test-renderer';
 import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { ProviderConnectionV1Schema } from '@happier-dev/protocol/providers/connections/v1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { withPopoverWebGlobals } from '@/dev/testkit';
 import type { LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 
 import { renderSettingsView as renderSettingsScreen } from '@/dev/testkit/harness/settingsViewHarness';
@@ -73,7 +76,7 @@ function segmentedControl(row: ReactTestInstance | null): SegmentedControlProps 
 }
 
 // Home HTTP and daemon Socket RPC are the boundaries; settings, selection, projection and Actions stay real.
-const { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } = await import('@/dev/testkit/harness/providerSettingsHarness');
+const { createProviderConnectionViewFixture, createProviderConnectionsDescribeFixture, createProviderSettingsAccountHarness, createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary, installProviderConnectionsCatalogHttpBoundary, installProviderSettingsRpcBoundary } = await import('@/dev/testkit/harness/providerSettingsHarness');
 const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
 const { storage } = await import('@/sync/domains/state/storage');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
@@ -339,6 +342,51 @@ describe('SourceControlSettingsView', () => {
             if (!projection) throw new RpcError('Unsupported projection', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
             return { protocolVersion: 1, projection };
         });
+    });
+
+    it('offers and saves editor suggestion providers from the Account settings Home', async () => {
+        await restoreViewAccount();
+        const settingsScope = storage.getState().settingsScope;
+        const contributionKey = 'happier.provider.ollama/ollama';
+        const focused = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_focused',
+            source: { kind: 'contribution', contributionKey }, role: 'named',
+            displayName: 'Focused Ollama', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 });
+        const other = ProviderConnectionV1Schema.parse({ ...focused, id: 'pc_other', displayName: 'Other Ollama' });
+        const catalog = (connection: typeof focused) => ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
+        });
+        const otherServerId = await account.addHome({ name: 'Other Home', serverUrl: 'https://files-provider-other.test',
+            serverIdentityId: 'srv_files_provider_other', accountId: 'other-account', active: false, machines: [machine] });
+        installProviderConnectionsCatalogHttpBoundary({ home: account.home, serverId: account.serverId, catalog: catalog(focused) });
+        installProviderConnectionsCatalogHttpBoundary({ home: account.home, serverId: otherServerId, catalog: catalog(other) });
+        installBundledProviderDeclarationsRpcBoundary(rpc);
+        rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () => createProviderConnectionsDescribeFixture({
+            connections: [createProviderConnectionViewFixture({ connectionId: other.id, contributionKey,
+                displayName: other.displayName, providerName: 'Ollama', revision: 1 })],
+        }));
+        await account.selectMachine(otherServerId, machine.id, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl);
+
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { SOURCE_CONTROL_SETTINGS } = await import('./sourceControlSettings');
+        const restorePopoverGlobals = withPopoverWebGlobals();
+        const screen = await renderSettingsScreen(<SourceControlSettingsView />);
+        try {
+            const providerMenu = () => screen.findAllByType(DropdownMenu).find(menu =>
+                menu.props.itemTrigger?.itemProps?.testID === SOURCE_CONTROL_SETTINGS.settings.aiSuggestionsProvider.anchor)!;
+            await act(async () => providerMenu().props.onOpenChange(true));
+            await vi.waitFor(() => expect(providerMenu().props.items.map((row: { id: string }) => row.id)).toEqual([focused.id]));
+            expect(providerMenu().props.items[0].disabled).toBe(false);
+            expect(rpc.state.requests.some(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE)).toBe(false);
+            const previousPolicy = storage.getState().settings.filesEditorAiSuggestionsV1;
+            await act(async () => providerMenu().props.onSelect(other.id));
+            expect(storage.getState().settings.filesEditorAiSuggestionsV1).toEqual(previousPolicy);
+            await act(async () => providerMenu().props.onSelect(focused.id));
+            await vi.waitFor(() => expect(storage.getState().settings.filesEditorAiSuggestionsV1.connectionId).toBe(focused.id));
+            expect(storage.getState().settingsScope).toEqual(settingsScope);
+        } finally {
+            await screen.unmount();
+            restorePopoverGlobals();
+        }
     });
 
     it('reads the SCM contribution catalog from the Administration-selected exact target', async () => {
