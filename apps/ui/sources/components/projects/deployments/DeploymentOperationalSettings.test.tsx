@@ -474,9 +474,31 @@ it.each(['plain', 'e2ee'] as const)('saves and removes a literal candidate migra
     await screen.pressByTestIdAsync(`${prefix}.save`);
     await vi.waitFor(() => expect(writes, `${screen.getTextContent()} ${JSON.stringify(screen.findAllByType(DeployOutcomeBanner).map(node => node.props.controller.outcome))}`).toEqual([{ migration: { service: 'app', argv: ['migrate', '--all'], pendingCheck: { argv: ['pending', '--check'] } },
       backupBeforeMigration: true }]));
-    detail = { ...detail, content: { ...detail.content, ownServer: { ...detail.content.ownServer!,
-      migration: { service: 'app', argv: ['migrate', '--all'] } } } };
-    await act(async () => screen.update(element()));
+    const migration = { service: 'app', argv: ['migrate', 'first\nsecond'], pendingCheck: { argv: ['pending', 'one\ntwo'] } };
+    detail = { ...detail, content: { ...detail.content, ownServer: { ...detail.content.ownServer!, migration } } };
+    await screen.update(element());
+
+    await screen.pressByTestIdAsync(`${prefix}.edit`);
+    const backup = screen.findAllByType(Item).find(node => node.props.title === t('projects.deployments.settingsSections.migrationBackup'))!;
+    await act(async () => backup.props.rightElement.props.onValueChange(false));
+    await screen.pressByTestIdAsync(`${prefix}.save`);
+    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    expect.soft(writes[1]).toEqual({ backupBeforeMigration: false });
+
+    await screen.pressByTestIdAsync(`${prefix}.edit`);
+    await act(async () => screen.findHostByTestId(`${prefix}.argv.input`)!.props.onChangeText('migrate\n--new'));
+    await screen.pressByTestIdAsync(`${prefix}.save`);
+    await vi.waitFor(() => expect(writes).toHaveLength(3));
+    expect.soft(writes[2]).toEqual({ migration: { ...migration, argv: ['migrate', '--new'] }, backupBeforeMigration: true });
+
+    await screen.pressByTestIdAsync(`${prefix}.edit`);
+    await act(async () => screen.findHostByTestId(`${prefix}.pending.input`)!.props.onChangeText('pending\n--new'));
+    await screen.pressByTestIdAsync(`${prefix}.save`);
+    await vi.waitFor(() => expect(writes).toHaveLength(4));
+    expect.soft(writes[3]).toEqual({
+      migration: { ...migration, pendingCheck: { argv: ['pending', '--new'] } }, backupBeforeMigration: true,
+    });
+
     await screen.pressByTestIdAsync(`${prefix}.remove`);
     await vi.waitFor(() => expect(writes.at(-1)).toEqual({ migration: null }));
   } finally { controller.retire(); context.dispose(); }

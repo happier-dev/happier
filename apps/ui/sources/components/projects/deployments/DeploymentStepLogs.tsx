@@ -365,12 +365,18 @@ export function DeploymentStepLogs(
       failedStep={openFailed} />,
     [logs, machineName, props.testID, offlineLogMachine, openFailed],
   );
-  // The failure banner above names what stopped the deploy with the line this log opens on, as the card's band does (R10 D8).
-  const viewerLines = logs.viewer?.lines ?? null;
-  const causeText = React.useMemo(() => openFailed && viewerLines ? settledLogCauseLine(viewerLines)?.plainText.trim() ?? null : null,
-    [openFailed, viewerLines]);
+  // Report only settled reads so closing the log keeps the last explanation.
+  const logLines = logs.index?.lines;
+  const logSettled = logs.projection?.kind === 'unavailable' || (logs.first.kind !== 'idle' && logs.first.kind !== 'reading');
+  const causeText = React.useMemo(() => {
+    if (!openFailed) return chosen === undefined ? null : undefined;
+    if (!logSettled) return undefined;
+    return (logLines && settledLogCauseLine(logLines)?.plainText.trim()) || null;
+  }, [openFailed, chosen, logSettled, logLines]);
   const { onCause } = props;
-  React.useEffect(() => { onCause?.(causeText); }, [onCause, causeText]);
+  React.useEffect(() => {
+    if (causeText !== undefined) onCause?.(causeText);
+  }, [onCause, causeText]);
   // Beside the steps, the whole deploy log is a link under them, never a step of its own with an unfinished glyph (R9 D6).
   const checklist = React.useMemo(() => ({
     items: visible.filter((row) => stepless || row.step !== null).map((row): PlanChecklistItem => ({

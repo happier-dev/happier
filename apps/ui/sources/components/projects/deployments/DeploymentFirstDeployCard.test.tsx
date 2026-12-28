@@ -13,12 +13,14 @@ import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deploymen
 import { t } from '@/text';
 import {
   act,
+  createDeferred,
   renderScreen,
   standardCleanup,
 } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { DeploymentStepStrip } from './DeploymentStepStrip';
+import type { createDeploymentActions } from './deploymentActions';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -118,7 +120,8 @@ function mount(
     earlier?: Readonly<{ id: string | null | undefined; onRead: (id: string | null) => void }>;
     runCaption?: React.ComponentProps<typeof DeploymentFirstDeployCardView>['runCaption'];
     onAddAddress?: () => void;
-    onCheckDomain?: (domainId: string) => void;
+    verifyDomain?: ReturnType<typeof createDeploymentActions>['verifyDomain'];
+    readDomains?: () => readonly DomainListItem[];
     /** Hosted by the Deploy an app sheet, which says the heads it hears and carries the Cancel in its footer. */
     sheet?: Readonly<{ heads: (Head | null)[]; cancel: CardProps['cancel']; answering?: boolean; answerLost?: boolean }>;
   }>,
@@ -140,7 +143,7 @@ function mount(
         value: typeof input.receipt === 'function' ? input.receipt(deploymentId) : input.receipt }),
       listDomains: async () => ({
         ok: true,
-        value: { items: [...(input.domains ?? [])], nextCursor: null },
+        value: { items: [...(input.readDomains?.() ?? input.domains ?? [])], nextCursor: null },
       }),
     },
   });
@@ -168,7 +171,7 @@ function mount(
         {...(input.earlier ? { earlier: input.earlier } : {})}
         {...(input.runCaption ? { runCaption: input.runCaption } : {})}
         {...(input.onAddAddress ? { onAddAddress: input.onAddAddress } : {})}
-        {...(input.onCheckDomain ? { onCheckDomain: input.onCheckDomain } : {})}
+        {...(input.verifyDomain ? { verifyDomain: input.verifyDomain } : {})}
         onPhase={(phase) => {
           input.phases.push(phase);
         }}
@@ -667,7 +670,7 @@ describe('Deploy an app hand-off card (R10)', () => {
         id: 'domain-custom',
         environmentId: baseDetail.environment.id,
         targetLinkId: linkId,
-        revision: 1,
+        revision: 3,
         state: 'pending',
         contentArtifactId: 'content-custom-domain',
         contentHeaderVersion: 1,
@@ -699,17 +702,24 @@ describe('Deploy an app hand-off card (R10)', () => {
         target: { kind: 'provider' },
       },
     } as unknown as DomainListItem;
-    const checkDomain = vi.fn();
+    type VerifyDomain = ReturnType<typeof createDeploymentActions>['verifyDomain'];
+    const firstCheck = createDeferred<Awaited<ReturnType<VerifyDomain>>>();
+    const verified = { ...pendingDomain.domain, state: 'active' as const, revision: 4, dnsHealth: undefined };
+    let checked = false;
+    const verifyDomain = vi.fn<VerifyDomain>().mockReturnValueOnce(firstCheck.promise).mockImplementation(async () => {
+      checked = true;
+      return { ok: true, domain: verified };
+    });
     const phases: Phase[] = [];
     const { controller, element } = mount({
       detail: baseDetail,
       history: () => [header],
       receipt,
-      domains: [pendingDomain],
+      readDomains: () => [checked ? { ...pendingDomain, domain: verified } : pendingDomain],
       phases,
       builder: { name: 'Vercel', machine: false },
       platformTitle: 'Vercel',
-      onCheckDomain: checkDomain,
+      verifyDomain,
     });
     const screen = await renderScreen(element);
     try {
@@ -725,8 +735,16 @@ describe('Deploy an app hand-off card (R10)', () => {
       expect(text).toContain('DNS pending');
       expect(text).toContain('Add the CNAME at your DNS host. It usually works within minutes; Happier checks it for you.');
       expect(screen.findByTestId('newApp.deploy.live.checkAgain')).not.toBeNull();
-      await screen.pressByTestIdAsync('newApp.deploy.live.checkAgain');
-      expect(checkDomain).toHaveBeenCalledWith('domain-custom');
+      const checkAgain = 'newApp.deploy.live.checkAgain';
+      await screen.pressByTestIdAsync(checkAgain);
+      expect(verifyDomain).toHaveBeenCalledWith({ environmentId: baseDetail.environment.id, domainId: pendingDomain.domain.id,
+        expectedRevision: baseDetail.environment.revision, expectedDomainRevision: pendingDomain.domain.revision });
+      await screen.pressByTestIdAsync(checkAgain);
+      expect(verifyDomain).toHaveBeenCalledTimes(1);
+      await act(async () => firstCheck.resolve({ ok: false, error: 'deployment_access_denied' }));
+      await vi.waitFor(() => expect(screen.findHostByTestId('project-deployments.outcome.refused.permission')).not.toBeNull());
+      await screen.pressByTestIdAsync(checkAgain);
+      await vi.waitFor(() => expect(screen.findByTestId(checkAgain)).toBeNull());
     } finally {
       await screen.unmount();
       controller.retire();

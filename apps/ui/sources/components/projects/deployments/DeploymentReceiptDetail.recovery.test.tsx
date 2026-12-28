@@ -11,7 +11,7 @@ function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploym
 import { DeploymentOwnServerContentV1Schema, type OwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { act, standardCleanup, waitForTestEvent } from '@/dev/testkit';
+import { act, createDeferred, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { t } from '@/text';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -134,6 +134,70 @@ describe('failed deployment migration recovery', () => {
       controller.retire();
     }
   });
+
+  it.each(['empty', 'ordinary output', 'refused', 'Error: migration table is missing'])(
+    'keeps migration guidance after the failed step log settles (%s)', async log => {
+      const accountId = 'account-owner';
+      const homeId = `srv_${'a'.repeat(32)}`;
+      const serverId = await homes.addHome({ name: 'Migration log', serverUrl: 'https://receipt-migration-log.test',
+        serverIdentityId: homeId, accountId, currentAccount: true });
+      const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+      const base = createDeploymentReceiptDetailV1();
+      const deployment = createOpenedReceiptHeaderV1({ environmentId: environment.environment.id, state: 'failed' });
+      const stepId = 'own-server-migration';
+      const receipt = createDeploymentReceiptDetailV1({ deployment, content: {
+        ...base.content, failure: { code: 'deployment_migration_failed', phase: 'activate' },
+        steps: [{ id: stepId, label: 'Run candidate migration', state: 'failed' }],
+        ownServer: {
+          approvedInputBasis: {
+            v: 1, environmentId: deployment.environmentId, environmentRevision: 1, targetLinkId: deployment.targetLinkId,
+            targetLinkRevision: 1, sourceIntent: base.content.sourceIntent, manifestFingerprint: 'manifest',
+            configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1', services: ['app'], profiles: [],
+            members: [{ machineId: 'machine-a', installationId: 'installation-a' }], bindings: [], images: [],
+          },
+          stageLogs: [{ machineId: 'machine-a', installationId: 'installation-a', relativePath: '.happier/deploy.log',
+            steps: [{ ref: stepId, range: { start: 0, end: null } }] }],
+        },
+      } });
+      const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: 'source-app' }, transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: true, value: environment }),
+        listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+        readReceipt: async () => ({ ok: true, value: receipt }),
+      } });
+      type ReadLogs = NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['readLogs']>;
+      const gate = createDeferred<void>();
+      const readLogs = vi.fn<ReadLogs>(async input => {
+        await gate.promise;
+        return log === 'refused' ? { ok: false, error: 'deployment_log_unavailable' } : {
+          ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
+            sourceRevision: 'migration-log', text: log === 'empty' ? '' : log, truncated: false, nextCursor: null,
+          } },
+        };
+      });
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+        deploymentId={deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+        accountId={accountId} serverId={serverId} readLogs={readLogs} onBack={() => {}} rollback={null}
+        cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+      const description = () => String(screen.findAll(node => node.props.testID === 'project-deployments.receipt.outcome.failed'
+        && node.props.description !== undefined)[0]?.props.description);
+      try {
+        await vi.waitFor(() => expect(readLogs).toHaveBeenCalled());
+        expect(description()).not.toContain('Read its log');
+        await act(async () => gate.resolve());
+        if (log.startsWith('Error:')) {
+          await vi.waitFor(() => expect(description()).toContain(log));
+          expect(description()).not.toContain('Read its log');
+        } else {
+          await vi.waitFor(() => expect(description()).toContain('Read its log'));
+        }
+        const settled = description();
+        await screen.pressByTestIdAsync(`project-deployments.receipt.step-row-${stepId}-details-toggle`);
+        expect(screen.findHostByTestId(`project-deployments.receipt.step-row-${stepId}-details`)).toBeNull();
+        expect(description()).toBe(settled);
+      } finally { await screen.unmount(); controller.retire(); }
+    },
+  );
 
   it('keeps the failed first activation and candidate cleanup beside a completed migration', async () => {
     const homeId = `srv_${'a'.repeat(32)}`;

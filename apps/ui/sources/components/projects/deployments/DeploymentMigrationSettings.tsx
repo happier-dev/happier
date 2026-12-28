@@ -37,17 +37,21 @@ export function DeploymentMigrationSettings(props: Readonly<{
     setPending(policy.migration?.pendingCheck?.argv.join('\n') ?? '');
     setBackup(policy.backupBeforeMigration !== false); setRecovery(policy.migrationFailurePolicy ?? 'ask'); setEditingCommand(true);
   };
+  const saved = policy.migration;
+  const argvUnchanged = saved !== undefined && argv === saved.argv.join('\n');
+  const pendingUnchanged = pending === (saved?.pendingCheck?.argv.join('\n') ?? '');
+  const commandUnchanged = service === saved?.service && argvUnchanged && pendingUnchanged;
+  const pendingCheck = pendingUnchanged ? saved?.pendingCheck : pending ? { argv: pending.split('\n') } : undefined;
   const candidate = OwnServerEnvironmentConfigurationV1Schema.safeParse({ ...policy,
-    migration: { service, argv: argv.split('\n'), ...(pending ? { pendingCheck: { argv: pending.split('\n') } } : {}) },
+    migration: { service, argv: argvUnchanged ? saved.argv : argv.split('\n'), ...(pendingCheck ? { pendingCheck } : {}) },
     backupBeforeMigration: backup, migrationFailurePolicy: recovery });
   const save = () => {
     if (!editing || !candidate.success) return;
     const recoveryChanged = recovery !== (policy.migrationFailurePolicy ?? 'ask');
-    const commandUnchanged = service === policy.migration?.service && argv === policy.migration?.argv.join('\n')
-      && pending === (policy.migration?.pendingCheck?.argv.join('\n') ?? '');
     const recoveryOnly = recoveryChanged && commandUnchanged && backup === (policy.backupBeforeMigration !== false);
     void change.press(() => editing.actions.updateEnvironment(props.detail.environment, { ownServer: {
-      ...(recoveryOnly ? {} : { migration: candidate.data.migration, backupBeforeMigration: backup }),
+      ...(commandUnchanged ? {} : { migration: candidate.data.migration }),
+      ...(recoveryOnly ? {} : { backupBeforeMigration: backup }),
       ...(recoveryChanged ? { migrationFailurePolicy: recovery } : {}),
     } })).then(success => { if (success) setEditingCommand(false); });
   };

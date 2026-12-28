@@ -226,7 +226,7 @@ export const DeploymentReceiptDetail = React.memo(
       onRequest: () => setLatestPress('cancel'),
     });
     // The line the failed step's log opens on, which the failure banner leads with (R10 D8); the log reads it once.
-    const [logCause, setLogCause] = React.useState<string | null>(null);
+    const [logCause, setLogCause] = React.useState<string | null | undefined>(undefined);
     const pressed = latestPress === 'rollback' ? rollbackPress : latestPress === 'deploy' ? againPress : cancelPress;
     const pressAttention = latestPress !== null && hasDeploymentPressAttention(pressed.banner, latestPress);
     // Who acted is the receipt's captured actor through the one actor display owner; the requester is audit only.
@@ -425,10 +425,12 @@ export const DeploymentReceiptDetail = React.memo(
         || facts.failure?.nativeActivation || recovery.nextAction.destination === 'registryCredentials') ? recovery.remedy
       : facts.failure ? resolveActionExecutionErrorMessage(facts.failure, recovery ? '' : (failureCode ?? ''))
       : t('workflows.recovery.causeNotRecorded'));
-    // A failed step whose log this page opens says the cause itself: from first paint the banner drops the remedy that only
-    // says to read the logs (no sentence that is then swapped out), and leads with the log's cause line once it reads.
+    // One Machine reads as one list of steps; several Machines each get their own section, in rollout order.
+    const perMachine = content.machineResults.length > 1;
+    // Wait for the failed step's log before showing a cause or remedy that it could replace.
     const causeInLog = deployment.state === 'failed' && recovery?.nextAction.destination === 'logs' && !nativeComposeCause
-      && props.readLogs !== null && facts.steps.some(step => step.state === 'failed' && (step.stageLogs?.length ?? 0) > 0);
+      && props.readLogs !== null && facts.steps.some(step =>
+        (!perMachine || step.machineId === undefined) && step.state === 'failed' && (step.stageLogs?.length ?? 0) > 0);
     const causeFromLog = causeInLog ? logCause : null;
     const { deploy, teardown, promote, environmentId } = props;
     const mayDeploy = environmentValue?.environment.capabilities.deploy === true;
@@ -625,8 +627,6 @@ export const DeploymentReceiptDetail = React.memo(
           ]
         : []),
     ];
-    // One Machine reads as one list of steps; several Machines each get their own section, in rollout order.
-    const perMachine = content.machineResults.length > 1;
     // A native removal records its settled steps as signed proofs, not deploy steps (R21-D4).
     const removalSteps = deployment.operation === 'teardown' && content.steps.length === 0
       ? deploymentRemovalSteps(content.teardown, machineName) : [];
@@ -825,9 +825,7 @@ export const DeploymentReceiptDetail = React.memo(
                 title={deploymentFailureTitle(facts.failure, deployment.operation)}
                 // Cause, consequence and remedy each stand on their own line: a consequence can be a fragment without a
                 // full stop ("… · Running, not verified"), which ran into the next sentence when joined by a space.
-                // A failed step's log names the cause itself (R10 D8): its line leads, and the remedy that only says to read
-                // the logs and fix the cause gives way to it, since that log opens on it below.
-                description={[causeInLog ? causeFromLog : recordedCause, ...(facts.failure?.validation?.issues.map(issue =>
+                description={[causeFromLog === null ? recordedCause : causeFromLog, ...(facts.failure?.validation?.issues.map(issue =>
                   issue.path.length ? `${issue.path.join('.')} · ${issue.code}` : issue.code) ?? []),
                   // What it left behind is over once a later release serves; the facts below name that one.
                   laterReleaseServes ? null : failureConsequence(facts, deployment, platform ? platformTitle : firstMachine),
@@ -835,7 +833,7 @@ export const DeploymentReceiptDetail = React.memo(
                   !laterReleaseServes && !automaticRecovery && facts.failure?.code === 'deployment_migration_failed'
                     ? t('projects.deployments.failureMigrationKeepsChanges') : null,
                   recoveryDataLine, recoveryCodeLine,
-                  causeInLog ? null : recovery?.remedy, rollbackUnavailable,
+                  causeFromLog === null ? recovery?.remedy : null, rollbackUnavailable,
                   missingRecoveryBackup && codeTarget ? t('projects.deployments.review.rollbackKeepsData', { machine: null }) : null]
                   .filter((line, index, lines) => Boolean(line) && lines.indexOf(line) === index).join('\n')}
                 // The row's place is settled from first paint: the banner's own buttons are known then, beside the agent control.
@@ -1251,6 +1249,7 @@ const SucceededOutcome = React.memo(function SucceededOutcome(props: Readonly<{
   const address = url ? formatDeploymentLiveAddress(url) : null;
   const publicAddressFailure = props.facts.publicAddressFailure;
   const needsDomain = props.platform && props.serving && !props.live && !publicAddressFailure && props.facts.urls?.length === 0;
+  const openDomains = needsDomain ? props.onOpenDomains : undefined;
   const members = props.facts.health.members;
   const parts: string[] = [];
   if (members.length > 0 && members.every((member) => member.health === 'healthy')) parts.push(t('projects.deployments.receiptHealthPassed'));
@@ -1271,7 +1270,7 @@ const SucceededOutcome = React.memo(function SucceededOutcome(props: Readonly<{
               ? t('projects.deployments.servingOn', { machine: props.machine })
               : t('projects.deployments.ranOn', { machine: props.machine })}
         // A Domain that needs a look says so first, as the Domains tab does; Open then steps back.
-        onPress={needsDomain ? props.onOpenDomains : undefined}
+        onPress={openDomains}
         subtitle={publicAddressFailure ? t('projects.deployments.receipt.publicAddressHttpError', {
           address: formatDeploymentLiveAddress(publicAddressFailure.url), status: publicAddressFailure.httpStatus,
         }) : needsDomain ? t('projects.deployments.receipt.platformDomainRequired')
@@ -1284,7 +1283,7 @@ const SucceededOutcome = React.memo(function SucceededOutcome(props: Readonly<{
         // Copy and Open move under the address when the row is too narrow for both, as the deploy card puts them, so a
         // phone's long host does not wrap to three lines beside them (R10 D12).
         accessoryLayout="adaptive"
-        mode="info"
+        mode={openDomains ? undefined : 'info'}
       />
     </ItemGroup>
   );

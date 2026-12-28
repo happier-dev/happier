@@ -20,6 +20,7 @@ import { type DeploymentDeployIntentInputV1, type DeploymentHostedDeployIntentIn
 import type { DeploymentPromoteIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
 import { DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentDomainDnsInputV1 } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
+import type { DeploymentDomainHeaderV1 } from '@happier-dev/protocol/deployments/deploymentDomainHeaderV1';
 import type { DeploymentLogsReadInputV1, DeploymentReferenceFactsReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadsV1';
 import { type DeploymentBackupRestoreInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { preferWorkflowTriggerHealthSourceV1, WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -246,6 +247,15 @@ export interface DeploymentActions {
     promote(input: Omit<DeploymentPromoteIntentInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.promote'>>;
     restore(input: DeploymentUiRestoreInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.backups.restore'>>;
     rollback(input: PreparedRollback | DeploymentUiRollbackInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.rollback'>>;
+}
+
+export function domainOperands(environmentId: string, environmentRevision: number, domain: Pick<DeploymentDomainHeaderV1, 'id' | 'revision'>) {
+    return {
+        environmentId,
+        domainId: domain.id,
+        expectedRevision: environmentRevision,
+        expectedDomainRevision: domain.revision,
+    };
 }
 
 export function deploymentControllerActionTarget(machineId: string | null): UiActionOperation['externalActionTarget'] {

@@ -54,7 +54,9 @@ import { useDeploymentPresentationDemand } from './useDeploymentPresentationDema
 import { useDeploymentProjectRoute } from './useDeploymentProject';
 import { useDeploymentCancellation } from './useDeploymentCancellation';
 import { useDeploymentReceiptBuilderName } from './DeploymentUploadProvenance';
-import type { createDeploymentActions } from './deploymentActions';
+import { domainOperands, type createDeploymentActions } from './deploymentActions';
+import { useDeploymentChangePress } from './deploymentActionOutcome';
+import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
 import {
   useDeploymentEnvironment,
   useDeploymentEnvironmentDomains,
@@ -130,8 +132,6 @@ type FirstDeployCardProps = Readonly<{
   runCaption?: DeploymentCardRun['caption'];
   /** Optional handler for f-e15 "Add an address" on a live machine without an address; defaults to onOpenEnvironment. */
   onAddAddress?: () => void;
-  /** Optional handler for f-e16 "Check again" on a pending custom domain; always refreshes domains as well. */
-  onCheckDomain?: (domainId: string) => void;
   /** Starting 1-based line number for the log band gutter (defaults to 1). */
   logLineStart?: number;
   /** Hosted inside ModalCardFrame: suppress duplicate inner title/lead header and serving chrome. */
@@ -176,7 +176,7 @@ export function DeploymentFirstDeployCard(props: FirstDeployCardProps & Readonly
   const presentation = useDeploymentPresentationDemand(true);
   const { controller, demand, actions } = useDeploymentProjectRoute(props.serverId, props.projectSourceId, presentation);
   return <DeploymentFirstDeployCardView {...props} controller={controller} demand={demand} readLogs={actions?.readLogs ?? null}
-    cancel={actions?.cancel ?? null} />;
+    cancel={actions?.cancel ?? null} verifyDomain={actions?.verifyDomain} />;
 }
 
 /** The card over its reads; a specimen mounts it over the fixture read controller. */
@@ -185,9 +185,10 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   demand: DeploymentReadDemandV1;
   readLogs: DeploymentReadLogs | null;
   cancel?: ReturnType<typeof createDeploymentActions>['cancel'] | null;
+  verifyDomain?: ReturnType<typeof createDeploymentActions>['verifyDomain'];
 }>) {
   const { theme } = useUnistyles();
-  const { controller, demand, readLogs } = props;
+  const { controller, demand, readLogs, verifyDomain } = props;
   const environment = useDeploymentEnvironment(
     controller,
     props.environmentId,
@@ -225,6 +226,8 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     props.environmentId,
     demand,
   );
+  const review = { pendingId: null, request: props.onApprovalRequested ?? NO_APPROVAL, open: NO_OPEN };
+  const domainCheck = useDeploymentChangePress(review, () => { void domains.refresh(); });
   // A redeploy's card watches the deploy its press admits (R10 D3): an attempt that had already settled when History first
   // answered after the press (the deploy before it) is not it, so the hand-off holds its queued card instead of flashing
   // that deploy's receipt. The host keeps that first answer, so a remounted card never takes the new deploy for it.
@@ -277,7 +280,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     receipt: runningReceipt?.content ? runningReceipt : null,
     cancel: props.cancel ?? null,
     // The wizard has no approval inbox of its own: a Stop that needs approval goes to the host's request.
-    review: { pendingId: null, request: props.onApprovalRequested ?? NO_APPROVAL, open: NO_OPEN },
+    review,
     onOpenReceipt: props.onOpenEnvironment,
   });
   const cancel = cancellation.canCancel && !cancellation.cancelRequested ? {
@@ -487,14 +490,14 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       text: formatDeploymentLiveAddress(pendingUrl),
       status: t('projects.deployments.receipt.dnsPending'),
       hint: t('newApp.deploy.liveDnsCnameHint'),
-      action: {
+      action: detail && verifyDomain ? {
         label: t('projects.deployments.domainCheckAgain'),
         testID: 'newApp.deploy.live.checkAgain',
+        loading: domainCheck.running,
         onPress: () => {
-          props.onCheckDomain?.(pendingDomain.domain.id);
-          void domains.refresh();
+          void domainCheck.press(() => verifyDomain(domainOperands(detail.environment.id, detail.environment.revision, pendingDomain.domain)));
         },
-      },
+      } : null,
     };
   })();
   const cardAddress = ((): React.ComponentProps<typeof DeploymentServingReceipt>['address'] => {
@@ -553,6 +556,9 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       } : undefined}
     />
   );
+  const domainOutcome = domainCheck.outcome ? (
+    <DeployOutcomeBanner controller={domainCheck.banner} machine={singleHostMachineId ? servingMachineName : null} copy="domain" />
+  ) : null;
   if (framed) {
     // A refused or late Cancel is said where the deploy goes on, with the reason its owner recorded (R6-LIVE D-1).
     const { cancelRefusal } = cancellation;
@@ -566,6 +572,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       <View testID={phase === 'cancelled' ? 'newApp.deploy.live.cancelled' : phase === 'unconfirmed' ? 'newApp.deploy.live.unconfirmed' : undefined}
         style={{ gap: theme.space.s12 }}>
         {empty ? null : receiptCard}
+        {domainOutcome}
         {phase === 'deploying' && cancelRefusal ? (
           <SurfaceStateCard testID="newApp.deploy.live.cancelRefused" size="line" kind="error" accessibilitySemantics="alert"
             title={t('projects.deployments.cancelFailedTitle')} reason={refusedWhy} diagnosticCode={cancelRefusal.code} />
@@ -577,5 +584,10 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     return <View testID="newApp.deploy.live.cancelled">{receiptCard}</View>;
   }
   // The hand-off unboxes a canceled card (its stop line); the receipt that still serves keeps a sheet of its own.
-  return cancelledLine ? <>{cancelledLine}<ItemGroup header="none">{receiptCard}</ItemGroup></> : receiptCard;
+  return (
+    <>
+      {cancelledLine ? <>{cancelledLine}<ItemGroup header="none">{receiptCard}</ItemGroup></> : receiptCard}
+      {domainOutcome}
+    </>
+  );
 }

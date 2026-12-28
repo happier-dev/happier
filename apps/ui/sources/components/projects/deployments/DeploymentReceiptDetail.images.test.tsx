@@ -18,6 +18,7 @@ import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
 import { t } from '@/text';
 import {
   act,
+  pressTestInstanceAsync,
   renderScreen,
   standardCleanup,
   waitForTestEvent,
@@ -820,7 +821,7 @@ describe('Receipt → upload provenance', () => {
         expect(outcome?.props.onPress).toBeUndefined();
       } else if (active) {
         expect(outcome?.props.subtitle).toBe(t('projects.deployments.receipt.platformDomainRequired'));
-        await screen.pressByTestIdAsync('project-deployments.receipt.outcome.succeeded.row');
+        await pressTestInstanceAsync(screen.findHostByTestId('project-deployments.receipt.outcome.succeeded.row'));
         expect(navigate).toHaveBeenCalledWith('domains');
       } else expect(outcome?.props.onPress).toBeUndefined();
     } finally { await screen.unmount(); controller.retire(); }

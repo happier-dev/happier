@@ -102,7 +102,7 @@ export const DeploymentServingReceipt = React.memo(
         text: string;
         status: string;
         hint?: string | null;
-        action?: DeploymentCardAction | null;
+        action?: (DeploymentCardAction & Readonly<{ loading?: boolean }>) | null;
       }> | null;
       byYou: boolean;
       phone: boolean;
@@ -233,6 +233,7 @@ export const DeploymentServingReceipt = React.memo(
                       size="small"
                       display="ghost"
                       title={props.pendingAddress.action.label}
+                      loading={props.pendingAddress.action.loading}
                       onPress={props.pendingAddress.action.onPress}
                     />
                   ) : null}
@@ -404,6 +405,7 @@ export const DeploymentServingReceipt = React.memo(
                       size="small"
                       display="ghost"
                       title={props.pendingAddress.action.label}
+                      loading={props.pendingAddress.action.loading}
                       onPress={props.pendingAddress.action.onPress}
                     />
                   ) : null}

@@ -39,7 +39,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { describeDeploymentCleanupWarnings } from './deploymentCleanupWarnings';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
-import type { createDeploymentActions } from './deploymentActions';
+import { domainOperands, type createDeploymentActions } from './deploymentActions';
 import {
   DeployOutcomeBanner,
   type DeploymentReviewHandle,
@@ -209,7 +209,7 @@ export function DeploymentDomainsPanel(
   }, [editing, refresh]);
   const observeSetup = useEventCallback(async (item: DomainItem, signal: AbortSignal) => {
     if (!editing) return;
-    const result = await editing.actions.verifyDomain(domainOperands(props.environmentId, editing, item), { signal });
+    const result = await editing.actions.verifyDomain(domainOperands(props.environmentId, editing.environmentRevision, item.domain), { signal });
     if (!signal.aborted && result.ok && result.domain.revision !== item.domain.revision) onSettled();
   });
   const observeSetupOnOpen = deploy && editing !== null && editing !== undefined && isDeploymentReadDemandActiveV1(props.demand);
@@ -294,7 +294,7 @@ export function DeploymentDomainsPanel(
   // Row actions keep one identity across renders, so the list's rows re-render only for their own facts.
   const verify = useEventCallback(async (item: DomainItem) => {
     if (!editing) return;
-    const input = domainOperands(props.environmentId, editing, item);
+    const input = domainOperands(props.environmentId, editing.environmentRevision, item.domain);
     if (item.content.hostname !== null || readDeploymentDomainTemporaryMachineIdV1(item.content)) {
       let evidence: { revision: number; comparison: DeploymentDomainDnsComparisonV1 } | undefined;
       await press(async () => {
@@ -313,7 +313,7 @@ export function DeploymentDomainsPanel(
   const checkHealth = deploy ? editing?.actions.checkDomainHealth : undefined;
   const checkAgain = useEventCallback((item: DomainItem) => {
     if (!checkHealth || !editing) return;
-    void press(() => checkHealth({ ...domainOperands(props.environmentId, editing, item),
+    void press(() => checkHealth({ ...domainOperands(props.environmentId, editing.environmentRevision, item.domain),
       targetLinkId: item.domain.targetLinkId, preferCertificate: item.health?.needsYou?.cause === 'certificate' }));
   });
   const remove = useEventCallback(async (item: DomainItem, address: string) => {
@@ -321,13 +321,13 @@ export function DeploymentDomainsPanel(
     const confirmed = await Modal.confirm(t('projects.deployments.domainRemove'), address, {
       confirmText: t('common.remove'), destructive: true,
     });
-    if (confirmed) await press(() => editing.actions.removeDomain(domainOperands(props.environmentId, editing, item), { confirmed: true }));
+    if (confirmed) await press(() => editing.actions.removeDomain(domainOperands(props.environmentId, editing.environmentRevision, item.domain), { confirmed: true }));
   });
   const adopt = useEventCallback((item: DomainItem, recovery: DeploymentDomainCloudflareRecoveryV1) => {
     if (!editing?.targetLink) return;
     const targetLink = editing.targetLink;
     void press(() => {
-      const input = { ...domainOperands(props.environmentId, editing, item), targetLinkId: targetLink.id,
+      const input = { ...domainOperands(props.environmentId, editing.environmentRevision, item.domain), targetLinkId: targetLink.id,
         expectedTargetLinkRevision: targetLink.revision };
       // Prepared content already owns the connector facts; the host resumes that exact tunnel.
       if (item.content.cloudflarePreparation) {
@@ -581,16 +581,6 @@ function missingCredentials(item: DomainItem, bound: ReadonlySet<string>): reado
     ...(item.content.tls?.kind === 'custom' ? ['certificateChain' as const, 'privateKey' as const] : []),
   ];
   return needed.filter(role => !bound.has(credentialKey(item.domain.id, role)));
-}
-
-/** The exact address and the revisions a Remove or Check again is admitted against. */
-function domainOperands(environmentId: string, editing: DeploymentDomainEditing, item: DomainItem) {
-  return {
-    environmentId,
-    domainId: item.domain.id,
-    expectedRevision: editing.environmentRevision,
-    expectedDomainRevision: item.domain.revision,
-  };
 }
 
 /**
