@@ -213,7 +213,7 @@ describe('useSessionAccessDirectory', () => {
 
     it('keeps the first page usable while Browse loads, fails, and retries the next page', async ({ onTestFinished }) => {
         setReducedMotionPreferenceOverride(true);
-        onTestFinished(() => act(() => setReducedMotionPreferenceOverride(null)));
+        onTestFinished(async () => { await act(() => setReducedMotionPreferenceOverride(null)); });
         const { screen, addPrincipal, nextPages, requests, secondPage, candidate } =
             await renderPagedPeopleSheet('https://directory-browse.example.test');
         await vi.waitFor(() => expect(candidate('alex-one')).not.toBeNull());
@@ -245,7 +245,7 @@ describe('useSessionAccessDirectory', () => {
 
     it('keeps every loaded page in Browse while a person is added from it', async ({ onTestFinished }) => {
         setReducedMotionPreferenceOverride(true);
-        onTestFinished(() => act(() => setReducedMotionPreferenceOverride(null)));
+        onTestFinished(async () => { await act(() => setReducedMotionPreferenceOverride(null)); });
         const { screen, nextPages, requests, secondPage, candidate, confirmAdd } =
             await renderPagedPeopleSheet('https://directory-add.example.test');
         await vi.waitFor(() => expect(candidate('alex-one')).not.toBeNull());

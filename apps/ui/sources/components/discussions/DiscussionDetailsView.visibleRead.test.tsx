@@ -44,7 +44,8 @@ const network = vi.hoisted(() => ({ client: null as null | Record<string, unknow
 const sourceSessionReads = vi.hoisted(() => vi.fn());
 const transcriptProps = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }));
 const scrollToIndex = vi.hoisted(() => vi.fn());
-const composerProps = vi.hoisted(() => ({ current: null as null | Readonly<{ onSend: (content: DiscussionMessageContentV1) => void }> }));
+type ComposerProps = Pick<Parameters<typeof import('./DiscussionComposer').DiscussionComposer>[0], 'onSend' | 'isSendDisabled'>;
+const composerProps = vi.hoisted(() => ({ current: null as ComposerProps | null }));
 const exactHomeBinding = { accountId: 'viewer', scope: { serverId: 'server-a', accountId: 'viewer' } };
 const draftState = vi.hoisted(() => ({
     title: '', text: '', mentions: [] as readonly ComposerStructuredInputMention[], status: 'clean' as const, conflict: null,
@@ -100,7 +101,7 @@ vi.mock('@/components/discussions/useDiscussionDraft', () => ({
     useDiscussionDraft: () => draftState,
     useDiscussionDraftComposerValue: () => draftState,
 }));
-vi.mock('@/components/discussions/DiscussionComposer', () => ({ DiscussionComposer: (props: Readonly<{ onSend: (content: DiscussionMessageContentV1) => void }>) => { composerProps.current = props; return null; } }));
+vi.mock('@/components/discussions/DiscussionComposer', () => ({ DiscussionComposer: (props: ComposerProps) => { composerProps.current = props; return null; } }));
 vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', () => ({
     TranscriptListShell: (props: { ref?: React.Ref<unknown>; data: readonly unknown[]; renderItem: (input: { item: unknown }) => React.ReactNode }) => {
         transcriptProps.current = props;

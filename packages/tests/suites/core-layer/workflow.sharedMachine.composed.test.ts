@@ -480,7 +480,10 @@ async function runOwnSetupStep(f: Awaited<ReturnType<typeof fixture>>, target: M
         const own = localConfiguration.paths;
         await prepareDaemonHome({ directory: join(f.directory, 'target'), machine: target }, server.installationXWingSeeds.get(target.id));
         try {
-            const response = await receive!(packet, { authorization: ACTION_API_SERVER_ORIGIN, ...(signal ? { signal } : {}) });
+            const response = await receive!(packet, {
+                authorization: ACTION_API_SERVER_ORIGIN,
+                signal: signal ?? new AbortController().signal,
+            });
             refusals.push(response);
             return response;
         } finally { localConfiguration.paths = own; }
