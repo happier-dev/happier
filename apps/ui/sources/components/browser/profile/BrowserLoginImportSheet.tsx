@@ -37,6 +37,7 @@ import {
   useMachineListForServer,
 } from '@/sync/store/hooks';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -603,12 +604,39 @@ export function BrowserLoginImportSheet(
           description={t('browserShell.loginImport.passkeysDescription')}
         >
           {passkeys.length === 0 ? (
-            <Item
-              testID="browser-login-import:passkeys-empty"
-              title={t('browserShell.loginImport.passkeysEmpty')}
-              mode="info"
-              showChevron={false}
-            />
+            catalog.status === 'loading' || catalog.status === 'refreshing' ? (
+              <SectionContentRow>
+                <SurfaceStateCard
+                  testID="browser-login-import:passkeys-loading"
+                  kind="loading"
+                  size="line"
+                  title={t('common.loading')}
+                  accessibilitySemantics="status"
+                />
+              </SectionContentRow>
+            ) : catalog.error ? (
+              <SectionContentRow>
+                <SurfaceStateCard
+                  testID="browser-login-import:passkeys-failed"
+                  kind="error"
+                  size="line"
+                  title={resolveActionExecutionErrorMessage(catalog.errorCause, t('secrets.catalog.operationFailed'), { safeToRetry: true })}
+                  accessibilitySemantics="alert"
+                  action={{
+                    label: t('common.retry'),
+                    testID: 'browser-login-import:passkeys-retry',
+                    onPress: catalog.reload,
+                  }}
+                />
+              </SectionContentRow>
+            ) : (
+              <Item
+                testID="browser-login-import:passkeys-empty"
+                title={t('browserShell.loginImport.passkeysEmpty')}
+                mode="info"
+                showChevron={false}
+              />
+            )
           ) : (
             passkeys.map((entry) => {
               const chosen = passkeyRefs.includes(entry.ref);

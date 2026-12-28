@@ -179,6 +179,55 @@ it('reads bodies and cookies only once the request detail is open, then shows th
     expect(screen.findHostByTestId(`${extras}-responseCookies`)).toBeNull();
 });
 
+it('uses the captured body of an injected request without asking the CDP detail owner', async () => {
+    const injected = {
+        eventId: 'evt_injected', family: 'network', kind: 'network.response', fidelity: 'injectedPage',
+        trusted: false, capturedAtMs: 2, detail: { fields: [
+            { key: 'requestId', value: 'injected_request' },
+            { key: 'url', value: 'https://preview.test/api/preview' },
+            { key: 'responseBodyText', value: 'Streamed preview response' },
+        ] },
+    } as const;
+    const home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://request-provenance.test', accountId: 'account-a' }],
+        route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+    const server = home.homes.a!;
+    publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+    daemonRpc.mockReset();
+    daemonRpc.mockResolvedValue({
+        protocolVersion: 1,
+        snapshot: { v: 1, machineId: 'machine', generatedAt: 1, refreshState: 'idle', events: [], diagnostics: [] },
+        requestDetail: {
+            status: 'available', requestId: 'req_1',
+            requestBody: { status: 'unavailable', reason: 'not_captured' },
+            responseBody: { status: 'available', text: 'Selected CDP response', encoding: 'utf8' },
+            requestExtraInfo: [], responseExtraInfo: [],
+        },
+    });
+    const screen = await renderScreen(
+        <BrowserDiagnosticsRequestDetailSourceContext.Provider value={{ view, machineId: 'machine', serverId: server.id }}>
+            <BrowserNetworkPanel family={{ family: 'network', status: 'available', fidelity: 'cdp', trusted: true }}
+                events={[request, injected]} testID="diag" />
+        </BrowserDiagnosticsRequestDetailSourceContext.Provider>,
+    );
+    try {
+        expect(daemonRpc).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('diag-network-row-evt_injected');
+        expect(screen.getTextContent()).toContain('Streamed preview response');
+        expect.soft(daemonRpc).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync(row);
+        expect(screen.getTextContent()).toContain('Selected CDP response');
+        expect(daemonRpc.mock.calls).toEqual([[expect.objectContaining({
+            method: RPC_METHODS.DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT,
+            payload: expect.objectContaining({ requestId: 'req_1' }),
+        })]]);
+    } finally {
+        await screen.unmount();
+        await home.dispose();
+        daemonRpc.mockReset();
+    }
+});
+
 it.each([false, true])('shows the selected response body after completion while the first read is pending: %s', async pending => {
     const started = { ...request, kind: 'network.requestStarted' as const };
     const finished = { ...request, eventId: 'evt_finished', capturedAtMs: 2 };

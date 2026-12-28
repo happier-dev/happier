@@ -796,6 +796,7 @@ export function selectBrowserDiagnosticRequests(
         const kind = events[0]!.kind;
         return {
             key, requestId: last(event => diagnosticString(event, 'requestId')),
+            detailRequestId: last(event => event.fidelity === 'cdp' ? diagnosticString(event, 'requestId') : null),
             kind: kind.startsWith('network.websocket') || kind.startsWith('network.eventSource') ? 'socket'
                 : kind === 'network.sendBeacon' ? 'beacon' : 'http',
             events, start: phase('network.requestStarted'), response: phase('network.response'),

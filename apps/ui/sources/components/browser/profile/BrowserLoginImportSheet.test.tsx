@@ -3,6 +3,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import {
   BrowserCookieApplyV1Schema,
   BrowserCookieSourceReadV1Schema,
@@ -17,6 +19,7 @@ import {
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
+  type HomeDomainAnswer,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -102,16 +105,21 @@ const cookie = {
 async function mountSheet(options: Readonly<{
   machines?: readonly Machine[];
   setChrome?: (chrome: CustomModalChromeConfig | null) => void;
+  passkeyCatalog?: HomeDomainAnswer;
+  identity?: string;
 }> = {}) {
   await loadSyncSingletonForTests();
   installHomeGovernanceBoundaries(home);
   const serverId = await home.addHome({
     name: 'Import Home',
-    serverUrl: 'https://login-import.test',
-    serverIdentityId: 'srv_login_import',
+    serverUrl: `https://${options.identity ?? 'login-import'}.test`,
+    serverIdentityId: options.identity ? `srv_${options.identity}` : 'srv_login_import',
     accountId: 'owner',
     currentAccount: true,
   });
+  if (options.passkeyCatalog) {
+    home.answer(serverId, 'GET /v1/account/saved-secrets/resources', options.passkeyCatalog);
+  }
   const { resolveServerProfileScopeIdForIdentifier } =
     await import('@/sync/domains/server/serverProfiles');
   const scopedServerId = resolveServerProfileScopeIdForIdentifier(serverId);
@@ -151,6 +159,65 @@ async function mountSheet(options: Readonly<{
 }
 
 describe('BrowserLoginImportSheet', () => {
+  it('distinguishes a pending passkey list from a Home refusal and a successful retry', async () => {
+    machine.answer = async () => sources;
+    const held = createDeferred<void>();
+    const passkey = SavedSecretCatalogEntryV1Schema.parse({
+      ref: formatSharedSavedSecretRefV1('preview-passkey'),
+      source: 'shared_resource', relationship: 'owner', name: 'Preview passkey', kind: 'other',
+      storage: { kind: 'passkey' }, encryptionMode: 'plain', ownerAccountId: 'owner',
+      revision: 1, materialStatus: 'ready',
+      capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+    });
+    let catalogReads = 0;
+    const { screen } = await mountSheet({
+      identity: 'login-import-passkey-status',
+      passkeyCatalog: { select: () => {
+        catalogReads++;
+        return catalogReads === 1
+          ? { status: 403, body: { error: 'forbidden' }, respondAfter: held.promise }
+          : { body: { resources: [passkey] } };
+      } },
+    });
+    try {
+      await vi.waitFor(() => expect(catalogReads).toBe(1));
+      await screen.pressByTestIdAsync('browser-login-import:kind:passkeys');
+      expect.soft(screen.findByTestId('browser-login-import:passkeys-loading')).toBeTruthy();
+      expect.soft(screen.findByTestId('browser-login-import:passkeys-empty')).toBeFalsy();
+
+      await act(async () => held.resolve());
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.permissionDenied')));
+      expect(screen.findByTestId('browser-login-import:passkeys-empty')).toBeFalsy();
+      await screen.pressByTestIdAsync('browser-login-import:passkeys-retry');
+
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(passkey.name));
+      expect(screen.findByTestId('browser-login-import:passkeys-empty')).toBeFalsy();
+      expect(screen.getTextContent()).not.toContain(t('errors.permissionDenied'));
+      expect(catalogReads).toBe(2);
+    } finally {
+      held.resolve();
+      await screen.unmount();
+    }
+  });
+
+  it('shows an empty passkey list after a successful Home response with no keys', async () => {
+    machine.answer = async () => sources;
+    const { getSavedSecretCatalogSnapshot } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+    const { screen, scope } = await mountSheet({
+      identity: 'login-import-passkey-empty',
+      passkeyCatalog: { body: { resources: [] } },
+    });
+    try {
+      await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.status).toBe('ready'));
+      await screen.pressByTestIdAsync('browser-login-import:kind:passkeys');
+      expect(screen.findByTestId('browser-login-import:passkeys-empty')).toBeTruthy();
+      expect(screen.findByTestId('browser-login-import:passkeys-loading')).toBeFalsy();
+      expect(screen.findByTestId('browser-login-import:passkeys-retry')).toBeFalsy();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('keeps the selected source presence current through offline and missing inventory', async () => {
     machine.answer = async () => sources;
     const source = createMachineFixture({ id: 'machine-a', kind: 'persistent', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });

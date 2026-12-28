@@ -77,6 +77,7 @@ export type BrowserDiagnosticEventProjection = Readonly<{
 export type BrowserDiagnosticRequestProjection = Readonly<{
     key: string;
     requestId: string | null;
+    detailRequestId: string | null;
     kind: 'http' | 'socket' | 'beacon';
     events: readonly BrowserDiagnosticEventProjection[];
     start?: BrowserDiagnosticEventProjection;
