@@ -192,7 +192,7 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
                 useReviewFollowUps: dataset.useReviewFollowUps,
                 history: {
                     ...parentSource.history,
-                    loadOlder: props.loadOlder && parentSource.loadSidechain !== null && parentSource.history.loadOlder !== null
+                    loadOlder: props.loadOlder && parentSource.history.loadOlder !== null
                         ? branchLoadOlder : null,
                 },
             } satisfies SessionTranscriptSource,

@@ -101,6 +101,13 @@ type Presentation = 'popover' | 'sheet';
  */
 export function SideQuestionSurface(props: SideQuestionSurfaceProps) {
   const { sideQuestion } = props;
+  const publicSidechainId = sideQuestion.kind === 'run' && sideQuestion.run.machineId === undefined
+    ? sideQuestion.run.sidechainId
+    : null;
+  const loadOlder = React.useMemo(
+    () => publicSidechainId === null ? undefined : createAppSidechainHistoryLoader(props.sessionId, publicSidechainId),
+    [props.sessionId, publicSidechainId],
+  );
   return (
     <AgentInputContentPopover
       open
@@ -125,6 +132,7 @@ export function SideQuestionSurface(props: SideQuestionSurfaceProps) {
           <AppSessionTranscriptSourceProvider
             sessionId={props.sessionId}
             serverId={props.serverId}
+            loadOlder={loadOlder}
             readOnly
           >
             <SideQuestionBody sideQuestion={sideQuestion} sessionId={props.sessionId} serverId={props.serverId} canWrite={props.canWrite} frame={frame} />
@@ -333,10 +341,6 @@ function SideQuestionBody(
     ],
     [answeredAtMs, isPrivate, privateText, run.runId, run.sidechainId, sidechainMessages],
   );
-  const loadOlder = React.useMemo(
-    () => createAppSidechainHistoryLoader(sessionId, run.sidechainId),
-    [run.sidechainId, sessionId],
-  );
   const hydrating =
     messages.length === 0 && (isPrivate
       ? status.phase === 'answered' && privateAnswer === null
@@ -495,7 +499,7 @@ function SideQuestionBody(
             metadata={parentMetadata}
             interaction={interaction}
             isInitialLoadInFlight={hydrating}
-            loadOlder={isPrivate ? undefined : loadOlder}
+            loadOlder={source.history.loadOlder ?? undefined}
             messageWrapperTestIdPrefix="session-side-question-message"
           />
         </View>

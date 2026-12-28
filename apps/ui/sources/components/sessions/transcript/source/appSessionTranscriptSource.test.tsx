@@ -764,6 +764,21 @@ describe('app transcript source', () => {
         await hook.unmount();
     });
 
+    it('lets a read-only side question page its own history while withholding session actions', async () => {
+        const loadOlder = vi.fn(async () => ({ status: 'loaded' as const, loaded: 2, hasMore: false }));
+        const hook = await renderHook(() => useSessionTranscriptSource(), {
+            wrapper: props => <AppSessionTranscriptSourceProvider sessionId="embedded" readOnly loadOlder={loadOlder}>{props.children}</AppSessionTranscriptSourceProvider>,
+        });
+        try {
+            const source = hook.getCurrent();
+            expect(source.actions).toBeNull();
+            expect(source.loadSidechain).toBeNull();
+            expect(source.history.loadTargetWindow).toBeNull();
+            await expect(source.history.loadOlder?.()).resolves.toMatchObject({ status: 'loaded', hasMore: false });
+            expect(loadOlder).toHaveBeenCalledOnce();
+        } finally { await hook.unmount(); }
+    });
+
     it('keeps paired and nested presentation roots bound to their own session', async () => {
         const seen: Record<string, string> = {};
         function Probe(props: { name: string }) {

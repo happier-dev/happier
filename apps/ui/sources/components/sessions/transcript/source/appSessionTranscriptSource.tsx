@@ -489,7 +489,8 @@ type AppSourceProviderProps = Readonly<{
 
 export function AppSessionTranscriptSourceProvider(props: AppSourceProviderProps) {
     const promptSource = props.pendingPrompt === undefined ? 'storage' : 'snapshot';
-    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}:${props.answerSurface ?? ''}:${promptSource}`} {...props} />;
+    const historySource = props.loadOlder === undefined ? 'session' : 'supplied';
+    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}:${props.answerSurface ?? ''}:${promptSource}:${historySource}`} {...props} />;
 }
 
 /** Fork ancestry changes the dataset authority, while read-only snapshots retain their own source. */
@@ -606,7 +607,7 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
                     const available = useSourceOlderHistoryAvailability(sessionId, loadOlderOverride == null);
                     return React.useMemo(() => projectHistoryFrontiers({ isLoaded, hasOlder: available ?? more, isLoadingOlder: loading, isLoadingNewer: loadingNewer }, window), [available, isLoaded, loading, loadingNewer, more, window]);
                 },
-                loadOlder: props.readOnly === true ? null : async (options) => {
+                loadOlder: props.readOnly === true && props.loadOlder === undefined ? null : async (options) => {
                     olderLoadCount += 1;
                     notify();
                     try {
