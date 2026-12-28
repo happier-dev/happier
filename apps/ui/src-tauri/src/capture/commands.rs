@@ -33,10 +33,10 @@ pub(super) fn bind_events(app: &AppHandle, state: &CaptureState) {
         }
         if presentation_start { let _ = crate::capture_window::start_presentation(&app, window_label); }
         if current_operation {
+        super::selection_host::publish_snapshot(&app, snapshot);
         match snapshot {
             CaptureSnapshot::Recording { recording, .. } => {
                 crate::tray::recording_changed(&app, recording);
-                super::selection_host::recording_marks_changed(&app, recording.phase);
             },
             CaptureSnapshot::Completed { result, .. } if result.kind == happier_desktop_native::capture::MediaKind::Video => {
                 use happier_desktop_native::capture::recording::{Phase, Snapshot, Timing};
@@ -46,19 +46,10 @@ pub(super) fn bind_events(app: &AppHandle, state: &CaptureState) {
             },
             _ => {},
         }
-        if matches!(snapshot, CaptureSnapshot::Completed { .. } | CaptureSnapshot::Idle | CaptureSnapshot::Cancelled
-            | CaptureSnapshot::Failed { .. } | CaptureSnapshot::Unavailable { .. }) {
-            super::selection_host::release_recording_marks(&app);
-        }
         let _ = app.emit_to(crate::desktop_window::MAIN_WINDOW_LABEL, CAPTURE_EVENT, snapshot);
         }
         if present || matches!(snapshot, CaptureSnapshot::SystemSelection { .. }) {
             let _ = app.emit_to(window_label, CAPTURE_EVENT, snapshot);
-        }
-        if matches!(snapshot, CaptureSnapshot::Selecting { .. }) {
-            for label in app.webview_windows().keys().filter(|label| label.starts_with("capture_selection_")) {
-                let _ = app.emit_to(label, CAPTURE_EVENT, snapshot);
-            }
         }
     }));
 }

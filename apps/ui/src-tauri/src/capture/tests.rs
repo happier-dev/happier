@@ -377,6 +377,8 @@ fn failed_recording_source_has_a_discardable_reference_without_a_playable_result
 
 #[test]
 fn selected_recording_reuses_the_source_and_completes_the_library_only_after_native_finish() {
+    use tauri::Listener;
+
     struct Encoder { path: std::path::PathBuf, finished: Arc<AtomicBool> }
     impl happier_desktop_native::capture::recording::Backend for Encoder {
         fn start(&mut self) -> Result<(), CaptureError> { Ok(()) }
@@ -391,27 +393,60 @@ fn selected_recording_reuses_the_source_and_completes_the_library_only_after_nat
         fn discover(&self) -> Result<Inventory, CaptureError> { Ok(self.inventory.clone()) }
         fn capture_display(&self, _: u32, _: &CancelSignal) -> Result<RgbaFrame, CaptureError> { panic!("no still capture") }
         fn capture_window(&self, _: u32, _include_shadow: bool, _: &CancelSignal) -> Result<RgbaFrame, CaptureError> { panic!("no still capture") }
-        fn prepare_recording(&self, inventory: &Inventory, _: &CaptureTarget, path: &Path,
+        fn prepare_recording(&self, inventory: &Inventory, target: &CaptureTarget, path: &Path,
             _: Arc<Mutex<happier_desktop_native::capture::recording::Timeline>>,
             _: Arc<dyn Fn(CaptureError) + Send + Sync>) -> Result<happier_desktop_native::capture::recording::PreparedBackend, CaptureError> {
             self.starts.fetch_add(1, Ordering::SeqCst);
             assert_eq!(inventory, &self.inventory, "consume the selected inventory, never rediscover");
+            let CaptureTarget::Rect { display_id, rect } = *target else { panic!("area recording target"); };
             Ok(happier_desktop_native::capture::recording::PreparedBackend {
                 backend: Box::new(Encoder { path: path.to_owned(), finished: self.finished.clone() }),
-                pixel_size: PixelSize { width: 4, height: 2 }, scale: Some(2.), origin: None, source: None,
+                pixel_size: PixelSize { width: 2, height: 2 }, scale: Some(2.),
+                origin: Some(CaptureOrigin { display_id, rect }), source: None,
             })
         }
     }
     let state = CaptureState::default();
     let finished = Arc::new(AtomicBool::new(false));
-    let source = Arc::new(Source { inventory: os(false).discover().unwrap(), finished: finished.clone(), starts: AtomicUsize::new(0) });
+    let mut inventory = os(false).discover().unwrap();
+    let mut second_display = inventory.displays[0].clone();
+    second_display.display_id = 2;
+    second_display.frame.x = 0.;
+    inventory.displays.push(second_display);
+    let source = Arc::new(Source { inventory, finished: finished.clone(), starts: AtomicUsize::new(0) });
     let root = tempfile::tempdir().unwrap();
-    let selected = state.start_with_target(CaptureMode::Recording, Some(CaptureTarget::Display { display_id: 1 }), CaptureStartOptions::default(), None,
-        || Ok(source.clone()), root.path(), || Ok(()), |_, _| panic!("explicit target has no selector")).unwrap();
+    let app = tauri::test::mock_builder().build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+    let handle = app.handle().clone();
+    state.set_publisher(Arc::new(move |snapshot, _, _, _, _| selection_host::publish_snapshot(&handle, snapshot)));
+
+    let selecting = state.begin(CaptureMode::Still, || Ok(source.clone())).unwrap();
+    let id = selecting.operation_ref().unwrap();
+    let listen = |display_id| {
+        let label = selection_host::label(id, display_id);
+        let window = tauri::WebviewWindowBuilder::new(app.handle(), label, Default::default()).build().unwrap();
+        let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let received = events.clone();
+        window.listen(CAPTURE_EVENT, move |event| received.lock().unwrap().push(serde_json::from_str(event.payload()).unwrap()));
+        events
+    };
+    let area_events = listen(1);
+    let other_events = listen(2);
+    state.set_selection_mode(id, &selection_host::label(id, 1), CaptureMode::Recording).unwrap();
+    for events in [&area_events, &other_events] {
+        assert_eq!(events.lock().unwrap().pop().unwrap()["status"], "selecting");
+    }
+    let rect = Rect { x: 1., y: 0., width: 1., height: 1. };
+    let selected = state.commit(id, CaptureTarget::Rect { display_id: 1, rect }, root.path(), || Ok(())).unwrap();
     assert!(matches!(selected, CaptureSnapshot::Selected { .. }));
     assert_eq!(source.starts.load(Ordering::SeqCst), 0);
     let started = state.start_recording(root.path()).unwrap();
-    assert_eq!(serde_json::to_value(&started).unwrap()["status"], "recording");
+    let started_payload = serde_json::to_value(&started).unwrap();
+    assert_eq!(started_payload["status"], "recording");
+    let received = area_events.lock().unwrap();
+    assert_eq!(received.last(), Some(&started_payload), "the retained selector needs the recording bounds");
+    assert_eq!(received.last().unwrap()["origin"]["rect"], serde_json::to_value(rect).unwrap());
+    assert!(other_events.lock().unwrap().is_empty(), "only the recording display receives its bounds");
+    drop(received);
     assert_eq!(source.starts.load(Ordering::SeqCst), 1);
     assert!(!finished.load(Ordering::SeqCst));
     let id = started.operation_ref().unwrap();
