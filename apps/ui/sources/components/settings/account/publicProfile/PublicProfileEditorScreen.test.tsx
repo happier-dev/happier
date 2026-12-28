@@ -79,7 +79,7 @@ afterEach(async () => {
 
 async function openEditor(published: boolean, usage?: Readonly<{ eventCount: number;
   work?: Promise<ScmWorkEvidenceReadResponse> }>, lifecycle = false,
-  publicationBeforeResponse = true, policy = DEFAULT_PUBLIC_PROFILE_POLICY_V1, initialBio?: string, updateReply?: 'lost' | 'refused') {
+  publicationBeforeResponse = true, policy = DEFAULT_PUBLIC_PROFILE_POLICY_V1, initialBio?: string, secondUpdateReply?: 'lost' | 'refused') {
   const startMs = Date.parse('2026-10-20T00:00:00Z');
   const endMs = startMs + 86_400_000;
   const query = normalizeUsageQuery({ population: 'public_eligible_personal', period: { relative: '90days' },
@@ -206,6 +206,7 @@ async function openEditor(published: boolean, usage?: Readonly<{ eventCount: num
   harness.answer(serverId, 'PUT /v1/account/public-profile/policy', { select: input => {
     const { metadata, ...body } = PublicProfileUpdateBodyV1Schema.parse(input);
     writes.push(input);
+    const updateReply = writes.length === 2 ? secondUpdateReply : undefined;
     if (updateReply === 'refused') return { body: { kind: 'unavailable', reason: 'restricted' } };
     if (!record?.policy) throw new Error('Expected published profile');
     record = PublicProfileOwnerRecordV1Schema.parse({ ...record, ...body,
@@ -536,9 +537,12 @@ it('keeps a hidden bio in Details after first Publish and Apply', async () => {
   } finally { await screen.unmount(); }
 });
 
-it.each(['lost', 'refused'] as const)('settles an Apply with a %s reply through its typed outcome', async updateReply => {
+it.each(['lost', 'refused'] as const)('settles an Apply with a %s reply without offering the previous Apply’s Undo', async updateReply => {
   const { screen, writes } = await openEditor(true, undefined, false, true, DEFAULT_PUBLIC_PROFILE_POLICY_V1, undefined, updateReply);
   try {
+    await screen.pressByTestIdAsync('public-profile-editor-submit');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-undo')).not.toBeNull());
+    expect(writes).toHaveLength(1);
     await screen.pressByTestIdAsync('public-profile-editor-details');
     await screen.pressByTestIdAsync('public-profile-details-period:year');
     await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(false));
@@ -548,7 +552,7 @@ it.each(['lost', 'refused'] as const)('settles an Apply with a %s reply through 
     // Only the committed change clears the editor’s outstanding Apply.
     await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled)
       .toBe(updateReply === 'lost'));
-    expect(writes).toHaveLength(1);
+    expect(writes).toHaveLength(2);
     expect(screen.findByTestId('public-profile-editor-undo')).toBeNull();
   } finally { await screen.unmount(); }
 });

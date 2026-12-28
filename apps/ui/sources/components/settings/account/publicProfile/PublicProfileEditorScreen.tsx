@@ -602,7 +602,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
           notice={notice}
           omittedPrivateProjectCount={omittedPrivateProjectCount}
           noticeTone={noticeState?.tone}
-          noticeAction={undoable && notice
+          noticeAction={undoable && noticeState?.tone === 'success'
             ? { label: t('publicIdentity.publicData.consent.undo'), onPress: () => { void undo(); } }
             : noticeState?.link ? { testID: 'public-profile-editor-copy-link', onPress: () => { void copyLink(noticeState.link!); },
                 label: noticeState.copied ? t('publicIdentity.share.copied') : t('publicIdentity.share.copyLink') } : null}

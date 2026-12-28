@@ -89,6 +89,9 @@ async function setup(options: Readonly<{ published?: boolean; refuse?: boolean; 
     if (!serverRecord?.policy) throw new Error('Expected a published profile');
     serverRecord = { ...serverRecord, policy: mergePublicProfilePolicy(serverRecord.policy, { fields: { avatar: false } }),
       metadata: { ...serverRecord.metadata, links: [{ label: 'B’s new link', url: 'https://link.test' }] } };
+  }, publishBio: (bio: string) => {
+    if (!serverRecord?.policy?.fields.bio) throw new Error('Expected Bio sharing to be on');
+    serverRecord = { ...serverRecord, metadata: { ...serverRecord.metadata, bio } };
   } };
 }
 
@@ -154,6 +157,17 @@ describe('published profile consent', () => {
     expect(hook.getCurrent().state).toMatchObject({ kind: 'acknowledged', hasContent: false });
     expect(hook.getCurrent().record!.metadata).not.toHaveProperty('bio');
     expect(writes).toEqual([{ policy: { fields: { bio: true } } }]);
+  });
+
+  it('updates the Bio consent status when the published edition gets content', async () => {
+    const { hook, release, publishBio } = await setup();
+    release();
+    await act(async () => { await hook.getCurrent().updateField('bio', true); });
+    expect(hook.getCurrent().state).toMatchObject({ kind: 'acknowledged', hasContent: false });
+    publishBio('New public bio');
+    await act(async () => { await hook.getCurrent().reload(); });
+    expect(hook.getCurrent().record?.metadata?.bio).toBe('New public bio');
+    expect(hook.getCurrent().state).toMatchObject({ kind: 'acknowledged', hasContent: true });
   });
 
   it('reconciles an uncertain response by reading the committed policy without replaying the write', async () => {

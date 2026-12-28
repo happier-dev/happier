@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: '無法準備可分享的用量資料。請重試。',
         usage_query_result_invalid: '你的用量回傳不完整。請重試。',
         project_visibility_unavailable:
-          '無法確認某個專案是否公開。這由你的一台機器檢查：請連接一台機器後再試一次，或在「公開資料」中關閉「專案」。',
+          '無法確認某個專案是否公開。這由你的一台機器檢查：請連接一台已登入該專案 Git 服務（例如 GitHub）的機器後再試一次，或在「公開資料」中關閉「專案」。',
         preparation_unavailable: '此裝置目前無法準備你的頁面。',
       },
     },

@@ -6,11 +6,21 @@ import type { useMountedActionExecution } from '@/components/approvals/useMounte
 import { publicProfileActionRefusalNotice, publicProfileMutationNotice } from './publicProfileMutation';
 import { publicProfileConsentHasContent, publicProfileConsentRestoration, setPublicProfileDraftField, type PublicProfileDraft } from './publicProfileDraft';
 
-export type PublicProfileConsentState =
+type AcknowledgedConsent = Readonly<{
+  kind: 'acknowledged';
+  field: PublicProfileField;
+  previousShown: boolean;
+  restore?: PublicProfileMetadataSelectionV1;
+}>;
+
+type UnacknowledgedConsent =
   | Readonly<{ kind: 'idle' }>
   | Readonly<{ kind: 'pending'; field: PublicProfileField; shown: boolean }>
-  | Readonly<{ kind: 'acknowledged'; field: PublicProfileField; previousShown: boolean; hasContent: boolean; restore?: PublicProfileMetadataSelectionV1 }>
   | Readonly<{ kind: 'failed'; field: PublicProfileField; shown: boolean; errorCode: string; notice?: string | null; restore?: PublicProfileMetadataSelectionV1 }>;
+
+export type PublicProfileConsentState =
+  | UnacknowledgedConsent
+  | (AcknowledgedConsent & Readonly<{ hasContent: boolean }>);
 
 /** Published consent is acknowledged independently; placement and Look remain private until Apply. */
 export function usePublicProfileConsent(input: Readonly<{
@@ -21,7 +31,7 @@ export function usePublicProfileConsent(input: Readonly<{
   onAcknowledged: (record: PublicProfileOwnerRecordV1 | null) => void;
   reload: () => Promise<void>;
 }>) {
-  const [state, setState] = React.useState<PublicProfileConsentState>({ kind: 'idle' });
+  const [state, setState] = React.useState<UnacknowledgedConsent | AcknowledgedConsent>({ kind: 'idle' });
   const pending = React.useRef(false);
   const acknowledgedPolicy = input.record?.state !== 'draft' ? input.record?.policy : null;
   React.useEffect(() => {
@@ -61,8 +71,7 @@ export function usePublicProfileConsent(input: Readonly<{
       const acknowledgedPolicy = result.record.policy;
       input.onAcknowledged(result.record);
       input.setDraft(current => current ? { ...current, policy: acknowledgedPolicy } : current);
-      setState({ kind: 'acknowledged', field, previousShown: policy.fields[field],
-        hasContent: publicProfileConsentHasContent(result.record, field), restore: withdrawn });
+      setState({ kind: 'acknowledged', field, previousShown: policy.fields[field], restore: withdrawn });
     } catch {
       // An uncertain dispatch is never represented as a confirmed hide or automatically replayed.
       setState({ kind: 'failed', field, shown, restore, errorCode: 'action_uncertain' });
@@ -77,5 +86,8 @@ export function usePublicProfileConsent(input: Readonly<{
   const retry = async () => {
     if (state.kind === 'failed' && state.errorCode !== 'action_uncertain') await updateField(state.field, state.shown, state.restore);
   };
-  return { state, updateField, undo, retry };
+  const status: PublicProfileConsentState = state.kind === 'acknowledged'
+    ? { ...state, hasContent: input.record !== null && publicProfileConsentHasContent(input.record, state.field) }
+    : state;
+  return { state: status, updateField, undo, retry };
 }

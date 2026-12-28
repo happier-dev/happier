@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'No s’ha pogut preparar el teu ús per compartir-lo. Torna-ho a provar.',
         usage_query_result_invalid: 'El teu ús ha arribat incomplet. Torna-ho a provar.',
         project_visibility_unavailable:
-          'No s’ha pogut confirmar que un projecte és públic. Ho comprova una de les teves màquines: connecta’n una i torna-ho a provar, o desactiva Projectes a Dades públiques.',
+          'No s’ha pogut confirmar que un projecte és públic. Ho comprova una de les teves màquines: connecta’n una amb la sessió iniciada al servei Git del projecte (per exemple, GitHub) i torna-ho a provar, o desactiva Projectes a Dades públiques.',
         preparation_unavailable: 'Aquest dispositiu no pot preparar la teva pàgina ara mateix.',
       },
     },

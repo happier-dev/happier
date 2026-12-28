@@ -243,7 +243,7 @@ export const publicIdentityEn = {
         usage_query_result_invalid:
           'Your usage came back incomplete. Try again.',
         project_visibility_unavailable:
-          'Couldn’t confirm a project is public. One of your computers checks that: connect one and try again, or turn Projects off in Public data.',
+          'Couldn’t confirm a project is public. One of your computers checks that: connect one that’s signed in to the project’s Git service, such as GitHub, and try again, or turn Projects off in Public data.',
         preparation_unavailable:
           'This device can’t prepare your page right now.',
       },

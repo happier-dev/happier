@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'Não foi possível preparar seu uso para compartilhar. Tente novamente.',
         usage_query_result_invalid: 'Seu uso voltou incompleto. Tente de novo.',
         project_visibility_unavailable:
-          'Não foi possível confirmar que um projeto é público. Uma das suas máquinas verifica isso: conecte uma e tente novamente, ou desative Projetos em Dados públicos.',
+          'Não foi possível confirmar que um projeto é público. Uma das suas máquinas verifica isso: conecte uma com sessão iniciada no serviço Git do projeto (por exemplo, GitHub) e tente novamente, ou desative Projetos em Dados públicos.',
         preparation_unavailable: 'Este dispositivo não consegue preparar sua página agora.',
       },
     },

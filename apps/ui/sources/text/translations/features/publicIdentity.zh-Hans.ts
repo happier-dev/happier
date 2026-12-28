@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: '无法准备可分享的用量数据。请重试。',
         usage_query_result_invalid: '你的用量返回不完整。请重试。',
         project_visibility_unavailable:
-          '无法确认某个项目是否公开。这由你的一台机器检查：请连接一台机器后重试，或在“公开数据”中关闭“项目”。',
+          '无法确认某个项目是否公开。这由你的一台机器检查：请连接一台已登录该项目 Git 服务（例如 GitHub）的机器后重试，或在“公开数据”中关闭“项目”。',
         preparation_unavailable: '此设备目前无法准备你的页面。',
       },
     },

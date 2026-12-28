@@ -107,7 +107,7 @@ export function PublicProfileEditor(
     <PublishRiseLine moment={props.noticeMoment ?? null} onEntered={props.onNoticeEntered}>
     <SurfaceStateCard
       testID="public-profile-editor-notice"
-      kind={props.noticeAction || props.noticeTone === 'success' ? 'success' : 'warning'}
+      kind={props.noticeTone === 'success' ? 'success' : 'warning'}
       layout="inline"
       size="line"
       title={props.notice}

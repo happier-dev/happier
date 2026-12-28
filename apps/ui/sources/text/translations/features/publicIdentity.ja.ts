@@ -250,7 +250,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: '共有用の利用状況を準備できませんでした。もう一度お試しください。',
         usage_query_result_invalid: '利用状況が不完全な状態で返されました。もう一度お試しください。',
         project_visibility_unavailable:
-          'プロジェクトが公開であることを確認できませんでした。確認はあなたのマシンが行います。マシンを接続してもう一度試すか、「公開データ」で「プロジェクト」をオフにしてください。',
+          'プロジェクトが公開であることを確認できませんでした。確認はあなたのマシンが行います。プロジェクトの Git サービス（GitHub など）にサインイン済みのマシンを接続してもう一度試すか、「公開データ」で「プロジェクト」をオフにしてください。',
         preparation_unavailable: '現在、このデバイスではページを準備できません。',
       },
     },
