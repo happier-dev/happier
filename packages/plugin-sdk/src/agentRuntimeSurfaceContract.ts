@@ -754,7 +754,7 @@ type _SessionHookServiceMustExposeOnlyTheExistingLifecycleOwner = AssertTrue<
 type _SessionTranscriptServiceMustExposeOnlyDurableHostOwnedOperations = AssertTrue<
   Equal<
     keyof AgentSessionHostServices['transcripts'],
-    'fileFollow' | 'followSource' | 'markSourceFactConsumed' | 'publishSessionEvent' | 'reconcileSourceIdentities'
+    'fileFollow' | 'followSource' | 'markSourceFactConsumed' | 'publishSessionEvent' | 'readNativeForkCopiedHistoryBeforeMs' | 'reconcileSourceIdentities'
   >
 >;
 
