@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { hitAreaOverlap, layoutHitArea, readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { installFormsCommonModuleMocks } from './formsTestHelpers';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,6 +32,30 @@ describe('FieldTextInput', () => {
         await screen.pressByTestIdAsync('clear-secret');
         expect(onClear).toHaveBeenCalledOnce();
     });
+    it('keeps the document clear target out of the adjacent replace link', async () => {
+        vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' }));
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        const { FieldTextInput } = await import('./FieldTextInput');
+        const screen = await renderScreen(<FieldTextInput testID="document" value="synthetic-document"
+            accessibilityLabel="Credential document" onChangeText={() => {}} multiline
+            secretDocument={{ label: 'Document added' }} />);
+        const replace = readHitArea(screen.findHostByTestId('document.replace')!);
+        const clear = readHitArea(screen.findHostByTestId('document.clear')!);
+        expect(hitAreaOverlap(replace, clear, { axis: 'horizontal', gap: 8 })).toBe(0);
+        expect(clear.height).toBe(44);
+    });
+
+    it('keeps the Copy and Share targets apart in a read-only link field', async () => {
+        vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' }));
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        const { CopyValueField } = await import('@/components/ui/copy/CopyValueField');
+        const screen = await renderScreen(<CopyValueField testID="link" value="https://example.test"
+            accessibilityLabel="Invitation link" share={{ label: 'Share', onPress: vi.fn(), testID: 'link:share' }} />);
+        const copy = readHitArea(screen.findHostByTestId('link:copy')!);
+        const share = await layoutHitArea(() => screen.findHostByTestId('link:share'), { width: 75, height: 28 });
+        expect(hitAreaOverlap(copy, share, { axis: 'horizontal', gap: 4 })).toBe(0);
+    });
+
     it('shows a value that can be read and selected but not changed', async () => {
         const onChangeText = vi.fn();
         const { FieldTextInput } = await import('./FieldTextInput');

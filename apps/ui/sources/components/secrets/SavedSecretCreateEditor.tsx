@@ -21,8 +21,7 @@ import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/Round
 import { HappierField, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
 import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { ConnectedServiceSetupFlowActions, ConnectedServiceSetupFooterSlot } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupFlowBody';
-import { IconButton } from '@/components/ui/buttons/IconButton';
-import { FIELD_INLINE_ACTION_SIZE_PX, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FieldInlineIconActions, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -376,14 +375,22 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     );
     // A typed value is masked; the person can show it to check a paste, and clear it, without leaving the field.
     const valueActions = (
-        <View style={styles.valueActions}>
-            <IconButton testID="saved-secret-create-value.reveal" iconName={revealed ? 'eye-slash' : 'eye'} variant="plain"
-                size={FIELD_INLINE_ACTION_SIZE_PX} disabled={busy} onPress={() => setRevealed((current) => !current)}
-                accessibilityLabel={t(revealed ? 'connectedServicesSettings.keyHide' : 'connectedServicesSettings.keyReveal')} />
-            {value ? <IconButton testID="saved-secret-create-value.clear" iconName="x" variant="plain"
-                size={FIELD_INLINE_ACTION_SIZE_PX} disabled={busy} onPress={() => setValue('')}
-                accessibilityLabel={t('connectedServicesSettings.keyClear')} /> : null}
-        </View>
+        <FieldInlineIconActions actions={[
+            {
+                testID: 'saved-secret-create-value.reveal',
+                iconName: revealed ? 'eye-slash' : 'eye',
+                accessibilityLabel: t(revealed ? 'connectedServicesSettings.keyHide' : 'connectedServicesSettings.keyReveal'),
+                disabled: busy,
+                onPress: () => setRevealed((current) => !current),
+            },
+            value ? {
+                testID: 'saved-secret-create-value.clear',
+                iconName: 'x',
+                accessibilityLabel: t('connectedServicesSettings.keyClear'),
+                disabled: busy,
+                onPress: () => setValue(''),
+            } : null,
+        ]} />
     );
     const valueField = (autoFocus: boolean) => (
         <HappierField theme={fieldTheme} label={valueLabel} labelAction={props.valueLabelAction}>
@@ -551,6 +558,5 @@ const styles = StyleSheet.create(() => ({
     fields: { gap: 12, width: '100%' },
     sheetBody: { gap: 14 },
     actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: 8 },
-    valueActions: { flexDirection: 'row', alignItems: 'center' },
     notice: { fontSize: 13, lineHeight: 18 },
 }));

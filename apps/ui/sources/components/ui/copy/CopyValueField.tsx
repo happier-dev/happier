@@ -41,6 +41,7 @@ export const CopyValueField = React.memo(function CopyValueField(
   props: CopyValueFieldProps,
 ) {
   const { theme } = useUnistyles();
+  const actionGap = theme.space.s4;
   const reducedMotion = useReducedMotionPreference();
   const copyTestID =
     props.copyTestID ?? (props.testID ? `${props.testID}:copy` : undefined);
@@ -64,13 +65,15 @@ export const CopyValueField = React.memo(function CopyValueField(
       // The mark stands a word space before the value.
       leading={leading ? <View style={styles.leading}>{leading}</View> : undefined}
       trailing={
-        <View style={styles.actions}>
-          <CopyIconButton text={props.value} testID={copyTestID} disabled={props.pending} scope={props.scope} />
+        <View style={[styles.actions, { gap: actionGap }]}>
+          <CopyIconButton text={props.value} testID={copyTestID} disabled={props.pending} scope={props.scope}
+            interactiveTargetEdgesPx={props.share ? { trailing: actionGap / 2 } : undefined} />
           {props.share ? (
             <RoundButton
               testID={props.share.testID}
               size="small"
               display="secondary"
+              hitReach={{ left: actionGap / 2 }}
               leading={
                 <Icon
                   name="arrow-up-right"
@@ -95,6 +98,5 @@ const styles = StyleSheet.create((theme) => ({
   actions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: theme.space.s4,
   },
 }));

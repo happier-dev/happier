@@ -17,10 +17,9 @@ import { ConnectedAccountAdvancedFields } from './ConnectedAccountAdvancedFields
 import { ConnectedAccountConfigurationSecretField } from './ConnectedAccountConfigurationSecretField';
 import { ConnectedAccountFormSection } from './ConnectedAccountFormSection';
 import { ConnectedAccountGuide, ConnectedAccountGuideLink, type ConnectedAccountGuideContent } from './ConnectedAccountGuide';
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { FIELD_INLINE_ACTION_SIZE_PX, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FieldInlineIconActions, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { SchemaFieldControl } from '@/components/settings/schemaFields/SchemaFieldControl';
 import { useHasOwnedSavedSecretReference } from '@/components/secrets/useSavedSecretCatalog';
 import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
@@ -45,7 +44,6 @@ const EMPTY_CONFIGURATION = { fields: [], values: {}, configuredSecretFieldIds: 
 const stylesheet = StyleSheet.create((theme) => ({
     field: { width: '100%', gap: theme.space.s4 },
     billing: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s8 },
-    accessories: { flexDirection: 'row', alignItems: 'center' },
     note: {  ...Typography.variant('meta'),  color: theme.colors.text.secondary },
     lead: { ...Typography.variant('body'), color: theme.colors.text.secondary },
 }));
@@ -295,13 +293,24 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
                     : t('connectedServicesSettings.secretDocumentPaste')
                 : resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize)}
             style={props.guided ? styles.field : undefined}
-            trailing={props.guided && field.secret && field.presentation?.control !== 'textarea' ? <View style={styles.accessories}>
-                <IconButton testID={`connected-account-manual:${field.id}.reveal`} iconName={revealed ? 'eye-slash' : 'eye'} variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
-                    accessibilityLabel={t(revealed ? 'connectedServicesSettings.keyHide' : 'connectedServicesSettings.keyReveal')} disabled={props.submitting} onPress={() => setRevealed((value) => !value)} />
-                {draft[field.id] ? <IconButton testID={`connected-account-manual:${field.id}.clear`} iconName="x" variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
-                    accessibilityLabel={t('connectedServicesSettings.keyClear')} disabled={props.submitting || !draft[field.id]} onPress={() => setDraft((value) => ({ ...value, [field.id]: '' }))} />
-                : null}
-            </View> : undefined}
+            trailing={props.guided && field.secret && field.presentation?.control !== 'textarea' ? (
+                <FieldInlineIconActions actions={[
+                    {
+                        testID: `connected-account-manual:${field.id}.reveal`,
+                        iconName: revealed ? 'eye-slash' : 'eye',
+                        accessibilityLabel: t(revealed ? 'connectedServicesSettings.keyHide' : 'connectedServicesSettings.keyReveal'),
+                        disabled: props.submitting,
+                        onPress: () => setRevealed((value) => !value),
+                    },
+                    draft[field.id] ? {
+                        testID: `connected-account-manual:${field.id}.clear`,
+                        iconName: 'x',
+                        accessibilityLabel: t('connectedServicesSettings.keyClear'),
+                        disabled: props.submitting,
+                        onPress: () => setDraft((value) => ({ ...value, [field.id]: '' })),
+                    } : null,
+                ]} />
+            ) : undefined}
         />;
     };
     const guided = props.guided;

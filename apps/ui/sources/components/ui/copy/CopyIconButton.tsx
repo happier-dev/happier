@@ -24,7 +24,7 @@ export type CopyIconButtonProps = Readonly<{
      * The free space on each side the hit area may take: the block's padding at its ends, and nothing
      * toward the content the button sits beside.
      */
-    interactiveTargetEdgesPx?: Readonly<{ leading: number; trailing: number; top?: number; bottom?: number }>;
+    interactiveTargetEdgesPx?: React.ComponentProps<typeof IconButton>['interactiveTargetEdgesPx'];
     /** There is nothing to copy yet. */
     disabled?: boolean;
     testID?: string;

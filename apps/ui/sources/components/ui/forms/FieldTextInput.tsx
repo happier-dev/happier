@@ -20,7 +20,7 @@ import { Typography } from '@/constants/Typography';
 import { extractWebAttachmentFilesFromDataTransfer } from '@/utils/files/webAttachmentDataTransfer';
 import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
-import { IconButton } from '@/components/ui/buttons/IconButton';
+import { IconButton, type IconButtonIconName } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 
 /**
@@ -28,6 +28,32 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
  * box and smaller than its value line, so the field's text stays its loudest part.
  */
 export const FIELD_INLINE_ACTION_SIZE_PX = 18;
+
+type FieldInlineIconAction = Pick<React.ComponentProps<typeof IconButton>, 'accessibilityLabel' | 'disabled' | 'onPress'> & Readonly<{
+    testID: string;
+    iconName: IconButtonIconName;
+}>;
+
+/** Adjacent icons share a drawn edge. Only the outside edges can extend the press areas sideways. */
+export function FieldInlineIconActions(props: Readonly<{ actions: readonly (FieldInlineIconAction | null)[] }>) {
+    const actions = props.actions.filter(action => action !== null);
+    return (
+        <View style={stylesheet.inlineActions}>
+            {actions.map((action, index) => (
+                <IconButton
+                    key={action.testID}
+                    {...action}
+                    variant="plain"
+                    size={FIELD_INLINE_ACTION_SIZE_PX}
+                    interactiveTargetEdgesPx={{
+                        leading: index > 0 ? 0 : undefined,
+                        trailing: index < actions.length - 1 ? 0 : undefined,
+                    }}
+                />
+            ))}
+        </View>
+    );
+}
 
 export type FieldTextInputProps = Readonly<{
     value: string;
@@ -215,7 +241,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                 acceptsDrop={emptyDrop}
                 colors={colors}
                 leading={props.leading}
-                trailing={filledSecretDocument ? <View style={styles.documentActions}>
+                trailing={filledSecretDocument ? <View style={[stylesheet.inlineActions, { gap: theme.space.s8 }]}>
                     <Text testID={props.testID ? `${props.testID}.mask` : undefined} variant="body" numberOfLines={1}
                         style={{ flexShrink: 0, color: colors.valueColor }}>· ••••</Text>
                     <TextLinkButton testID={props.testID ? `${props.testID}.replace` : undefined}
@@ -223,6 +249,8 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                         onPress={() => { focusReplacement.current = true; replaceDocument(); }} />
                     <IconButton testID={props.testID ? `${props.testID}.clear` : undefined} iconName="x" variant="plain"
                         size={FIELD_INLINE_ACTION_SIZE_PX} accessibilityLabel={t('common.remove')}
+                        // The Replace link's hit area stays within its drawn width, leaving this whole gap.
+                        interactiveTargetEdgesPx={{ leading: theme.space.s8 }}
                         disabled={editable === false} onPress={replaceDocument} />
                 </View> : props.trailing}
                 // App callers pass React Native layout styles; the shared box keeps its anatomy under them.
@@ -307,7 +335,7 @@ export function FieldErrorText(props: Readonly<{ testID?: string; nativeID?: str
 const WEB_ONE_LINE_OVERFLOW: Pick<TextStyle, 'color'> & Readonly<{ textOverflow: 'ellipsis' }> = { textOverflow: 'ellipsis' };
 
 const stylesheet = StyleSheet.create((theme) => ({
-    documentActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    inlineActions: { flexDirection: 'row', alignItems: 'center' },
     dropPlaceholder: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center', gap: theme.space.s4 },
     input: {
         ...Typography.default(),
