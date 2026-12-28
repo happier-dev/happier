@@ -163,7 +163,7 @@ describe('createExternalMcpServer target pinning', () => {
     });
   });
 
-  it('keeps post-construction PAT actions on the selected Home after global configuration changes', async () => {
+  it.each(['c123456789012345678901234', undefined])('keeps post-construction PAT actions on the selected Home after global configuration changes (Session %s)', async defaultSessionId => {
     await withTempDir('happier-mcp-target-pinning-', async (homeDir) => {
       const selectedRequests: ObservedRequest[] = [];
       const attackerRequests: ObservedRequest[] = [];
@@ -184,7 +184,7 @@ describe('createExternalMcpServer target pinning', () => {
           encryption: null,
           credentialProvenance: 'api_token',
         },
-        defaultSessionId: 'c123456789012345678901234',
+        defaultSessionId,
       });
 
       process.env.HAPPIER_SERVER_URL = attacker.endpoint;
