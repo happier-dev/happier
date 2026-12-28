@@ -505,7 +505,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     const markAllRead = React.useCallback(() => {
         if (markAllReadDisabled) return;
         if (model.sessionPresentation.markAllReadTargets.length > 0) void model.markRead(model.sessionPresentation.markAllReadTargets);
-        for (const item of otherUnread) void model.markItemOpened(item);
+        for (const item of otherUnread) void model.markItemOpened(item, 'mark_all');
         // Every Session was left out, though the other rows are marked.
         if (model.markAllReadUnavailableReason) Modal.alert(t('inbox.markAllRead'), model.markAllReadUnavailableReason);
     }, [markAllReadDisabled, model.markAllReadUnavailableReason, model.markRead, model.markItemOpened, model.sessionPresentation.markAllReadTargets, otherUnread]);

@@ -1,3 +1,4 @@
+import { readWorkflowRunFailureSeenInput } from '@/sync/domains/workflows/workflowRunDetailActions';
 import type { InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import type { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
 import { t } from '@/text';
@@ -161,6 +162,7 @@ export type InboxItem = Readonly<{
     /** The owning record, never a mirrored Inbox lifecycle. */
     source: Readonly<{ kind: string; id: string; serverId: string; displayName?: string | null; pluginId?: string; onceDelivery?: PersonalFollowOnceOccurrenceV1;
         onceDeliveries?: readonly PersonalRunFollowOnceOccurrenceV1[];
+        workflowFailureSeen?: NonNullable<ReturnType<typeof readWorkflowRunFailureSeenInput>>;
         /** The Session the row names this item from; the mounted row demands its content. */
         session?: SessionAddress }>;
     /** Account byline or producing Session name; never inferred from the source owner. */
@@ -309,12 +311,14 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             const onceDeliveries = input.workflowRunOnceDeliveries?.get(item.runId)?.filter(delivery =>
                 delivery.event.kind !== 'needs_you' || type === delivery.event.type);
             const title = readInboxWorkflowRunTitle(item.row);
+            const workflowFailureSeen = readWorkflowRunFailureSeenInput(summary, input.viewerAccountId);
             rows.push({ key: item.key, producer: 'live', type, view,
                 title, context: item.heldStepLabel,
                 createdAt: item.row.updatedAt, read: false, focus, pageRoute: resolveInboxItemPageRoute(focus),
                 ...(workStatus ? { workStatus } : {}),
                 source: { kind: 'workflow_run', id: item.runId, serverId: input.workflowServerId,
                     displayName: title,
+                    ...(workflowFailureSeen ? { workflowFailureSeen } : {}),
                     ...(onceDeliveries?.length ? { onceDeliveries } : {}) } });
         } else if (item.kind === 'automation_run') {
             const run = item.row.automation;
@@ -623,6 +627,7 @@ function sameItem(left: InboxItem, right: InboxItem): boolean {
         && left.phase === right.phase && shallow(left.workStatus, right.workStatus)
         && sameOptionalJsonField(left.source.onceDelivery, right.source.onceDelivery)
         && sameOptionalArrayOfJson(left.source.onceDeliveries, right.source.onceDeliveries)
+        && shallow(left.source.workflowFailureSeen, right.source.workflowFailureSeen)
         && sameAuthor(left.author, right.author) && shallow(left.producerSession, right.producerSession)
         && sameQuestion(left.question, right.question)
         && sameDiscussion(left.discussion, right.discussion)

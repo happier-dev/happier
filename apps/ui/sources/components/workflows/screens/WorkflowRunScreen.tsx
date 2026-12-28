@@ -71,7 +71,7 @@ import {
     selectWorkflowRunWindowInvocations,
     workflowRunRowFromSummary,
 } from '@/sync/store/domains/workflowRuns';
-import { createWorkflowRunDetailActions, workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
+import { createWorkflowRunDetailActions, readWorkflowRunFailureSeenInput, workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { workflowRunStoreKey, selectWorkflowInvocationOpened, selectWorkflowInvocationRecoveryAvailability } from '@/sync/store/domains/workflowRuns';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -1205,9 +1205,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
     const failureToAcknowledge = props.acknowledgeFailure && activelyViewed && contentBelongsToActiveScope && detail && visibleAcceptedContext
-        && summary?.failureUnseen && summary.state === 'failed' && summary.finishedAt !== null
-        && summary.ownerAccountId === activeAccountScope?.accountId && loadState === 'ready'
-        ? { runId: summary.id, revision: summary.revision, failedAt: summary.finishedAt } : null;
+        && loadState === 'ready' ? readWorkflowRunFailureSeenInput(summary, activeAccountScope?.accountId) : null;
     const seenRunId = failureToAcknowledge?.runId;
     const seenRevision = failureToAcknowledge?.revision;
     const seenFailedAt = failureToAcknowledge?.failedAt;

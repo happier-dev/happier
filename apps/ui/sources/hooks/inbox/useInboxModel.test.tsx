@@ -136,6 +136,8 @@ const executionRunBoundary = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), fo
 let executionRunRelay: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
 let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let noticeReadRefusalId: string | undefined;
+type FailureSeenRequest = Readonly<{ runId: string; revision: number; failedAt: string }>;
+let writeWorkflowFailureState: ((input: FailureSeenRequest) => Response | Promise<Response>) | undefined;
 let attentionConflict = false;
 let accountSignInRows: readonly AccountSignIn[] = [];
 const accountSignInListQueries: string[] = [];
@@ -1427,6 +1429,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         reviewReadBoundary.request.mockReset().mockResolvedValue(null);
         artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         noticeReadRefusalId = undefined;
+        writeWorkflowFailureState = undefined;
         executionRunBoundary.list.mockReset().mockResolvedValue({ runs: [] });
         executionRunBoundary.get.mockReset();
         executionRunBoundary.follows.mockReset().mockResolvedValue({ follows: [] });
@@ -1540,6 +1543,11 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (path === '/v3/automations/runs') return (await automationBoundary.request(url, init)) ?? null;
             if (automationBoundary.definition && (path === '/v3/automations/query' || path === '/v3/automations/automation-1')) return (await automationBoundary.definition(path, init)) ?? null;
             if (path === '/v3/automations/runs/workflow-storage') {
+                const operation = JSON.parse(String(init?.body)) as FailureSeenRequest & { operation?: string };
+                if (operation.operation === 'read_state.set' && writeWorkflowFailureState) {
+                    const { runId, revision, failedAt } = operation;
+                    return writeWorkflowFailureState({ runId, revision, failedAt });
+                }
                 const body = JSON.parse(String(init?.body)) as { request: Record<string, unknown> };
                 const result = await listRuns({ filter: body.request });
                 return Response.json({ runs: result.runs, nextCursor: result.nextCursor,
@@ -3801,6 +3809,57 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (scenario.reason === 'offline') await act(async () => storage.setState({ socketStatus }));
             await act(async () => { await cleanupSecondary?.(); });
         }
+    });
+
+    it.each(['accepted', 'refused', 'superseded'] as const)('marks a Workflow failure via Mark all when %s', async outcome => {
+        const failure = createWorkflowRunSummaryFixture({
+            id: 'unread-workflow', ownerAccountId: 'account-a', origin: { kind: 'direct' }, state: 'failed',
+            attentionRequired: true, failureUnseen: true, revision: 3, finishedAt: '2026-01-02T03:04:05.000Z',
+        });
+        let latest = failure;
+        listRuns.mockImplementation(async ({ filter }) => {
+            if (filter?.attention !== 'required') return page([]);
+            return { ...page([latest]), ...(filter.projection === 'membership' ? { projection: 'membership' as const } : {}) };
+        });
+        const pending = createDeferred<Response>();
+        const acknowledge = (input: FailureSeenRequest) => Response.json({
+            runId: input.runId, attentionSeenFailureAt: input.failedAt,
+        });
+        const write = vi.fn((input: FailureSeenRequest) => {
+            if (outcome === 'refused') return Response.json({ error: 'currentness_conflict' }, { status: 409 });
+            if (outcome === 'superseded' && input.revision === failure.revision) return pending.promise;
+            return acknowledge(input);
+        });
+        writeWorkflowFailureState = write;
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const screen = await renderModel(<MountedInboxContent view="updates" />);
+        const unread = () => model?.items.filter(item => item.view === 'updates' && !item.read);
+        try {
+            await vi.waitFor(() => expect(unread()).toEqual([expect.objectContaining({ focus: expect.objectContaining({ id: failure.id }) })]));
+            await act(async () => { await model!.markItemOpened(unread()![0]); });
+            expect(write).not.toHaveBeenCalled();
+            const markAll = 'inbox.ready.mark_all_read';
+            await screen.pressByTestIdAsync(markAll);
+            const first = { runId: failure.id, revision: failure.revision, failedAt: failure.finishedAt! };
+            await vi.waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith(first));
+            if (outcome === 'refused') {
+                await vi.waitFor(() => expect(alert).toHaveBeenCalledOnce());
+                expect(unread()).toHaveLength(1);
+                return;
+            }
+            if (outcome === 'superseded') {
+                latest = { ...failure, revision: 4, finishedAt: '2026-01-03T03:04:05.000Z' };
+                await act(async () => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(latest, null)]));
+                await act(async () => { pending.resolve(acknowledge(first)); });
+                expect(unread()).toHaveLength(1);
+                await screen.pressByTestIdAsync(markAll);
+                await vi.waitFor(() => expect(write).toHaveBeenLastCalledWith({
+                    runId: latest.id, revision: latest.revision, failedAt: latest.finishedAt,
+                }));
+            }
+            await vi.waitFor(() => expect(unread()).toEqual([]));
+            expect(alert).not.toHaveBeenCalled();
+        } finally { alert.mockRestore(); await screen.unmount(); }
     });
 
     it('lists an authored Wait and counts it in Needs you before and after the Home turns Workflows off', async () => {

@@ -82,6 +82,7 @@ import type { InboxPluginSessionControlInvoker } from './useInboxPluginSessionCo
 import { executeSessionTriage, type SessionTriageTarget } from '@/components/sessions/actions/sessionTriage';
 import { alertActionExecutionFailure, presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { readTypedAppFailure } from '@/sync/ops/actions/typedAppFailure';
+import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { useInboxDiscussionSource } from './useInboxDiscussionSource';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
@@ -127,7 +128,7 @@ export type InboxModel = Readonly<{
     retrySessionList?: () => Promise<unknown>;
     retryMachineSignIns?: () => void;
     sessionListHasMore: boolean;
-    markItemOpened: (item: InboxItem) => Promise<void>;
+    markItemOpened: (item: InboxItem, intent?: 'mark_all') => Promise<void>;
     friendRequests: ReturnType<typeof useInboxFriendRequests>['requests'];
     sessionPresentation: InboxSessionPresentation;
     targetBySessionAddress: ReadonlyMap<string, SessionBulkActionTarget>;
@@ -566,7 +567,7 @@ function useCreateInboxModel(
         if (!result.ok) throw createActionExecuteFailureError(result);
     }, [profileScope]);
     const noticeInvestigation = useAccountNoticeInvestigation();
-    const markItemOpened = React.useCallback(async (item: InboxItem) => {
+    const markItemOpened = React.useCallback(async (item: InboxItem, intent?: 'mark_all') => {
         if (item.view === 'needs_you' || item.read) return;
         try {
             if (item.producer === 'notice') {
@@ -580,6 +581,15 @@ function useCreateInboxModel(
                         : { kind: 'execution_run' as const, sessionId: item.focus.sessionId, runId: item.focus.id };
                 if (!profileScope || !areServerProfileIdentifiersEquivalent(item.focus.serverId, profileScope.serverId)) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
                 await executionRuns.markOpened(source);
+            } else if (intent === 'mark_all' && item.source.workflowFailureSeen) {
+                const lifetime = captureActiveServerAccountScopeLifetime();
+                if (!lifetime?.isCurrent() || !profileScope || lifetime.scope.accountId !== profileScope.accountId
+                    || !areServerProfileIdentifiersEquivalent(item.source.serverId, lifetime.scope.serverId)) {
+                    throw createActionExecuteFailureError({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
+                }
+                const request = item.source.workflowFailureSeen;
+                const receipt = await createWorkflowRunDetailActions({ accountLifetime: lifetime }).markFailureSeen(request);
+                if (lifetime.isCurrent()) storage.getState().applyWorkflowRunFailureSeenReceipt(lifetime.scope, request, receipt);
             } else if (item.view === 'updates' && item.source.kind === 'session') {
                 const target = targetBySessionAddress.get(buildSessionOrganizationSessionKey(item.source.serverId, item.source.id));
                 if (target) await markRead([target]);
