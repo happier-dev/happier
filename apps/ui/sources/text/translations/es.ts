@@ -6105,6 +6105,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     account: {
       configurationTitle: 'Ajustes de la cuenta',
       configurationUpdatedTitle: 'Ajustes de la cuenta actualizados',
+      configurationSignInAgain: 'Después de guardar, vuelve a iniciar sesión en esta cuenta. Hasta entonces no se puede usar.',
       configurationInvalid: 'Revisa lo que has escrito. Una dirección empieza por https:// y no contiene ruta ni contraseña.',
       configurationRefreshApplied: 'Se guardaron los nuevos ajustes y se actualizó la cuenta conectada.',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} usado`,

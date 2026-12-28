@@ -5865,6 +5865,7 @@ export const zhHans: TranslationStructure = {
     account: {
       configurationTitle: '账户设置',
       configurationUpdatedTitle: '账户设置已更新',
+      configurationSignInAgain: '保存后，请重新登录此账户。在此之前无法使用该账户。',
       configurationInvalid: '请检查输入内容。地址以 https:// 开头，不含路径或密码。',
       configurationRefreshApplied: '新设置已保存，已连接的账户已刷新。',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `已用 ${used}/${limit}`,

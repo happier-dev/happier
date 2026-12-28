@@ -5717,6 +5717,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         account: {
             configurationTitle: 'Kontoeinstellungen',
             configurationUpdatedTitle: 'Kontoeinstellungen aktualisiert',
+            configurationSignInAgain: 'Melde dich nach dem Speichern erneut bei diesem Konto an. Bis dahin kann es nicht verwendet werden.',
             configurationInvalid:
                 'Prüfe deine Eingabe. Eine Adresse beginnt mit https:// und enthält weder Pfad noch Passwort.',
             configurationRefreshApplied:

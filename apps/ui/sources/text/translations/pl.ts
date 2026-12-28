@@ -5950,6 +5950,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     account: {
       configurationTitle: 'Ustawienia konta',
       configurationUpdatedTitle: 'Zaktualizowano ustawienia konta',
+      configurationSignInAgain: 'Po zapisaniu zaloguj się ponownie na to konto. Do tego czasu nie można z niego korzystać.',
       configurationInvalid: 'Sprawdź wpisane dane. Adres zaczyna się od https:// i nie zawiera ścieżki ani hasła.',
       configurationRefreshApplied: 'Nowe ustawienia zostały zapisane, a połączone konto odświeżone.',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `Użyto ${used}/${limit}`,

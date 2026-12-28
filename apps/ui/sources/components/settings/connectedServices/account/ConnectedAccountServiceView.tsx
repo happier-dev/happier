@@ -2131,6 +2131,10 @@ const ConnectedAccountServiceController = React.memo(
                     onCancel={panelCancel}
                     guide={clientGuide}
                     guideFieldId={clientGuide && activeMode?.kind === 'oauthAuthorizationCode' ? activeMode.clientConfiguration?.clientIdFieldId : undefined}
+                    saveNotice={configuration.target.kind === 'account' && !pendingIntent
+                        && activeMode.configuration.changeBehavior === 'reconnect'
+                        && activeMode.configuration.scopeSelectionFieldId === undefined
+                        ? t('connectedServices.account.configurationSignInAgain') : undefined}
                     onSubmit={saveConfiguration}
                 />
             ) : null}

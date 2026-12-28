@@ -4056,6 +4056,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         account: {
             configurationTitle: '帳戶設定',
             configurationUpdatedTitle: '帳戶設定已更新',
+            configurationSignInAgain: '儲存後，請重新登入此帳戶。在此之前無法使用該帳戶。',
             configurationInvalid: '請檢查輸入內容。位址以 https:// 開頭，不含路徑或密碼。',
             configurationRefreshApplied: '新設定已儲存，已連線的帳戶已重新整理。',
             usedDetail: ({ used, limit }: { used: string; limit: string }) => `已用 ${used}/${limit}`,

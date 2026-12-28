@@ -4001,6 +4001,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const screen = await focusedScreen(false, true);
         try {
             await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-configuration:endpoint')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('connectedServices.account.configurationSignInAgain'));
             await act(async () => screen.changeTextByTestId('connected-account-configuration:endpoint', 'https://new.example'));
             await screen.pressByTestIdAsync('connected-account-configuration:save');
             const title = t('connectedServices.account.configurationUpdatedTitle');

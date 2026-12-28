@@ -6213,6 +6213,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     account: {
       configurationTitle: 'Configurações da conta',
       configurationUpdatedTitle: 'Configurações da conta atualizadas',
+      configurationSignInAgain: 'Depois de salvar, entre novamente nesta conta. Até lá, ela não pode ser usada.',
       configurationInvalid: 'Verifique o que digitou. Um endereço começa com https:// e não contém caminho nem senha.',
       configurationRefreshApplied: 'As novas configurações foram salvas e a conta conectada foi atualizada.',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} usado`,

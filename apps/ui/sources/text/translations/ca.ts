@@ -5810,6 +5810,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         account: {
             configurationTitle: 'Configuració del compte',
             configurationUpdatedTitle: 'Configuració del compte actualitzada',
+            configurationSignInAgain: 'Després de desar, torna a iniciar la sessió en aquest compte. Fins llavors no es pot fer servir.',
             configurationInvalid: 'Revisa el que has escrit. Una adreça comença per https:// i no conté cap camí ni contrasenya.',
             configurationRefreshApplied: 'S’ha desat la configuració nova i s’ha actualitzat el compte connectat.',
             usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} utilitzat`,

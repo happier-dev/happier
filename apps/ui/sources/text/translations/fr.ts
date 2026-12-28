@@ -5935,6 +5935,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     account: {
       configurationTitle: 'Paramètres du compte',
       configurationUpdatedTitle: 'Paramètres du compte mis à jour',
+      configurationSignInAgain: 'Après l’enregistrement, reconnectez-vous à ce compte. Il est inutilisable d’ici là.',
       configurationInvalid: 'Vérifie ta saisie. Une adresse commence par https:// et ne contient ni chemin ni mot de passe.',
       configurationRefreshApplied: 'Les nouveaux paramètres ont été enregistrés et le compte connecté a été actualisé.',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} utilisés`,

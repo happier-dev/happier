@@ -191,6 +191,8 @@ export type ConnectedAccountConfigurationFormProps = Readonly<{
     /** How to get the values of the fields it explains (an own OAuth client); shown just before `guideFieldId`. */
     guide?: ConnectedAccountGuideContent;
     guideFieldId?: string;
+    /** What saving asks of the person, said before they save. */
+    saveNotice?: string;
     onSubmit(input: Readonly<{
         values: Readonly<Record<string, PluginJsonValueV2>>;
         secretValues: Readonly<Record<string, string>>;
@@ -532,7 +534,7 @@ export const ConnectedAccountConfigurationForm = React.memo(function ConnectedAc
         <ConnectedAccountFormSection
             embedded={props.embedded}
             title={props.embedded ? undefined : props.title}
-            description={configuration.hasInvalidFields ? t('connectedServices.account.configurationInvalid') : undefined}
+            description={configuration.hasInvalidFields ? t('connectedServices.account.configurationInvalid') : props.saveNotice}
         >
             {configuration.basicContent}
             {configuration.advancedContent}

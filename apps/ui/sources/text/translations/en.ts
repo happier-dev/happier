@@ -5608,6 +5608,7 @@ const enConnectedServices = {
   account: {
     configurationTitle: 'Account settings',
     configurationUpdatedTitle: 'Account settings updated',
+    configurationSignInAgain: 'After saving, sign in to this account again. It can’t be used until then.',
     configurationInvalid:
       'Check what you entered. An address starts with https:// and contains no path or password.',
     configurationRefreshApplied:

@@ -5824,6 +5824,7 @@ export const ru: TranslationStructure = {
     account: {
       configurationTitle: 'Настройки учетной записи',
       configurationUpdatedTitle: 'Настройки учетной записи обновлены',
+      configurationSignInAgain: 'После сохранения войдите в эту учетную запись снова. До этого ею нельзя пользоваться.',
       configurationInvalid: 'Проверьте введённые данные. Адрес начинается с https:// и не содержит пути или пароля.',
       configurationRefreshApplied: 'Новые настройки сохранены, подключенная учетная запись обновлена.',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `Использовано ${used}/${limit}`,

@@ -6301,6 +6301,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     account: {
       configurationTitle: 'Impostazioni account',
       configurationUpdatedTitle: 'Impostazioni account aggiornate',
+      configurationSignInAgain: 'Dopo il salvataggio, accedi di nuovo a questo account. Fino ad allora non può essere usato.',
       configurationInvalid: 'Controlla quello che hai inserito. Un indirizzo inizia con https:// e non contiene percorsi né password.',
       configurationRefreshApplied: "Le nuove impostazioni sono state salvate e l'account collegato è stato aggiornato.",
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} usato`,

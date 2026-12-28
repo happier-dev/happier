@@ -6439,6 +6439,7 @@ localTailscale: {
     account: {
       configurationTitle: 'アカウント設定',
       configurationUpdatedTitle: 'アカウント設定を更新しました',
+      configurationSignInAgain: '保存後、このアカウントに再度サインインしてください。それまでは使用できません。',
       configurationInvalid: '入力内容を確認してください。アドレスは https:// で始まり、パスやパスワードは含みません。',
       configurationRefreshApplied: '新しい設定を保存し、接続済みアカウントを更新しました。',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} 使用済み`,
