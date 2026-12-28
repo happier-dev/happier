@@ -8567,7 +8567,7 @@ describe('deployment children retain their controller Action authority', () => {
                 expect(response.statusCode, response.body).toBe(status);
                 if (status === 200) expect(response.json()).toMatchObject({ ok: true, deployment: { id: receipt.id } });
             }
-            for (const [receipt, status] of [[f.receipt, 200], [foreign.receipt, 404]] as const) {
+            for (const [receipt, status] of [[f.receipt, 200], [foreign.receipt, 401]] as const) {
                 const path = `/v1/artifacts/${receipt.contentArtifactId}`;
                 const response = await app.inject({ method: 'GET', url: path, headers: {
                     [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,

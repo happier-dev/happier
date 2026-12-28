@@ -124,6 +124,7 @@ import { isDeploymentWorkspaceListHttpPurpose, isDeploymentPreparationHttpPurpos
     readDeploymentReferenceServiceListInTx,
     isDeploymentCandidateMutationGuardRoute,
     isDeploymentCandidatePublicationHttpPurposeInTx,
+    isArtifactReadInAdmittedDeploymentJobInTx,
     readAdmittedDeploymentCandidatePublicationInTx,
     readReviewedDeploymentCandidateArtifactPurpose,
     isDeploymentCandidatePublicationEffect,
@@ -4709,7 +4710,7 @@ async function isDeploymentBindingPreparationHttpPurpose(verified: VerifiedExter
         return isDeploymentEnvironmentHttpReadInAdmittedScopeInTx(db, verified.binding, proof);
     }
     if (verified.effectActionId !== root) return false;
-    if (isReadOnlyArtifactHttpPurpose(proof)) return true;
+    if (isReadOnlyArtifactHttpPurpose(proof)) return isArtifactReadInAdmittedDeploymentJobInTx(db, verified.binding, proof);
     const url = new URL(proof.path, 'http://home.invalid');
     if (proof.method.toUpperCase() !== 'POST' || url.search !== '' || url.hash !== '') return false;
     const prepared = EnvironmentSecretAdmissionRequestV1Schema.safeParse(proof.body);
@@ -5307,6 +5308,13 @@ export function isDeploymentNativeHttpPurpose(verified: Pick<VerifiedExternalAct
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, proof.body));
     }
     return readDeploymentNativeTransition(verified.binding, verified.effectActionId, proof, verified.rolloutRecoveryScope) !== null;
+}
+
+/** The native transports of a job; a document opens only when it belongs to that job. */
+async function isDeploymentNativeHttpPurposeInJob(verified: Pick<VerifiedExternalActionExecutionRequest, 'binding' | 'effectActionId'>,
+    proof: ExternalActionExecutionRequestProof, acceptedEnvironmentId?: string): Promise<boolean> {
+    return isDeploymentNativeHttpPurpose(verified, proof) && (!isReadOnlyArtifactHttpPurpose(proof)
+        || await isArtifactReadInAdmittedDeploymentJobInTx(db, verified.binding, proof, acceptedEnvironmentId));
 }
 
 /** Authorize the private Own Server review for the signed controller or its admitted builder. */
@@ -5986,7 +5994,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         const read = readDeclaredDeploymentReadActionId(verified, proof);
         if (read) return await isDeploymentReadOperandInAdmittedScopeInTx(db, verified.binding,
             proof.routeInput, undefined, undefined, read) === true;
-        if (isReadOnlyArtifactHttpPurpose(proof)) return true;
+        if (isReadOnlyArtifactHttpPurpose(proof)) return isArtifactReadInAdmittedDeploymentJobInTx(db, verified.binding, proof);
     }
     if (root === 'deployments.receipts.get' && verified.effectActionId === root
         && verified.binding.environmentId && isReadOnlyArtifactHttpPurpose(proof)) {
@@ -6045,7 +6053,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         && verified.effectActionId === root) {
         // Definition admission opens private Artifacts; placement-only updates
         // compare current metadata instead. Resource routes retain access/CAS.
-        if (isAccountActionHttpOperation(root, proof) || isReadOnlyArtifactHttpPurpose(proof)
+        // A prepared Create signs no document of its own, so its reads stay with the Artifact route.
+        if (isAccountActionHttpOperation(root, proof) || root === 'deployments.environments.create' && isReadOnlyArtifactHttpPurpose(proof)
             || root === 'deployments.environments.update' && await isDeploymentBindingPreparationHttpPurpose(verified, proof)) return true;
         if (root !== 'deployments.environments.update' || !isAccountActionHttpOperation('deployments.environments.get', proof)) return false;
         return isDeploymentEnvironmentHttpReadInAdmittedScopeInTx(db, verified.binding, proof);
@@ -6059,7 +6068,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             verified.acceptedDeploymentReceipt?.environmentId);
     }
     if (deploymentNativeAdmissionInputSchema(root) || isDeploymentDomainChildActionIdV1(root) || root === 'deployments.receipts.observe') {
-        return isDeploymentNativeHttpPurpose(verified, proof)
+        return await isDeploymentNativeHttpPurposeInJob(verified, proof)
             || await isDeploymentPreparationMachineReadHttpPurposeInTx(db, verified.binding, verified.effectActionId, proof);
     }
     if (root === 'approval.request.decide' && verified.effectActionId === root
@@ -7100,7 +7109,8 @@ export async function verifyExternalActionDomainExecutionRequest(
         if (!isAdmittedRootRelay && !readsExecutionMachine
             && !await isAdmittedDeclaredDeploymentReadInScope(verified.binding, verified.effectActionId, proof,
                 verified.acceptedDeploymentReceipt.environmentId)
-            && !isDeploymentNativeHttpPurpose({ binding: verified.binding, effectActionId: nativeEffect }, proof)) return refuse('deployment_preparation');
+            && !await isDeploymentNativeHttpPurposeInJob({ binding: verified.binding, effectActionId: nativeEffect }, proof,
+                verified.acceptedDeploymentReceipt.environmentId)) return refuse('deployment_preparation');
     } else if (isDeploymentPreparationActionIdV1(verified.binding.actionId)
         || verified.binding.deploymentPreparationAdmission?.operation === 'create') {
         const authentication = { authenticationAuthority: verified.effectiveAuthority,
