@@ -146,7 +146,7 @@ it('reports a rejected native interrupt and lets a retry settle the same active 
 });
 
 describe('host process-terminal metadata publication', () => {
-  it.each<{ event: RunnerTerminationEvent; stopped: boolean; runtimeEndCause?: 'providerEnded' | 'connectionLost'; terminalExitCode?: number }>([
+  it.each<{ event: RunnerTerminationEvent; stopped: boolean; runtimeEndCause?: 'processExited' | 'providerEnded' | 'connectionLost'; terminalExitCode?: number }>([
     { event: { kind: 'killSession' }, stopped: true },
     { event: { kind: 'exit', code: 0 }, stopped: true },
     { event: { kind: 'signal', signal: 'SIGTERM' }, stopped: true },
@@ -154,6 +154,7 @@ describe('host process-terminal metadata publication', () => {
     { event: { kind: 'signal', signal: 'SIGTERM', lifecycleStateReason: 'machine_access_withdrawn' }, stopped: true },
     { event: { kind: 'uncaughtException', error: new Error('native crash') }, stopped: false },
     { event: { kind: 'exit', code: 1 }, stopped: false },
+    { event: { kind: 'exit', code: 0 }, stopped: false, runtimeEndCause: 'processExited' },
     // Codex's unexpected native exit currently arrives as providerEnded too.
     { event: { kind: 'exit', code: 0 }, stopped: false, runtimeEndCause: 'providerEnded' },
     { event: { kind: 'exit', code: 0 }, stopped: false, runtimeEndCause: 'connectionLost' },

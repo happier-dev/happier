@@ -105,6 +105,10 @@ export type ClaudeUnifiedInputArbiter = Readonly<{
    */
   notifyTerminalComposerCleared(readinessAfterClear: TerminalInputReadinessV1): void;
   snapshot(): ClaudeUnifiedInputArbiterSnapshot;
+  retireAfterNativeExit(): readonly Readonly<{
+    input: TerminalPromptInput;
+    type: 'rejected_before_write' | 'possible_write';
+  }>[];
   dispose(): void;
 }>;
 
@@ -1005,6 +1009,40 @@ export function createClaudeUnifiedInputArbiter(
     }
   }
 
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    clearTimeout(pendingDeliveryNoticeTimer);
+    publishPendingInputInterruptAndRunLocalId();
+    clearRetryTimer();
+    const retainedInput = retainedHeadDeliveryBlocker?.input ?? null;
+    const unconsumed = queue.splice(0, queue.length);
+    handBackUndeliverableInputs(
+      unconsumed.filter((input) => (
+        !providerAcceptanceUnknownTerminalInputs.has(input)
+        && input !== retainedInput
+        && !turnNeutralControlInputs.has(input)
+      )),
+    );
+    for (const input of unconsumed) {
+      if (turnNeutralControlInputs.has(input)) {
+        settleTurnNeutralControl(
+          input,
+          new Error('claude_unified_terminal_control_arbiter_disposed'),
+        );
+      }
+    }
+    retainedHeadDeliveryBlocker = null;
+    pendingProviderAcceptance = null;
+    injectingProviderAcceptance = null;
+    providerAcceptanceObservedDuringInjection = null;
+    providerAcceptanceUnknownTerminalInputs.clear();
+    closedAcceptanceEvidenceIds.clear();
+    terminalCustodyInputs.clear();
+    terminalCustodyAcceptances.length = 0;
+    submittedSteerAcceptances.length = 0;
+  }
+
   return {
     enqueue(input) {
       if (disposed) {
@@ -1089,38 +1127,19 @@ export function createClaudeUnifiedInputArbiter(
       }
     },
     snapshot,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      clearTimeout(pendingDeliveryNoticeTimer);
-      publishPendingInputInterruptAndRunLocalId();
-      clearRetryTimer();
-      const retainedInput = retainedHeadDeliveryBlocker?.input ?? null;
-      const unconsumed = queue.splice(0, queue.length);
-      handBackUndeliverableInputs(
-        unconsumed.filter((input) => (
-          !providerAcceptanceUnknownTerminalInputs.has(input)
-          && input !== retainedInput
-          && !turnNeutralControlInputs.has(input)
-        )),
-      );
-      for (const input of unconsumed) {
-        if (turnNeutralControlInputs.has(input)) {
-          settleTurnNeutralControl(
-            input,
-            new Error('claude_unified_terminal_control_arbiter_disposed'),
-          );
-        }
-      }
-      retainedHeadDeliveryBlocker = null;
-      pendingProviderAcceptance = null;
-      injectingProviderAcceptance = null;
-      providerAcceptanceObservedDuringInjection = null;
-      providerAcceptanceUnknownTerminalInputs.clear();
-      closedAcceptanceEvidenceIds.clear();
-      terminalCustodyInputs.clear();
-      terminalCustodyAcceptances.length = 0;
-      submittedSteerAcceptances.length = 0;
+    retireAfterNativeExit() {
+      const possibleWrites = new Set([
+        ...providerAcceptanceUnknownTerminalInputs,
+        ...readProviderAcceptanceHolders().map(({ input }) => input),
+      ]);
+      const pending = new Set([...queue, ...possibleWrites]);
+      const outcomes = [...pending].filter((input) => !turnNeutralControlInputs.has(input)).map((input) => ({
+        input,
+        type: possibleWrites.has(input) ? 'possible_write' as const : 'rejected_before_write' as const,
+      }));
+      dispose();
+      return outcomes;
     },
+    dispose,
   };
 }

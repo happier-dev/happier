@@ -101,7 +101,7 @@ describe('Claude unified borrowed-terminal exit composition', () => {
                 await expect(waitForProcessExit(processes!.launcherPid, { timeoutMs: 10_000 })).resolves.toBe(true);
                 expect(isPidAlive(processes!.nativePid)).toBe(true);
             }
-            await vi.waitFor(() => expect(activity.at(-1)).toMatchObject({
+            await vi.waitFor(() => expect(activity.findLast(event => event.kind === 'runtime-activity-snapshot')).toMatchObject({
                 kind: 'runtime-activity-snapshot', state: outcome === 'native-close' ? 'idle' : 'unknown', activeCount: 0,
             }));
             if (outcome === 'native-close') {
@@ -109,7 +109,12 @@ describe('Claude unified borrowed-terminal exit composition', () => {
                 await request.onSessionHook('native-exit-provider-session', {
                     hook_event_name: 'SessionEnd', session_id: 'native-exit-provider-session',
                 });
-                expect(activity.at(-1)).toMatchObject({ state: 'idle', activeCount: 0 });
+                expect(activity.findLast(event => event.kind === 'runtime-activity-snapshot')).toMatchObject({ state: 'idle', activeCount: 0 });
+                await vi.waitFor(() => expect(activity.filter(event => event.kind === 'runtime-ended')).toMatchObject([
+                    { kind: 'runtime-ended', cause: 'processExited' },
+                ]));
+            } else {
+                expect(activity.some(event => event.kind === 'runtime-ended')).toBe(false);
             }
         } finally {
             // Never strand a fixture provider after intentionally killing only its wrapper.

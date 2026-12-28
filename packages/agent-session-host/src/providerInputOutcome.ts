@@ -355,17 +355,21 @@ export function normalizeHostProviderInputOutcome(
                     ? { acceptedAtMs: outcome.acceptedAtMs } : {}),
             };
         }
-        case 'input-rejected':
+        case 'input-rejected': {
+            const retiredUndispatched = outcome.diagnostic?.code === 'host_retired_before_dispatch';
             return {
                 kind: 'rejected_before_effect',
                 ...identity,
-                reason: outcome.retryable ? 'provider_unavailable_before_acceptance'
+                reason: retiredUndispatched ? 'host_retired_before_dispatch'
+                    : outcome.retryable ? 'provider_unavailable_before_acceptance'
                     : outcome.diagnostic?.code === unavailableImageCode ? 'attachment_unavailable'
                     : 'provider_rejected_before_acceptance',
                 diagnostic: outcome.diagnostic,
                 retryable: outcome.retryable,
                 ...(outcome.rejectedTurnId ? { rejectedTurnId: outcome.rejectedTurnId } : {}),
+                ...(retiredUndispatched ? { retireLocalCustodyAfterDurableBlock: true } : {}),
             };
+        }
         case 'input-rejected-before-provider':
             return {
                 kind: 'rejected_before_effect',

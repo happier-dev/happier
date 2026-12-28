@@ -10,7 +10,11 @@ import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRunt
 import { createFakeControlPort } from './tuiControls/fakeControlPort.js';
 import { createClaudeUnifiedTerminalTurnOperations } from './turnOperations.js';
 
-async function createFixture(awaitTurnPublication?: (turnId: string, signal?: AbortSignal) => Promise<void>, followFailure?: Promise<Error>) {
+async function createFixture(
+  awaitTurnPublication?: (turnId: string, signal?: AbortSignal) => Promise<void>,
+  followFailure?: Promise<Error>,
+  source: 'startup' | 'resume' = 'startup',
+) {
   const terminal = createTerminalHostFixture();
   let exit: Parameters<NonNullable<typeof terminal.service.subscribeExit>>[1] | undefined;
   terminal.service.subscribeExit = vi.fn(async (_handle, listener) => {
@@ -31,6 +35,7 @@ async function createFixture(awaitTurnPublication?: (turnId: string, signal?: Ab
   const operations = createClaudeUnifiedTerminalTurnOperations({
     ctx, directory: '/tmp/claude-project', happierSessionId: 'terminal-settlement',
     hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+    ...(source === 'resume' ? { launchIntent: { kind: 'resume_native', providerSessionId: 'claude-native' } } : {}),
   });
   const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
     kind: 'create', sessionId: 'terminal-settlement', cwd: '/tmp/claude-project',
@@ -45,7 +50,7 @@ async function createFixture(awaitTurnPublication?: (turnId: string, signal?: Ab
   const submit = hooks?.onPermissionHook;
   if (!hook || !submit || !session.observeSourceTranscript) throw new Error('Native hooks/transcript were not bound');
   await hook('claude-native', { hook_event_name: 'SessionStart', session_id: 'claude-native',
-    transcript_path: '/tmp/claude-native.jsonl', source: 'startup' });
+    transcript_path: '/tmp/claude-native.jsonl', source });
   let sequence = 0;
   const row = async (value: Record<string, JsonValue>) => {
     const nativeRow = { ...value, sessionId: 'claude-native' };
@@ -167,6 +172,35 @@ describe('Claude terminal native settlement', () => {
     }
   });
 
+  it('assigns the first prompt and reply after resume to the host Turn that sent the prompt', async () => {
+    vi.useFakeTimers();
+    const f = await createFixture(undefined, undefined, 'resume');
+    try {
+      await vi.advanceTimersByTimeAsync(800);
+      expect(f.events.filter(event => event.kind === 'turn-cancelled')).toHaveLength(1);
+      const eventCount = f.events.length;
+      await expect(f.send()).resolves.toEqual({ status: 'admitted' });
+      await f.user();
+      await f.hook('claude-native', {
+        hook_event_name: 'Stop', session_id: 'claude-native', last_assistant_message: 'The answer',
+      });
+      await f.row({ type: 'assistant', uuid: 'first-answer-after-resume', parentUuid: 'native-user',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'The answer' }], stop_reason: 'end_turn' } });
+
+      const resumed = f.events.slice(eventCount);
+      expect(resumed.filter(event => event.kind === 'input-accepted')).toMatchObject([
+        { inputIds: ['input-1'], delivery: { kind: 'newTurn', turnId: 'host-turn' } },
+      ]);
+      expect(resumed.filter(event => event.kind === 'turn-start' || event.kind === 'turn-complete' || event.kind === 'turn-failed'))
+        .toMatchObject([{ kind: 'turn-start', turnId: 'host-turn' }, { kind: 'turn-complete', turnId: 'host-turn' }]);
+      expect(resumed.filter(event => event.kind === 'transcript-message-committed' && event.role === 'assistant'))
+        .toMatchObject([{ turnId: 'host-turn', text: 'The answer' }]);
+    } finally {
+      await f.session.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps Stop → SessionEnd → ordered answer completed without inventing a process failure', async () => {
     const f = await createFixture();
     try {
@@ -204,6 +238,60 @@ describe('Claude terminal native settlement', () => {
     } finally { await f.session.dispose(); }
   });
 
+  it('ends an idle Session on confirmed native exit without inventing a failed Turn', async () => {
+    const f = await createFixture();
+    try {
+      await f.hook('claude-native', { hook_event_name: 'SessionEnd', session_id: 'claude-native', reason: 'prompt_input_exit' });
+      f.exit()?.({ code: 0, signal: null, nativeExited: true });
+
+      await vi.waitFor(() => expect(f.events.filter(event => event.kind === 'runtime-ended')).toMatchObject([
+        { kind: 'runtime-ended', cause: 'processExited' },
+      ]));
+      expect(f.events.filter(event => event.kind === 'turn-start' || event.kind === 'turn-failed')).toEqual([]);
+    } finally { await f.session.dispose(); }
+  });
+
+  it.each([
+    { written: false, outcome: { kind: 'input-rejected', diagnostic: { code: 'host_retired_before_dispatch' } } },
+    { written: true, outcome: { kind: 'input-custody-unknown' } },
+  ] as const)('reports exact input custody before native exit (terminal write: $written)', async ({ written, outcome }) => {
+    const f = await createFixture();
+    try {
+      if (!written) {
+        vi.mocked(f.terminal.service.captureInputState).mockResolvedValue({
+          stable: true, currentInput: '│ > /exit │', cursor: { x: 9, y: 0 }, observedAt: 300,
+        });
+      }
+      await expect(f.send()).resolves.toEqual({ status: 'admitted' });
+      expect(f.terminal.service.injectUserPrompt).toHaveBeenCalledTimes(written ? 1 : 0);
+
+      await f.hook('claude-native', {
+        hook_event_name: 'SessionEnd', session_id: 'claude-native', reason: 'prompt_input_exit',
+      });
+      f.exit()?.({ code: 0, signal: null, nativeExited: true });
+
+      await vi.waitFor(() => expect(f.events.filter(event => event.kind === 'runtime-ended')).toHaveLength(1));
+      expect(f.events.filter(event => event.kind.startsWith('input-') || event.kind === 'runtime-ended')).toMatchObject([
+        { ...outcome, inputIds: ['input-1'] },
+        { kind: 'runtime-ended', cause: 'processExited' },
+      ]);
+    } finally { await f.session.dispose(); }
+  });
+
+  it('fails the running Turn once when only the terminal wrapper is known to have exited', async () => {
+    const f = await createFixture();
+    try {
+      await expect(f.send()).resolves.toEqual({ status: 'admitted' });
+      await f.user();
+      f.exit()?.({ code: 1, signal: null });
+
+      await vi.waitFor(() => expect(f.events.filter(event => event.kind === 'turn-failed')).toMatchObject([
+        { turnId: 'host-turn', diagnostic: { code: 'claude.process_exited' } },
+      ]));
+      expect(f.events.filter(event => event.kind === 'runtime-ended')).toEqual([]);
+    } finally { await f.session.dispose(); }
+  });
+
   it('preserves the real process exit after SessionEnd while a turn has no completion evidence', async () => {
     const f = await createFixture();
     try {
@@ -211,7 +299,10 @@ describe('Claude terminal native settlement', () => {
       await f.user();
       await f.hook('claude-native', { hook_event_name: 'SessionEnd', session_id: 'claude-native' });
       f.exit()?.({ code: 137, signal: 'SIGKILL', nativeExited: true });
-      await vi.waitFor(() => expect(f.events.filter(event => event.kind === 'turn-failed')).toHaveLength(1));
+      await vi.waitFor(() => expect(f.events.filter(event => event.kind === 'turn-failed' || event.kind === 'runtime-ended')).toMatchObject([
+        { kind: 'turn-failed', turnId: 'host-turn' },
+        { kind: 'runtime-ended', cause: 'processExited' },
+      ]));
       expect(f.events.find(event => event.kind === 'turn-failed')).toMatchObject({
         turnId: 'host-turn', diagnostic: { code: 'claude.process_exited', message: expect.stringContaining('code 137 signal SIGKILL') },
       });

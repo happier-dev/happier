@@ -10,6 +10,7 @@ import {
   type TerminalPromptInput,
 } from '@happier-dev/agents';
 import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
+import { readProcessCensus } from '@/processes/census/processCensus';
 import {
   resolveTerminalPromptSubmissionFailure,
   type TerminalPromptSubmitVerificationPolicy,
@@ -217,6 +218,14 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
   return {
     kind: 'tmux',
     interruptSendsEscape: true,
+    async captureProcessObservations(handle) {
+      const { paneAlive, panePid } = await evaluateLiveness(handle);
+      if (!paneAlive || panePid === undefined) return null;
+      const processes = await readProcessCensus({ freshness: 'fresh', pids: [panePid], fields: ['argv'] });
+      if (processes.status !== 'ok') return null;
+      const pane = processes.rows.find(row => row.pid === panePid);
+      return pane?.argv ? [{ pid: pane.pid, argv: pane.argv }] : null;
+    },
     async createOrAttachHost(opts) {
       // requireNewSession below never attaches to an existing native process.
       if (opts.prepareLaunch) opts = { ...opts, ...await opts.prepareLaunch() };

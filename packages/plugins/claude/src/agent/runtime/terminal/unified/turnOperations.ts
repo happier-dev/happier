@@ -610,6 +610,7 @@ export type ClaudeUnifiedPromptDeliveryIdentity = Readonly<{
 
 export type ClaudeUnifiedPromptDeliveryOutcome = ClaudeUnifiedPromptDeliveryIdentity & Readonly<{
   type: 'custody_observed' | 'provider_accepted' | 'rejected_before_write' | 'possible_write';
+  code?: 'host_retired_before_dispatch';
   reason?: string;
   error?: unknown;
 }>;
@@ -2013,10 +2014,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
 
   function reconcileProviderActivityAfterHostLoss(
     exit?: Readonly<{ exitCode: number | null; signal: string | null }>,
-  ): void {
+  ): Promise<void> {
     if (exit) providerActivityLedger.noteProviderStopped(undefined, exit);
     else providerActivityLedger.noteObservationLost();
-    publishProviderTaskInventory(exit ? 'native-process-exited' : 'host-observation-lost');
+    return publishProviderTaskInventory(exit ? 'native-process-exited' : 'host-observation-lost');
   }
 
   let terminalExitSubscription: Disposable | null = null;
@@ -4587,11 +4588,6 @@ export function createClaudeUnifiedTerminalTurnOperations(
       if (observation.agentId !== CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID) return;
       recordProviderActivity();
       if (observation.type === 'prompt_submitted') {
-        const nativeResumePrompt = nativeResumeTurnBarrier?.observePromptStart() === true;
-        if (nativeResumePrompt) {
-          recordProviderActivity();
-          return;
-        }
         const queuedCommandEvidence = observation.providerEvidence === 'queued_command';
         const providerAcceptanceEvidence: ClaudeUnifiedProviderAcceptanceEvidence = {
           source: observation.source === 'hook' ? 'prompt_submit' : 'transcript',
@@ -4601,6 +4597,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         };
         const acceptedQueuedPrompt = await nativeRuntime.confirmProviderAcceptance(providerAcceptanceEvidence);
         if (acceptedQueuedPrompt) {
+          nativeResumeTurnBarrier?.observeTerminal();
           const nativeId = observation.acceptanceEvidenceId ?? observation.turnId;
           if (state.activeTurnId && nativeId) acceptedPromptEvidence = { turnId: state.activeTurnId, nativeId };
           if (observation.source === 'transcript' && observation.turnId) {
@@ -4623,10 +4620,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
           if (observation.source === 'transcript' && observation.turnId) {
             await markHostPromptEchoConsumed(observation.turnId);
           }
+          nativeResumeTurnBarrier?.observeTerminal();
           rememberRecentProviderPromptSubmission(providerAcceptanceEvidence);
           return;
         }
-        if (queuedCommandEvidence) return;
+        if (nativeResumeTurnBarrier?.observePromptStart() === true || queuedCommandEvidence) return;
         if (state.turnCompleted) resetCompletedTurnState();
         if (!state.turnInFlight && !state.terminalOriginTurnInFlight) await runtimeAuthIdentity.captureRequest();
         const runningTurnId = state.activeTurnId;
@@ -4771,17 +4769,30 @@ export function createClaudeUnifiedTerminalTurnOperations(
         settleObservedTurnAbort(observation.reason, observation.detail);
         return;
       }
-      let settledWake = false;
-      if (observation.type === 'process_exited' && !state.disposed) {
-        const confirmedExit = observation.nativeExited === true ? observation : undefined;
-        const wake = providerActivityLedger.getSnapshot().scheduledWake;
-        reconcileProviderActivityAfterHostLoss(confirmedExit);
-        // Pending wake interruption is published through Runtime Activity. The existing
-        // idle-host failure below is for exits without work already owned by that path.
-        settledWake = confirmedExit !== undefined && wake !== undefined;
+      if (observation.type !== 'process_exited' || state.disposed) return;
+      // A lost launcher ends the running turn; only a confirmed exit ends the Session.
+      const confirmedExit = observation.nativeExited === true ? observation : undefined;
+      for (const { input, type } of confirmedExit ? arbiter.retireAfterNativeExit() : []) {
+        try {
+          onPromptDeliveryOutcomeHandler?.({
+            type,
+            ...buildPromptDeliveryIdentity(input),
+            ...(type === 'rejected_before_write' ? {
+              code: 'host_retired_before_dispatch',
+              reason: 'Claude exited before the input was written.',
+            } : {
+              reason: 'Claude exited before accepting the input.',
+            }),
+          });
+        } catch (error) {
+          params.ctx.logger.warn('[ClaudeUnifiedTerminal] native exit input settlement failed', { error });
+        } finally {
+          settlePromptDeliveryTerminal(input);
+        }
       }
-      if (observation.type === 'process_exited' && (state.turnInFlight || state.dispatchAttemptInFlight)) {
-        nativeResumeTurnBarrier?.observeTerminal();
+      const activity = reconcileProviderActivityAfterHostLoss(confirmedExit);
+      nativeResumeTurnBarrier?.observeTerminal();
+      if (state.turnInFlight || state.dispatchAttemptInFlight) {
         promptEchoSuppressor.clearAcceptedPromptEchoes();
         state.dispatchAttemptInFlight = false;
         state.lastTurnFailure = recordClaudeUnifiedProcessExitFailure({
@@ -4791,29 +4802,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
         });
         state.turnCompleted = true;
         settleTurnCompletionWaiters();
-        return;
       }
-      if (observation.type === 'process_exited' && !state.disposed) {
-        nativeResumeTurnBarrier?.observeTerminal();
-        // Definitive readiness failure already rejected the exact unwritten input.
-        // A later exit confirms host loss; it must not allocate an unrelated failed turn.
-        if (state.lastTurnFailure || settledWake) return;
-        // IDLE host death (SILENT-F1 port): the Claude process died between turns. Surface a
-        // structured failed turn (allocated begin+fail) instead of staying silent. Turn state
-        // is deliberately untouched — there is no in-flight turn to settle and the allocated
-        // failure must not poison the next turn's completion contract.
-        recordClaudeUnifiedProcessExitFailure({
-          exitCode: observation.exitCode, signal: observation.signal, handlers,
-          logger: params.ctx.logger, publishedFailureTurnIds,
-          sessionId: params.happierSessionId, turnId: null,
-          allocateTurnWhenIdle: true,
-        });
-        params.ctx.logger.warn('[ClaudeUnifiedTerminal] host process exited while session was idle', {
-          sessionId: params.happierSessionId,
-          exitCode: observation.exitCode,
-          signal: observation.signal,
-        });
-      }
+      await activity;
+      if (confirmedExit && !state.disposed) runtimeActivityPublisher.publishRuntimeEnded({ cause: 'processExited', retryable: false });
     },
   };
 

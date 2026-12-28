@@ -774,11 +774,12 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     identity: ClaudeUnifiedPromptDeliveryIdentity,
     reason = 'Claude rejected the input before provider custody.',
     error?: unknown,
+    code?: ClaudeUnifiedPromptDeliveryOutcome['code'],
   ): void => {
     const delivery = readTerminalPromptDelivery(identity);
     if (!delivery || delivery.decision !== null) return;
     const retryable = !(error instanceof Error && 'retryable' in error && error.retryable === false);
-    const failure = sendFailure('rejected', reason, retryable, undefined, error);
+    const failure = sendFailure('rejected', reason, retryable, code, error);
     delivery.decision = { kind: 'rejected_before_effect', failure };
     clearTerminalPromptDelivery(delivery);
     delivery.replayAllowed = publishAgentSessionInputCustody(delivery, { kind: 'rejected', ...failure }, emit);
@@ -802,7 +803,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     if (outcome.type === 'provider_accepted') {
       acceptTerminalPromptDelivery(outcome);
     } else if (outcome.type === 'rejected_before_write') {
-      rejectTerminalPromptDelivery(outcome, outcome.reason, outcome.error);
+      rejectTerminalPromptDelivery(outcome, outcome.reason, outcome.error, outcome.code);
     } else if (outcome.type === 'possible_write') {
       markTerminalPromptCustodyUnknown(outcome, outcome.reason);
     }
@@ -834,12 +835,24 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     const mapped = mapEvent(event, runtimeAuthServiceId, event.kind === 'turn-failed' ? operations.runtimeAuthIdentity?.readFailure(event.issue.occurredAt, operations.readProviderIdentity().sessionId) : undefined);
     if (mapped) enqueueOrEmit(mapped, event.emittedAtMs);
   });
+  const publishWithheldActivity = (): void => {
+    if (!withheldActivity || !currentActivity) return;
+    withheldActivity = false;
+    const { sequence: _sequence, sessionId: _sessionId, emittedAtMs, ...activity } = currentActivity;
+    emit(activity, emittedAtMs);
+  };
   const unsubscribeActivity = operations.subscribeCanonicalAgentSessionEvents?.((event) => {
     if (event.kind === 'runtime-activity-snapshot') {
       currentActivity = event;
       withheldActivity = bufferedEvents !== null;
     }
     const { sequence: _sequence, sessionId: _sessionId, emittedAtMs, ...input } = event;
+    if (input.kind === 'runtime-ended') {
+      // Process lifetime outlives the outcome of an individual Send.
+      publishWithheldActivity();
+      emit(input, emittedAtMs);
+      return;
+    }
     enqueueOrEmit(input, emittedAtMs);
   }) ?? (() => undefined);
   // Claude may answer with another listed name of the same model. Keep the catalog's name,
@@ -1087,13 +1100,6 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         }
       }
       let submissionOutcome: ClaudeRuntimePromptSubmissionOutcome;
-      // A refused message takes its buffered events with it, but not the state of the process.
-      const publishWithheldActivity = (): void => {
-        if (!withheldActivity || !currentActivity) return;
-        withheldActivity = false;
-        const { sequence: _sequence, sessionId: _sessionId, emittedAtMs, ...activity } = currentActivity;
-        emit(activity, emittedAtMs);
-      };
       try {
         submissionOutcome = await submitClaudeProviderInput(operations, nativeRequest, {
           ...options,

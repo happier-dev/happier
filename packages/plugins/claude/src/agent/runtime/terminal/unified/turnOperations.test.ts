@@ -8814,14 +8814,15 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     await vi.waitFor(() => expect(activity.at(-1)).toMatchObject({ state: 'active', activeCount: 1 }));
     if (disposition === 'already-closed') {
       await operations.observeTerminalLifecycle({ agentId: 'claude', type: 'process_exited', exitCode: 0, signal: null, nativeExited: true });
-      expect(activity.at(-1)).toMatchObject({ state: 'idle', activeCount: 0 });
+      expect(activity.findLast(event => event.kind === 'runtime-activity-snapshot')).toMatchObject({ state: 'idle', activeCount: 0 });
     }
     const failure = new Error('Terminal disposal refused at OS boundary');
     if (disposition === 'failed') vi.mocked(terminalHost.service.dispose).mockRejectedValue(failure);
     try {
       if (disposition === 'failed') await expect(operations.disposeProviderSession()).rejects.toBe(failure);
       else await operations.disposeProviderSession();
-      expect(activity.at(-1)).toMatchObject({ state: disposition === 'already-closed' ? 'idle' : 'unknown', activeCount: 0 });
+      expect(activity.findLast(event => event.kind === 'runtime-activity-snapshot'))
+        .toMatchObject({ state: disposition === 'already-closed' ? 'idle' : 'unknown', activeCount: 0 });
     } finally {
       vi.mocked(terminalHost.service.dispose).mockResolvedValue(undefined);
       await operations.disposeProviderSession();
@@ -8871,18 +8872,18 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await vi.waitFor(() => expect(activity.at(-1)).toMatchObject({ state: 'active', activeCount: 1 }));
       if (nativeExited) {
         await operations.observeTerminalLifecycle({ agentId: 'claude', type: 'process_exited', exitCode: 0, signal: null, nativeExited: true });
-        expect(activity.at(-1)).toMatchObject({ state: 'idle', activeCount: 0 });
+        expect(activity.findLast(event => event.kind === 'runtime-activity-snapshot')).toMatchObject({ state: 'idle', activeCount: 0 });
       }
       const failedTurnsBeforePaneLoss = providerEvents.filter(event => event.kind === 'turn-failed');
       vi.mocked(terminalHost.service.evaluateLiveness).mockResolvedValue({ paneAlive: false, paneDead, observedAt: 200 });
       await operations.prepareTerminalPresentation();
-      expect(activity.at(-1)).toMatchObject({ state: expectedState, activeCount: expectedCount });
+      expect(activity.findLast(event => event.kind === 'runtime-activity-snapshot')).toMatchObject({ state: expectedState, activeCount: expectedCount });
       // Readiness owns this failure; losing a pane must not fabricate another process-exit turn.
       expect(providerEvents.filter(event => event.kind === 'turn-failed')).toEqual(failedTurnsBeforePaneLoss);
     } finally { await operations.disposeProviderSession(); }
   });
 
-  describe('idle session-scoped failures (SILENT-F1 port: idle host deaths must not be silent)', () => {
+  describe('idle session lifecycle observations', () => {
     function readTurnEvents(runtimeEvents: readonly unknown[]): Readonly<{
       turnStarts: ReadonlyArray<Readonly<{ kind: string; turnId: string }>>;
       turnFails: ReadonlyArray<Readonly<{ kind: string; turnId: string; issue?: unknown }>>;
@@ -8898,7 +8899,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       };
     }
 
-    it('surfaces a structured failed turn (turn-start then turn-failed) when the host process exits while idle', async () => {
+    it('keeps the Session open when only the terminal wrapper is known to have exited', async () => {
       const terminalHost = createTerminalHostFixture();
       const events = createEventsFixture();
       const ctx = createPluginContextFixture(terminalHost.service, events.service);
@@ -8924,7 +8925,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
           observeTerminalLifecycle(observation: unknown): Promise<void>;
         }>;
         const activityEventCountBeforeExit = runtimeActivityEvents.length;
-        // No turn in flight: the host process dies while the session is idle.
+        // The wrapper exit alone leaves the native process's status unknown.
         await nativeRuntime.observeTerminalLifecycle({
           agentId: 'claude',
           type: 'process_exited',
@@ -8933,22 +8934,8 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         });
 
         const { turnStarts, turnFails } = readTurnEvents(runtimeEvents);
-        expect(turnFails).toHaveLength(1);
-        expect(turnFails[0]).toEqual(expect.objectContaining({
-          kind: 'turn-failed',
-          sessionId: 'happy-session-idle-exit',
-          issue: expect.objectContaining({
-            source: 'agent_process_exit',
-            code: 'claude.process_exited',
-          }),
-        }));
-        expect((turnFails[0].issue as { sanitizedPreview?: string }).sanitizedPreview).not.toContain(
-          'while a turn was in flight',
-        );
-        // The allocated turn must be KNOWN to the session-turn lifecycle: begin precedes fail.
-        expect(turnStarts).toHaveLength(1);
-        expect(turnStarts[0].turnId).toBe(turnFails[0].turnId);
-        expect(runtimeEvents.indexOf(turnStarts[0])).toBeLessThan(runtimeEvents.indexOf(turnFails[0]));
+        expect(turnFails).toEqual([]);
+        expect(turnStarts).toEqual([]);
         expect(runtimeActivityEvents.slice(activityEventCountBeforeExit)).toEqual([
           expect.objectContaining({
             kind: 'runtime-activity-snapshot',
@@ -8956,7 +8943,6 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
             activeCount: 0,
           }),
         ]);
-        // The idle failure must not poison the next turn's completion contract.
         await expect(runtime.waitForTurnCompletion()).resolves.toBeUndefined();
       } finally {
         await runtime.resetOrDisposeRuntime().catch(() => undefined);
