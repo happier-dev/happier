@@ -181,7 +181,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         modelOptionsProbeState: modelOptionsProbe,
         preflightSessionModes,
         acpSessionModeOptions: params.cloudSession?.modeOptions ?? acpSessionModeOptions,
-        acpSessionModeProbeState: params.cloudSession ? { phase: 'idle' } : acpSessionModeProbeState,
+        acpSessionModeProbeState: params.cloudSession ? { phase: 'idle', onRefresh: undefined } : acpSessionModeProbeState,
         acpConfigOptions,
         acpConfigOptionsUnavailable,
         acpModelConfigOptionId,

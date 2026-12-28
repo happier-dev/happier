@@ -53,15 +53,15 @@ export function StorePresetsShelf(
             !query || row.title.toLocaleLowerCase().includes(query),
         )
         .sort((a, b) => a.title.localeCompare(b.title))
-        .map((row): DirectoryRow => ({
-          key: `preset:${row.serverId}:${row.preset.id}`,
+        .map(({ preset, ...row }): DirectoryRow => ({
+          key: `preset:${row.serverId}:${preset.id}`,
           title: row.title,
-          description: row.unavailableReason ?? (('kind' in row.preset ? row.preset.description : describeStorePreset(row.preset)) || null),
+          description: row.unavailableReason ?? (('kind' in preset ? preset.kind === 'bundledPreset' && preset.description : describeStorePreset(preset)) || null),
           group: 'presets',
           mark: (
             <ManagedPresetMark
               serverId={row.serverId}
-              preset={'kind' in row.preset ? {} : row.preset}
+              preset={'kind' in preset ? {} : preset}
               size={ROW_MARK_PX}
             />
           ),
@@ -69,14 +69,14 @@ export function StorePresetsShelf(
           addable: false,
           disabled: row.unavailableReason !== null,
           open: () => {
-            if ('kind' in row.preset) {
-              if (scope) showStoreSoftwarePresetReview({ name: row.preset.name, preset: row.preset, scope });
+            if ('kind' in preset) {
+              if (scope && preset.kind === 'bundledPreset') showStoreSoftwarePresetReview({ name: preset.name, preset, scope });
               return;
             }
             router.push(
               machinePresetCollectionHref({
                 serverId: row.serverId,
-                presetId: row.preset.id,
+                presetId: preset.id,
               }) as never,
             );
           },
