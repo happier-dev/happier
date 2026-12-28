@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
-import Fastify from "fastify";
+import Fastify, { type FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import {
@@ -2062,6 +2062,7 @@ describe("Automation Conversation admission database boundary", () => {
     });
 
     it("switches encryption with a large saved definition and Conversation occurrence", async () => {
+        if (!harness) throw new Error("Expected the SQLite harness");
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
@@ -2112,7 +2113,7 @@ describe("Automation Conversation admission database boundary", () => {
 
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         enableSchemaValidation(app);
-        app.decorate("authenticate", async (request) => {
+        app.decorate("authenticate", async (request: FastifyRequest) => {
             request.userId = ACCOUNT_ID;
             request.authAuthority = "present_user";
             request.authTokenKind = "account";

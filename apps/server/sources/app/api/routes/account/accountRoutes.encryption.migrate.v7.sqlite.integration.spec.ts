@@ -108,6 +108,7 @@ import { AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@hap
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { convertWorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1';
+import type { AutomationAccountCurrentnessWitnessV1, AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import {
     openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, prepareWorkflowDestinationPublicationV1,
@@ -773,6 +774,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         }, serverId);
         if (comment.actionId !== 'discussion.create') throw new Error('Expected to start a Doc Discussion');
         const { creationLocalId, anchor, title, firstMessage } = comment.input;
+        if (!title || !firstMessage.localId) throw new Error('Expected a named Doc Discussion with a first message identity');
         const retained = await createDiscussion({ authentication, actorAccountId: author.id, request: {
             creationLocalId, anchor, titleContent: { t: 'plain', v: { v: 1, title } },
             firstMessage: { localId: firstMessage.localId, content: { t: 'plain', v: firstMessage.content },
@@ -1137,11 +1139,19 @@ describe("account encryption migration .7 SQLite matrix", () => {
         await db.workflowRunDestination.createMany({ data: [...destinationWrites].reverse().map(row => ({ rootRecordId: rootId, ...row })) });
 
         const readStoredRows = () => db.workflowRunDestination.findMany({ where: { rootRecordId: rootId }, orderBy: { ordinal: "asc" } });
+        const encryptionFor = (witness: AutomationAccountCurrentnessWitnessV1): AvailableAutomationAccountEncryptionV1 => {
+            if (witness.mode === "plain" && witness.contentKeyFingerprint === null) {
+                return { kind: "available", witness: { ...witness, mode: witness.mode, contentKeyFingerprint: null } };
+            }
+            if (witness.mode === "e2ee" && witness.contentKeyFingerprint !== null) {
+                return { kind: "available", witness: { ...witness, mode: witness.mode, contentKeyFingerprint: witness.contentKeyFingerprint }, material };
+            }
+            throw new Error("Expected the Workflow Run's Account mode and fingerprint to agree");
+        };
         const expectReadableProgress = async (mode: "e2ee" | "plain") => {
             const visible = await getWorkflowRun({ accountId, runId });
             const witness = visible.keyCensus.ownerAccountCurrentness;
-            const encryption = witness.mode === "plain" ? { kind: "available" as const, witness }
-                : { kind: "available" as const, witness, material };
+            const encryption = encryptionFor(witness);
             const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census: visible.keyCensus });
             if (resolved.kind !== "available") throw new Error(resolved.kind);
             expect(resolved.encryption.runCrypto.mode).toBe(mode);
@@ -1163,7 +1173,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const run = runs[0]!;
                 const witness = run.workflow!.keyCensus.ownerAccountCurrentness;
                 const converted = await convertWorkflowRunAccountEncryptionV1({ accountId, homeId, run,
-                    sourceEncryption: witness.mode === "plain" ? { kind: "available", witness } : { kind: "available", witness, material },
+                    sourceEncryption: encryptionFor(witness),
                     ...(toMode === "e2ee" ? { targetAccountRecipient, targetContentRoot: material.material.contentRoot }
                         : { targetEncryption: { kind: "available" as const,
                             witness: { mode: "plain" as const, version: witness.version + 1, contentKeyFingerprint: null } } }),
