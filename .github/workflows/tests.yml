@@ -537,6 +537,7 @@ jobs:
         if: ${{ !inputs.select_jobs_explicitly }}
         env:
           DEV_PUSH: ${{ github.event_name == 'push' && github.ref_name == 'dev' }}
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
           CLI_ONLY_HOTFIX: ${{ github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/') && steps.unmatched.outputs.cli_only == 'true' }}
           CHANGED_PATHS_JSON: ${{ steps.changes.outputs.changed_files || '[]' }}
           WORKSPACE_UI_CHANGED: ${{ steps.unmatched.outputs.ui }}

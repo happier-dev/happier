@@ -20,6 +20,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     const output = resolvePreReleaseCheckPlan({
       devPush: process.env.DEV_PUSH === 'true',
       cliOnlyHotfix: process.env.CLI_ONLY_HOTFIX === 'true',
+      pullRequest: process.env.PULL_REQUEST === 'true',
       changedPaths: JSON.parse(process.env.CHANGED_PATHS_JSON || '[]'),
       workspaceUiChanged: process.env.WORKSPACE_UI_CHANGED === 'true',
       sharedOrUnknownInputsChanged: process.env.SHARED_OR_UNKNOWN_INPUTS_CHANGED === 'true',
@@ -40,12 +41,23 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
 }
 
 /** Source CI owns selection; release callers keep their explicit selectors.
- * @param {{cliOnlyHotfix?: boolean; devPush?: boolean; changedPaths: string[]; workspaceUiChanged?: boolean; sharedOrUnknownInputsChanged?: boolean}} input
+ * @param {{cliOnlyHotfix?: boolean; pullRequest?: boolean; devPush?: boolean; changedPaths: string[]; workspaceUiChanged?: boolean; sharedOrUnknownInputsChanged?: boolean}} input
  */
 export function resolvePreReleaseCheckPlan({
-  changedPaths, devPush = false, cliOnlyHotfix = false, workspaceUiChanged = false, sharedOrUnknownInputsChanged = false,
+  changedPaths, devPush = false, cliOnlyHotfix = false, pullRequest = false, workspaceUiChanged = false, sharedOrUnknownInputsChanged = false,
 }) {
+  const common = changedPaths.some((path) =>
+    /^(?:package\.json|(?:pnpm-lock|pnpm-workspace)\.yaml|yarn\.lock|\.node-version|\.github\/workflows\/tests\.yml)$/.test(path)
+    || /^(?:\.github\/actions\/|scripts\/ci\/|scripts\/workspaces\/)/.test(path)
+    || path === 'scripts/pipeline/release/resolve-source-validation-plan.mjs');
+  // What the package contains can differ per platform only through these. Other pull requests prove it on Linux;
+  // the dev push adds Windows and Linux arm64, and the release both Macs.
+  const packagingChanged = common || changedPaths.some((path) =>
+    /^(?:scripts\/(?:pipeline\/release|install)\/|apps\/cli\/(?:scripts|bin|tools)\/|packages\/cli-common\/)/.test(path)
+    || /^(?:apps\/cli|packages\/[^/]+)\/package\.json$/.test(path)
+    || /windows|win32|darwin|macos/i.test(path));
   const packagedCliMatrix = CLI_BINARY_TARGETS
+    .filter(({ os, arch }) => !pullRequest || packagingChanged || (os === 'linux' && arch === 'x64'))
     // Signing smoke runs both Darwin archives (Intel via Rosetta). CLI hotfixes
     // also keep a separate run on real Intel hardware.
     .filter(({ os, arch }) => os !== 'darwin' || (!devPush && (!cliOnlyHotfix || arch === 'x64')))
@@ -55,10 +67,6 @@ export function resolvePreReleaseCheckPlan({
       if (!runner) throw new Error(`Packaged CLI CI has no runner for ${target}`);
       return { target, runner };
     });
-  const common = changedPaths.some((path) =>
-    /^(?:package\.json|(?:pnpm-lock|pnpm-workspace)\.yaml|yarn\.lock|\.node-version|\.github\/workflows\/tests\.yml)$/.test(path)
-    || /^(?:\.github\/actions\/|scripts\/ci\/|scripts\/workspaces\/)/.test(path)
-    || path === 'scripts/pipeline/release/resolve-source-validation-plan.mjs');
   const mobileRunners = { android: 'ubuntu-24.04', ios: 'xcode-27' };
   const sharedNativeInputs = common || sharedOrUnknownInputsChanged
     || (workspaceUiChanged && changedPaths.some((path) => path.startsWith('packages/')));
