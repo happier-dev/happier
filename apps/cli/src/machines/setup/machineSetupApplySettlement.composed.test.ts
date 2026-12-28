@@ -2,6 +2,7 @@ import { access, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import axios from 'axios';
+import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import { describe, expect, it, vi } from 'vitest';
 import { exercisePublicPackagePlanApply, withNativeConfirmation } from '@/testkit/machines/nativeSoftwareInstallFlow';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -21,7 +22,7 @@ describe('Machine setup Apply settlement', () => {
     await exercisePublicPackagePlanApply('native-confirm', true, undefined, undefined, undefined, mode);
   });
 
-  it.skipIf(process.platform === 'win32')('returns the reviewed Firewall Apply receipt and publishes the Ask password on its native operation', async () => {
+  it.skipIf(process.platform === 'win32')('reports why the reviewed Firewall Apply stopped when sudo rejects the password', async () => {
     await exercisePublicPackagePlanApply('native-confirm', false, async fixture => {
       const machineId = fixture.machine.id;
       const target = { homeId: 'srv_home', machineId };
@@ -84,9 +85,16 @@ describe('Machine setup Apply settlement', () => {
         } });
         if (parent.kind !== 'found') throw new Error('Expected the accepted Apply operation');
         expect(parent.operation.domainRef).toBeUndefined();
-        finish();
+        const active = ActionOperationGetV1ResponseSchema.parse(await getOperation(operationId));
+        const activeSetup = active.kind === 'found' && active.operation.domainRef?.kind === 'machineSetup'
+          ? active.operation.domainRef.setupTask : undefined;
+        if (!activeSetup?.prompt) throw new Error('Expected the native password question');
+        stdin.once('data', () => stderr.write('[happier-sudo-root-password:operator]\n'));
+        await getLiveSystemTasksRunnerAdapter().respond({ taskId: activeSetup.id, expectedPromptKind: 'sudo.password',
+          answer: { password: 'wrong-password-fixture' } });
         expect(await getOperation(receipt.operationId, true)).toMatchObject({ kind: 'found', operation: {
-          state: 'failed', error: { errorCode: expect.any(String) },
+          state: 'failed', error: { errorCode: 'native_check_unavailable', error: expect.stringMatching(/password/i),
+            details: { kind: 'machineSetup', failure: { requiredFact: 'administratorPasswordRejected' } } },
         } });
         await coordinator;
       } finally { finish(); }

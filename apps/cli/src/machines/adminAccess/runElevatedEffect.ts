@@ -479,7 +479,8 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                 if (refusal) await stop(refusal === 'administratorSudoToRoot' ? administratorSudoRefusal()
                     : refusal === 'administratorSudoFromDaemon' ? daemonSudoRefusal()
                         : refusal === 'administratorPasswordRejected'
-                            ? rememberNativeFailure('native_check_unavailable', 'required_fact_unavailable', refusal)
+                            ? rememberNativeFailure('native_check_unavailable', 'required_fact_unavailable', refusal,
+                                'The administrator password was not accepted. Review and retry Setup with the correct password.')
                             : refusal);
             }
         })();

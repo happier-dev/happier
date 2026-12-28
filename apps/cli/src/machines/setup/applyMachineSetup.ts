@@ -357,10 +357,12 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
       if (!input.elevation) return fail('admin_access_unavailable');
       const { elevation, readDaemonProof } = input;
       const refusedAdministrator = (reason: string, failure?: MachineElevationFailureV1): ActionExecuteFailure => {
-        const code = reason === 'plan_stale' ? 'plan_changed' : reason;
+        const code = reason === 'plan_stale' ? 'plan_changed'
+          : reason === 'required_fact_unavailable' && failure ? failure.kind : reason;
         return { ok: false, errorCode: code,
           error: code === 'mode_none'
-            ? 'Machine administrator access is disabled. Configure administrator access on this Machine, then review and retry.' : code,
+            ? 'Machine administrator access is disabled. Configure administrator access on this Machine, then review and retry.'
+            : failure?.remedy ?? code,
           ...(failure ? { details: { kind: 'machineSetup', failure } } : {}) };
       };
       const firewallPlans = elevatedPlans.filter(({ plan }) => changesFirewall(plan));
