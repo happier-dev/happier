@@ -203,6 +203,46 @@ describe('ToolView (permission pending)', () => {
         expect(collectHostText(screen.tree)).toContain('45s');
     });
 
+    it.each([undefined, { id: 'perm1', status: 'pending' } as const])(
+        'clears the clock when the Session stops (permission %j)',
+        async (permission) => {
+            const tool = makeToolCall({
+                name: 'execute', state: 'running', input: { command: 'pwd' },
+                result: null, completedAt: null, permission,
+            });
+            const running = <ToolView tool={tool} metadata={null} sessionId="s1" messageId="m1" />;
+            const screen = await renderWithSessionTranscriptSource(running);
+            if (!permission) expect(collectHostText(screen.tree)).toContain('45s');
+
+            await screen.update(React.cloneElement(running, {
+                interaction: { canSendMessages: false, canApprovePermissions: false, permissionDisabledReason: 'inactive' },
+            }));
+
+            expect(collectHostText(screen.tree)).not.toContain('45s');
+        },
+    );
+
+    it('keeps the call undecided when its Machine goes offline', async () => {
+        const tool = makeToolCall({
+            name: 'execute', state: 'running', input: { command: 'pwd' }, result: null, completedAt: null,
+            permission: { id: 'perm1', status: 'pending' },
+        });
+        const running = <ToolView tool={tool} metadata={null} sessionId="s1" messageId="m1" />;
+        const screen = await renderWithSessionTranscriptSource(running);
+        await screen.update(React.cloneElement(running, {
+            interaction: {
+                canSendMessages: false, canApprovePermissions: false,
+                permissionDisabledReason: 'inactive', machineOffline: true,
+            },
+        }));
+
+        expect(screen.findByTestId('tool-view-machine-offline')).toBeTruthy();
+        expect(screen.findByTestId('tool-permission-decision')).toBeNull();
+        expect(collectHostText(screen.tree)).not.toContain('45s');
+        await screen.update(running);
+        expect(screen.findAllByType('PermissionFooter')).toHaveLength(1);
+    });
+
     it('says a long-running tool in human units, never as a seconds counter', async () => {
         elapsed.seconds = 33689.0;
         const tool = makeToolCall({

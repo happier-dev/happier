@@ -493,7 +493,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                             </Text>
                         ) : null}
                     </View>
-                    {tool.state === 'running' && !isWaitingForPermission && !waitsForMessage && !isMachineOffline && (
+                    {statusKind === 'running' && !waitsForMessage && !isMachineOffline && (
                         <View style={styles.elapsedContainer}>
                             <ElapsedView from={toolForRendering.startedAt ?? toolForRendering.createdAt} />
                         </View>
