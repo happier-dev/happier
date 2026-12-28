@@ -263,6 +263,7 @@ export type WorkspaceReplaceSummary = Readonly<{
   replacedFiles: number;
   replacedMatches: number;
   changed: number;
+  undoChanged: number;
   skipped: number;
   failed: number;
   cancelled: number;
@@ -276,6 +277,7 @@ export function summarizeReplaceResults(
     replacedFiles: 0,
     replacedMatches: 0,
     changed: 0,
+    undoChanged: 0,
     skipped: 0,
     failed: 0,
     cancelled: 0,
@@ -285,8 +287,8 @@ export function summarizeReplaceResults(
     if (result.status === 'replaced') {
       summary.replacedFiles += 1;
       summary.replacedMatches += result.matchCount ?? 0;
-    } else if (result.status === 'changed' || result.status === 'undoChanged')
-      summary.changed += 1;
+    } else if (result.status === 'changed') summary.changed += 1;
+    else if (result.status === 'undoChanged') summary.undoChanged += 1;
     else if (result.status === 'skipped') summary.skipped += 1;
     else if (result.status === 'failed') summary.failed += 1;
     else if (result.status === 'cancelled') summary.cancelled += 1;

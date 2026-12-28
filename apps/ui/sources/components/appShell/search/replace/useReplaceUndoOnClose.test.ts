@@ -1,8 +1,9 @@
+import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkspaceFilesReplaceActionInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionOperationSnapshotV1Schema, ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 
-import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
   readPresentationNotice,
   retirePresentationNotice,
@@ -87,6 +88,8 @@ function useSurface() {
   useReplaceUndoOnClose(model, 'NLDW3');
   return model;
 }
+
+const { ReplaceResultSummary } = await import('./replaceReview');
 
 describe('useReplaceUndoOnClose', () => {
   beforeEach(async () => {
@@ -269,6 +272,35 @@ describe('useReplaceUndoOnClose', () => {
     expect(readPresentationNotice()?.severity).toBe('info');
   });
 
+  it.each([true, false])('reports Undo conflicts in the review and on close (some restored: %s)', async someRestored => {
+    const other = { ...file, path: 'src/other.ts' };
+    const drift = { ...file, path: 'src/drift.ts' };
+    rpc.call
+      .mockResolvedValueOnce({ ok: true, files: [file, other, drift], skipped: { notText: 0 }, hasMore: false, coverage: 'complete' })
+      .mockResolvedValueOnce({ ok: true, results: [
+        ...[file, other].map(({ path }) => ({ path, status: 'replaced', hash: hash('d'), matchCount: 1, edits })),
+        { path: drift.path, status: 'changed' },
+      ] })
+      .mockResolvedValueOnce({ ok: true, results: [
+        { path: file.path, status: 'changed' },
+        someRestored ? { path: other.path, status: 'restored', hash: hash('a') } : { path: other.path, status: 'changed' },
+      ] });
+    const hook = await renderHook(() => useSurface());
+    await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
+    await act(async () => { await hook.getCurrent().apply(); });
+    await act(async () => { await hook.getCurrent().undo(); });
+    const screen = await renderScreen(createElement(ReplaceResultSummary, { model: hook.getCurrent(), machineLabel: 'Machine' }));
+    const expected = t('universalSearch.replace.undoneExceptChanged', { count: someRestored ? 1 : 2 });
+    const previewDrift = t('universalSearch.replace.summaryChanged', { count: 1 });
+    expect(screen.getTextContent()).toContain(expected);
+    expect(screen.getTextContent()).toContain(previewDrift);
+    await screen.unmount();
+    await hook.unmount();
+    expect(readPresentationNotice()?.message).toContain(expected);
+    expect(readPresentationNotice()?.message).toContain(previewDrift);
+    expect(readPresentationNotice()?.undo).toBeUndefined();
+  });
+
   it('leaves no notice when the surface closes with nothing left to undo', async () => {
     rpc.call
       .mockResolvedValueOnce({
@@ -302,6 +334,9 @@ describe('useReplaceUndoOnClose', () => {
     await act(async () => {
       await hook.getCurrent().undo();
     });
+    const screen = await renderScreen(createElement(ReplaceResultSummary, { model: hook.getCurrent(), machineLabel: 'Machine' }));
+    expect(screen.getTextContent()).toContain(t('universalSearch.replace.undoneTitle'));
+    await screen.unmount();
     await hook.unmount();
     expect(readPresentationNotice()).toBeNull();
   });

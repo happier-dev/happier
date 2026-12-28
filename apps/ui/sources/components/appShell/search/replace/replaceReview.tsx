@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatReplaceResult } from './useReplaceUndoOnClose';
 import { ScrollView, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -1014,33 +1015,7 @@ export function ReplaceResultSummary({
           ? <QuietLine icon="warning" tone="danger" label={t('universalSearch.replace.undoDidntRun', { machine: machineLabel })} />
           : null;
   const summary = summarizeReplaceResults(model.results);
-  const allUndone = summary.replacedFiles === 0 && summary.restored > 0;
-  const title = allUndone
-    ? t('universalSearch.replace.undoneTitle')
-    : summary.replacedFiles > 0
-      ? t('universalSearch.replace.replacedTitle', {
-          matches: summary.replacedMatches,
-          files: summary.replacedFiles,
-        })
-      : t('universalSearch.replace.nothingReplaced');
-  const details = [
-    summary.changed > 0
-      ? t('universalSearch.replace.summaryChanged', { count: summary.changed })
-      : null,
-    summary.failed > 0
-      ? t('universalSearch.replace.summaryFailed', { count: summary.failed })
-      : null,
-    summary.skipped > 0
-      ? t('universalSearch.replace.summarySkipped', { count: summary.skipped })
-      : null,
-    summary.cancelled > 0
-      ? t('universalSearch.replace.summaryCancelled', {
-          count: summary.cancelled,
-        })
-      : null,
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const { title, details } = formatReplaceResult(summary);
   return (
     <View
       style={{ paddingTop: theme.space.s4 }}

@@ -217,6 +217,7 @@ describe('replace review model', () => {
       replacedFiles: 2,
       replacedMatches: 3,
       changed: 1,
+      undoChanged: 0,
       skipped: 1,
       failed: 0,
       cancelled: 1,
