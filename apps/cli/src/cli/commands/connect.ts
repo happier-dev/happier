@@ -30,6 +30,7 @@ import { nameConnectedAccountsForCli, resolveChosenAccount } from './connect/cho
 import type { ConnectedAccountDaemonClient } from './connect/connectedAccountDaemonClient';
 import { parseConnectArgs, type ConnectParsedOptions } from './connect/parseConnectArgs';
 import { resolveConnectNativeImportIntent } from './connect/resolveConnectNativeImportIntent';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type AttemptResponse = Awaited<
   ReturnType<ConnectedAccountDaemonClient['authenticate']>
@@ -93,7 +94,7 @@ async function createDaemonClient(signal?: AbortSignal, yes = false): Promise<Co
   const credentials = await readStoredCredentials({ serverId });
   if (!credentials) {
     throw new Error(
-      `Not authenticated with Happier. Run ${cmd('happier auth login')} first.`,
+      `Not authenticated with Happier. Run ${cmd(`${readCliToolName()} auth login`)} first.`,
     );
   }
   const [{ ensureMachineIdForCredentials }, { createConnectedAccountDaemonClient }] = await Promise.all([
@@ -796,7 +797,7 @@ export async function handleConnectCommand(args: string[], signal?: AbortSignal)
     return;
   }
   const word = subcommand === 'disconnect' ? disconnectWord : subcommand;
-  if (!word) throw new Error('Name the service to disconnect, for example: happier connect disconnect claude --account "Work"');
+  if (!word) throw new Error(`Name the service to disconnect, for example: ${readCliToolName()} connect disconnect claude --account "Work"`);
   const client = await createDaemonClient(signal, args.includes('--yes'));
   try {
     const registry = await client.readContributions();

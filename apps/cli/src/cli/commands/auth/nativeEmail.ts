@@ -67,6 +67,7 @@ import { isMachineLimitReachedError, isMachineSignInRefusedError } from '@/api/m
 import { projectSafeAuthError } from './errorDiagnostic';
 import type { SignInFailure } from './exitCodes';
 import { expandAuthSecretsFromStdin } from './stdinSecrets';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 
 class NativeEmailCommandError extends Error {
@@ -77,14 +78,14 @@ class NativeEmailCommandError extends Error {
     const messages: Readonly<Record<string, string>> = {
       unsupported: 'This Home does not support this operation. Update it and try again.',
       [OLDER_HOME_CODE]: OLDER_HOME_MESSAGE,
-      home_not_selected: 'No Home is selected. Run happier server set --server-url <address> first.',
+      home_not_selected: `No Home is selected. Run ${readCliToolName()} server set --server-url <address> first.`,
       home_unreachable: CLI_HOME_UNREACHABLE_MESSAGE,
-      not_authenticated: 'Run happier auth login for the selected Home first.',
+      not_authenticated: `Run ${readCliToolName()} auth login for the selected Home first.`,
       present_user_required:
         'Use the selected Home\u2019s stored interactive login. API tokens cannot change email or passwords.',
       invalid_arguments: NATIVE_EMAIL_USAGE,
       authentication_failed: 'Sign-in failed. Check your sign-in details and the selected Home, then try again.',
-      'home-address-mismatch': 'This Home gives a different address as its own. If you reach it over https or on this computer (localhost), run happier auth login instead. Otherwise repeat this command with --server-url <the Home\u2019s own address> --local-server-url <the address you use> --persist.',
+      'home-address-mismatch': `This Home gives a different address as its own. If you reach it over https or on this computer (localhost), run ${readCliToolName()} auth login instead. Otherwise repeat this command with --server-url <the Home\u2019s own address> --local-server-url <the address you use> --persist.`,
       'home-identity-mismatch': 'The sign-in challenge belongs to a different Home identity. Check the selected Home before trying again.',
       cancelled: 'The email operation was cancelled before any change began.',
       'account-disabled': 'This Account is disabled. Contact a Home administrator.',
@@ -167,7 +168,7 @@ function projectFailureAfterProvision(error: unknown, phase: ProvisionFinishingP
   return {
     code,
     message: `The Account was created, but ${step} (${reason}). `
-      + 'Do not create it again. Sign in with the same email and password, and the same --server option if you used one: happier auth login --email <email>'
+      + `Do not create it again. Sign in with the same email and password, and the same --server option if you used one: ${readCliToolName()} auth login --email <email>`
       + (mode === 'e2ee' ? '. Keep that password so you can unlock this Account on another device.' : ''),
     phase,
     accountCreated: true,
@@ -840,8 +841,8 @@ async function admitPlainPasswordSignIn(serverId: string): Promise<void> {
     if (!(error instanceof CliAccountModeDowngradeUnverifiedError)) throw error;
     throw new NativeEmailCommandError(ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,
       'The Home asks for an unencrypted password sign-in, but this computer holds active encryption keys for an Account on this Home. '
-      + 'If you switched this Account to unencrypted on another device, run `happier auth keep-encryption-keys` first; '
-      + 'to sign in to a different Account, run `happier auth logout` first.');
+      + `If you switched this Account to unencrypted on another device, run \`${readCliToolName()} auth keep-encryption-keys\` first; `
+      + `to sign in to a different Account, run \`${readCliToolName()} auth logout\` first.`);
   }
 }
 
@@ -1293,7 +1294,7 @@ async function handleEmailChangeComplete(args: string[], signal?: AbortSignal): 
       },
     );
     if (response.status === 404 || response.status === 501) throw new NativeEmailCommandError('unsupported');
-    if (isAuthenticationStatus(response.status)) throw new NativeEmailCommandError('not_authenticated', 'Run happier auth login for the selected Home first.');
+    if (isAuthenticationStatus(response.status)) throw new NativeEmailCommandError('not_authenticated', `Run ${readCliToolName()} auth login for the selected Home first.`);
     if (response.status < 200 || response.status >= 300) throwAccountSecurityResponseFailure(response.data);
     const data = AccountPasswordMutationResponseV1Schema.parse(response.data);
     void serverId;
@@ -1647,7 +1648,7 @@ async function handleRecoveryKey(
           console.error('Could not confirm sign-out of the incomplete recovery-key login.');
         }
         if (startDaemonAgain && !await startDaemonAgain()) {
-          console.error('Happier did not start again on this computer. Run: happier daemon start');
+          console.error(`Happier did not start again on this computer. Run: ${readCliToolName()} daemon start`);
         }
       }
     }

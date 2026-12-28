@@ -48,6 +48,7 @@ import { explainAttachIneligibility, type AgentAttachStrategyForExplainer } from
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { cmd, fail, neutral } from '@happier-dev/cli-common/output';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function spawnTmux(params: {
   args: string[];
@@ -351,7 +352,7 @@ async function selectAttachableSessionId(params: Readonly<{
   return await runSessionActionSelector({
     title: 'Attach to a running session',
     actionVerb: 'attach',
-    footerHint: params.footerHint ?? 'Use `happier resume` for stopped sessions.',
+    footerHint: params.footerHint ?? `Use \`${readCliToolName()} resume\` for stopped sessions.`,
     rows: params.rows,
     onProbe: params.probeSessionIdFn,
   });
@@ -429,13 +430,13 @@ export async function handleAttachCommand(
     if (!canUseInkSelectorFn()) {
       console.error(fail('Interactive attach is not available (raw TTY mode not supported).'));
       console.log('');
-      console.log('Hint: run `happier session list --active` and then `happier attach <session-id>`.');
+      console.log(`Hint: run \`${readCliToolName()} session list --active\` and then \`${readCliToolName()} attach <session-id>\`.`);
       process.exit(1);
     }
 
     credentialsForInteractive = await readCredentialsFn();
     if (!credentialsForInteractive) {
-      console.error(fail(`Not signed in. Run ${cmd('happier auth login')} first.`));
+      console.error(fail(`Not signed in. Run ${cmd(`${readCliToolName()} auth login`)} first.`));
       process.exit(1);
     }
 
@@ -475,7 +476,7 @@ export async function handleAttachCommand(
       });
       const choice = await selectAttachableSessionIdFn({
         rows: selectionModel.rows,
-        footerHint: formatAttachIneligibilityFooter(selectionModel.hint) ?? 'Use `happier resume` for stopped sessions.',
+        footerHint: formatAttachIneligibilityFooter(selectionModel.hint) ?? `Use \`${readCliToolName()} resume\` for stopped sessions.`,
         probeSessionIdFn: selectionModel.probeSessionIdFn,
       });
       if (choice.type !== 'selected') return choice;
@@ -488,7 +489,7 @@ export async function handleAttachCommand(
     }
     if (selected.type === 'none') {
       console.log('No active sessions on this machine.');
-      console.log('Hint: use `happier resume` for stopped sessions, or `happier session list --active` to see remote sessions.');
+      console.log(`Hint: use \`${readCliToolName()} resume\` for stopped sessions, or \`${readCliToolName()} session list --active\` to see remote sessions.`);
       return;
     }
     sessionIdOrPrefix = selected.sessionId;

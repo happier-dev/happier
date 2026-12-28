@@ -13,6 +13,7 @@ import {
 } from '@/server/serverSelection';
 
 import type { McpCommandDeps } from './deps';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function clearServerSelectionEnvOverrides(): void {
   delete process.env.HAPPIER_SERVER_URL;
@@ -75,7 +76,7 @@ async function serveSelectedHome(
   const defaultSessionId = readFlagValue(options, '--session');
   const credentials = await deps.readStoredCredentials();
   if (!credentials) {
-    throw Object.assign(new Error('Run happier auth login for the selected Home and restart the MCP client.'), {
+    throw Object.assign(new Error(`Run ${readCliToolName()} auth login for the selected Home and restart the MCP client.`), {
       code: 'not_authenticated',
     });
   }

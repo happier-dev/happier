@@ -6,6 +6,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { describeTeamCredentialRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { projectPluginFailureMessage } from '@/plugins/runtime/lifecycle/utils';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionModelUnarm' | 'sessionModelSet'>;
 
@@ -19,7 +20,7 @@ function projectSessionModelActionFailure(result: Extract<SetSessionModelResult,
     ok: false as const,
     errorCode,
     error: errorCode === 'restart_required'
-      ? 'This model change requires a runner restart. Create a new Session with happier session create using the requested model and Provider.'
+      ? `This model change requires a runner restart. Create a new Session with ${readCliToolName()} session create using the requested model and Provider.`
       : ownerReason ? projectPluginFailureMessage(ownerReason) : errorCode,
     ...('candidates' in result && result.candidates ? { candidates: result.candidates } : {}),
     ...('status' in result ? { details: result } : {}),

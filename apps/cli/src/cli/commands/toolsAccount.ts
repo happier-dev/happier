@@ -29,6 +29,7 @@ import { SessionToolsSearchInputV1Schema, SessionToolsDescribeInputV1Schema,
   SessionToolsCallInputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import type { ResolvedSessionTransportTarget } from '@/session/services/resolveSessionTransportContext';
 import type { ScriptToolConnection } from './toolsRun';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type BuiltInToolEntry = Awaited<ReturnType<typeof listBuiltInHappierTools>>[number];
 type CustomToolEntry = Awaited<ReturnType<typeof listResolvedCustomHappierTools>>['tools'][number];
@@ -91,7 +92,7 @@ async function resolveToolsBaseContext(
   deps: ToolsCommandDeps,
 ): Promise<{ credentials: StoredCredentials; sessionId: string | null; directory: string }> {
   const credentials = await deps.readCredentials();
-  if (!credentials) throw new Error('Not authenticated. Run "happier auth login" first.');
+  if (!credentials) throw new Error(`Not authenticated. Run "${readCliToolName()} auth login" first.`);
   return { credentials, sessionId: request.sessionId, directory: request.directory };
 }
 

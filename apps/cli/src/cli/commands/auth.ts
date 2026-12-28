@@ -4,6 +4,7 @@ import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/
 import { showAuthHelp } from './auth/help';
 import type { SignInFailure } from './auth/exitCodes';
 import { wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const PREPARE_HOSTED_MANAGED_PAIRING_AUTH_SUBCOMMAND = 'prepare-hosted-managed-pairing';
 
@@ -92,7 +93,7 @@ export async function handleAuthCommand(
       return;
     default:
       const { errorFrame } = await import('@happier-dev/cli-common/output');
-      console.error(errorFrame('Error:', ['Unknown auth subcommand. Run `happier auth help` for supported commands.']));
+      console.error(errorFrame('Error:', [`Unknown auth subcommand. Run \`${readCliToolName()} auth help\` for supported commands.`]));
       showAuthHelp();
       process.exit(1);
   }

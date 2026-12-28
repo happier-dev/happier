@@ -17,6 +17,7 @@ import {
 } from '@/api/client/serverHttpBaseUrl';
 import { cmd, fail } from '@happier-dev/cli-common/output';
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type CliActionExecutorLike = Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>;
 
@@ -109,7 +110,7 @@ export async function cmdSessionActionsExecute(
       await printJsonEnvelope({ ok: false, kind: 'session_actions_execute', error: { code: 'not_authenticated' } });
       return;
     }
-    console.error(fail(`Not signed in. Run ${cmd('happier auth login')} first.`));
+    console.error(fail(`Not signed in. Run ${cmd(`${readCliToolName()} auth login`)} first.`));
     process.exit(1);
   }
 

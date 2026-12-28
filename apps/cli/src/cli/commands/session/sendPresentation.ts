@@ -14,6 +14,7 @@ import type {
 } from '@/cli/actions/commandPresentation';
 import { describeUnregisteredComputerRefusal } from '@/cli/commands/session/shared/projectCliActionFailure';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /** Canonical `session.message.send` statuses that are not a delivered send. */
 type UndeliveredSendStatus = 'rejected' | 'failed' | 'cancelled' | 'outcomeUnknown';
@@ -135,7 +136,7 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
         : unregisteredComputer
         ? `Your message was not sent. ${unregisteredComputer}`
         : cause === 'execution_run_resume_required'
-        ? 'The Run is stopped, so your message was not sent. Use `happier session run ensure --session-id SESSION_ID --run-id RUN_ID --resume` and send again.'
+        ? `The Run is stopped, so your message was not sent. Use \`${readCliToolName()} session run ensure --session-id SESSION_ID --run-id RUN_ID --resume\` and send again.`
         : cause === 'execution_run_input_required'
         ? 'Your message was not sent. Use Resume conversation in the App, when offered, to continue with a message. You can also start a new Run.'
         : cause === 'execution_run_not_running'

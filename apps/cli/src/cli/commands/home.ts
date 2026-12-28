@@ -737,10 +737,10 @@ export async function handleHomeCommand(
     throw Object.assign(new Error('Do not combine --approval-stdin with --yes.'), { code: 'invalid_params' });
   }
   if (targetFlag.value !== null && subcommand !== 'relocate') {
-    throw Object.assign(new Error('--target is supported only by `happier home relocate`.'), { code: 'invalid_params' });
+    throw Object.assign(new Error(`--target is supported only by \`${readCliToolName()} home relocate\`.`), { code: 'invalid_params' });
   }
   if (recoveryActionFlag.value !== null && subcommand !== 'relocate') {
-    throw Object.assign(new Error('--recovery-action is supported only by `happier home relocate`.'), { code: 'invalid_params' });
+    throw Object.assign(new Error(`--recovery-action is supported only by \`${readCliToolName()} home relocate\`.`), { code: 'invalid_params' });
   }
   /** The exact known_hosts line to accept without a prompt, for an unattended run
    * against a host whose key legitimately changed. */
@@ -755,7 +755,7 @@ export async function handleHomeCommand(
   }
   const sshHostTrust: SystemTaskJsonObject = trustedHostKey ? { trustedHostKey } : {};
   if ((backupFirstFlag.present || backupOutputFlag.value !== null) && subcommand !== 'erase') {
-    throw Object.assign(new Error('--backup-first and --backup-output are supported only by `happier home erase`.'), { code: 'invalid_params' });
+    throw Object.assign(new Error(`--backup-first and --backup-output are supported only by \`${readCliToolName()} home erase\`.`), { code: 'invalid_params' });
   }
   if (backupOutputFlag.value !== null && !backupFirstFlag.present) {
     throw Object.assign(new Error('--backup-output requires --backup-first.'), { code: 'invalid_params' });
@@ -768,7 +768,7 @@ export async function handleHomeCommand(
   }
   if ((replaceServicesFlag.present || switchChannelFlag.present) && subcommand !== 'create') {
     throw Object.assign(
-      new Error('--replace-services and --switch-channel are supported only by `happier home create`.'),
+      new Error(`--replace-services and --switch-channel are supported only by \`${readCliToolName()} home create\`.`),
       { code: 'invalid_params' },
     );
   }
@@ -1092,7 +1092,7 @@ export async function handleHomeCommand(
     throw Object.assign(new Error('--approval-stdin is reserved for remote destructive Home execution.'), { code: 'invalid_params' });
   }
   if (linkAccountModeFlag.value !== null) {
-    throw Object.assign(new Error('--link-account is supported only by `happier home create`.'), { code: 'invalid_params' });
+    throw Object.assign(new Error(`--link-account is supported only by \`${readCliToolName()} home create\`.`), { code: 'invalid_params' });
   }
   if (subcommand === 'pair-device') {
     if (sshFlag.value) throw Object.assign(new Error('--ssh is not supported by home pair-device.'), { code: 'invalid_params' });

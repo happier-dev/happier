@@ -24,6 +24,7 @@ import {
 } from './shared/sessionWaitAction';
 import { cmd, fail } from '@happier-dev/cli-common/output';
 import { logger } from '@/ui/logger';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const SESSION_CREATE_USAGE = `Usage: ${SESSION_HELP_LINES.create}`;
 
@@ -133,7 +134,7 @@ export async function cmdSessionCreate(
       await printJsonEnvelope({ ok: false, kind: 'session_create', error: { code: 'not_authenticated' } });
       return;
     }
-    console.error(fail(`Not signed in. Run ${cmd('happier auth login')} first.`));
+    console.error(fail(`Not signed in. Run ${cmd(`${readCliToolName()} auth login`)} first.`));
     process.exit(1);
   }
 

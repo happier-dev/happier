@@ -30,6 +30,7 @@ import { reportActionCliInputFailure, runCompiledActionCliCommand, stripTranspor
 import { throwCliActionFailure } from '@/cli/commands/session/shared/cliActionFailureError';
 import { describeDaemonNotRunning } from '@/daemon/describeDaemonRestartFailure';
 import { readDaemonPresenceForServerId } from '@/daemon/multiDaemon';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type AgentCliInstallOutcome = Readonly<{ agentId: string; jobId: string; outcome: AgentInstallJobOutcome }>;
 type AgentCliOptions = Readonly<{ argv: readonly string[]; signal?: AbortSignal; confirmedByPerson?: boolean; actionExecutionDeps?: Partial<ActionCliExecutionDeps>;
@@ -272,7 +273,7 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
         if (missing.length > 0) {
           await reportActionCliInputFailure({ command, json, code: 'machine_unavailable', help: null,
             message: `Nothing was added. This Agent can't be installed on ${missing.map(id => JSON.stringify(id)).join(', ')} now: `
-              + 'the computer is unknown, offline, not open to you, or not supported by this Agent. See happier machines list.' });
+              + `the computer is unknown, offline, not open to you, or not supported by this Agent. See ${readCliToolName()} machines list.` });
           return true;
         }
         installOn = selected;

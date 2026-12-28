@@ -29,6 +29,7 @@ import { publishNativeAgentTerminalHostBinding } from './terminalHostBinding';
 import { closeAgentTerminalPresentation, findAgentTerminalPresentation } from '@/terminal/pty/agentTerminals';
 import { projectNativeStartupFailureMessage, readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export function waitForNativeAgentTerminalRemoteDisposition(params: Readonly<{
     signal: AbortSignal;
@@ -572,6 +573,6 @@ function followAfterAttachFailure({ sessionId, code, message, isolatedHostedAtta
                     : 'The Agent’s terminal client could not be opened';
     return {
         type: 'switch' as const,
-        followerNotice: `${publicReason}. Run happier resume again to retry the native terminal.`,
+        followerNotice: `${publicReason}. Run ${readCliToolName()} resume again to retry the native terminal.`,
     };
 }

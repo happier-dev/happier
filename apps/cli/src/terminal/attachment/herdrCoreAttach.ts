@@ -5,6 +5,7 @@ import { runsSession } from '@/integrations/herdrCore/adapter';
 import { createHerdrCoreClient } from '@/integrations/herdrCore/client';
 
 import { createTerminalAttachPlan } from './terminalAttachPlan';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export async function runHerdrCoreAttach(params: Readonly<{
   terminal: NonNullable<Metadata['terminal']>;
@@ -22,7 +23,7 @@ export async function runHerdrCoreAttach(params: Readonly<{
   if (env.HC_TERMINAL_SOCKET?.trim() === plan.socketPath) {
     if (env.HC_TERMINAL_ID?.trim() === plan.terminalId) throw new Error('This terminal already is the session terminal');
     throw new Error(`This session runs in herdr-core terminal ${plan.terminalId}. You are already inside herdr-core: `
-      + 'switch to that terminal in Herdr, or run `happier attach` from a shell outside herdr-core.');
+      + `switch to that terminal in Herdr, or run \`${readCliToolName()} attach\` from a shell outside herdr-core.`);
   }
 
   // hc owns the viewer's resize, detach and reconnect behavior.

@@ -11,13 +11,14 @@ import { classifyServerEndpointError } from '@/api/client/classifyServerEndpoint
 import type { Machine } from '@/api/types';
 import { logger } from '@/ui/logger';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type MachineKeyRefusal = Readonly<{ error: string; errorCode: string; details?: Readonly<{ reason: string }> }>;
 
 function readMachineKeyRefusal(cause: unknown): MachineKeyRefusal {
   if (cause instanceof PairingContentRelinkRequiredError) return { error: cause.message, errorCode: cause.code };
   if (cause instanceof AccountRecipientKeyUnavailableError && cause.reason === 'encryption_setup_required') {
-    return { error: 'Finish encryption setup on a signed-in device, or use your recovery key with `happier auth recovery-key login`.',
+    return { error: `Finish encryption setup on a signed-in device, or use your recovery key with \`${readCliToolName()} auth recovery-key login\`.`,
       errorCode: cause.code, details: { reason: cause.reason } };
   }
   return { error: `Happier on ${hostname()} lost its secure connection. Restart Happier there to connect again.`,

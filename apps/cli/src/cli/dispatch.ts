@@ -29,6 +29,7 @@ import type { EphemeralResolvedServerSelection } from '@/server/serverSelection'
 import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
 import { readCliInvocationOptionArgs } from './invocationOptionArgs';
 import { isFamilyHelpRequest, isTopLevelHelpRequest } from './processArgs';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function isCredentialFreeInvocation(args: readonly string[]): boolean {
   if (isTopLevelVersionRequest(args) || args[0] === 'completion') return true;
@@ -257,8 +258,8 @@ async function refuseImplicitAgentLaunch(args: readonly string[], command: strin
   const word = command && !command.startsWith('-') ? command : null;
   const suggestedCommand = word ? resolveUnknownCommandSuggestion(word) : null;
   const message = word
-    ? `${buildUnknownCommandMessage(word, suggestedCommand)} To start a Session from a script, name the Agent (for example \`happier claude\`) or pass \`--started-by terminal\`.`
-    : 'No command was given. Put options after the command, for example `happier auth status --json`.';
+    ? `${buildUnknownCommandMessage(word, suggestedCommand)} To start a Session from a script, name the Agent (for example \`${readCliToolName()} claude\`) or pass \`--started-by terminal\`.`
+    : `No command was given. Put options after the command, for example \`${readCliToolName()} auth status --json\`.`;
   await reportUnavailableCommand(args, { code: 'unknown_command', command: command ?? null, ...(suggestedCommand ? { suggestedCommand } : {}) }, message);
 }
 

@@ -19,6 +19,7 @@ import {
   useServerProfile,
 } from '@/server/serverProfiles';
 import type { Readable } from 'node:stream';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const MAX_HOME_TARGET_STDIN_BYTES = 64 * 1024;
 const DEFAULT_REMOTE_ENROLLMENT_TIMEOUT_MS = 10 * 60_000;
@@ -182,7 +183,7 @@ export async function handleAuthEnrollRemote(
     return !allowed.has(arg);
   });
   if (unexpected.length > 0) {
-    throw new Error('Unknown auth enroll-remote arguments. Run `happier auth help` for supported flags.');
+    throw new Error(`Unknown auth enroll-remote arguments. Run \`${readCliToolName()} auth help\` for supported flags.`);
   }
   const timeoutMs = parseTimeoutMs(args);
   const deps: EnrollRemoteDeps = {

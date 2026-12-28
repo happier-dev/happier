@@ -4,6 +4,7 @@ import type { ActionCliPresentation } from '@/cli/actions/commandPresentation';
 import { ACTION_CLI_ENVELOPE_KINDS } from '@/cli/actions/commandPresentationMetadata';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import type { CliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function isAwarenessRequest(input: Readonly<Record<string, unknown>>): boolean {
   return input.view === 'awareness';
@@ -39,7 +40,7 @@ function printSessionListContinuation(page: Readonly<{
   if (!cursor && !attentionCursor) return;
 
   const continuation = cursor ? `--cursor ${cursor}` : `--attention-cursor ${attentionCursor}`;
-  const line = `More sessions are available. Run happier session list ${continuation} and keep your other options.`;
+  const line = `More sessions are available. Run ${readCliToolName()} session list ${continuation} and keep your other options.`;
   if (plain) process.stderr.write(`${line}\n`);
   else console.log(line);
 }

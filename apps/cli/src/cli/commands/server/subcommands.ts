@@ -50,6 +50,7 @@ import {
   type ServerSelectionMutationMode,
 } from '../backgroundServiceFollowUp.js';
 import { ACCENT_HEX, cmd, definitionList, fail, neutral, ok, sectionTitle } from '@happier-dev/cli-common/output';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type ServerSubcommandOptions = Readonly<{
   selectionMutationMode?: ServerSelectionMutationMode;
@@ -321,7 +322,7 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     if (!name || !serverUrlRaw) {
       throw new Error(
         [
-          'Non-interactive mode: missing required arguments for `happier server add`.',
+          `Non-interactive mode: missing required arguments for \`${readCliToolName()} server add\`.`,
           'Provide: --name <name> --server-url <home-url> [--local-server-url <url>] [--webapp-url <url>] [--use].',
           'Optional actions: --start-daemon, --install-service.',
         ].join(' '),
@@ -447,7 +448,7 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
     const reach = isLoopbackHttpServerUrl(created.serverUrl) ? 'Only this computer' : 'Only devices on this network';
     console.log(chalk.gray(`  ${reach} can reach ${created.serverUrl}, so other devices can't open this Home there.`));
   }
-  const prefix = `happier --server ${created.id}`;
+  const prefix = `${readCliToolName()} --server ${created.id}`;
   if (shouldUse) {
     console.log(chalk.gray(`  Active Home is now: ${created.serverUrl}`));
     if (created.localServerUrl && created.localServerUrl !== created.serverUrl) {

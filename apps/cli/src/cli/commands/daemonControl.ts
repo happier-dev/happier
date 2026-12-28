@@ -661,7 +661,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const restartSessionRunners = args.includes('--restart-session-runners');
     const stopSessions = args.includes('--kill-sessions');
     if (restartSessionRunners && stopSessions) {
-      const message = '`happier daemon restart --restart-session-runners` cannot be combined with `--kill-sessions`.';
+      const message = `\`${readCliToolName()} daemon restart --restart-session-runners\` cannot be combined with \`--kill-sessions\`.`;
       if (jsonRequested) {
         await printDaemonJson({
           ok: false,
@@ -674,7 +674,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       process.exit(1);
     }
     if (args.includes('--all')) {
-      const message = '`happier daemon restart --all` is not supported yet.';
+      const message = `\`${readCliToolName()} daemon restart --all\` is not supported yet.`;
       if (jsonRequested) {
         await printDaemonJson({
           ok: false,

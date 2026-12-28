@@ -21,6 +21,7 @@ import { matchesServerProfileAddress, resolveServerProfileApiUrl } from '@/confi
 import { resolveActiveHomeHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { HomeClientCertificateUnavailableError, parseHomeClientCertificateFiles, prepareHomeClientCertificateFiles, readHomeHttpsOrigin, type HomeClientCertificateFiles } from './homeClientCertificateFiles';
 import { isSameHomeEndpoint, isSameHomeRoute } from './homeConnectionRoute';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function normalizeServerUrlForEnvId(url: string): string {
   return String(url ?? '').trim().replace(/\/+$/, '');
@@ -149,13 +150,13 @@ export function formatDifferentHomeRefusal(profile: Pick<ServerProfile, 'id' | '
   const refusal = `A different Home answered for the saved entry "${profile.name}". Check that you're reaching the right Home.`;
   // Without a connection record nothing but the sign-in names the old Home. --server refuses such an entry on the local network.
   if (!profile.homeConnectionDescriptor) {
-    return `${refusal} If you replaced it, run "happier server use ${profile.id}", then "happier auth logout", and sign in again.`;
+    return `${refusal} If you replaced it, run "${readCliToolName()} server use ${profile.id}", then "${readCliToolName()} auth logout", and sign in again.`;
   }
   // `server set` also takes a plain http address on the local network, which --server-url refuses.
   const address = `--server-url ${profile.serverUrl}${profile.localServerUrl ? ` --local-server-url ${profile.localServerUrl}` : ''}`;
   // Removing the entry also deletes its sign-in, so nothing of it reaches the new Home.
-  return `${refusal} If you replaced it, run "happier server remove ${profile.id}", `
-    + `then "happier server set ${address}", and sign in again.`;
+  return `${refusal} If you replaced it, run "${readCliToolName()} server remove ${profile.id}", `
+    + `then "${readCliToolName()} server set ${address}", and sign in again.`;
 }
 
 export class ServerProfileDescriptorInvalidError extends Error {
@@ -551,8 +552,8 @@ export async function describeNoActiveHome(): Promise<string> {
     && isServerIdFilesystemSafe(process.env.HAPPIER_ACTIVE_SERVER_ID?.trim() ?? '');
   const instruction = describeServerSelectionRetry(hasEnvironmentSelection);
   return (await listServerProfiles()).length > 0
-    ? `No Home is active now. ${instruction} "happier server use <name>" to choose a saved one.`
-    : `No Home is set up on this computer. ${instruction} "happier setup" to choose one.`;
+    ? `No Home is active now. ${instruction} "${readCliToolName()} server use <name>" to choose a saved one.`
+    : `No Home is set up on this computer. ${instruction} "${readCliToolName()} setup" to choose one.`;
 }
 
 export function getActiveServerProfile(options: Readonly<{ required: false }>): Promise<ServerProfile | null>;

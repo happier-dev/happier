@@ -107,7 +107,7 @@ export function renderDaemonServiceStopOwnershipNote(params: Readonly<{
       lines: [
         ...buildOwnerDetails(owner),
         'A different background service currently owns this relay.',
-        `Use \`happier service stop\` from the currently owning installation, or run \`${readCliToolName()} service status\` to inspect the active owner.`,
+        `Use \`${readCliToolName()} service stop\` from the currently owning installation, or run \`${readCliToolName()} service status\` to inspect the active owner.`,
       ],
     };
   }

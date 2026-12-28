@@ -5,6 +5,7 @@ import type { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/
 import type { StoredCredentials } from '@/persistence';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 class ApiTokenCommandError extends Error {
   constructor(
@@ -19,7 +20,7 @@ class ApiTokenCommandError extends Error {
       api_token_id_conflict: 'The generated token ID already exists. Retry creation to generate a new ID.',
       credential_authentication_evidence_limit: 'This credential has too many authentication facts to copy safely. Re-authenticate with only the required method, then create the token again.',
       credential_authentication_evidence_unavailable: 'This signed-in credential has no current authentication evidence to authorize for unattended Team access. Re-authenticate with the required method, then create the token again.',
-      not_authenticated: 'Run happier auth login for the selected Home first.',
+      not_authenticated: `Run ${readCliToolName()} auth login for the selected Home first.`,
       present_user_required: 'Use a present-user Account sign-in for the selected Home to manage API tokens.',
       api_token_operation_failed: 'The API-token operation failed. Open API tokens in Account settings for the selected Home to review the token list before trying again.',
       cancelled: 'The API-token operation was cancelled before creation began.',
@@ -348,7 +349,7 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       maxPositionals: command === 'revoke' ? 1 : 0,
     });
     const stored = await readStoredCredentials();
-    if (!stored) throw new ApiTokenCommandError('not_authenticated', 'Run happier auth login first.');
+    if (!stored) throw new ApiTokenCommandError('not_authenticated', `Run ${readCliToolName()} auth login first.`);
     if (!hasStoredSessionCredentialProvenance(stored)
       || stored.token.startsWith('hapc_') || parseAccountApiTokenBearerV1(stored.token)) {
       throw new ApiTokenCommandError('present_user_required', 'Use the selected Home’s stored interactive login to manage API tokens.');

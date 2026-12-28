@@ -57,6 +57,7 @@ import {
   withOpenSshLocalPortForward,
   type OpenSshAuth,
 } from '@happier-dev/cli-common/ssh';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type JsonRecord = Record<string, unknown>;
 type RemoteCommandResult = Readonly<{ status: number; stdout: string; stderr: string }>;
@@ -158,7 +159,7 @@ async function resolveLegacyApprovalSelection(
   // the process's active Home. API-token and Session custody remain owned by
   // the normal credential reader; a different saved Home uses its own files.
   const credentials = await readStoredCredentials({ serverId: selected.activeServerId });
-  if (!credentials) throw new Error('Not authenticated. Run `happier auth login` first.');
+  if (!credentials) throw new Error(`Not authenticated. Run \`${readCliToolName()} auth login\` first.`);
   return {
     accountCredentials: credentials,
     target: {

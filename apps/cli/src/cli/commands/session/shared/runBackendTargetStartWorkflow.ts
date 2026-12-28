@@ -13,6 +13,7 @@ import { createSessionCommandExecutor } from './createSessionCommandExecutor';
 import { normalizeSessionStartActionResults } from './sessionStartActionResults';
 import { formatCliActionFailureText, projectCliActionFailure, unwrapCliActionSuccessPayload } from './normalizeActionExecuteResult';
 import { tryHandleApprovalRequestCreated } from './tryHandleApprovalRequestCreated';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /**
  * The one retained "start runs for selected Agent targets" workflow behind
@@ -79,7 +80,7 @@ export async function runBackendTargetStartWorkflow(
       await printJsonEnvelope({ ok: false, kind: workflow.kind, error: { code: 'not_authenticated' } });
       return;
     }
-    console.error(chalk.red('Error:'), 'Not authenticated. Run "happier auth login" first.');
+    console.error(chalk.red('Error:'), `Not authenticated. Run "${readCliToolName()} auth login" first.`);
     process.exit(1);
   }
 

@@ -15,6 +15,7 @@ import type {
   SystemTaskSshConnectionConfig,
 } from '@happier-dev/cli-common/systemTasks';
 import type { SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type RelayHostStatusJson = Readonly<{
   installed: boolean;
@@ -899,7 +900,7 @@ export async function runRelayHostSubcommand(
         }
       }
       console.log(chalk.gray(`  Using ${reachable.url} as this Home’s address.`));
-      if (showCandidates) console.log(chalk.gray('  Run `happier server add` to use a different address.'));
+      if (showCandidates) console.log(chalk.gray(`  Run \`${readCliToolName()} server add\` to use a different address.`));
     }
 
     const installedProfile = resolveInstalledRelayProfileTarget({
@@ -918,7 +919,7 @@ export async function runRelayHostSubcommand(
       : activeProfileBeforeInstall;
     if (!installedProfile && !json) {
       console.log(chalk.yellow('  You can’t sign in to this Home at its plain HTTP address, so it was not selected.'));
-      console.log(chalk.yellow('  Run `happier server add` with an HTTPS address or an address on your private network.'));
+      console.log(chalk.yellow(`  Run \`${readCliToolName()} server add\` with an HTTPS address or an address on your private network.`));
     }
     configMod.reloadConfiguration();
 

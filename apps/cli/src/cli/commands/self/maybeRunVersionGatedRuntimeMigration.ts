@@ -4,6 +4,7 @@ import { resolveBackgroundServiceRepairPlanForCurrentRuntime } from '@/diagnosti
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 
 import { handleServiceRepairCliCommand } from '../service/repair/handleServiceRepairCliCommand';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function normalizeVersionId(value: string | null | undefined): string | null {
   const normalized = String(value ?? '').trim().replace(/^v/i, '');
@@ -78,7 +79,7 @@ export async function maybeRunVersionGatedRuntimeMigration(params: Readonly<{
       ? action.service.mode === 'system'
       : action.mode === 'system');
   if (requiresRootForPlan) {
-    console.warn('Skipping automatic system background-service migration without root privileges. Re-run manually with: sudo happier self migrate --yes');
+    console.warn(`Skipping automatic system background-service migration without root privileges. Re-run manually with: sudo ${readCliToolName()} self migrate --yes`);
     return false;
   }
 

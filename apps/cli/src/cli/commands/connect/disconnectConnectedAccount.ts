@@ -4,6 +4,7 @@ import { dim, ok, warn } from '@happier-dev/cli-common/output';
 import { describeDisconnectCommands, nameConnectedAccountsForCli, resolveChosenAccount } from './chooseConnectedAccount';
 import type { ConnectedAccountDaemonClient } from './connectedAccountDaemonClient';
 import { localizedText, sameService, type ConnectTarget } from './help';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /** Removes one connected account through the same Action as Settings. Every outcome but a finished removal throws. */
 export async function disconnectConnectedAccount(params: Readonly<{
@@ -44,7 +45,7 @@ export async function disconnectConnectedAccount(params: Readonly<{
     return;
   }
   if (result.status === 'outcomeUnknown') {
-    throw new Error(`Happier could not confirm that ${name} was disconnected. Check with: happier connect status`);
+    throw new Error(`Happier could not confirm that ${name} was disconnected. Check with: ${readCliToolName()} connect status`);
   }
   if (result.status === 'removalReviewRequired') {
     throw new Error(`Nothing was removed: other resources still depend on ${name}. Review them in Settings > Connected services.`);

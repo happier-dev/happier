@@ -8,6 +8,7 @@ import type { SessionAgentTerminalOpenResponse, TerminalInputEvent, TerminalStre
 
 import { daemonPost } from '@/daemon/controlHttp';
 import { SESSION_AGENT_TERMINAL_PATH, type SessionAgentTerminalRouteRequest } from '@/daemon/sessionAgentTerminalRoute';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /** Ctrl-] detaches (telnet's escape key): Claude's TUI binds no action to it. */
 export const PTY_ATTACH_DETACH_BYTE = 0x1d;
@@ -139,7 +140,7 @@ export async function runPtyAttach(params: Readonly<{ sessionId: string }>, deps
       let wrote = false;
       for (const frame of read.frames) {
         if (frame.t === 'gap') {
-          fail('Some output could not be displayed. Run happier attach again to redraw the terminal.');
+          fail(`Some output could not be displayed. Run ${readCliToolName()} attach again to redraw the terminal.`);
           return;
         }
         if (frame.t === 'legacyOnly') {

@@ -2,6 +2,7 @@ import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 
 import type { ConnectedAccountDaemonClient } from './connectedAccountDaemonClient';
 import { localizedText, sameService, type ConnectTarget } from './help';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /** Every account of the listed services by its name in the App, plus its email when that is not the name. */
 export async function nameConnectedAccountsForCli(
@@ -75,6 +76,6 @@ export function describeDisconnectCommands(
 ): readonly string[] {
   return accounts.map(({ ref }) => {
     const service = targets.find(target => sameService(target.service, ref.service))?.commandId;
-    return `  happier connect disconnect ${service} --account ${ref.accountId}  ${nameOf(ref).join(' · ')}`;
+    return `  ${readCliToolName()} connect disconnect ${service} --account ${ref.accountId}  ${nameOf(ref).join(' · ')}`;
   });
 }

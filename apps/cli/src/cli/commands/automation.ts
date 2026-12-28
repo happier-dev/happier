@@ -12,6 +12,7 @@ import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import type { StoredCredentials } from '@/persistence';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { fail } from '@happier-dev/cli-common/output';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type AutomationCommandDeps = Readonly<{
   readCredentialsFn: (serverId: string) => Promise<StoredCredentials | null>;
@@ -220,7 +221,7 @@ export async function handleAutomationCommand(
     const { configuration } = await import('@/configuration');
     const credentials = await deps.readCredentialsFn(configuration.activeServerId);
     if (!credentials) {
-      const error = new Error('Not authenticated. Run "happier auth login" first.');
+      const error = new Error(`Not authenticated. Run "${readCliToolName()} auth login" first.`);
       (error as Error & { code?: string }).code = 'not_authenticated';
       throw error;
     }
@@ -269,7 +270,7 @@ export async function handleAutomationCommand(
   const serverApiUrl = resolveServerHttpBaseUrl();
   const credentials = await deps.readCredentialsFn(serverId);
   if (!credentials) {
-    const error = new Error('Not authenticated. Run "happier auth login" first.');
+    const error = new Error(`Not authenticated. Run "${readCliToolName()} auth login" first.`);
     (error as Error & { code?: string }).code = 'not_authenticated';
     throw error;
   }

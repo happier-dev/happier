@@ -1,6 +1,7 @@
 import { compareMachineHosts } from '@happier-dev/protocol/machines/host/normalizeMachineHost';
 
 import type { CliSessionAttachEligibility } from './evaluateCliSessionAttachEligibility';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type AttachIneligibilityCategory =
   | 'unmanaged_terminal'
@@ -44,7 +45,7 @@ export function explainAttachIneligibility(input: Readonly<{
       fullReason: eligibility.reasonCode === 'archived'
         ? 'This session is archived and cannot be attached.'
         : 'This session is no longer active and cannot be attached.',
-      nextStepHint: 'Use `happier resume` to revive a stopped session.',
+      nextStepHint: `Use \`${readCliToolName()} resume\` to revive a stopped session.`,
     };
   }
 
@@ -53,7 +54,7 @@ export function explainAttachIneligibility(input: Readonly<{
       category: 'metadata_unreadable',
       shortReason: 'metadata cannot be decrypted on this machine',
       fullReason: 'This CLI cannot decrypt this session metadata on this machine.',
-      nextStepHint: 'Sign in again with the original device, or run `happier auth pair-remote`.',
+      nextStepHint: `Sign in again with the original device, or run \`${readCliToolName()} auth pair-remote\`.`,
     };
   }
 
@@ -71,7 +72,7 @@ export function explainAttachIneligibility(input: Readonly<{
       category: 'unmanaged_terminal',
       shortReason: 'no managed terminal target',
       fullReason: eligibility.reason,
-      nextStepHint: 'Continue in the Happier app, or run `happier resume <session-id>` again after it stops.',
+      nextStepHint: `Continue in the Happier app, or run \`${readCliToolName()} resume <session-id>\` again after it stops.`,
     };
   }
 
@@ -88,7 +89,7 @@ export function explainAttachIneligibility(input: Readonly<{
       category: 'unmanaged_terminal',
       shortReason: 'started without a terminal',
       fullReason: eligibility.reason,
-      nextStepHint: 'Continue in the Happier app, or run `happier resume <session-id>` after it stops.',
+      nextStepHint: `Continue in the Happier app, or run \`${readCliToolName()} resume <session-id>\` after it stops.`,
     };
   }
 
@@ -118,7 +119,7 @@ export function explainAttachIneligibility(input: Readonly<{
       fullReason: sessionHost
         ? `This session is running on ${sessionHost} and cannot be attached from this computer.`
         : 'Session belongs to another machine and cannot be attached from this computer.',
-      nextStepHint: 'Switch to that machine, or use `happier session list --active` to see all running sessions.',
+      nextStepHint: `Switch to that machine, or use \`${readCliToolName()} session list --active\` to see all running sessions.`,
     };
   }
 
@@ -129,7 +130,7 @@ export function explainAttachIneligibility(input: Readonly<{
         category: 'remote_machine',
         shortReason: `running on ${sessionHost}`,
         fullReason: `This session is running on ${sessionHost} and cannot be attached from this computer.`,
-        nextStepHint: 'Switch to that machine, or use `happier session list --active` to see all running sessions.',
+        nextStepHint: `Switch to that machine, or use \`${readCliToolName()} session list --active\` to see all running sessions.`,
       };
     }
   }
@@ -138,7 +139,7 @@ export function explainAttachIneligibility(input: Readonly<{
     category: 'no_local_state',
     shortReason: 'attachment state not available on this computer',
     fullReason: eligibility.reason || 'No local attachment state is available for this session on this computer.',
-    nextStepHint: 'Start the daemon with `happier daemon start` and retry, or attach from the original terminal.',
+    nextStepHint: `Start the daemon with \`${readCliToolName()} daemon start\` and retry, or attach from the original terminal.`,
   };
 }
 

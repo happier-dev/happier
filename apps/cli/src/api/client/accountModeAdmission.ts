@@ -8,6 +8,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAccountE2eeCustody, readAccountE2eeCustodyForToken, readSignedInHomeIdentityId, readStoredSignInForToken, writeAccountE2eeCustodyForServerId,
   sameStartedSignIn, type AccountE2eeCustodyHolder, type StoredCredentials, type StoredSignIn } from '@/persistence';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /** The shared refusal with recovery guidance for the credential’s scope. */
 export class CliAccountModeDowngradeUnverifiedError extends AccountModeDowngradeUnverifiedError {
@@ -16,7 +17,7 @@ export class CliAccountModeDowngradeUnverifiedError extends AccountModeDowngrade
       ? 'The sign-in service reports this Account as unencrypted, but this computer still holds its active encryption keys. '
         + 'Ask whoever runs this sign-in service to verify the encryption change.'
       : 'The Home reports this Account as unencrypted, but this computer still holds its active encryption keys. '
-        + 'Run `happier auth keep-encryption-keys` to keep them for older encrypted history and continue.');
+        + `Run \`${readCliToolName()} auth keep-encryption-keys\` to keep them for older encrypted history and continue.`);
     this.cause = createActionExecuteFailureError({ ok: false, errorCode: this.code, error: this.message,
       details: { canTryAgain: this.canTryAgain, retryable: this.retryable },
       failureCause: { ...projectActionFailureCauseV1(this, 'account.content.currentness'), errorCode: this.code } });

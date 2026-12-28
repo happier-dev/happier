@@ -8,6 +8,7 @@ import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRi
 
 import { readUpdaterAdmission, UPDATER_ADMISSION_FD_ENV } from '@/cli/runtime/update/updaterAdmission';
 import { spawnWindowsRemoteCliUpdate } from '@/cli/runtime/update/windowsRemoteCliUpdate';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export { REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1 as CLI_UPDATE_SYSTEM_TASK_KIND } from '@happier-dev/protocol/system/tasks/spec';
 
@@ -104,7 +105,7 @@ export function createCliUpdateRemoteTaskKind(deps: Readonly<{
       if (!facts.canUpdateRemotely) {
         throw new SystemTaskExecutionError(
           'cli_remote_update_unsupported',
-          `This machine cannot update its Happier CLI remotely yet. On that machine, run: ${facts.updateCommand ?? 'happier self update'}`,
+          `This machine cannot update its Happier CLI remotely yet. On that machine, run: ${facts.updateCommand ?? `${readCliToolName()} self update`}`,
         );
       }
 
@@ -121,7 +122,7 @@ export function createCliUpdateRemoteTaskKind(deps: Readonly<{
       const spawned = windows
         ? spawnWindowsRemoteCliUpdate({ ...updater, signal: ctx.signal }, deps.runWindowsRegistration)
         : (deps.spawnDetached ?? spawnDetachedNode)({ ...updater, admissionFdEnvName: UPDATER_ADMISSION_FD_ENV });
-      const fallback = facts.updateCommand ?? 'happier self update';
+      const fallback = facts.updateCommand ?? `${readCliToolName()} self update`;
       if (!spawned.started || !spawned.admission) {
         const message = windows
           ? `Windows could not start the scheduled updater. Sign in to Windows as the account running Happier and try again, or run: ${fallback}`

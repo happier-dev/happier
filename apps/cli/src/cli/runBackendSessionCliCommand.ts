@@ -68,6 +68,7 @@ import {
 } from '@/session/runtime/control/sessionControlEnvironment';
 import type { HostPrivateLateSessionEnvironmentResolver } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import type { ProviderSessionRuntimePreferencesResolver } from '@/agent/catalog/types';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type CommonBackendRunOptions = ParsedSessionStartArgs & {
   credentials: StoredCredentials;
@@ -281,7 +282,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
       if (startedBy !== 'daemon' && parsed.unsupportedOptions.length > 0) {
         throw new Error(`Nothing was started. Happier can't use ${[...new Set(parsed.unsupportedOptions)].join(', ')} here${
           parsed.unsupportedOptions.some(option => option === '--resume' || option === '-r') ? ' (resume needs the id of a conversation)' : ''
-        }. Type text that starts with a dash after --, and see happier --help for the options.`);
+        }. Type text that starts with a dash after --, and see ${readCliToolName()} --help for the options.`);
       }
       await (await import('@/session/actions/agentShellAction')).assertAgentShellMayOpenAgent();
       const commandExtraOptions = params.resolveExtraOptions ? params.resolveExtraOptions(params.context.args, parsed) : ({} as Extra);

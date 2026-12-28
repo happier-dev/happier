@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+
 import {
   explainAttachIneligibility,
   resolveDominantAttachIneligibilityCategory,
@@ -19,6 +21,22 @@ function ineligibility(overrides: Partial<Extract<CliSessionAttachEligibility, {
 }
 
 describe('explainAttachIneligibility', () => {
+  it('names the installed command in what to do next', () => {
+    const release = createEnvKeyScope(['HAPPIER_PUBLIC_RELEASE_CHANNEL', 'HAPPIER_CLI_INVOKER_NAME']);
+    release.patch({ HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha', HAPPIER_CLI_INVOKER_NAME: undefined });
+    try {
+      expect(explainAttachIneligibility({
+        eligibility: ineligibility(),
+        metadata: { host: 'leeroy-mbp' },
+        currentMachineHost: 'leeroy-mbp',
+        tmuxAvailable: true,
+        agentAttachStrategy: 'terminal_host',
+      }).nextStepHint).toContain('`halpha daemon start`');
+    } finally {
+      release.restore();
+    }
+  });
+
   it('classifies terminal plan failures separately from provider attach failures', () => {
     const terminal = explainAttachIneligibility({
       eligibility: ineligibility({ reasonCode: 'terminal_not_attachable', reason: 'Session does not include a tmux target.' }),

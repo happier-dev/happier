@@ -1,6 +1,7 @@
 import { createRelayHostEngine } from '@happier-dev/cli-common/relayHost';
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { RelayRuntimeTaskChannel } from '@happier-dev/cli-common/systemTasks';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type LocalRelayMatch = Readonly<{
   url: string;
@@ -80,7 +81,7 @@ export async function resolveLocalRelay(params: Readonly<{
 export async function buildMissingLocalRelayError(explicitChannel: RelayRuntimeTaskChannel | null): Promise<string> {
   const channel = explicitChannel ?? await readCurrentLocalRelayChannel();
   const others = (await listInstalledLocalRelays()).filter((entry) => entry.channel !== channel);
-  const base = `No local relay installed on the ${channel} channel. Run \`happier relay host install --channel ${channel}\` first.`;
+  const base = `No local relay installed on the ${channel} channel. Run \`${readCliToolName()} relay host install --channel ${channel}\` first.`;
   if (others.length === 0) return base;
   const installed = others.map((entry) => `${entry.channel} (${entry.url})`).join(', ');
   return `${base}\nOther installed local relays: ${installed}. Pass --local-channel <stable|preview|dev> to target one explicitly.`;

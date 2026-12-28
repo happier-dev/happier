@@ -8,6 +8,7 @@ import { readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/s
 
 import { HttpStatusError } from '@/api/client/httpStatusError';
 import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type HomeClientCertificateFiles = Readonly<{
   origin: string;
@@ -41,7 +42,7 @@ export function describeHomeCertificateFailure(
   const message = formatHomeCertificateFailureReason(reason);
   if (reason === 'managed_identity_unavailable' || reason === 'handshake_closed') return message;
   return `${message} Replace the certificate and key files, or choose others with `
-    + `\`happier server set --server-id ${serverId} --client-certificate <pem> --client-key <pem>\``
+    + `\`${readCliToolName()} server set --server-id ${serverId} --client-certificate <pem> --client-key <pem>\``
     + (options?.restartServiceAfterChoosingFiles ? ' and then restart the service.' : '.');
 }
 

@@ -3,6 +3,7 @@ import { configuration } from '@/configuration';
 import { stopDaemon } from '@/daemon/controlClient';
 import { restartDaemonAndWait } from '@/daemon/restartDaemonAndWait';
 import { logger } from '@/ui/logger';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /** Starts the background service again whose daemon was stopped, through its own command. */
 async function startServiceAgain(plan: Extract<ServiceDaemonRestartPlan, { kind: 'restart' }>): Promise<boolean> {
@@ -40,7 +41,7 @@ export async function stopDaemonForNewSignIn(signal?: AbortSignal): Promise<() =
     return (await restartDaemonAndWait().catch(() => ({ ok: false }))).ok;
   };
   if (signal?.aborted) {
-    if (!await startAgain()) logger.warn('[AUTH] The daemon did not restart after the cancelled sign-in. Run: happier daemon start');
+    if (!await startAgain()) logger.warn(`[AUTH] The daemon did not restart after the cancelled sign-in. Run: ${readCliToolName()} daemon start`);
     signal.throwIfAborted();
   }
   return startAgain;

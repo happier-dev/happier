@@ -8,6 +8,7 @@ import type * as systemTasks from '@happier-dev/cli-common/systemTasks';
 import type { FeatureId, SystemTaskJsonObject } from '@happier-dev/protocol';
 import type { getActiveServerProfile } from '@/server/serverProfiles';
 import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 let relayAccessRuntimePromise: Promise<Readonly<{
     jsonEnvelope: typeof import('@/cli/output/jsonEnvelope');
@@ -725,7 +726,7 @@ async function cmdConfigure(args: string[]): Promise<void> {
     } else if (shareUrl) {
         console.log(`  ${shareUrl}`);
     } else {
-        console.log(output.warn("Share URL not available yet. Complete the required setup and retry `happier relay access status`."));
+        console.log(output.warn(`Share URL not available yet. Complete the required setup and retry \`${readCliToolName()} relay access status\`.`));
     }
 
 }

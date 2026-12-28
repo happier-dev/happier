@@ -9,6 +9,7 @@ import {
   type CliAccountServiceSetupEntryOutcome,
 } from '@/auth/accountService/cliAccountServiceSetupEntry';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type AuthServiceCommandDeps = Readonly<{
   createSession?: typeof createCliAccountServiceSessionOwner;
@@ -70,7 +71,7 @@ export async function handleAuthServiceCommand(
     const session = createSession({ happyHomeDir: resolveHappyHomeDirFromEnvironment(process.env) });
     const selection = await session.readSelection();
     if (!selection) {
-      console.log('No sign-in service is selected. Run `happier auth service use <endpoint>` to choose one.');
+      console.log(`No sign-in service is selected. Run \`${readCliToolName()} auth service use <endpoint>\` to choose one.`);
       return;
     }
     const presentation = await resolvePresentation({ ...(signal ? { signal } : {}) });
@@ -78,7 +79,7 @@ export async function handleAuthServiceCommand(
       // The pointer is stored, but the service did not verify as the same
       // Account-Service-capable identity it was selected as.
       console.log(`Selected sign-in service: ${selection.endpoint}`);
-      console.log(`This service did not confirm its identity or sign-in role. Re-run \`happier auth service use ${selection.endpoint}\`.`);
+      console.log(`This service did not confirm its identity or sign-in role. Re-run \`${readCliToolName()} auth service use ${selection.endpoint}\`.`);
       process.exitCode = 1;
       return;
     }
@@ -107,7 +108,7 @@ export async function handleAuthServiceCommand(
       return;
     }
     if (!interactive && outcome.kind === 'cancelled') {
-      console.log(`Signing in needs an interactive terminal. Run \`happier auth service use ${endpoint}\` in a terminal.`);
+      console.log(`Signing in needs an interactive terminal. Run \`${readCliToolName()} auth service use ${endpoint}\` in a terminal.`);
     } else {
       console.log(describeUnfinishedSignIn(outcome));
     }

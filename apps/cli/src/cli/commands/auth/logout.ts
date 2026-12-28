@@ -29,6 +29,7 @@ import { resolveStacksRoot } from '@/agent/tools/trace/resolveStackToolTraceDir'
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import { confirmSignInRemoval } from './confirmSignInRemoval';
 import { signOutActiveHome } from './retireActiveHomeSignIn';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 /** Asks one saved Home to sign this device out; true only when the Home confirmed it. */
 async function signOutSavedHome(profile: ServerProfile, signal?: AbortSignal): Promise<boolean> {
@@ -157,7 +158,7 @@ export async function handleAuthLogout(args: string[], signal?: AbortSignal): Pr
         console.log(chalk.gray('  Sessions, Workflows and wakes this device started on other people’s Machines stop.'));
       } else console.log(warn('Signed out locally. Could not confirm sign-out with the Home.'));
     }
-    console.log(chalk.gray(`  Run ${cmd('happier auth login')} to sign in again.`));
+    console.log(chalk.gray(`  Run ${cmd(`${readCliToolName()} auth login`)} to sign in again.`));
   } catch (error) {
     if (isDaemonStopIncompleteError(error)) throw error;
     throw new Error(`Failed to logout: ${error instanceof Error ? error.message : 'Unknown error'}`);

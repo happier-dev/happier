@@ -12,6 +12,7 @@ import { createSessionCommandExecutor } from '../shared/createSessionCommandExec
 import { normalizeSessionStartActionResults } from '../shared/sessionStartActionResults';
 import { throwCliActionFailure, projectCliActionFailure } from '../shared/normalizeActionExecuteResult';
 import { cmd, fail } from '@happier-dev/cli-common/output';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function splitCsv(value: string | null): string[] {
   if (!value) return [];
@@ -66,7 +67,7 @@ export async function cmdSessionReviewStart(
       await printJsonEnvelope({ ok: false, kind: 'session_review_start', error: { code: 'not_authenticated' } });
       return;
     }
-    console.error(fail(`Not signed in. Run ${cmd('happier auth login')} first.`));
+    console.error(fail(`Not signed in. Run ${cmd(`${readCliToolName()} auth login`)} first.`));
     process.exit(1);
   }
 

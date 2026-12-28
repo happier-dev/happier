@@ -22,6 +22,7 @@ import {
 import { tryHandleApprovalRequestCreated } from './shared/tryHandleApprovalRequestCreated';
 import { assertSessionCommandArguments } from './shared/assertSessionCommandArguments';
 import { SESSION_HELP_LINES, SESSION_HISTORY_VALUE_FLAGS } from './shared/sessionCommandUsage';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const SESSION_HISTORY_FOLLOW_POLL_MS = 250;
 const SESSION_HISTORY_USAGE = `Usage: ${SESSION_HELP_LINES.history}`;
@@ -342,7 +343,7 @@ export async function cmdSessionHistory(
       await printJsonEnvelope({ ok: false, kind: 'session_history', error: { code: 'not_authenticated' } });
       return;
     }
-    console.error(fail(`Not signed in. Run ${cmd('happier auth login')} first.`));
+    console.error(fail(`Not signed in. Run ${cmd(`${readCliToolName()} auth login`)} first.`));
     process.exit(1);
   }
 

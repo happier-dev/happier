@@ -50,6 +50,7 @@ import {
   readActionCliServerId,
   resolveActionCliCredentialTarget,
 } from '@/cli/actions/actionServerTarget';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const ACTION_CLI_SOURCE_PATH_FLAG = '--source-path' as const;
 const ACTION_CLI_DESTINATION_PATH_FLAG = '--destination-path' as const;
@@ -445,7 +446,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     deps,
   });
   if ((isUpload || isDownload) && !fixedServer) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`, supportsWait);
-  if (!sessionMcp && !credentials) throw Object.assign(new Error('Not authenticated. Run "happier auth login" first.'), { code: 'not_authenticated' });
+  if (!sessionMcp && !credentials) throw Object.assign(new Error(`Not authenticated. Run "${readCliToolName()} auth login" first.`), { code: 'not_authenticated' });
   if (
     !sessionMcp
     && localInvocation

@@ -58,6 +58,7 @@ import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
 
 import type { CommandContext, CommandHandler } from '@/cli/commandRegistry';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type FetchSessionByIdFn = typeof fetchSessionById;
 type FetchSessionsPageFn = typeof fetchSessionsPage;
@@ -185,7 +186,7 @@ export async function handleResumeCommand(
   const credentials = await readCredentialsFn();
   if (!credentials) {
     console.error(warn('Not authenticated with Happier'));
-    console.error(chalk.gray('  Please run "happier auth login" first'));
+    console.error(chalk.gray(`  Please run "${readCliToolName()} auth login" first`));
     process.exit(1);
   }
   const getAccountEncryptionCurrentnessFn = deps?.getAccountEncryptionCurrentnessFn
@@ -209,7 +210,7 @@ export async function handleResumeCommand(
       if (!canUseInkSelectorFn()) {
         console.error(chalk.red('Error:'), 'Interactive session selection is not available (raw TTY mode not supported).');
         console.log('');
-        console.log('Hint: run `happier session list` and then `happier resume <session-id>`.');
+        console.log(`Hint: run \`${readCliToolName()} session list\` and then \`${readCliToolName()} resume <session-id>\`.`);
         process.exit(1);
       }
 
@@ -371,7 +372,7 @@ export async function handleResumeCommand(
     const url = new URL(`/session/${encodeURIComponent(rawSession.id)}`, configuration.webappUrl);
     console.log(`Started again on ${await readSessionComputerName(credentials, plan.rowModel)}. This terminal does not show it.`);
     console.log(`  Look at it: ${url}`);
-    console.log(`  Write to it: happier session send ${rawSession.id} "<message>"`);
+    console.log(`  Write to it: ${readCliToolName()} session send ${rawSession.id} "<message>"`);
     return;
   }
 
