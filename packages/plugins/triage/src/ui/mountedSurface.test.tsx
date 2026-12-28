@@ -87,7 +87,7 @@ import { TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
 import { TRIAGE_SHELL_LIST_REGION_TEST_ID_V1, TriageListShell } from './shell/root.js';
 import type { PluginUiDataClient, PluginUiCollectionQuerySnapshot } from '@happier-dev/plugin-ui/data';
 import { CORPUS_SOURCE_INSTANCES_COLLECTION, CORPUS_SESSION_LINKS_COLLECTION, CORPUS_USER_MARKS_COLLECTION } from '../corpus/collections/definitions.js';
-import { closeFilters, filterFacetOption, pressFilterFacetOption, pressToolbarMenuItem } from './shell/toolbarMenus.test-support.js';
+import { closeFilters, filterFacetOption, pressFilterFacetOption, pressToolbarMenuItem, toolbarMenuItem } from './shell/toolbarMenus.test-support.js';
 import { TriageMountedUiInputV1Schema, type TriageMountedUiOperationV1 } from '../actions/mountedUiProtocol.js';
 import { invokeTriageMountedUiAction } from './mountedActions.js';
 import { activate, createTriageMountedUiActionHandler } from '../actions/mountedUi.js';
@@ -208,6 +208,7 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
     sourceSettings?: boolean;
     /** Derived from the existing 1,000-row store fixture, not an observed F cardinality. */
     mixedFailureScale?: boolean;
+    statusSort?: boolean;
     /** Source A answers one complete page that asks nothing of the reader. */
     quietFirstPage?: boolean; singleSource?: boolean; coldSourceAdmission?: boolean }> = {}) {
     const { collections, control } = createTestkitCorpusCollections();
@@ -260,6 +261,7 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
                 v: 1,
                 purpose: 'triage-source',
                 displayName: 'Example forge',
+                ...(options.statusSort ? { sortFields: ['status'] } : {}),
                 ...(options.sourceSettings ? { settingsPageId: 'settings' } : {}),
                 kinds: (options.tasks || (options.taskSourceB && source === SOURCE_B)
                     ? [{ id: 'issue', workflowSubject: 'issue', displayName: 'Issue', task: true }]
@@ -1165,6 +1167,27 @@ describe('the mounted PRs & Issues surface', () => {
         await act(async () => { expect(await select(null)).toEqual({ status: 'applied' }); });
         expect(catalogReads()).toBe(readsBeforeClear);
         expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))?.selectedViewId).toBeNull();
+    });
+
+    it('shows why a column sort disables Organize list in the Tasks View menu', async () => {
+        const harness = createHarness({ tasks: true, statusSort: true, singleSource: true });
+        const shell = await mountSurface(renderShellSurface, harness, 'tasks-sorted-organize', sourceContextFixture(harness), {
+            subPath: 'tasks,everyone',
+        });
+        await settleWindow('view', shell);
+
+        const organize = await toolbarMenuItem(shell, 'View', 'menuitem', { name: 'Organize list' });
+        expect(organize.state?.disabled).not.toBe(true);
+        await act(async () => { await shell.press(organize); });
+        await pressToolbarMenuItem(shell, 'View', 'menuitemradio', 'Status: A to Z');
+        await vi.waitFor(() => {
+            expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))?.sort).toEqual({ field: 'status', direction: 'asc' });
+        });
+
+        const reason = 'Choose Newest, Oldest or Smart to arrange your tasks by hand.';
+        const disabled = await toolbarMenuItem(shell, 'View', 'menuitem', { name: `Organize list · ${reason}` });
+        expect(disabled.state?.disabled).toBe(true);
+        await expect(shell.getByText(reason)).resolves.toEqual({ content: reason });
     });
 
     it('reaches assignable status columns through the Tasks page View chooser and returns to its list', async () => {

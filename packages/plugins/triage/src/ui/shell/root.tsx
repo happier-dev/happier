@@ -680,6 +680,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     observeClaimRelease: true,
   });
   const taskAudience = surface.filters.tasks;
+  const taskOrderSorted = taskAudience !== undefined && surface.sort !== undefined;
   const personalTaskOrder = usePersonalTaskOrder(taskAudience !== undefined, window.snapshot.taskProjection, refresh);
   const { doneOpen, collapsedGroups, chooseDoneExpanded } = useTriageTaskGroupDisclosure(taskAudience !== undefined);
   const releasedClaimVersions = React.useMemo(() => sessionActivity.releasedClaims.size === 0 ? undefined
@@ -2280,7 +2281,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     readBlockerName: listPublication.getBlockerName,
     personalTaskOrder: personalTaskOrder.available ? personalTaskOrder.value : null,
     onTaskOrderOutcome: personalTaskOrder.onDropOutcome,
-    sorted: surface.sort !== undefined,
+    sorted: taskOrderSorted,
     onTaskApplied: refresh,
     pinMarks: collectionView === 'board',
   });
@@ -2638,7 +2639,14 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       more={{
         label: viewLabel,
         items: [
-          ...(!organizing ? [{ id: 'organize-list', label: text('plugins.triage.surface.organizeList', 'Organize list') }] : []),
+          ...(!organizing || taskOrderSorted ? [{
+            id: 'organize-list',
+            label: text('plugins.triage.surface.organizeList', 'Organize list'),
+            ...(taskOrderSorted ? {
+              disabled: true,
+              subtitle: text('plugins.triage.tasks.order.sorted', 'Choose Newest, Oldest or Smart to arrange your tasks by hand.'),
+            } : {}),
+          }] : []),
           { id: 'configure-actions', label: text('plugins.triage.surface.actions.configure', 'Configure actions') },
           { id: 'manage-sources', label: text('plugins.triage.surface.sources.manage', 'Manage sources') },
         ],
