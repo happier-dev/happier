@@ -950,6 +950,19 @@ describe('Collection table', () => {
       await press('Column 3', 'ArrowLeft');
       expect(document.activeElement).toBe(named('Column 2'));
       expect(stops()).toEqual(['Column 2', 'Resize Column 2']);
+      act(() => {
+        const control = named('Column 2');
+        const down = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        control.dispatchEvent(down);
+        control.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true }));
+        // jsdom does not dispatch the native button's default click on Enter.
+        if (control.tagName === 'BUTTON' && !down.defaultPrevented) control.click();
+      });
+      expect(onChange).toHaveBeenCalledExactlyOnceWith('c2');
+      await view.update({ sort: { ...sort, key: 'c2' } });
+      await settle();
+      expect(document.activeElement).toBe(named('Column 2'));
+      expect(stops()).toEqual(['Column 2', 'Resize Column 2']);
       await press('Column 2', 'Home');
       expect(document.activeElement?.getAttribute('aria-label')).toBe('Entry');
       expect(stops()).toEqual([]);
@@ -959,7 +972,7 @@ describe('Collection table', () => {
       expect(stops()).toEqual(['Column 12', 'Resize Column 12']);
       await press('Column 12', 'ArrowLeft');
       expect(document.activeElement).toBe(named('Column 11'));
-      expect(onChange).not.toHaveBeenCalled();
+      expect(onChange).toHaveBeenCalledExactlyOnceWith('c2');
       // The edge keeps its own arrows, and leaves the stop on its column.
       act(() => named('Resize Column 12').focus());
       await press('Resize Column 12', 'ArrowRight');
@@ -968,7 +981,7 @@ describe('Collection table', () => {
       // A hidden column hands the stop back to the sorted one.
       await view.update({ anatomy: columns(fields.slice(0, 11)) });
       await settle();
-      expect(stops()).toEqual(['Column 3', 'Resize Column 3']);
+      expect(stops()).toEqual(['Column 2', 'Resize Column 2']);
     } finally {
       view.unmount();
     }

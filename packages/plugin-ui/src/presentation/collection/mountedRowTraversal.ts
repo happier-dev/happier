@@ -35,7 +35,10 @@ function createMountedRowTraversal(rtl: boolean) {
     // Reconcile once after this commit's row refs have attached, including nested groups.
     queueMicrotask(() => {
       queued = false;
-      if (focused && targets.has(focused)) return;
+      if (focused && targets.has(focused)) {
+        setTabStop(focused);
+        return;
+      }
       focused = null;
       const rows = orderedTargets();
       const index = resolveHappierRovingTabStop({ entries: { selectableCount: rows.length },
