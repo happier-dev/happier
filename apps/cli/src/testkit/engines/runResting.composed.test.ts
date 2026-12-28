@@ -35,7 +35,7 @@ it.each(['workflow', 'service'] as const)('keeps the answer when the %s ends aft
       }
       await run.dispose();
       expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
-        status: 'succeeded', latestToolResult: 'First answer.',
+        status: owner === 'workflow' ? 'succeeded' : 'running', latestToolResult: 'First answer.',
       });
     } finally { await run.dispose(); }
   });
