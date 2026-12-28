@@ -313,7 +313,7 @@ describe("Account linked-identity management", () => {
             accountId: member.id,
             provider: provider.id,
             showOnProfile: false,
-        }))).resolves.toBe(true);
+        }))).resolves.toBe("ok");
         await expect(db.accountIdentity.findFirst({ where: { accountId: member.id, provider: provider.id } }))
             .resolves.toMatchObject({ showOnProfile: false });
         const { kind, entityId } = buildAccountIdentitiesChangeV1();
@@ -326,7 +326,7 @@ describe("Account linked-identity management", () => {
             accountId: member.id,
             provider: provider.id,
             showOnProfile: false,
-        }))).resolves.toBe(true);
+        }))).resolves.toBe("ok");
         await expect(identityChange()).resolves.toEqual(firstVisibilityChange);
 
         await db.team.update({

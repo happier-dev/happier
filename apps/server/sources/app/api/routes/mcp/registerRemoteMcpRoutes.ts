@@ -28,7 +28,6 @@ import {
 } from "@happier-dev/protocol/actions/actionSpecs";
 import { isHomeDomainActionIdV1, isHomeDomainActionInputV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { isSignedRootActionSpec } from "@happier-dev/protocol/actions/actionSpecNormalization";
-import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { actionInputValidationFailure } from "@happier-dev/protocol/actions/executor/actionInputValidation";
@@ -134,7 +133,6 @@ function isStandaloneRemoteMcpSpecEligible(spec: ReturnType<typeof getActionSpec
         // still comes from the public Action catalog in readExternalActionRequestPrincipal.
         && (spec.surfaces.api === true || isCustomerReferralActionId(spec.id))
         && spec.surfaces.mcp === true
-        && isActionExecutableFromStandaloneMcp(spec)
     );
 }
 
@@ -674,7 +672,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
  *
  * Delegates authentication to `app.authenticate` (Account API tokens & Account
  * credentials with immediate next-request revocation), tool projection to
- * `isActionExecutableFromStandaloneMcp`, and execution to Home-domain routes
+ * the signed-root Action catalog, and execution to Home-domain routes
  * and `ExternalActionDaemonDispatcher` with zero E2EE decryption on Home.
  */
 export function registerRemoteMcpRoutes(

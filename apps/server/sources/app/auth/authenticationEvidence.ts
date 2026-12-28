@@ -233,10 +233,19 @@ export async function readOAuthAuthenticationEvidenceInTx(
         select: { id: true },
     });
     if (!identity) return undefined;
+    return createOAuthAuthenticationEvidence({ ...input, identityId: identity.id });
+}
+
+export function createOAuthAuthenticationEvidence(input: Readonly<{
+    identityId: string;
+    providerId: string;
+    runtimeFingerprint: string;
+    teamConnectionId?: string;
+}>): readonly AuthTokenAuthenticationEvidenceV1[] {
     return [{
         kind: "provider",
         providerId: input.providerId,
-        identityId: identity.id,
+        identityId: input.identityId,
         runtimeFingerprint: input.runtimeFingerprint,
         ...(input.teamConnectionId ? { teamConnectionId: input.teamConnectionId } : {}),
     }];

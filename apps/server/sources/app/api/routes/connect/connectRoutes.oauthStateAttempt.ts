@@ -13,12 +13,13 @@ export async function deleteOAuthStateAttemptBestEffort(sid: string): Promise<vo
 
 export async function consumeValidOAuthStateAttempt(
     sid: string,
+    preserve?: (value: string) => boolean,
 ): Promise<{ key: string; value: string; expiresAt: Date } | null> {
     const key = oauthStateAttemptKey(sid);
     if (!key || key === "oauth_state_") return null;
 
     const row = await db.repeatKey.findUnique({ where: { key } });
-    if (!row) return null;
+    if (!row || preserve?.(row.value)) return null;
     if (row.expiresAt.getTime() <= Date.now()) {
         await deleteOAuthStateAttemptBestEffort(sid);
         return null;

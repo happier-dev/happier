@@ -2,7 +2,7 @@ import { z } from "zod/mini";
 
 import { type Fastify } from "../../../types";
 import { auth } from "@/app/auth/auth";
-import { readOAuthAuthenticationEvidenceInTx } from "@/app/auth/authenticationEvidence";
+import { createOAuthAuthenticationEvidence } from "@/app/auth/authenticationEvidence";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
 import { isEffectiveHomeAuthMethodActionEnabled, isEffectiveHomeAuthMethodActionEnabledInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { resolveOAuthRuntimeById, resolveRuntimeInTx } from "@/app/auth/providers/identityProviderCatalog";
@@ -80,10 +80,9 @@ export function registerExternalAuthTokenExchangeRoute(app: Fastify) {
             if (currentness.status !== "ready" || currentness.currentness.encryptionMode === "e2ee") {
                 return { error: "restore-required" } as const;
             }
-            const authenticationEvidence = await readOAuthAuthenticationEvidenceInTx(tx, {
-                accountId: identity.accountId, providerId, runtimeFingerprint: current.reference.runtimeFingerprint,
+            const authenticationEvidence = createOAuthAuthenticationEvidence({
+                identityId: identity.id, providerId, runtimeFingerprint: current.reference.runtimeFingerprint,
             });
-            if (!authenticationEvidence) return { error: "not-linked" } as const;
             return { token: await auth.createTokenInTx(tx, identity.accountId, undefined, { signIn: "new", signInMethod: providerId,
                 kind: "account", authority: "present_user", authenticationEvidence,
             }) } as const;

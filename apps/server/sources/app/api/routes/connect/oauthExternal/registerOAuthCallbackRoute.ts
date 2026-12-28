@@ -155,11 +155,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
         if (!sid) {
             return refuseInvalidState();
         }
-        const pendingAttempt = await db.repeatKey.findUnique({ where: { key: `oauth_state_${sid}` } });
-        if (pendingAttempt && isGitHubAppManifestSetupContinuationValue(pendingAttempt.value)) {
-            return refuseInvalidState();
-        }
-        const attempt = await consumeValidOAuthStateAttempt(sid);
+        const attempt = await consumeValidOAuthStateAttempt(sid, isGitHubAppManifestSetupContinuationValue);
         if (!attempt) {
             return refuseInvalidState();
         }

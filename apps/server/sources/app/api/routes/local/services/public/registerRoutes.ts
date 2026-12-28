@@ -417,10 +417,6 @@ async function handleGetStatus(
     reply: RouteReply,
     options: RegisterLocalServicePublicRoutesOptions,
 ): Promise<void> {
-    if (!await isPublicPreviewFeatureEnabled(options, request)) {
-        sendFeatureDisabled(reply);
-        return;
-    }
     if (!options.getStatus) {
         sendError(reply, 503, "public_preview_status_unavailable", "public_status_unavailable");
         return;
@@ -590,10 +586,6 @@ async function handleRevokeExposure(
     reply: RouteReply,
     options: RegisterLocalServicePublicRoutesOptions,
 ): Promise<void> {
-    if (!await isPublicPreviewFeatureEnabled(options, request)) {
-        sendFeatureDisabled(reply);
-        return;
-    }
 
     const exposureId = readExposureId(request);
     if (!exposureId) {
@@ -652,10 +644,6 @@ async function handleAdmitViewer(
     reply: RouteReply,
     options: RegisterLocalServicePublicRoutesOptions,
 ): Promise<void> {
-    if (!await isPublicPreviewFeatureEnabled(options, request)) {
-        sendFeatureDisabled(reply);
-        return;
-    }
     const exposureId = readExposureId(request);
     const viewerAccountId = readString(request.userId);
     if (!exposureId || !viewerAccountId) {

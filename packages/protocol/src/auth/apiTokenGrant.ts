@@ -1,5 +1,5 @@
 import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmissionV1Schema,
-  ApiTokenGrantOriginV1Schema, readApiTokenDeployChoiceV1, withCurrentApiTokenDeployChoiceV1,
+  readApiTokenDeployChoiceV1, withCurrentApiTokenDeployChoiceV1,
   readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1,
   isApiTokenGrantCreationMachineCoveredV1, isApiTokenGrantTargetMemberV1, isApiTokenPlacementWithinTargetsV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
 export * from './apiTokenGrantSchemaV1.js';
@@ -510,7 +510,7 @@ export function isPermissionModeGrantedV1(constraints: CallerInputConstraintsV1,
     && constraints.permissionModes.some((candidate) => parseAgentPermissionIntentV1Alias(candidate) === intent));
 }
 export function isOriginAllowedByApiTokenGrantV1(grant: ApiTokenGrantV1, origin: string): boolean {
-  return ApiTokenGrantOriginV1Schema.safeParse(origin).success && grant.origins.includes(origin);
+  return grant.origins.includes(origin);
 }
 export function resolveApiTokenSessionCapabilityCeilingV1(grant: ApiTokenGrantV1): ReadonlySet<SocketRpcSessionWriteAuthorityV1> {
   if (readApiTokenGrantAvailabilityV1(grant)) return new Set();

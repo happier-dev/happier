@@ -55,7 +55,7 @@ describe('AccountIdentity lifecycle transaction contract', () => {
             accountId: a.id,
             provider: 'email',
             showOnProfile: true,
-        }))).resolves.toBe(false);
+        }))).resolves.toBe('unsupported-provider');
         await expect(db.accountIdentity.findFirstOrThrow({
             where: { accountId: a.id, provider: 'email' },
             select: { showOnProfile: true },
@@ -138,7 +138,7 @@ describe('AccountIdentity lifecycle transaction contract', () => {
         expect(updateCount()).toBe(1);
         await expect(inTx((tx) => setIdentityVisibilityInTx(tx, {
             accountId: a.id, provider: 'mtls', showOnProfile: true,
-        }))).resolves.toBe(false);
+        }))).resolves.toBe('not-connected');
         expect(updateCount()).toBe(1);
         expect((await db.accountIdentity.findUnique({ where: { id: identity.id } }))?.providerLogin).toBe('alice-updated');
         await unlinkIdentity({ accountId: a.id, provider: 'mtls' });

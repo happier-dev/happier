@@ -609,8 +609,9 @@ export async function readIdentityEligibilityStatus(identityId: string): Promise
     return row?.eligibilityStatus ?? null;
 }
 
-export async function setIdentityVisibilityInTx(tx: Tx, input: { accountId: string; provider: string; showOnProfile: boolean }): Promise<boolean> {
-    if (input.provider === 'mtls' || !isAccountIdentityEligibleForGenericPresentation(process.env, input.provider)) return false;
+export async function setIdentityVisibilityInTx(tx: Tx, input: { accountId: string; provider: string; showOnProfile: boolean }): Promise<"ok" | "not-connected" | "unsupported-provider"> {
+    if (!isAccountIdentityEligibleForGenericPresentation(process.env, input.provider)) return 'unsupported-provider';
+    if (input.provider === 'mtls') return 'not-connected';
     await acquireAccountSessionOwnerMetadataFencesInTx(tx, [input.accountId], "content");
     const management = await readIdentityManagementInTx(tx, input);
     if (management && !management.canPublishProfile) {
@@ -622,9 +623,9 @@ export async function setIdentityVisibilityInTx(tx: Tx, input: { accountId: stri
     });
     if (count > 0) {
         await publishIdentityChange(tx, input.accountId);
-        return true;
+        return 'ok';
     }
-    return await tx.accountIdentity.findFirst({ where: identity, select: { id: true } }) !== null;
+    return await tx.accountIdentity.findFirst({ where: identity, select: { id: true } }) ? 'ok' : 'not-connected';
 }
 
 /** Called inside the provider instance's revision-checked delete transaction. */
