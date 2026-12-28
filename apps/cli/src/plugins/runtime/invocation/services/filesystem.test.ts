@@ -27,6 +27,18 @@ describe('plugin invocation filesystem service', () => {
     expect(await service.getPluginDataDirectory({ relativePath: 'config-two' })).not.toBe(path);
   });
 
+  it('reads a plugin that has not stored anything yet as missing files and creates its folder on the first write', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'happier-plugin-data-'));
+    const service = createPluginFileSystemService({ roots: { pluginData: join(base, 'unused'), projects: new Map() },
+      signal: new AbortController().signal, isOccurrenceCurrent: () => true });
+    const file = { root: 'pluginData', relativePath: 'state/project.json' } as const;
+    await expect(service.stat(file)).rejects.toMatchObject({ code: 'plugin_fs_not_found' });
+    await expect(service.readFile(file)).rejects.toMatchObject({ code: 'plugin_fs_not_found' });
+    expect(await readdir(base)).toEqual([]);
+    await service.writeFile(file, new TextEncoder().encode('{}'));
+    await expect(service.readFile(file)).resolves.toEqual(new TextEncoder().encode('{}'));
+  });
+
   it('keeps Machine invocations without a Workspace root distinct from admitted Project roots', async () => {
     const roots = { pluginData: tmpdir(), projects: new Map<string, string>() };
     expect(() => resolvePluginPathWithinRoots(roots, { root: 'workspace', relativePath: 'file' }))

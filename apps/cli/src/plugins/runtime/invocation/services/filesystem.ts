@@ -123,11 +123,12 @@ export function createPluginFileSystemService(params: Readonly<{
     if (path.root === 'workspace') return params.roots.workspace ?? fail('plugin_fs_root_unavailable', 'Workspace root is unavailable');
     return params.roots.projects.get(path.projectId) ?? fail('plugin_fs_root_unavailable', 'Project root is unavailable');
   }
-  function resolveOperationPath(path: PluginPath): { root: string; relativePath: string } {
+  type OperationPath = Readonly<{ kind: PluginPath['root']; root: string; relativePath: string }>;
+  function resolveOperationPath(path: PluginPath): OperationPath {
     const relativePath = normalizedRelativePath(path.relativePath);
     const root = resolve(rootFor(path));
     resolvePluginPathWithinRoots(params.roots, path);
-    return { root, relativePath };
+    return { kind: path.root, root, relativePath };
   }
   // Exact native spelling is the normal path. Only a miss needs the
   // normalization fallback for paths carried between filesystems.
@@ -150,8 +151,12 @@ export function createPluginFileSystemService(params: Readonly<{
     }
     return current;
   }
-  async function resolveNativePath(root: string, relativePath: string, allowMissing: boolean): Promise<string> {
-    await realpath(root).catch(() => fail('plugin_fs_root_unavailable', 'Filesystem root is unavailable'));
+  async function resolveNativePath({ kind, root, relativePath }: OperationPath, allowMissing: boolean): Promise<string> {
+    // A plugin's own folder is made on its first write. Until then its files are missing, not unavailable.
+    if (kind === 'pluginData' && allowMissing) await mkdir(root, { recursive: true });
+    await realpath(root).catch((error: NodeJS.ErrnoException) => kind === 'pluginData' && error.code === 'ENOENT'
+      ? fail('plugin_fs_not_found', 'Filesystem path does not exist')
+      : fail('plugin_fs_root_unavailable', 'Filesystem root is unavailable'));
     const exact = resolve(root, relativePath);
     try {
       await realpath(exact);
@@ -168,8 +173,7 @@ export function createPluginFileSystemService(params: Readonly<{
     async getPluginDataDirectory(input) {
       guard(input?.signal);
       const target = resolveOperationPath({ root: 'pluginData', relativePath: input?.relativePath ?? '' });
-      await mkdir(target.root, { recursive: true });
-      const absolutePath = await resolveNativePath(target.root, target.relativePath, true);
+      const absolutePath = await resolveNativePath(target, true);
       await mkdir(absolutePath, { recursive: true });
       guardCancellation(input?.signal);
       return await realpath(absolutePath);
@@ -199,7 +203,7 @@ export function createPluginFileSystemService(params: Readonly<{
     async readFile(path, options) {
       guard(options?.signal);
       const target = resolveOperationPath(path);
-      const absolutePath = await resolveNativePath(target.root, target.relativePath, false);
+      const absolutePath = await resolveNativePath(target, false);
       const handle = await open(absolutePath, 'r');
       try {
         const info = await handle.stat();
@@ -218,7 +222,7 @@ export function createPluginFileSystemService(params: Readonly<{
       if (!(data instanceof Uint8Array)) fail('plugin_fs_too_large', 'Filesystem write data must be bytes');
       const target = resolveOperationPath(path);
       if (!target.relativePath) fail('plugin_fs_path_denied', 'Filesystem write target must name a file');
-      const absolutePath = await resolveNativePath(target.root, target.relativePath, true);
+      const absolutePath = await resolveNativePath(target, true);
       const existing = await lstat(absolutePath).catch((error: unknown) => {
         if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return null;
         throw error;
@@ -246,7 +250,7 @@ export function createPluginFileSystemService(params: Readonly<{
     async stat(path, options) {
       guard(options?.signal);
       const target = resolveOperationPath(path);
-      const absolutePath = await resolveNativePath(target.root, target.relativePath, false);
+      const absolutePath = await resolveNativePath(target, false);
       const info = await nodeStat(absolutePath);
       if (!info.isFile() && !info.isDirectory()) fail('plugin_fs_unsupported_kind', 'Filesystem entry kind is unsupported');
       guardCancellation(options?.signal);
@@ -255,7 +259,7 @@ export function createPluginFileSystemService(params: Readonly<{
     async list(path, options) {
       guard(options?.signal);
       const target = resolveOperationPath(path);
-      const absolutePath = await resolveNativePath(target.root, target.relativePath, false);
+      const absolutePath = await resolveNativePath(target, false);
       const directoryInfo = await nodeStat(absolutePath);
       if (!directoryInfo.isDirectory()) fail('plugin_fs_unsupported_kind', 'Filesystem entry kind is unsupported');
       const entries = (await readdir(absolutePath, { withFileTypes: true })).filter((entry) => entry.isFile() || entry.isDirectory()).sort((a, b) => a.name.localeCompare(b.name));
@@ -277,7 +281,7 @@ export function createPluginFileSystemService(params: Readonly<{
       guard(options?.signal);
       const target = resolveOperationPath(path);
       if (!target.relativePath) fail('plugin_fs_path_denied', 'Filesystem root cannot be removed');
-      const absolutePath = await resolveNativePath(target.root, target.relativePath, false);
+      const absolutePath = await resolveNativePath(target, false);
       const info = await lstat(absolutePath);
       if (info.isSymbolicLink()) fail('plugin_fs_path_denied', 'Filesystem symlinks cannot be removed through this service');
       if (info.isDirectory() && options?.recursive !== true) {
