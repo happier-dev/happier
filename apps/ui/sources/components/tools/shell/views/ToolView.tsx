@@ -439,15 +439,19 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const showSubtitleInline = timelineDensity === 'compact' || effectiveDetailLevel === 'compact';
     // One place states a failure: the open body's error block when it draws one, otherwise the
     // header summary (a closed or compact card).
-    const bodyStatesError = isBodyVisible && doesToolInlineBodyStateError(
-        resolveToolInlineErrorDisplay({
+    const errorDisplay = React.useMemo(() => statusKind === 'error' && isBodyVisible
+        ? resolveToolInlineErrorDisplay({
             tool: toolForRendering,
             normalizedToolName,
             metadata: props.metadata ?? null,
             permissionDisabledReason: interaction.permissionDisabledReason,
             historicalAgentId,
-        }),
-        { hasSpecificView: Boolean(getToolViewComponent(normalizedToolName)), minimal },
+        })
+        : undefined,
+        [historicalAgentId, interaction.permissionDisabledReason, isBodyVisible, normalizedToolName, props.metadata, statusKind, toolForRendering],
+    );
+    const bodyStatesError = errorDisplay && doesToolInlineBodyStateError(
+        errorDisplay, { hasSpecificView: Boolean(getToolViewComponent(normalizedToolName)), minimal },
     );
     const errorSummary =
         statusKind === 'error' && !bodyStatesError ? (resolveToolErrorSummary(toolForRendering) ?? t('common.error')) : null;
@@ -563,6 +567,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                         ) : null}
                         <ToolInlineBody
                             mode="card"
+                            errorDisplay={errorDisplay}
                             tool={toolForRendering}
                             normalizedToolName={normalizedToolName}
                             metadata={props.metadata}

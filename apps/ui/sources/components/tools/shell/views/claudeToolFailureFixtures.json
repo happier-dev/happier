@@ -1,0 +1,108 @@
+{
+  "mcp": {
+    "reason": "connection refused by sample store",
+    "name": "mcp__files__export",
+    "input": {
+      "folder": "docs",
+      "seconds": 20
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "connection refused by sample store"
+        }
+      ],
+      "_mcp": {
+        "serverId": "files",
+        "toolId": "export"
+      },
+      "_happier": {
+        "v": 3,
+        "protocol": "acp",
+        "provider": "claude",
+        "rawToolName": "mcp__files__export",
+        "canonicalToolName": "mcp__files__export"
+      },
+      "_acp": {}
+    }
+  },
+  "read": {
+    "reason": "File does not exist. Current working directory: /workspace.",
+    "name": "Read",
+    "input": {
+      "file_path": "missing.txt"
+    },
+    "result": {
+      "content": "File does not exist. Current working directory: /workspace.",
+      "tool_use_result": "Error: File does not exist. Current working directory: /workspace.",
+      "file": {
+        "content": "File does not exist. Current working directory: /workspace."
+      },
+      "_happier": {
+        "v": 3,
+        "protocol": "acp",
+        "provider": "claude",
+        "rawToolName": "Read",
+        "canonicalToolName": "Read"
+      },
+      "_acp": {}
+    }
+  },
+  "multiline": {
+    "reason": "connection refused by sample store\nEndpoint: sample store\nThe store stopped responding.\nNo rows were returned.\nThe connection was closed.\nThis query did not finish.\nRetry after the store comes back.\nLast line: contact the store operator.",
+    "name": "mcp__files__export",
+    "input": {
+      "folder": "docs",
+      "seconds": 20
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "connection refused by sample store\nEndpoint: sample store\nThe store stopped responding.\nNo rows were returned.\nThe connection was closed.\nThis query did not finish.\nRetry after the store comes back.\nLast line: contact the store operator."
+        }
+      ],
+      "_mcp": {
+        "serverId": "files",
+        "toolId": "export"
+      },
+      "_happier": {
+        "v": 3,
+        "protocol": "acp",
+        "provider": "claude",
+        "rawToolName": "mcp__files__export",
+        "canonicalToolName": "mcp__files__export"
+      },
+      "_acp": {}
+    }
+  },
+  "structured": {
+    "reason": "connection refused by sample store",
+    "name": "mcp__files__export",
+    "input": {
+      "folder": "docs",
+      "seconds": 20
+    },
+    "result": {
+      "content": "connection refused by sample store",
+      "tool_use_result": {
+        "structuredContent": {
+          "retryable": false
+        }
+      },
+      "_mcp": {
+        "serverId": "files",
+        "toolId": "export"
+      },
+      "_happier": {
+        "v": 3,
+        "protocol": "acp",
+        "provider": "claude",
+        "rawToolName": "mcp__files__export",
+        "canonicalToolName": "mcp__files__export"
+      },
+      "_acp": {}
+    }
+  }
+}

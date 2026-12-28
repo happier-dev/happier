@@ -1,3 +1,4 @@
+import claudeToolFailures from '@/components/tools/shell/views/claudeToolFailureFixtures.json';
 import { describe, expect, it } from 'vitest';
 import type { Message } from '@happier-dev/session-core/messages';
 import { projectTranscriptFindText } from './transcriptFindText';
@@ -95,6 +96,17 @@ describe('projectTranscriptFindText', () => {
         expect(blocks.find((block) => block.id === 'tool-stdout')).toMatchObject({ text: 'visible 😀 result', kind: 'toolBody' });
         expect(blocks.map((block) => block.text).join('\n')).not.toContain('secret-input');
         expect(blocks.map((block) => block.text).join('\n')).not.toContain('secret-result');
+    });
+
+    it.each(['multiline', 'read'] as const)('indexes the complete Claude %s reason and omits the transport record', (kind) => {
+        const { reason, ...call } = claudeToolFailures[kind];
+        const message: Message = {
+            kind: 'tool-call', id: 'tool-row', localId: null, createdAt: 1, children: [],
+            tool: { ...call, state: 'error', description: null, createdAt: 1, startedAt: 1, completedAt: 2 },
+        };
+        const blocks = projectTranscriptFindText(message);
+        expect(blocks.find((block) => block.id === 'tool-error-append')).toMatchObject({ sourceText: reason, kind: 'toolBody' });
+        expect(blocks.map((block) => block.text).join('\n')).not.toMatch(/_happier|_mcp|tool_use_result/);
     });
 
     it('includes the tool structured card and its disclosure title in the activity feed', () => {

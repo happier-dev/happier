@@ -54,6 +54,7 @@ import { ScriptChildPrompt } from './ScriptChildPrompt';
 import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
+import { resolveToolInlineErrorDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
 import { PermissionAnswerOutcomeStatus, ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
 import { readHappierActionCallId } from '@/components/sessions/transcript/references/happierActionToolResult';
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
@@ -346,9 +347,22 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     // A refusal is the product working as designed: its mark stays in the quiet ink, never the failure rose.
     const isRefusal = actionFailure?.outcome === 'refused'
         || formatToolPermissionDecisionLabel(toolForRendering.permission) !== null;
+    const isBodyVisible = inlineDetailLevel !== 'title' && inlineDetailLevel !== 'compact';
+    const errorDisplay = React.useMemo(() => statusKind === 'error' && !shouldHideBodyPermanently && isBodyVisible
+        ? resolveToolInlineErrorDisplay({
+            tool: toolForRendering,
+            normalizedToolName,
+            metadata: props.metadata,
+            permissionDisabledReason: interaction.permissionDisabledReason,
+            historicalAgentId,
+        })
+        : undefined,
+        [historicalAgentId, interaction.permissionDisabledReason, isBodyVisible, normalizedToolName, props.metadata, shouldHideBodyPermanently, statusKind, toolForRendering],
+    );
+    const bodyShowsReason = errorDisplay?.reasonOnly && errorDisplay.append !== null;
     const terminalStatusSummary =
         statusKind === 'error'
-            ? (resolveToolErrorSummary(toolForRendering) ?? t('common.error'))
+            ? (bodyShowsReason ? null : resolveToolErrorSummary(toolForRendering) ?? t('common.error'))
             : statusKind === 'permission_blocked'
                 ? (
                     // Linked decisions use the request's vocabulary, like its card and detail page.
@@ -393,7 +407,6 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             </View>
         ) : (headerRightElements[0] ?? null);
 
-    const isBodyVisible = inlineDetailLevel !== 'title' && inlineDetailLevel !== 'compact';
     const scriptChildApproval = normalizedToolName === 'Script' ? selectScriptChildApprovalRequest({
         requests: props.approvalRequests, sessionId: props.sessionId, messageId: props.messageId,
         parentToolCallId: toolForRendering.id,
@@ -534,6 +547,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                         ) : null}
                         <ToolInlineBody
                             mode="timeline"
+                            errorDisplay={errorDisplay}
                             tool={toolForRendering}
                             normalizedToolName={normalizedToolName}
                             metadata={props.metadata}

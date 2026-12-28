@@ -1,4 +1,6 @@
 import React from 'react';
+import { StyleSheet } from 'react-native';
+import claudeToolFailures from './claudeToolFailureFixtures.json';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -40,7 +42,7 @@ installToolShellCommonModuleMocks({
       overrides: {
         useSetting: createUseSettingMock({
           fallback: (key) =>
-            key === 'toolViewShowDebugByDefault' ? false : null,
+            key === 'toolViewShowDebugByDefault' ? false : key === 'toolViewTapAction' ? 'expand' : null,
         }),
       },
     });
@@ -48,6 +50,9 @@ installToolShellCommonModuleMocks({
 });
 
 const { ToolFullView } = await import('./ToolFullView');
+const { ToolTimelineRow } = await import('./ToolTimelineRow');
+const { ToolInlineBody } = await import('./ToolInlineBody');
+const { resolveToolErrorSummary } = await import('../presentation/resolveToolErrorSummary');
 const { ToolDetailsPageHeader } = await import('../presentation/ToolDetailsPageHeader');
 
 function headerOutcome(screen: Awaited<ReturnType<typeof renderScreen>>): string | undefined {
@@ -141,6 +146,56 @@ const createSessionPendingCall = makeToolCall({
 });
 
 describe('ToolFullView as the tool-details page', () => {
+  // Failure text substituted in the Claude engine host's recorded MCP and Read frames.
+  // Stored results were projected by the SDK extractor, CLI outbound normalizer and App reducer.
+  it.each(['mcp', 'read', 'multiline'] as const)('shows the full Claude %s reason once in the open transcript body', async (kind) => {
+    const { reason, ...call } = claudeToolFailures[kind];
+    const tool = makeToolCall({ ...call, state: 'error' });
+    const screen = await renderScreen(<ToolInlineBody mode="timeline" tool={tool}
+      normalizedToolName={tool.name} metadata={null} messages={[]} detailLevel="full" setHeaderActions={() => {}} />);
+    const body = screen.findByTestId('tool-error-body');
+    expect(screen.getTextContent()).toContain(reason);
+    expect(screen.getTextContent().split(reason)).toHaveLength(2);
+    expect(screen.getTextContent()).not.toContain('"_happier"');
+    expect(StyleSheet.flatten(body?.props.style).maxHeight).toBeUndefined();
+    expect(resolveToolErrorSummary(tool)).toBe(reason.split('\n')[0]);
+  });
+
+  it('moves the MCP reason from the timeline header to the opened body', async () => {
+    const { reason, ...call } = claudeToolFailures.mcp;
+    const tool = makeToolCall({ ...call, state: 'error' });
+    const screen = await renderScreen(<ToolTimelineRow tool={tool} metadata={null} />,
+      createTestSessionTranscriptSource());
+    expect(screen.getTextContent()).toContain(reason);
+    expect(screen.findByTestId('tool-error-body')).toBeNull();
+
+    await screen.pressByTestIdAsync('tool-timeline-row');
+    expect(screen.findByTestId('tool-error-body')).toBeTruthy();
+    expect(screen.getTextContent().split(reason)).toHaveLength(2);
+  });
+
+  it.each(['mcp', 'read'] as const)('shows the Claude %s reason in Open details and retains the record in Debug', async (kind) => {
+    const { reason, ...call } = claudeToolFailures[kind];
+    const tool = makeToolCall({ ...call, state: 'error' });
+    const screen = await renderScreen(<ToolFullView tool={tool} owningMessageId="failed-tool" />);
+    expect(screen.getTextContent().split(reason)).toHaveLength(2);
+    expect(screen.findByTestId('tool-details-debug-body')).toBeNull();
+    expect(screen.getTextContent()).not.toContain('"_happier"');
+    await screen.pressByTestIdAsync('tool-details-debug-toggle');
+    expect(screen.findByTestId('tool-details-debug-body')).toBeTruthy();
+    expect(screen.getTextContent()).toContain('"_happier"');
+    expect(screen.getTextContent()).toContain(kind === 'mcp' ? '"_mcp"' : '"tool_use_result"');
+  });
+
+  it('keeps structured MCP failure facts in the transcript body and Open details', async () => {
+    const tool = makeToolCall({ ...claudeToolFailures.structured, state: 'error' });
+    const screen = await renderScreen(<ToolInlineBody mode="timeline" tool={tool}
+      normalizedToolName={tool.name} metadata={null} messages={[]} detailLevel="full" setHeaderActions={() => {}} />);
+    expect(screen.getTextContent()).toContain('"retryable": false');
+    const details = await renderScreen(<ToolFullView tool={tool} owningMessageId="failed-tool" />);
+    expect(details.getTextContent()).toContain('"retryable": false');
+  });
+
   it('reopens the exact Shell result on reconnect and drops expired output behind the cursor', async () => {
     let connection: 'live' | 'offline' = 'live';
     let expired = false;

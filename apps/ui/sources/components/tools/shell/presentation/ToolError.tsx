@@ -9,7 +9,7 @@ import { useTranscriptFindRow } from '@/components/sessions/transcript/find/Tran
 import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 
 
-export function ToolError(props: { message: string; messageId?: string; blockId?: string }) {
+export function ToolError(props: { message: string; messageId?: string; blockId?: string; unclamped?: boolean }) {
     const { theme } = useUnistyles();
     const { isToolUseError, text: displayMessage } = resolveToolErrorDisplay(props.message);
     const find = useTranscriptFindRow(props.messageId);
@@ -25,7 +25,7 @@ export function ToolError(props: { message: string; messageId?: string; blockId?
     }, [mutateLayout, props.blockId, props.messageId, revealId]);
     
     return (
-        <View testID="tool-error-body" style={[styles.errorContainer, isToolUseError && styles.toolUseErrorContainer, expanded && { maxHeight: undefined, overflow: 'visible' }]}>
+        <View testID="tool-error-body" style={[styles.errorContainer, isToolUseError && styles.toolUseErrorContainer, (expanded || props.unclamped) ? styles.unclamped : styles.clamped]}>
             {isToolUseError && (
                 <Icon name="warning" size={16} color={theme.colors.state.warning.foreground} />
             )}
@@ -47,8 +47,13 @@ const styles = StyleSheet.create((theme) => ({
         borderWidth: 1,
         borderColor: theme.colors.state.danger.border,
         marginBottom: theme.space.s12,
+    },
+    clamped: {
         maxHeight: 115,
         overflow: 'hidden',
+    },
+    unclamped: {
+        overflow: 'visible',
     },
     toolUseErrorContainer: {
         backgroundColor: theme.colors.state.danger.background,

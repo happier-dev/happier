@@ -27,7 +27,7 @@ import { parseToolUseError } from '@/utils/errors/toolErrorParser';
 import { t } from '@/text';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
-import { isSubAgentRunErrorResult, resolveToolInlineErrorDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
+import { isSubAgentRunErrorResult, resolveToolInlineErrorDisplay, type ToolInlineErrorDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 import { useHistoricalTranscriptAgentId } from '@/components/sessions/transcript/attribution/SessionTranscriptAgentAttributionContext';
@@ -119,6 +119,7 @@ export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
         permissionDisabledReason?: TranscriptPermissionDisabledReason;
     };
     findBodyBlockId?: string;
+    errorDisplay?: ToolInlineErrorDisplay;
     detailLevel: 'summary' | 'full';
     executionRun?: ExecutionRunPromptResponseTarget;
     /** The row shows a declined request's card for this call: that card says what was asked and that the person said no. */
@@ -163,7 +164,7 @@ export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
         minimal = true;
     }
 
-    const errorDisplay = resolveToolInlineErrorDisplay({
+    const errorDisplay = props.errorDisplay ?? resolveToolInlineErrorDisplay({
         tool,
         normalizedToolName,
         metadata: props.metadata ?? null,
@@ -233,6 +234,7 @@ export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
                     {errorDisplay.append && (
                         <ToolError
                             message={errorDisplay.append}
+                            unclamped={errorDisplay.reasonOnly}
                             messageId={props.messageId}
                             blockId="tool-error-append"
                         />
@@ -280,6 +282,7 @@ export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
                 <ToolSectionSpacingProvider spacing={sectionSpacing}>
                     <ToolError
                         message={errorDisplay.generic ?? ''}
+                        unclamped={errorDisplay.reasonOnly}
                         messageId={props.messageId}
                         blockId="tool-error-append"
                     />

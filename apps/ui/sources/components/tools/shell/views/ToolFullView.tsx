@@ -341,7 +341,8 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         );
     }
 
-    const structuredPage = usesStructuredToolDetailsPage(normalizedToolName);
+    const structuredPage = usesStructuredToolDetailsPage(normalizedToolName)
+        || (normalizedToolName === 'Read' && toolForRendering.state === 'error');
     const page = (
         <ItemList testID="tool-details-page">
             {renderedHeader}

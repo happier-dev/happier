@@ -25,6 +25,7 @@ import {
   resolveToolCallOutcome,
 } from '@/components/tools/shell/presentation/resolveToolCallOutcome';
 import { ToolError } from '@/components/tools/shell/presentation/ToolError';
+import { resolveToolErrorDetailsDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
 import type { DeclinedApprovalDisposition } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
@@ -208,23 +209,21 @@ const GenericToolCallDetailsSections = React.memo(
           : null,
       [failure],
     );
-    const showRawErrorResult =
+    const showErrorResult =
       !expiredOutput
       && !failure
       && outcome.kind === 'status'
       && outcome.indicator === 'error'
       && tool.result != null
       && !formatToolPermissionDecisionLabel(tool.permission);
-    const rawErrorResultMessage = React.useMemo(() => {
-      if (!showRawErrorResult) return null;
-      return typeof tool.result === 'string'
-        ? tool.result
-        : JSON.stringify(tool.result, null, 2);
-    }, [showRawErrorResult, tool.result]);
+    const errorResultDisplay = React.useMemo(() => {
+      if (!showErrorResult) return null;
+      return resolveToolErrorDetailsDisplay(tool.result);
+    }, [showErrorResult, tool.result]);
     const showDecodedResult =
       !expiredOutput
       && !failure
-      && !showRawErrorResult
+      && !showErrorResult
       && !pending
       && !approvalRequest
       && !resultFields
@@ -281,13 +280,13 @@ const GenericToolCallDetailsSections = React.memo(
             />
             {failureTechnicalLines ? <ApprovalTechnicalDetails lines={failureTechnicalLines} /> : null}
           </ItemGroup>
-        ) : showRawErrorResult && rawErrorResultMessage !== null ? (
+        ) : showErrorResult && errorResultDisplay !== null ? (
           <ItemGroup
             title={t('tools.fullView.error')}
             testID="tool-details-error"
           >
             <SectionContentRow>
-              <ToolError message={rawErrorResultMessage} />
+              <ToolError message={errorResultDisplay.text} unclamped={errorResultDisplay.reasonOnly} />
             </SectionContentRow>
           </ItemGroup>
         ) : pending ? (
