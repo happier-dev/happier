@@ -1,18 +1,22 @@
 import * as React from 'react';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1, SessionOwnerMetadataV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { storage } from '@/sync/domains/state/storageStore';
 import { encodeBase64 } from '@/encryption/base64';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 
-import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { pressTestInstanceAsync, renderScreen as renderAppScreen, standardCleanup } from '@/dev/testkit';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { Text } from '@/components/ui/text/Text';
@@ -35,24 +39,82 @@ vi.mock('expo-router', async () => {
     return { ...module, useRouter: () => { throw new Error('Worker card has no Expo navigator'); } };
 });
 // Substitute HTTP and machine transport only; inline Artifact reads stay real.
-const readerBoundaries = vi.hoisted(() => ({ fetch: vi.fn(), machineRpc: vi.fn() }));
-vi.mock('@/utils/system/runtimeFetch', () => ({
-    runtimeFetch: (...args: unknown[]) => readerBoundaries.fetch(...args),
-    runtimeFetchManualResponse: (...args: unknown[]) => readerBoundaries.fetch(...args),
+const readerBoundaries = vi.hoisted(() => ({
+    hostFetch: vi.fn<(url: unknown, init?: RequestInit) => Response | undefined>(),
+    fetch: vi.fn(),
+    machineRpc: vi.fn(),
 }));
+vi.mock('@/utils/system/runtimeFetch', () => {
+    const fetch = async (url: unknown, init?: RequestInit, ...args: unknown[]) =>
+        readerBoundaries.hostFetch(url, init) ?? readerBoundaries.fetch(url, init, ...args);
+    return { runtimeFetch: fetch, runtimeFetchManualResponse: fetch };
+});
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
     (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(readerBoundaries.machineRpc));
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
-afterEach(async () => { await standardCleanup(); readerBoundaries.fetch.mockReset(); readerBoundaries.machineRpc.mockReset(); vi.restoreAllMocks(); });
+let restoreHomeStorage: (() => Promise<void>) | undefined;
+afterEach(async () => {
+    standardCleanup();
+    await restoreHomeStorage?.();
+    restoreHomeStorage = undefined;
+    readerBoundaries.hostFetch.mockReset();
+    readerBoundaries.fetch.mockReset();
+    readerBoundaries.machineRpc.mockReset();
+    vi.restoreAllMocks();
+});
+
+const accountFeatures = { features: {}, capabilities: { accountStoredContentCompatibility: {
+    v: 1,
+    minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+    currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+    declarationTransport: 'http-header-and-socket-auth-v1',
+} } };
+
+async function signInToSavedHomes(activeServerId: string, ...otherServerIds: string[]) {
+    const storage = installLocalStorageMock();
+    const locks = installWebLockManagerMock();
+    restoreHomeStorage = async () => {
+        locks.restore();
+        storage.restore();
+        await seedPersistedHomeProfilesForTests({ activeServerId: '', profiles: [] });
+    };
+    const profiles = [activeServerId, ...otherServerIds].map(id => ({
+        id, name: id, serverUrl: `https://${id}.example.test`, createdAt: 1, updatedAt: 1, lastUsedAt: 1,
+    }));
+    await seedPersistedHomeProfilesForTests({ activeServerId, profiles });
+    // The hosted Board reads its Home and Account state on mount. All other HTTP still goes to the card's read spy.
+    readerBoundaries.hostFetch.mockImplementation((url, init) => {
+        const target = new URL(String(url));
+        if ((init?.method ?? 'GET') !== 'GET' || !profiles.some(profile => profile.serverUrl === target.origin)) return;
+        switch (target.pathname) {
+            case '/v1/auth/ping': return Response.json({});
+            case '/v1/features':
+            case '/v1/features/authenticated': return Response.json(accountFeatures);
+            case '/v1/account/encryption/currentness': return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        }
+    });
+    for (const { id, serverUrl } of profiles) {
+        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: id }, {
+            token: createAccountTokenForTests(`viewer-${id}`, { currentAccount: true }),
+        })).toBe(true);
+    }
+}
 
 // The destination loads a Session's scope on demand; the App has it before a card is drawn.
 await import('@/components/sessions/viewer/SessionViewerDestinationScope');
 
+function renderScreen(element: React.ReactElement) {
+    return renderAppScreen(element, {
+        wrapper: ({ children }) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider>,
+    });
+}
+
 describe('WorkerUpdateCard deliverable readers', () => {
     it('renders reported evidence and notes without reading any deliverable bodies', async () => {
+        await signInToSavedHomes('source-home');
         const update: WorkerUpdateV1 = {
             v: 1, workerKind: 'execution_run', workerId: 'worker', ownerState: 'succeeded', wake: 'finished',
             headline: 'Worker report', result: 'Ready for review', canInspect: false,
@@ -65,7 +127,7 @@ describe('WorkerUpdateCard deliverable readers', () => {
             deviations: 'Used the existing fixture.', nextStep: 'Review the preview.',
         };
         const screen = await renderScreen(
-            <DestinationInstanceHost tabId="closed-evidence" ref={{ kind: 'session', params: { id: 'lead' } }}
+            <DestinationInstanceHost tabId="closed-evidence" ref={{ kind: 'session', params: { id: 'lead', serverId: 'source-home' } }}
                 pathname="/session/lead" focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
                 <AppSessionTranscriptSourceProvider sessionId="lead" serverId="source-home">
                     <WorkerUpdateCard update={update} serverId="source-home" />
@@ -98,12 +160,7 @@ describe('WorkerUpdateCard deliverable readers', () => {
         readerBoundaries.fetch.mockImplementation(async (url: unknown) => {
             const target = new URL(String(url));
             if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
-            if (target.pathname === '/v1/features' || target.pathname === '/v1/features/authenticated') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
-                v: 1,
-                minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-                declarationTransport: 'http-header-and-socket-auth-v1',
-            } } });
+            if (target.pathname === '/v1/features' || target.pathname === '/v1/features/authenticated') return json(accountFeatures);
             expect(target.origin).toBe(home.serverUrl);
             if (target.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
             if (target.pathname === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
@@ -141,7 +198,7 @@ describe('WorkerUpdateCard deliverable readers', () => {
             deliverables: [{ kind, artifactId }],
         };
         const screen = await renderScreen(
-            <DestinationInstanceHost tabId="deliverables" ref={{ kind: 'session', params: { id: 'lead' } }}
+            <DestinationInstanceHost tabId="deliverables" ref={{ kind: 'session', params: { id: 'lead', serverId: home.id } }}
                 pathname="/session/lead" focused visible navigation={{ push, replace: () => {}, back: () => {} }}>
                 <AppSessionTranscriptSourceProvider sessionId="lead" serverId={home.id}>
                     <WorkerUpdateCard update={update} serverId={home.id} />
@@ -175,6 +232,8 @@ describe('WorkerUpdateCard deliverable readers', () => {
 });
 
 describe('WorkerUpdateCard hosted navigation', () => {
+    beforeEach(() => signInToSavedHomes('server', 'source-home', 'server-0', 'server-1'));
+
     it('opens a workspace reference through the source Home file route without a separate card read', async () => {
         const push = vi.fn();
         const update: WorkerUpdateV1 = {
@@ -183,7 +242,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
             deliverables: [{ kind: 'workspace_file', sessionId: 'worker', path: 'docs/result.md' }],
         };
         const screen = await renderScreen(
-            <DestinationInstanceHost tabId="file-reference" ref={{ kind: 'session', params: { id: 'lead' } }}
+            <DestinationInstanceHost tabId="file-reference" ref={{ kind: 'session', params: { id: 'lead', serverId: 'source-home' } }}
                 pathname="/session/lead" focused visible navigation={{ push, replace: () => {}, back: () => {} }}>
                 <AppSessionTranscriptSourceProvider sessionId="lead" serverId="source-home">
                     <WorkerUpdateCard update={update} serverId="source-home" />
@@ -206,7 +265,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
             result: JSON.stringify({ filesChanged: 3, summary: 'Release notes drafted' }), canInspect: false,
         };
         const screen = await renderScreen(
-            <DestinationInstanceHost tabId="tab" ref={{ kind: 'session', params: { id: 'lead' } }}
+            <DestinationInstanceHost tabId="tab" ref={{ kind: 'session', params: { id: 'lead', serverId: 'server' } }}
                 pathname="/session/lead" focused visible
                 navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
                 <AppSessionTranscriptSourceProvider sessionId="lead" serverId="server">
@@ -247,7 +306,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
         const moves: string[] = [];
         const store = createTranscriptFindRowStore();
         const screen = await renderScreen(<TranscriptRowLayoutMutationProvider value={(move) => { moves.push(move.reason); }}>
-            <TranscriptFindProvider store={store}><StructuredFindMessageProvider messageId="report"><DestinationInstanceHost tabId="lead" ref={{ kind: 'session', params: { id: 'lead' } }}
+            <TranscriptFindProvider store={store}><StructuredFindMessageProvider messageId="report"><DestinationInstanceHost tabId="lead" ref={{ kind: 'session', params: { id: 'lead', serverId: 'server' } }}
                 pathname="/session/lead" focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {} }}><AppSessionTranscriptSourceProvider sessionId="lead" serverId="server">
                 <WorkerUpdateCard update={update} />
             </AppSessionTranscriptSourceProvider></DestinationInstanceHost></StructuredFindMessageProvider></TranscriptFindProvider>
@@ -287,7 +346,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
             transcriptPointer: { kind: 'session', sessionId: 'review-worker' },
         };
         const card = (children?: React.ReactNode) => (
-            <DestinationInstanceHost tabId="review-tab" ref={{ kind: 'session', params: { id: 'parent' } }}
+            <DestinationInstanceHost tabId="review-tab" ref={{ kind: 'session', params: { id: 'parent', serverId: 'server' } }}
                 pathname="/session/parent" focused visible
                 navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
                 <AppSessionTranscriptSourceProvider sessionId="parent" serverId="server">
@@ -314,7 +373,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
             transcriptPointer: { kind: 'session', sessionId: 'sess_raw_worker_7f3', seq: 4127 },
         };
         const screen = await renderScreen(
-            <DestinationInstanceHost tabId="tab" ref={{ kind: 'session', params: { id: 'lead' } }}
+            <DestinationInstanceHost tabId="tab" ref={{ kind: 'session', params: { id: 'lead', serverId: 'server' } }}
                 pathname="/session/lead" focused visible
                 navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
                 <AppSessionTranscriptSourceProvider sessionId="lead" serverId="server">
@@ -349,7 +408,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
                 : { kind: 'execution_run', sessionId: 'lead', runId: 'run_raw_91c' },
         } as WorkerUpdateV1;
         const screen = await renderScreen(
-            <DestinationInstanceHost tabId="kind-tab" ref={{ kind: 'session', params: { id: 'lead' } }}
+            <DestinationInstanceHost tabId="kind-tab" ref={{ kind: 'session', params: { id: 'lead', serverId: 'server' } }}
                 pathname="/session/lead" focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
                 <AppSessionTranscriptSourceProvider sessionId="lead" serverId="server">
                     <WorkerUpdateCard update={update} serverId="server" />
@@ -372,7 +431,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
                     transcriptPointer: { kind: 'session', sessionId: `child-${index}` },
                 };
                 return <DestinationInstanceHost key={index} tabId={`tab-${index}`}
-                    ref={{ kind: 'session', params: { id: `parent-${index}` } }}
+                    ref={{ kind: 'session', params: { id: `parent-${index}`, serverId: `server-${index}` } }}
                     pathname={`/session/parent-${index}`} focused={index === 0} visible
                     navigation={{ push, replace: () => {}, back: () => {} }}>
                     <AppSessionTranscriptSourceProvider sessionId={`parent-${index}`} serverId={`server-${index}`}>
