@@ -175,18 +175,26 @@ export async function gitRemotePull(input: { context: ScmBackendContext; request
     return response;
 }
 
+function targetsUpstream(branch: ScmWorkingSnapshot['branch'], target: RemoteTarget | undefined): boolean {
+    if (!target?.branch) return false;
+    const { upstream, upstreamTarget } = branch;
+    return upstreamTarget
+        ? upstreamTarget.remote === target.remote && upstreamTarget.branch === target.branch
+        : upstream === `${target.remote}/${target.branch}`;
+}
+
 /**
  * A request that names the branch the checked-out one follows means the checked-out work, also when the two
  * names differ. Git would read the bare name as a local branch. Following the default branch stays as it was:
  * a branch started from it must not land there.
  */
 function resolveFollowedBranchPushTarget(snapshot: ScmWorkingSnapshot, request: ScmRemoteRequest) {
-    const { detached, head, upstream, upstreamTarget } = snapshot.branch;
+    const { detached, head } = snapshot.branch;
     const { remote } = request;
     const branch = request.branch?.replace(/^refs\/heads\//, '');
     if (detached || !head || !remote || !branch || branch === head || request.pushMode === 'force_with_lease') return null;
-    const follows = upstreamTarget ? upstreamTarget.remote === remote && upstreamTarget.branch === branch : upstream === `${remote}/${branch}`;
-    return follows && branch !== snapshot.repo.defaultBranch ? { remote, branch } : null;
+    const target = { remote, branch };
+    return branch !== snapshot.repo.defaultBranch && targetsUpstream(snapshot.branch, target) ? target : null;
 }
 
 export async function gitRemotePush(input: { context: ScmBackendContext; request: ScmRemoteRequest; signal?: AbortSignal }): Promise<ScmRemoteResponse> {
@@ -199,7 +207,7 @@ export async function gitRemotePush(input: { context: ScmBackendContext; request
     const snapshot = snapshotResponse.snapshot;
     const headTarget = resolveScmReviewBranchPushTarget(snapshot, request) ?? resolveFollowedBranchPushTarget(snapshot, request);
     const target = headTarget ?? await resolveTarget(context, request, snapshot, 'push');
-    const guard = evaluateRemoteMutationPreconditions({ kind: 'push', snapshot, request, hasExplicitRemoteOrBranch: Boolean(request.remote || request.branch), behindAppliesToTarget: (!request.remote && !request.branch) || Boolean(target?.branch && snapshot.branch.upstream === `${target.remote}/${target.branch}`) });
+    const guard = evaluateRemoteMutationPreconditions({ kind: 'push', snapshot, request, hasExplicitRemoteOrBranch: Boolean(request.remote || request.branch), behindAppliesToTarget: targetsUpstream(snapshot.branch, target) });
     if (!guard.ok) return failure(guard.errorCode, guard.error);
     if (request.pushMode !== 'force_with_lease') {
         if (!target) return failure(SCM_OPERATION_ERROR_CODES.REMOTE_UPSTREAM_REQUIRED, 'Cannot resolve configured push remote');

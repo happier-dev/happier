@@ -384,6 +384,34 @@ describe('Git remote policy at the real repository boundary', { timeout: 30_000 
         });
     });
 
+    it('pushes to a configured fork while behind the pull upstream', async () => {
+        await withRepository(async ({ cwd, writer, context }) => {
+            const fork = join(cwd, '..', 'fork.git');
+            await git(cwd, 'init', '--bare', fork);
+            await git(cwd, 'remote', 'add', 'fork', fork);
+            await git(cwd, 'push', 'fork', 'main');
+            await incoming(writer);
+            await git(cwd, 'fetch', 'origin');
+            const upstream = await git(writer, 'rev-parse', 'HEAD');
+            await git(cwd, 'commit', '--allow-empty', '-m', 'local change');
+            const head = await git(cwd, 'rev-parse', 'HEAD');
+
+            const sameTarget = await runWithRealGitScmRuntime(() => gitRemotePush({ context, request: {} }));
+            expect(sameTarget).toMatchObject({ success: false, errorCode: 'REMOTE_NON_FAST_FORWARD' });
+            expect(sameTarget.stderr).toBeUndefined();
+
+            await git(cwd, 'config', 'branch.main.pushRemote', 'fork');
+            const result = await runWithRealGitScmRuntime(() => gitRemotePush({ context, request: {} }));
+            expect(result.success).toBe(true);
+            expect(await git(fork, 'rev-parse', 'refs/heads/main')).toBe(head);
+
+            const namedUpstream = await runWithRealGitScmRuntime(() => gitRemotePush({ context, request: { remote: 'origin', branch: 'main' } }));
+            expect(namedUpstream).toMatchObject({ success: false, errorCode: 'REMOTE_NON_FAST_FORWARD' });
+            expect(namedUpstream.stderr).toBeUndefined();
+            expect(await git(cwd, 'ls-remote', 'origin', 'refs/heads/main')).toContain(upstream);
+        });
+    });
+
     it('reconciles the configured push remote when it differs from the pull upstream', async () => {
         await withRepository(async ({ cwd, context }) => {
             const publishRemote = join(cwd, '..', 'publish.git');
