@@ -270,7 +270,7 @@ export function useCapabilityScope(place: ScopePlace, options?: Readonly<{ query
           rules: item.rules,
           hasRuleHere: isHere(item.rules, place),
           status,
-          masked: maskedOn !== undefined,
+          masked: place.t === 'machine' && maskedOn !== undefined,
         };
       }),
     [library.items, library.usageObservedSince, maskedHere, open, place],

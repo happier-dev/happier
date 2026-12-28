@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ArtifactNotFound } from '@/components/artifacts/ArtifactNotFound';
 import { homeShareLinkPath } from '@/components/artifacts/homeShareLinkPath';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
@@ -394,6 +395,19 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
           title={detail.locked.title}
           reason={detail.locked.body}
           action={{ label: t('common.retry'), onPress: detail.retry }}
+        />
+      </ItemList>
+    );
+  }
+
+  if (detail.status === 'not_found' && !read) {
+    return (
+      <ItemList>
+        <PageHeader testID="skill.detail.header" title={t('capabilities.store.kindWord.skill')} />
+        <ArtifactNotFound
+          testID="skill.detail.notFound"
+          ownPage={false}
+          action={{ label: t('common.back'), onPress: () => router.replace(SKILLS_COLLECTION_ROUTE) }}
         />
       </ItemList>
     );

@@ -111,6 +111,22 @@ describe('SkillDetailScreen when the library cannot be read', () => {
     expect(screen.findByTestId('skill.detail.banner')).toBeNull();
   });
 
+  it('ends a deleted Skill bookmark with a way back to Skills', async () => {
+    const catalog = createPromptLibraryCatalogBoundary();
+    fixture = await createPlainArtifactHomeFixture('https://skill-bookmark-missing.test', {
+      serverFeatures: createRootLayoutFeaturesResponse(),
+      handleRequest: async (path, init) => path === '/v2/account/settings/history'
+        ? Response.json({ snapshots: [] }) : catalog.handle(path, init),
+    });
+    storage.setState({ isDataReady: true, artifactsLoaded: true });
+
+    const screen = await renderScreen(<SkillDetailScreen skillId="deleted-skill" />);
+    await vi.waitFor(() => expect(screen.findByTestId('skill.detail.notFound')).not.toBeNull(), { timeout: 5000 });
+    expect(screen.findByTestId('skill.detail.loading')).toBeNull();
+    await screen.pressByTestIdAsync('skill.detail.notFound-action');
+    expect(navigation.replace).toHaveBeenLastCalledWith('/settings/skills');
+  });
+
   it('says why an Account with Home-managed storage cannot open a Team Skill, and opens it when the Home serves it', async () => {
     const catalog = createPromptLibraryCatalogBoundary();
     let locked: ReturnType<typeof createLockedArtifactHttpHandler> | null = null;

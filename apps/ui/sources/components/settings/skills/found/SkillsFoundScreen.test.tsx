@@ -141,6 +141,36 @@ it('keeps last-known rows offline without automatic scans, but Check again reach
     } finally { await standardCleanup(); await home.dispose(); }
 });
 
+it('offers a per-machine retry when a previously empty Skill scan fails', async () => {
+    const home = await createSkillsSurfaceHarness('https://skills-found-empty-rescan.test');
+    try {
+        await prepareWarmCacheEncryptionKey();
+        const empty = { ...result, items: [] };
+        const nl2 = home.storage.getState().machines.nl2!;
+        home.storage.getState().applyMachines([nl2], true, { sourceServerId: home.scope.serverId, sourceAccountId: home.scope.accountId });
+        let unavailable = false;
+        transport.mockReset().mockImplementation(async () => {
+            if (unavailable) throw new Error('Scan failed');
+            return empty;
+        });
+        const screen = await renderScreen(<SkillsFoundScreen />);
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const emptyLine = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.kind === 'empty'
+            && node.props.testID?.startsWith('skills.found.quiet'));
+        const retry = 'skills.found.failed.nl2-action';
+        await screen.pressByTestIdAsync('skills.found.checkAgain');
+        await vi.waitFor(() => expect(emptyLine()).toBeDefined());
+        unavailable = true;
+        await screen.pressByTestIdAsync('skills.found.checkAgain');
+        await vi.waitFor(() => expect(screen.findByTestId(retry)).not.toBeNull());
+        expect(emptyLine()).toBeUndefined();
+        unavailable = false;
+        await screen.pressByTestIdAsync(retry);
+        await vi.waitFor(() => expect(emptyLine()).toBeDefined());
+        expect(screen.findByTestId(retry)).toBeNull();
+    } finally { await standardCleanup(); await home.dispose(); }
+});
+
 it('names machines with nothing to show once each as a count, keeping the sections of machines with something to say', async () => {
     const emptyResult = SkillFoundListResultV1Schema.parse({ scannedAt: 123, roots: [], items: [] });
     const scans: Record<string, FoundMachineScan> = {

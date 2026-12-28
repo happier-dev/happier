@@ -1439,6 +1439,28 @@ describe('MCP servers collection and tools', () => {
         expect(card('server-1') !== null).toBe(namedMachine);
     });
 
+    it('offers a per-machine retry when a previously empty MCP scan fails', async () => {
+        await prepareWarmCacheEncryptionKey();
+        const screen = await renderSettingsView(<McpDetectedServersScreen />);
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const emptyLine = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.kind === 'empty'
+            && node.props.testID?.startsWith('mcp.found.quiet'));
+        const retry = 'mcp.found.failed.machine-1-action';
+        const checkAgain = () => screen.find(node => node.props.testID === 'mcp.found.checkAgain'
+            && typeof node.props.onPress === 'function').props.onPress();
+        await act(async () => { checkAgain(); });
+        await vi.waitFor(() => expect(emptyLine()).toBeDefined());
+        detectedByMachine = { 'machine-1': { ok: false, error: 'Could not scan this machine' } };
+        await act(async () => { checkAgain(); });
+        await vi.waitFor(() => expect(screen.findByTestId(retry)).not.toBeNull());
+        expect(emptyLine()).toBeUndefined();
+        detectedByMachine = {};
+        await act(async () => { screen.find(node => node.props.testID === retry
+            && typeof node.props.onPress === 'function').props.onPress(); });
+        await vi.waitFor(() => expect(emptyLine()).toBeDefined());
+        expect(screen.findByTestId(retry)).toBeNull();
+    });
+
     it('scans every discovery source and enables adoption only after the Account catalog is writable', async () => {
         await prepareWarmCacheEncryptionKey();
         detectedResponse = {

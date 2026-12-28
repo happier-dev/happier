@@ -13,6 +13,17 @@ describe('Found machine sections', () => {
     expect(resolveFoundMachineBody({ failure: null, items: [] })).toEqual({ kind: 'empty' });
   });
 
+  it('keeps an empty scan visible for Retry after a failed rescan', () => {
+    const machines = [{ id: 'studio', items: [] }];
+    const fold = (failure: 'failed' | null) => foldQuietFoundMachines(machines, machine => {
+      const body = resolveFoundMachineBody({ failure, items: machine.items });
+      return body.kind === 'empty' ? 'empty' : null;
+    });
+    expect(fold(null)).toEqual({ sections: [], empty: 1, looking: 0 });
+    expect(fold('failed')).toEqual({ sections: machines, empty: 0, looking: 0 });
+    expect(fold(null)).toEqual({ sections: [], empty: 1, looking: 0 });
+  });
+
   it('names machines that cannot be read now and that nothing is known about once, as a count, and keeps every other machine', () => {
     const machines = [
       { id: 'on', online: true }, { id: 'off-known', online: false }, { id: 'off-unknown-1', online: false }, { id: 'presence-unknown', online: null },
