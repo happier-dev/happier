@@ -345,6 +345,25 @@ describe('resolveSessionModelSelectionDisposition', () => {
         });
     });
 
+    it.each([
+        { wanted: 'team-model', updatedAt: 11, pending: false },
+        { wanted: 'team-model', updatedAt: 13, pending: true },
+        { wanted: 'other-model', updatedAt: 11, pending: true },
+    ])('compares a Team choice of $wanted saved at $updatedAt with an unqualified catalog', ({ wanted, updatedAt, pending }) => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const metadata = MetadataSchema.parse({
+            path: '/tmp/project', host: 'localhost',
+            modelSelectionIntentV2: { v: 2, updatedAt, ref: {
+                source: 'team_resource', resourceId: 'resource-1', teamId: 'team-1',
+                expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey, modelId: wanted,
+            } },
+            sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 12, currentModelId: 'team-model', availableModels: [] },
+        });
+        expect(resolveSessionModelSelectionDisposition({
+            agentId: 'claude', agentTargetKey, metadata, sessionActive: true, currentRunnerProcessIdentity: null,
+        })).toMatchObject({ selectionTransitionPending: pending, activeRouteSelection: null, contextRouteSelection: null });
+    });
+
     it('keeps a Team launch on ordinary Send before the opened source is reported', () => {
         const updatedAt = 11;
         const ref = {

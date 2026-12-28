@@ -154,6 +154,13 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
         && birthTeamModel.modelId === teamIntent.modelId
         && (!fallbackModelId || fallbackModelId === teamIntent.modelId)
         && resolveRetainedTeamProviderBindingRevisionV1(teamIntent, birthTeamModel) !== null;
+    // A scoped runner can have an opened Team route without an owner-metadata
+    // publication. Keep the route unknown until there is evidence of a change.
+    const teamIntentPending = teamIntent !== null && !teamIntentApplied && !unchangedTeamLaunch
+        && (lastAppliedFact !== null || birthTeamModel !== null
+            || (sessionModels !== null && (
+                fallbackModelId !== teamIntent.modelId || proposedAt === undefined || proposedAt > sessionModels.updatedAt
+            )));
     // The V1 launch intent names a model tuple, not its runtime-opened source.
     // Retain that source for presentation only while the tuple still matches;
     // an explicit V2 native/Provider choice always takes precedence.
@@ -177,7 +184,7 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
     const selectionTransitionPending = params.sessionActive
         && (
             teamIntent
-                ? !teamIntentApplied && !unchangedTeamLaunch
+                ? teamIntentPending
                 : proposedConnectedModel
                     ? lastAppliedFact !== null && !areConnectedAccountSessionModelRefsEqual(proposedConnectedModel, appliedConnectedModel)
                     : (

@@ -4,6 +4,10 @@ import { installationKeysAnswerFixture, installationRecipientAnswerFixture, inst
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { projectAdmittedSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { resolveSessionComposerSendDestination } from '@/sync/domains/session/input/resolveSessionComposerSendDestination';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { resolveSessionModelSelectionDisposition } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { PROFILE_RECORD_READ_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -1366,6 +1370,7 @@ describe('captured Account Action response decoding', () => {
         let reviewedFirstInput: unknown;
         let foregroundPayload: { serialized: string; setup: unknown; prompts: unknown; input: unknown } | undefined;
         let sessionDataKey: Uint8Array | undefined;
+        let modelDispositions: ReturnType<typeof resolveSessionModelSelectionDisposition>[] = [];
         let recordedInstallation: unknown;
         // What the started Session's own key opens; the installation's key alone is not enough.
         const sessionCipher = () => {
@@ -1412,6 +1417,15 @@ describe('captured Account Action response decoding', () => {
             const owner = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: opened.restrictedSessionBirth.ownerMetadata,
                 material: { type: 'legacy', secret: requesterSecret,
                     ...(unfinishedUpgrade ? {} : { contentRoot: deriveAccountContentRootV2(requesterSecret) }) } });
+            if (owner.ok && teamModel && !unopenedModel) {
+                const sharedMetadata = projectSessionSharedMetadataV1({ metadata: {}, agentState: { controlledByUser: false } });
+                const ownerMetadataView = projectAdmittedSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata });
+                modelDispositions = [null, { pid: 3, processStartTimeMs: 200 }, { pid: 4, processStartTimeMs: 400 }].map(currentRunnerProcessIdentity => resolveSessionModelSelectionDisposition({
+                    metadata: readSessionOwnerMetadataView({ metadataLayoutVersion: 1, ownerMetadataView }),
+                    agentId: 'codex', agentTargetKey: modelRef.agentTargetKey,
+                    sessionActive: true, currentRunnerProcessIdentity,
+                }));
+            }
             recordedInstallation = owner.ok ? owner.ownerMetadata.scopedInstallation : undefined;
             expect(owner).toMatchObject({ ok: true, ownerMetadata: { sessionId: opened.restrictedSessionBirth.sessionId,
                     sessionKeyDigest: computeSessionKeyDigestV1(opened.restrictedSessionBirth.sessionId, sessionDataKey),
@@ -1697,6 +1711,23 @@ describe('captured Account Action response decoding', () => {
                 expect(foregroundPayload?.serialized).not.toMatch(/own-tool-value|SETUP_LOGIN|Read the project notes|Record which checks ran/u);
                 expect(JSON.stringify(foregroundPayload?.prompts)).toContain('Record which checks ran.');
                 expect(foregroundPayload?.setup).toEqual({ ...creationSetup, savedSecrets: [{ ...setupSecret, value: 'own-tool-value' }] });
+            }
+            if (teamModel && !unopenedModel) {
+                expect(modelDispositions).toHaveLength(3);
+                for (const disposition of modelDispositions) {
+                    const destination = resolveSessionComposerSendDestination({
+                        route: 'sessionAgent', armedContinuation: null, armedContinuationLocalId: null,
+                        armedRoute: disposition.selectionTransitionPending ? { turnActive: true } : null,
+                        hasMessage: true, machineId, pendingTransitionOutcome: 'settled',
+                    });
+                    expect({ disposition, destination }).toMatchObject({
+                        disposition: {
+                            proposedSelectionV2: { ref: { source: 'team_resource', ...modelRef } },
+                            selectionTransitionPending: false, activeRouteSelection: null,
+                        },
+                        destination: { kind: 'sessionAgent' },
+                    });
+                }
             }
             // The Home keeps a moved Session's own record, so the App writes there what this start sent.
             expect(onSecretsSent.mock.calls).toEqual(caller === 'moved Session' ? [[sentSecrets]] : []);
