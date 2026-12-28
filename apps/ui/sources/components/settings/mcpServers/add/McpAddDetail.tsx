@@ -15,9 +15,11 @@ import {
 } from '@/components/capabilities/where/WhereItsOnControl';
 import { whereItsOnReach } from '@/components/capabilities/where/whereItsOnPresentation';
 import { useSavedSecretCatalog, useSavedSecretNames } from '@/components/secrets/useSavedSecretCatalog';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import { SavedSecretField } from '@/components/ui/forms/valueRefs/SavedSecretField';
 import { ValueRefRowsEditor } from '@/components/ui/forms/valueRefs/ValueRefRowsEditor';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -34,6 +36,7 @@ import {
   projectReachOnMachines,
   type ReachMachine,
 } from '@/sync/domains/capabilities/reach/useReachProjection';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 
@@ -359,6 +362,8 @@ export const McpAddDetail = React.memo(function McpAddDetail(
                       field={field}
                       value={values[field.key]}
                       onChange={(value) => setValue(field.key, value)}
+                      secrets={secrets}
+                      scope={props.scope}
                       testID={`${props.testID}.field.${field.key}`}
                     />
                   ))}
@@ -463,16 +468,28 @@ export function McpAddNextSteps(props: Readonly<{ savedKey: boolean; signIn: boo
   );
 }
 
-/** A value the rows editor can't name (a template variable, an argument): its label and one field or choice. */
+/** A value the rows editor can't name (a template variable, an argument): its label and one field, choice or Saved Secret. */
 function TextField(
   props: Readonly<{
     field: McpAddField;
     value: ValueRefV1 | undefined;
     onChange: (value: ValueRefV1) => void;
+    secrets: readonly SavedSecretName[];
+    scope: AccountSettingsScope | null;
     testID: string;
   }>,
 ) {
   const { theme } = useUnistyles();
+  const secretId = props.value?.t === 'savedSecret' ? props.value.secretId : '';
+  const pickSecret = async () => {
+    const selection = await presentConnectSheet({
+      service: { kind: 'key', suggestedName: props.field.key },
+      intent: 'link',
+      scope: props.scope,
+      ...(secretId ? { current: secretId } : {}),
+    });
+    if (selection.kind !== 'dismissed') props.onChange({ t: 'savedSecret', secretId: selection.secretRef });
+  };
   const text = props.value?.t === 'literal' ? props.value.v : '';
   return (
     <View style={styles.textField}>
@@ -494,6 +511,13 @@ function TextField(
           }))}
           selectedId={text || null}
           onSelect={(choice) => props.onChange({ t: 'literal', v: choice })}
+        />
+      ) : props.field.secret ? (
+        <SavedSecretField
+          testID={props.testID}
+          label={props.field.key}
+          secretName={props.secrets.find((secret) => secret.id === secretId)?.name ?? null}
+          onPress={() => void pickSecret()}
         />
       ) : (
         <FieldTextInput

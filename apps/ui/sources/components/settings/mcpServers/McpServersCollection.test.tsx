@@ -18,6 +18,7 @@ import { SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/ses
 import { PromptLibraryCatalogKeyV1Schema, PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
+import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { WorkspaceRefV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, MarketplaceIndexSourceSnapshotV1Schema } from '@happier-dev/protocol/marketplace';
@@ -197,6 +198,7 @@ let holdCatalogReadsAfterWrite = false;
 let testResponseGate: ReturnType<typeof createDeferred<void>> | null = null;
 let runtimeMissing = false;
 let registryOAuth = false;
+let registrySecretTemplates = false;
 let registryEnvironmentField = false;
 let registryDetailReads = 0;
 let registryPlaywrightShelf = false;
@@ -277,6 +279,7 @@ describe('MCP servers collection and tools', () => {
         rpcRequests.length = 0;
         runtimeMissing = false;
         registryOAuth = false;
+        registrySecretTemplates = false;
         registryEnvironmentField = false;
         registryDetailReads = 0;
         registryPlaywrightShelf = false;
@@ -377,10 +380,13 @@ describe('MCP servers collection and tools', () => {
                     return Response.json(decodeURIComponent(parsed.pathname).includes(unrelated.server.name) ? unrelated : official);
                 }
                 const item = { server: { name: registryOAuth ? 'example.test/oauth-docs' : 'example.test/stdio-docs', title: 'Docs', description: 'Read documentation.', version: '1.0.0',
-                    packages: registryOAuth ? [] : [{ registryType: 'npm', identifier: '@example/docs', version: '1.0.0', transport: { type: 'stdio' },
+                    packages: registryOAuth || registrySecretTemplates ? [] : [{ registryType: 'npm', identifier: '@example/docs', version: '1.0.0', transport: { type: 'stdio' },
                         ...(registryEnvironmentField ? { environmentVariables: [{ name: 'REGION', default: 'eu' }] } : {}),
                     }],
-                    remotes: registryOAuth ? [{ type: 'streamable-http', url: 'https://docs.example.test/mcp' }] : [],
+                    remotes: registrySecretTemplates ? [{ type: 'streamable-http', url: 'https://docs.example.test/{tenant}/mcp?key={api_key}',
+                        variables: { tenant: { isRequired: true }, api_key: { isRequired: true, isSecret: true } },
+                        headers: [{ name: 'Authorization', value: 'Bearer {token}', isSecret: true, variables: { token: { isRequired: true, isSecret: true } } }],
+                    }] : registryOAuth ? [{ type: 'streamable-http', url: 'https://docs.example.test/mcp' }] : [],
                 }, _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true } } };
                 return Response.json(parsed.pathname.endsWith('/servers') ? { servers: [item], metadata: { count: 1 } } : item);
             }
@@ -406,6 +412,9 @@ describe('MCP servers collection and tools', () => {
                 return Response.json({ status: 'present', revision: 1,
                     content: { t: 'plain', v: emptyPromptLibraryRecordV1('registry-sources') } });
             }
+            if (registrySecretTemplates && parsed.pathname === '/v1/account/saved-secrets/resources') return Response.json({ resources: ['address', 'header'].map(id =>
+                SavedSecretCatalogEntryV1Schema.parse({ ref: `happier:shared-secret:v1:${id}`, source: 'shared_resource', relationship: 'owner', name: id, kind: 'token',
+                    revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } })) });
             if (parsed.pathname === '/v1/account/authoring-memory') return Response.json({ rows: [] });
             if (parsed.pathname === '/v1/account/project-rows/list') return Response.json({ status: 'listed', rows: [], coverage: 'complete' });
             if (parsed.pathname === '/v2/account/settings') {
@@ -719,6 +728,35 @@ describe('MCP servers collection and tools', () => {
         expect(registryDetailReads).toBe(readsBefore);
         expect(savedSecretRequests).toEqual([]);
         expect(rpcRequests).toEqual([]);
+    });
+
+    it('asks for a Saved Secret where a Registry server puts a key inside its address or a header', async () => {
+        registrySecretTemplates = true;
+        const { Modal } = await import('@/modal');
+        const screen = await renderSettingsView(<McpAddModal params={{ query: 'stdio' }} onClose={vi.fn()} />);
+        const config = () => screen.tree.root.findByType(CapabilityAddModalBody).props.config as CapabilityAddModalConfig<RegistryItemSummaryV1>;
+        await vi.waitFor(() => expect(config().catalog.items.some(row => row.itemId === 'example.test/stdio-docs')).toBe(true));
+        const row = config().catalog.items.find(row => row.itemId === 'example.test/stdio-docs')!;
+        const details = await renderSettingsView(<>{config().renderDetail(row, { pushed: false, added: false })}</>);
+        const redraw = () => act(async () => { details.tree.update(<>{config().renderDetail(row, { pushed: false, added: false })}</>); });
+        await vi.waitFor(() => expect(details.findByTestId('mcp.add.field.api_key')).not.toBeNull());
+        await act(async () => { details.findByTestId('mcp.add.field.tenant')!.props.onChangeText('acme'); });
+        await redraw();
+        for (const [key, secretId] of [['api_key', 'happier:shared-secret:v1:address'], ['token', 'happier:shared-secret:v1:header']] as const) {
+            const field = details.findByTestId(`mcp.add.field.${key}`)!;
+            expect(field.props.onChangeText, key).toBeUndefined();
+            await details.pressByTestIdAsync(`mcp.add.field.${key}`);
+            const sheet = vi.mocked(Modal.show).mock.calls.at(-1)![0] as unknown as { props: { request: unknown; onResult: (result: unknown) => void } };
+            expect(sheet.props.request).toMatchObject({ service: { kind: 'key', suggestedName: key }, intent: 'link' });
+            await act(async () => { sheet.props.onResult({ kind: 'selected', secretRef: secretId }); });
+            await redraw();
+        }
+        await vi.waitFor(() => expect(config().detailFooter(row).primary.disabledReason).toBeUndefined());
+        await act(async () => { await config().detailFooter(row).primary.onPress(); });
+        expect(settingsState.value.servers.find(server => server.id === 'uuid')?.remote).toMatchObject({
+            urlTemplate: { t: 'template', vars: { tenant: { t: 'literal', v: 'acme' }, api_key: { t: 'savedSecret', secretId: 'happier:shared-secret:v1:address' } } },
+            headers: { Authorization: { t: 'template', template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId: 'happier:shared-secret:v1:header' } } } },
+        });
     });
 
     it.each([false, true])('carries the acknowledged Registry Add to the saved-page follow-up (OAuth=%s)', async oauth => {

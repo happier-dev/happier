@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import type { ValueRefV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 
@@ -12,12 +11,8 @@ import {
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import {
-  resolveFieldBoxColors,
-  FIELD_BOX_METRICS,
-} from '@/components/ui/forms/fieldBox';
+import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
-import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -30,6 +25,7 @@ import type { AccountSettingsScope } from '@/sync/domains/settings/scope/account
 import { t } from '@/text';
 
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { SavedSecretField } from './SavedSecretField';
 import { SpecialValueRefText } from './SpecialValueRefText';
 import {
   ValueRefEditorModal,
@@ -561,7 +557,6 @@ const ValueRefInlineRow = React.memo(function ValueRefInlineRow(
     [props.declaredName],
   );
 
-  const fieldColors = resolveFieldBoxColors(theme);
   const special = props.valueRef.t === 'template' || props.valueRef.t === 'sessionAttested';
 
   return (
@@ -601,25 +596,12 @@ const ValueRefInlineRow = React.memo(function ValueRefInlineRow(
         )}
         <View style={styles.value}>
           {type === 'savedSecret' ? (
-            <HappierPressable
-                            testID={`${props.testID}.value`}
-                            onPress={() => pickSecret('savedSecret')}
-                            accessibilityRole="button"
-                            accessibilityLabel={props.secretName ?? t('capabilities.valueRows.chooseSecret')}
-                            hasPopup="dialog"
-                        >
-                            {renderDropdownItemTriggerRightElement({
-                                detail: props.secretName,
-                                open: false,
-                                detailColor: theme.colors.text.primary,
-                                chevronColor: theme.colors.text.secondary,
-                                field: resolveFieldBoxColors(theme, props.attention ? 'invalid' : 'idle'),
-                                placeholder: t('capabilities.valueRows.chooseSecret'),
-                                placeholderColor: theme.colors.input.placeholder,
-                                leading: <Icon name="lock" size={14} color={theme.colors.text.secondary} />,
-                                fieldSpan: 'row',
-                            })}
-                        </HappierPressable>
+            <SavedSecretField
+              testID={`${props.testID}.value`}
+              secretName={props.secretName}
+              attention={props.attention}
+              onPress={() => pickSecret('savedSecret')}
+            />
           ) : special ? (
             <SpecialValueRefText valueRef={props.valueRef} />
           ) : (
