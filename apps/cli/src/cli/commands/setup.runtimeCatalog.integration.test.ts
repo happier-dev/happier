@@ -4,6 +4,18 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import Fastify from 'fastify';
+import axios, { AxiosError } from 'axios';
+import tweetnacl from 'tweetnacl';
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { AccountPqEnrollmentMutationRequestV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { logger } from '@/ui/logger';
+import { BufferedFileAppender } from '@/ui/logFileAppender';
 import { dirname, join } from 'node:path';
 
 import type { BackgroundServiceSetupGuidance } from '@happier-dev/cli-common/systemTasks';
@@ -820,6 +832,234 @@ function withoutAgentCliPathOverrides(): () => void {
       expect(methodPrompt.indexOf('Sign in directly to this Home')).toBeLessThan(methodPrompt.indexOf('Use the recommended sign-in service'));
       expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith(serviceUrl))).toBe(false);
       expect(childCalls).toEqual([['auth', 'login', '--wait-timeout', '300', '--no-daemon-start']]);
+    });
+  });
+
+  it.each([
+    { host: '10.200.95.2', signup: 'open', answer: 'received', recoverFromService: false },
+    { host: 'personal-home.private-tailnet.ts.net', signup: 'open', answer: 'received', recoverFromService: false },
+    { host: '10.200.95.2', signup: 'open', answer: 'received', recoverFromService: true },
+    { host: '10.200.95.3', signup: 'open', answer: 'received', recoverFromService: false, ownAddress: 'http://own-name.private-tailnet.ts.net:3005' },
+    { host: '10.200.95.2', signup: 'open', answer: 'lost', recoverFromService: false },
+    { host: '10.200.95.2', signup: 'open', answer: 'unavailable', recoverFromService: false },
+    { host: '10.200.95.2', signup: 'closed', answer: 'received', recoverFromService: false },
+    { host: '10.200.95.2', signup: 'plain', answer: 'received', recoverFromService: false },
+    { host: 'public-home.example.test', signup: 'open', answer: 'received', recoverFromService: false },
+  ] as const)('creates a key only at an eligible private Home ($host, $signup, answer: $answer, service recovery: $recoverFromService, own address: $ownAddress)', async ({ host, signup, answer, recoverFromService, ...row }) => {
+    await withTempDir('happier-setup-http-home-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
+      const { handleSetupCommand } = await importHandleSetupCommand();
+      const homeUrl = `http://${host}:3005`;
+      const canonicalServerUrl = 'ownAddress' in row ? row.ownAddress : homeUrl;
+      const serverIdentityId = 'srv_private_home';
+      const descriptor: HomeConnectionDescriptorV1 = {
+        v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl, revision: 1,
+        endpoints: [{ kind: 'https', url: homeUrl }],
+      };
+      const features = {
+        features: {},
+        capabilities: {
+          ...CURRENT_HOME_CAPABILITIES,
+          server: { canonicalServerUrl },
+          serverIdentity: { serverIdentityId },
+        },
+        homeConnectionDescriptor: descriptor,
+        signInService: { v: 1, mode: 'self' },
+      };
+      const app = Fastify();
+      const prompts: string[] = [];
+      const accounts = new Set<string>();
+      const requests: string[] = [];
+      const childCalls: string[][] = [];
+      let creationRequests = 0;
+      let machineRegistrations = 0;
+      const tokenFor = (sid: string) => `header.${Buffer.from(JSON.stringify({
+        sub: 'account-1', sid, tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' },
+      })).toString('base64url')}.signature`;
+      const provisionToken = tokenFor('provision');
+      const recoveryToken = tokenFor('recovery');
+      const enrollmentToken = tokenFor('enrollment');
+      const retiredTokens: string[] = [];
+      const signInService = { v: 1, mode: 'self' };
+      const login = { kind: 'authenticate', methodId: 'key_challenge', origin: 'home', action: 'login', mode: 'keyed',
+        presentation: { displayName: 'Account key' } };
+      app.get('/v1/features', async () => features);
+      app.get('/v1/features/authenticated', async () => features);
+      app.post('/v1/auth/entry', async (request) => {
+        expect(request.body).toEqual({ v: 1, scope: { kind: 'home' } });
+        return { v: 1, state: 'ready', scope: { kind: 'home' }, signInService, autoRedirect: null,
+          actions: signup === 'closed' ? [login] : [login, { ...login, action: 'provision',
+            recommendedProvisionMode: signup === 'plain' ? 'plain' : 'e2ee' }] };
+      });
+      const challenges = new Map<string, {
+        challengeId: string; nonce: string; audience: { origin: string; serverIdentityId: string };
+        issuedAt: string; expiresAt: string; expectedAccountId?: string;
+      }>();
+      let issued = 0;
+      app.post<{ Body: { expectedAccountId?: string } }>('/v1/auth/challenge', async (request) => {
+        const challengeId = `key-challenge-${++issued}`;
+        const challenge = { challengeId, nonce: 'bm9uY2U', audience: { origin: canonicalServerUrl, serverIdentityId },
+          issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString() };
+        challenges.set(challengeId, { ...challenge, ...request.body });
+        return challenge;
+      });
+      app.post('/v1/auth', async (request, reply) => {
+        const proof = KeyChallengeV2AuthRequestSchema.parse(request.body);
+        const challenge = challenges.get(proof.challengeId)!;
+        expect(challenges.delete(proof.challengeId)).toBe(true);
+        // Model a new Home Account that has no post-quantum enrollment yet.
+        if (proof.proofSuite !== 'ed25519') return reply.code(401).send({ error: 'Invalid signature' });
+        const publicKey = Buffer.from(proof.publicKey, 'base64');
+        expect(tweetnacl.sign.detached.verify(createKeyChallengeProofSigningInputV3({
+          proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account', locator: publicKey,
+          challenge: { ...challenge, ...(proof.requireExistingAccount ? { requireExistingAccount: true } : {}) },
+        }), Buffer.from(proof.signature, 'base64'), publicKey)).toBe(true);
+        if (proof.requireExistingAccount) {
+          expect(accounts.has(proof.publicKey)).toBe(true);
+          expect(output.logs.filter(line => line.startsWith('Account recovery key: ')).length).toBe(1);
+          return { success: true, token: recoveryToken };
+        }
+        if (challenge.expectedAccountId === 'account-1') {
+          expect(accounts.has(proof.publicKey)).toBe(true);
+          return { success: true, token: enrollmentToken };
+        }
+        creationRequests++;
+        expect(verifyAccountContentKeyBindingV1({
+          accountSigningPublicKey: publicKey,
+          contentPublicKey: Buffer.from(proof.contentPublicKey ?? '', 'base64'),
+          signature: Buffer.from(proof.contentPublicKeySig ?? '', 'base64'),
+        }) !== null).toBe(true);
+        accounts.add(proof.publicKey);
+        if (answer === 'unavailable') return reply.code(503).send({ error: 'unavailable' });
+        return { success: true, token: provisionToken };
+      });
+      let currentness = createAccountEncryptionCurrentnessFixture({
+        mode: 'e2ee', pqEnrollmentAvailable: true,
+        recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+      });
+      app.get('/v1/account/encryption/currentness', async () => currentness);
+      app.patch('/v1/account/encryption', async request => {
+        expect(request.headers.authorization === `Bearer ${enrollmentToken}`).toBe(true);
+        const body = AccountPqEnrollmentMutationRequestV1Schema.parse(request.body);
+        const facts = { homeId: serverIdentityId, accountId: 'account-1', predecessorInstallations: [],
+          ed25519Pk: Buffer.from([...accounts][0]!, 'base64').toString('base64url') };
+        if (body.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+        const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = body;
+        const enrollment = { binding: { v: 1 as const, ...facts, mlDsa65Pk, xWingDraft11Pk },
+          incumbentSignature, possessionSignature };
+        currentness = createAccountEncryptionCurrentnessFixture({
+          mode: 'e2ee', signedXWingRecipient: enrollment, recipientEd25519Pk: facts.ed25519Pk,
+        });
+        return { status: 'enrolled', enrollment };
+      });
+      app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
+      app.post('/v1/account/sign-ins/logout', async request => {
+        retiredTokens.push(request.headers.authorization ?? '');
+        return { status: 'signed_out' };
+      });
+      app.post('/v1/machines', async (request) => {
+        machineRegistrations++;
+        const body = request.body as { id: string; metadata: string; dataEncryptionKey: string };
+        return { machine: { id: body.id, metadata: body.metadata, metadataVersion: 1,
+          daemonState: null, daemonStateVersion: 0, dataEncryptionKey: body.dataEncryptionKey } };
+      });
+      app.addHook('onRequest', async request => { requests.push(request.routeOptions.url ?? request.url); });
+      const restoreAxios = installAxiosFastifyAdapter({ app, origin: homeUrl });
+      if (answer === 'lost') {
+        const inject = axios.getAdapter(axios.defaults.adapter);
+        axios.defaults.adapter = async config => {
+          const response = await inject(config);
+          if (response.data?.token === provisionToken) {
+            throw new AxiosError('The connection closed before the Home response arrived.', AxiosError.ERR_NETWORK, config);
+          }
+          return response;
+        };
+      }
+      const nativeFetch = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        if (url.protocol === 'data:') return await nativeFetch(input, init);
+        if (url.origin !== homeUrl) return new Response(null, { status: 404 });
+        const response = await app.inject({ method: request.method as 'GET' | 'POST', url: url.pathname,
+          headers: Object.fromEntries(request.headers), ...(request.body ? { payload: await request.text() } : {}) });
+        return new Response(response.payload, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
+      });
+      const notice = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const debug = vi.spyOn(logger, 'debug');
+      const logWrites = vi.spyOn(BufferedFileAppender.prototype, 'append');
+      try {
+        const enterAddress = host === '10.200.95.2' && signup === 'open' && answer === 'received';
+        try {
+          await handleSetupCommand([...(enterAddress ? [] : ['--home-url', homeUrl]), '--skip-providers', '--skip-daemon'], {
+            readCredentialsFn: async () => null,
+            readMachineRegistrationFn: async () => ({}),
+            isInteractiveTerminalFn: () => true,
+            promptInputFn: async prompt => {
+              prompts.push(prompt);
+              if (prompt.includes('New here? Create an account key')) return 'n';
+              if (prompt.includes('How will you connect to the Home?')) return 'h';
+              if (prompt === 'Home address: ') return homeUrl;
+              if (prompt.includes('How would you like to set up this computer?')) return recoverFromService ? 'f' : 'e';
+              if (prompt.includes('Connect to an existing Home')) return 'h';
+              return 'd';
+            },
+            runHappyCliStepFn: async argv => { childCalls.push([...argv]); return 1; },
+          });
+        } catch (error) {
+          if (host !== 'public-home.example.test') throw error;
+          expect(error).toBeInstanceOf(HomeTargetResolutionError);
+          expect(error).toMatchObject({ code: 'invalid_target' });
+        }
+        const offered = prompts.some(prompt => prompt.includes('New here? Create an account key'));
+        if (host === 'public-home.example.test') {
+          expect(requests).toEqual([]);
+          expect(offered).toBe(false);
+          expect(childCalls).toEqual([]);
+          return;
+        }
+        if (signup !== 'open') {
+          expect(offered).toBe(false);
+          expect(accounts.size).toBe(0);
+          expect(creationRequests).toBe(0);
+          expect(childCalls).toEqual([['auth', 'login', '--wait-timeout', '300', '--no-daemon-start']]);
+          return;
+        }
+        expect(offered, JSON.stringify({
+          requests, choices: prompts.map(prompt => stripAnsi(prompt).match(/How[^\n]*\?|Home address: /u)?.[0] ?? null),
+        })).toBe(true);
+        expect(notice.mock.calls).toContainEqual(["This address isn't encrypted. Others in this network could read along, including your sign-in."]);
+        expect(accounts.size).toBe(1);
+        expect(creationRequests).toBe(1);
+        const failurePhase = notice.mock.calls.flat().map(String)
+          .find(line => line.startsWith('Recovery-key login failed'))?.match(/^Recovery-key login failed during [a-z_]+/u)?.[0];
+        expect(machineRegistrations, JSON.stringify({ requests, failurePhase })).toBe(1);
+        expect(retiredTokens.includes(`Bearer ${recoveryToken}`)).toBe(false);
+        expect(retiredTokens.includes(`Bearer ${provisionToken}`)).toBe(answer === 'received');
+        expect(childCalls).toEqual([]);
+        expect(output.logs.some(line => line.includes('Setup complete.'))).toBe(true);
+        const keys = output.logs.filter(line => line.startsWith('Account recovery key: '));
+        expect(keys.length).toBe(1);
+        const key = keys[0]!.slice('Account recovery key: '.length);
+        const parsed = parseRecoveryKey(key);
+        expect(parsed.ok).toBe(true);
+        if (parsed.ok) {
+          const keyPair = tweetnacl.sign.keyPair.fromSeed(parsed.bytes);
+          try {
+            expect(accounts.has(Buffer.from(keyPair.publicKey).toString('base64'))).toBe(true);
+          } finally {
+            keyPair.secretKey.fill(0);
+            parsed.bytes.fill(0);
+          }
+        }
+        expect([...debug.mock.calls, ...logWrites.mock.calls].some(call => JSON.stringify(call).includes(key))).toBe(false);
+      } finally {
+        logWrites.mockRestore();
+        debug.mockRestore();
+        notice.mockRestore();
+        restoreAxios();
+        await app.close();
+      }
     });
   });
 

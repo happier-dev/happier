@@ -5,6 +5,7 @@ import { ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1
 import { AccountDirectoryCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 import { presentNewRecoveryKey } from '@/auth/presentNewRecoveryKey';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -108,11 +109,22 @@ export type CliAccountServiceSetupEntryInput = Readonly<{
   deviceSelection?: Readonly<{ endpoint: string; expectedServerIdentityId?: string }>;
   builtInNoTargetDefault?: Readonly<{ endpoint: string; expectedServerIdentityId?: string }>;
   continueMachineAndService?: CliAccountServiceHomeEntryPorts['continueMachineAndService'];
+  onPrivateHomeKeySignup?: (signup: PrivateHomeKeySignup) => void;
+  /** Setup has already offered the service and the person chose a Home directly. */
+  directHomeOnly?: true;
   /**
    * `sign_in` stops once the sign-in service credential is committed: no Home
    * directory read, no Home entered, and the active Home is left unchanged.
    */
   stopAfter?: 'sign_in';
+}>;
+
+/** The private HTTP Home the person named, when it lets a new person create an encrypted Account with a key. */
+export type PrivateHomeKeySignup = Readonly<{
+  serverApiUrl: string;
+  serverIdentityId: string;
+  /** The Home's own address, which it signs its challenge for; the person may have named another one. */
+  canonicalServerUrl?: string;
 }>;
 
 export type CliAccountServiceSetupEntryOutcome =
@@ -426,6 +438,9 @@ export async function runCliAccountServiceSetupEntry(
     ? { endpoint: policyAccountService.url }
     : input.builtInNoTargetDefault ?? (defaultAccountService ? { endpoint: defaultAccountService.url } : undefined);
   let contextTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
+  const namedPrivateHome = context.kind === 'explicit'
+    && context.target.kind === 'https_url'
+    && isPrivateHttpHomeApplicationUrl(context.target.url);
   let contextPolicy = context.kind === 'none' ? undefined : context.policy;
   let selfTransport: CliHomeEnrollmentTransport | null = null;
   let freshRecoveryKey: Uint8Array | undefined;
@@ -458,7 +473,9 @@ export async function runCliAccountServiceSetupEntry(
             ? { kind: 'cancelled' }
             : { kind: 'account_service_unavailable' };
         }
-        verifyTerminalAuthEnrollmentRuntime({ target: contextTarget, runtime: acquired.runtime, snapshot, phase: 'first_contact' });
+        const verified = verifyTerminalAuthEnrollmentRuntime({
+          target: contextTarget, runtime: acquired.runtime, snapshot, phase: 'first_contact',
+        });
         const entry = await fetchCliHomeAuthEntry({
           serverUrl: acquired.runtime.runtimeOrigin,
           purpose: 'home',
@@ -467,6 +484,20 @@ export async function runCliAccountServiceSetupEntry(
         });
         if (entry.kind === 'ready') {
           contextPolicy = entry.projection.signInService;
+          if (namedPrivateHome) {
+            const projection = entry.projection;
+            const canCreateEncryptedAccount = projection.state === 'ready' && projection.actions.some(action =>
+              action.kind === 'authenticate' && action.origin === 'home'
+              && action.methodId === 'key_challenge' && action.action === 'provision'
+              && action.mode === 'keyed' && action.recommendedProvisionMode === 'e2ee');
+            if (canCreateEncryptedAccount) {
+              const { canonicalServerUrl } = snapshot.features.capabilities.server;
+              input.onPrivateHomeKeySignup?.({
+                serverApiUrl: contextTarget.applicationUrl, serverIdentityId: verified.homeServerIdentityId,
+                ...(canonicalServerUrl ? { canonicalServerUrl } : {}),
+              });
+            }
+          }
         } else if (entry.kind === 'unsupported') {
           contextPolicy = snapshot.features.signInService;
         } else {
@@ -486,6 +517,10 @@ export async function runCliAccountServiceSetupEntry(
         ? { kind: 'cancelled' }
         : { kind: 'account_service_unavailable' };
     }
+  }
+  if (input.directHomeOnly && context.kind !== 'none') {
+    if (selfTransport) await selfTransport.close().catch(() => undefined);
+    return { kind: 'direct_home_selected' };
   }
   const effectiveService = policyAccountService?.locked
     ? { kind: 'no_target_default' as const, endpoint: policyAccountService.url }
@@ -507,8 +542,7 @@ export async function runCliAccountServiceSetupEntry(
       });
   if (effectiveService.kind === 'not_offered') {
     if (selfTransport) await selfTransport.close().catch(() => undefined);
-    // The Home answered and is its own sign-in: enter it directly instead of calling a service unavailable.
-    if (contextPolicy?.mode === 'self') return { kind: 'direct_home_selected' };
+    if (namedPrivateHome || contextPolicy?.mode === 'self') return { kind: 'direct_home_selected' };
     return { kind: context.kind === 'none' ? 'home_unavailable' : 'account_service_unavailable' };
   }
   if (context.kind !== 'none') {

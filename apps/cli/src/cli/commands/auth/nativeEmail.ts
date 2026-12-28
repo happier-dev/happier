@@ -325,7 +325,7 @@ async function assertNativeChallengeSignable(input: Readonly<{
   if (refusal) throw new NativeEmailCommandError(refusal);
 }
 
-async function redeemNativePasswordChallenge(input: Readonly<{
+async function redeemNativeAccountKeyChallenge(input: Readonly<{
   captured: CapturedNativeAttempt;
   expectedAccountId?: string;
   requireExistingAccount?: true;
@@ -335,6 +335,8 @@ async function redeemNativePasswordChallenge(input: Readonly<{
   secret: Uint8Array;
   locator?: Uint8Array;
   signal?: AbortSignal;
+  /** Called on a successful or uncertain reply, before decoding the token. */
+  onPossibleProvision?: (outcome: 'created' | 'unanswered') => void;
 }>): Promise<string> {
   await assertNativeChallengeSignable(input);
   const keyPair = input.locator ? null : tweetnacl.sign.keyPair.fromSeed(input.secret);
@@ -384,12 +386,20 @@ async function redeemNativePasswordChallenge(input: Readonly<{
       keyPair?.secretKey.fill(0);
     }
   })();
+  if (input.onPossibleProvision) {
+    input.signal?.throwIfAborted();
+    assertStillCaptured(input.captured);
+  }
   const response = await postNative({
     path: '/v1/auth',
     body: request,
     serverApiUrl: input.captured.serverApiUrl,
     ...(input.signal ? { signal: input.signal } : {}),
+  }).catch((error: unknown) => {
+    input.onPossibleProvision?.('unanswered');
+    throw error;
   });
+  if (response.status >= 500) input.onPossibleProvision?.('unanswered');
   if (response.status < 200 || response.status >= 300) {
     if (response.status === 401 && response.data && typeof response.data === 'object'
       && 'error' in response.data && response.data.error === 'Invalid signature') {
@@ -397,12 +407,13 @@ async function redeemNativePasswordChallenge(input: Readonly<{
     }
     throwNativeResponseFailure(response.data, 'authentication_failed', input.requireExistingAccount ? response.status : undefined);
   }
+  input.onPossibleProvision?.('created');
   // /v1/auth includes `success: true`; the native-email finalizer's response
   // schema is strict and only describes its own { token } endpoint.
   return (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(NativeEmailPasswordLoginResponseV1Schema).parse(response.data).token;
 }
 
-async function issueExistingAccountRecoveryChallenge(input: Readonly<{
+async function issueHomeAccountKeyChallenge(input: Readonly<{
   captured: CapturedNativeAttempt;
   expectedAccountId?: string;
   signal?: AbortSignal;
@@ -527,8 +538,8 @@ async function enrollWhileRecoverySecretHeld(input: Readonly<{
       return true;
     },
     acquirePresentUserToken: async () => {
-      const challenge = await issueExistingAccountRecoveryChallenge({ captured, expectedAccountId: accountId, signal });
-      return Buffer.from(await redeemNativePasswordChallenge({
+      const challenge = await issueHomeAccountKeyChallenge({ captured, expectedAccountId: accountId, signal });
+      return Buffer.from(await redeemNativeAccountKeyChallenge({
         captured, challenge, expectedAccountId: accountId, credentialKind: 'account', secret, proofSuite, signal,
       }), 'utf8');
     },
@@ -537,10 +548,10 @@ async function enrollWhileRecoverySecretHeld(input: Readonly<{
 
 async function authenticateExistingAccountRecoveryProof(input: ExistingAccountRecoverySignIn, captured: CapturedNativeAttempt) {
   const redeem = async (proofSuite?: 'ml-dsa-65') => {
-    const challenge = await issueExistingAccountRecoveryChallenge({
+    const challenge = await issueHomeAccountKeyChallenge({
       captured, expectedAccountId: input.expectedAccountId, signal: input.signal,
     });
-    return await redeemNativePasswordChallenge({
+    return await redeemNativeAccountKeyChallenge({
       captured, challenge, expectedAccountId: input.expectedAccountId, secret: input.secret, locator: input.locator, requireExistingAccount: true,
       ...(input.credentialKind ? { credentialKind: input.credentialKind } : {}),
       ...(proofSuite ? { proofSuite } : {}),
@@ -715,7 +726,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         if (!await confirmReplacingSavedSignIn({
           serverId: captured.serverId, accountId: unlocked.expectedAccountId, args, json: jsonRequested, signal,
         })) return;
-        const token = await redeemNativePasswordChallenge({
+        const token = await redeemNativeAccountKeyChallenge({
           captured,
           credentialKind: 'account',
           expectedAccountId: unlocked.expectedAccountId,
@@ -1237,7 +1248,8 @@ async function handleEmailChangeComplete(args: string[], signal?: AbortSignal): 
 }
 
 type FreshAccountRecoverySignIn = SelectedRecoveryHome & Readonly<{
-  accountId: string;
+  /** A lost provisioning reply leaves only the generated key to identify the Account. */
+  accountId?: string;
   secret: Uint8Array;
 }>;
 
@@ -1246,6 +1258,56 @@ export async function signInFreshAccountWithRecoveryKey(
   signal?: AbortSignal,
 ): Promise<SignInFailure | void> {
   return await runWithServerHttpBaseUrl(input.serverApiUrl, () => handleRecoveryKey(['login'], signal, input));
+}
+
+/**
+ * Uses the App's ordinary Home key challenge to create the Account. Only
+ * existing-Account recovery proofs follow it, including after a lost reply.
+ */
+export async function provisionHomeAccountWithRecoveryKey(
+  home: SelectedRecoveryHome,
+  signal?: AbortSignal,
+): Promise<SignInFailure | void> {
+  const secret = randomBytes(32);
+  let provisionToken: string | undefined;
+  try {
+    let mayExist = false;
+    await runWithServerHttpBaseUrl(home.serverApiUrl, async () => {
+      const captured = captureSelectedRecoveryHome(home);
+      await assertRecoveryKeySignInAllowed(captured.serverId);
+      const challenge = await issueHomeAccountKeyChallenge({ captured, signal });
+      provisionToken = await redeemNativeAccountKeyChallenge({
+        captured, challenge, credentialKind: 'account', secret, signal,
+        onPossibleProvision: (outcome) => {
+          mayExist = true;
+          if (outcome === 'unanswered') {
+            console.log("Setup couldn't confirm whether the Home created your Account. Save this recovery key in case it did.");
+          }
+          presentNewRecoveryKey(secret);
+        },
+      }).catch((error: unknown) => {
+        if (!mayExist) throw error;
+        return undefined;
+      });
+    });
+    const accountId = provisionToken ? readAccountIdFromToken(provisionToken) ?? undefined : undefined;
+    const failure = await signInFreshAccountWithRecoveryKey({ ...home, accountId, secret }, signal);
+    if (failure) {
+      console.error('If the Account was created, use the recovery key shown above to sign in to this Home.');
+    }
+    return failure;
+  } catch (error) {
+    const failure = error instanceof RestrictedMachineRecoveryKeySignInError
+      ? { code: error.code, message: error.message }
+      : projectNativeCommandFailure(error, 'authentication_failed');
+    console.error(failure.message);
+    return failure;
+  } finally {
+    secret.fill(0);
+    if (provisionToken && !await signOutUnusedSignIn(home.serverApiUrl, provisionToken)) {
+      console.error('Could not confirm sign-out of the initial Home sign-in.');
+    }
+  }
 }
 
 async function handleRecoveryKey(
@@ -1330,7 +1392,7 @@ async function handleRecoveryKey(
         }
         const { serverUrl, apiServerUrl: serverApiUrl, serverIdentityId, addressChanged } = selected;
         parseApplicationUrl(serverApiUrl);
-        warnAboutPrivateHomeHttp(serverApiUrl);
+        if (!freshAccount) warnAboutPrivateHomeHttp(serverApiUrl);
         const captured: CapturedNativeAttempt = {
           serverId,
           serverUrl,
@@ -1370,7 +1432,7 @@ async function handleRecoveryKey(
         // The fresh terminal belongs to this attempt until Machine registration takes it.
         retireUnadmittedSignIn = () => signOutUnusedSignIn(serverApiUrl, token);
         const accountId = readAccountIdFromToken(token);
-        if (freshAccount && accountId !== freshAccount.accountId) {
+        if (freshAccount?.accountId && accountId !== freshAccount.accountId) {
           throw new NativeEmailCommandError('authentication_failed', 'The recovery key signed in to a different Account.');
         }
         if (rePair) {

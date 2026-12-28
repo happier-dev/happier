@@ -156,10 +156,10 @@ Create a Personal Home on this computer
 Exit
 ```
 
-Choosing **Connect to an existing Home** asks how: **Saved Home**, **HTTPS
+Choosing **Connect to an existing Home** asks how: **Saved Home**, **Home
 address**, or **Home descriptor file** (including Iroh-only Homes).
 
-**A Home already named on the command line** — the menus are skipped entirely:
+You can also name a Home on the command line and skip choosing a Home:
 
 ```bash
 happier setup --home <saved-home>
@@ -183,6 +183,11 @@ How would you like to continue?
 Directly is the default. If you pick the service, it lists that service's methods
 under **How would you like to find your Homes?**, including **Use an account key**
 and **New here? Create an account key**.
+
+For your own Home at a private network or tailnet HTTP address, enter its
+address and choose **New here? Create an account key** to sign up directly in
+setup. The Home must allow sign-up for encrypted Accounts. Setup shows the
+recovery key so you can save it and use it to sign in again.
 
 To see the steps without running them:
 

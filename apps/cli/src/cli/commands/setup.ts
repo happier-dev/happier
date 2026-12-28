@@ -22,7 +22,9 @@ import {
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import type { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
-import type { runCliAccountServiceSetupEntry } from '@/auth/accountService/cliAccountServiceSetupEntry';
+import type { PrivateHomeKeySignup, runCliAccountServiceSetupEntry } from '@/auth/accountService/cliAccountServiceSetupEntry';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
 import { isLoopbackServerHost } from '@/server/serverUrlClassification';
 import { readSettings, readStoredCredentials } from '@/persistence';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
@@ -199,7 +201,7 @@ async function promptForExistingHomeTargetArgs(
         question: 'How will you connect to the Home?',
         choices: [
             { id: 'saved', key: 's', label: 'Saved Home', isDefault: true },
-            { id: 'https', key: 'h', label: 'HTTPS address' },
+            { id: 'https', key: 'h', label: 'Home address' },
             { id: 'descriptor', key: 'd', label: 'Home descriptor file', description: 'including Iroh-only Homes' },
             { id: 'exit', key: 'x', label: 'Exit' },
         ],
@@ -230,7 +232,7 @@ async function promptForExistingHomeTargetArgs(
     const prompt = connection === 'saved'
         ? 'Saved Home name: '
         : connection === 'https'
-            ? 'Home HTTPS address: '
+            ? 'Home address: '
             : 'Home descriptor file: ';
     const value = (await promptInputFn(prompt)).trim();
     if (!value) return null;
@@ -888,6 +890,8 @@ export async function handleSetupCommand(
         return;
     }
 
+    const directHomeOptions: { keySignup?: PrivateHomeKeySignup } = {};
+    const onPrivateHomeKeySignup = (signup: PrivateHomeKeySignup) => { directHomeOptions.keySignup = signup; };
     let accountServiceContinuationCompleted = false;
     let accountServiceHomeAuthRecoveryRequired = false;
     const targetedAccountServiceContext = !useDefaultAccountService
@@ -914,6 +918,7 @@ export async function handleSetupCommand(
                 ? {}
                 : { intent: { kind: 'enter' as const, target: { kind: 'automatic' as const } } }),
             promptInputFn,
+            onPrivateHomeKeySignup,
             ...(signal ? { signal } : {}),
             continueMachineAndService: async () => {
                 // `runCliAccountServiceHomeEntry` deliberately crosses a
@@ -1138,6 +1143,16 @@ export async function handleSetupCommand(
                         ? { readDescriptorText: async (source) => await deps.readHomeDescriptorTextFn!(source) }
                         : undefined,
                 );
+                const target = parsedHomeTargetArgs.target;
+                if (target?.kind === 'https_url' && isPrivateHttpHomeApplicationUrl(target.url)) {
+                    await runAccountServiceHomeEntryFn({
+                        context: { kind: 'explicit', target },
+                        directHomeOnly: true,
+                        onPrivateHomeKeySignup,
+                        ...(signal ? { signal } : {}),
+                    });
+                    signal?.throwIfAborted();
+                }
                 useDefaultAccountService = false;
             } else {
                 // A step that already failed owns its exit code.
@@ -1313,7 +1328,7 @@ export async function handleSetupCommand(
         process.exitCode = 1;
         return;
     }
-    const includeAuth = accountServiceHomeAuthRecoveryRequired
+    let includeAuth = accountServiceHomeAuthRecoveryRequired
         || readinessDecision.kind === 'authenticate'
         || readinessDecision.kind === 'select-home';
     const selectedHomeTarget = plannedHomeTarget
@@ -1379,6 +1394,38 @@ export async function handleSetupCommand(
         }
         process.exitCode = 1;
         return;
+    }
+
+    const privateHomeKeySignup = directHomeOptions.keySignup;
+    if (includeAuth && privateHomeKeySignup) {
+        warnAboutPrivateHomeHttp(privateHomeKeySignup.serverApiUrl);
+        const choice = await promptMultipleChoice(
+            [
+                'How would you like to sign in to this Home?',
+                '  c) Continue with a phone or browser',
+                '  n) New here? Create an account key',
+                '  x) Cancel',
+            ].join('\n'),
+            [
+                { id: 'continue', keys: ['c', 'continue', ''], short: 'c' },
+                { id: 'create', keys: ['n', 'new'], short: 'n' },
+                { id: 'cancel', keys: ['x', 'cancel'], short: 'x' },
+            ] as const,
+            { defaultId: 'continue', maxAttempts: 3, promptInputFn },
+        );
+        if (choice === 'cancel') {
+            process.exitCode = 1;
+            return;
+        }
+        if (choice === 'create') {
+            const { provisionHomeAccountWithRecoveryKey } = await import('./auth/nativeEmail');
+            const failure = await provisionHomeAccountWithRecoveryKey(privateHomeKeySignup, signal);
+            if (failure) {
+                process.exitCode = 1;
+                return;
+            }
+            includeAuth = false;
+        }
     }
 
     let pendingHomeFocused = false;
