@@ -2573,14 +2573,17 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
 
     it.each([
-      { version: '2.1.72', timing: 'next_idle' },
-      { version: 'unknown', timing: 'next_idle' },
-      { version: '2.1.339', timing: 'current_window' },
-    ])('uses the attached Claude version $version for changes during an active response', async ({ version, timing }) => {
+      { version: '2.1.72', timing: 'next_idle', confirmedName: 'Haiku 4.5', observedModelId: null },
+      { version: 'unknown', timing: 'next_idle', confirmedName: 'Haiku 4.5', observedModelId: null },
+      { version: '2.1.339', timing: 'current_window', confirmedName: 'Haiku 4.5', observedModelId: 'claude-haiku-4-5' },
+      { version: '2.1.339', timing: 'current_window', confirmedName: 'Sonnet 4.6', observedModelId: 'claude-sonnet-4-6' },
+    ])('uses the attached Claude version $version for changes during an active response', async ({ version, timing, confirmedName, observedModelId }) => {
       const sessionHooks = createStatuslineSessionHooksFixture();
       const terminalHost = createTerminalHostFixture();
       const active = ['╭─────╮', '│ >   │', '╰─────╯', '  ? for shortcuts', '● working',
         '✶ Forging… (10s · esc to interrupt)'].join('\n');
+      const modelId = 'claude-haiku-4-5';
+      const modelCommand = `/model ${modelId}`;
       const port = createFakeControlPort({ captures: [active] });
       const captureScreen = port.captureScreen;
       const controlPort = {
@@ -2588,14 +2591,14 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         async captureScreen() {
           const capture = await captureScreen();
           if (capture.status !== 'captured') return capture;
-          const entered = port.sentLiteral.includes('/model haiku');
+          const entered = port.sentLiteral.includes(modelCommand);
           const submitted = port.sentKeys.includes('Enter');
-          const text = entered ? active.replace('│ >   │', '│ > /model haiku │') : active;
+          const text = entered ? active.replace('│ >   │', `│ > ${modelCommand} │`) : active;
           return {
             ...capture,
             capture: {
               ...capture.capture,
-              text: submitted ? `Set model to Haiku 5.5 and saved as your default for new sessions\n${active}` : text,
+              text: submitted ? `Set model to ${confirmedName} and saved as your default for new sessions\n${active}` : text,
               cursor: { x: entered && !submitted ? 16 : 4, y: submitted ? 2 : 1 },
             },
           };
@@ -2613,21 +2616,25 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         tuiControl: { timings: { commandSettleMs: 0 } },
       });
 
+      const observedModels: string[] = [];
+      const unsubscribeModel = runtime.subscribeEffectiveModel(evidence => observedModels.push(evidence.modelId));
       try {
         await runtime.startProviderSession();
         const { onStatuslineUpdate } = sessionHooks.startServerOptions[0] as {
           onStatuslineUpdate: (data: Record<string, unknown>) => void | Promise<void>;
         };
         await onStatuslineUpdate({ session_id: 'different-claude', version: '2.1.339' });
-        await expect(runtime.updateProviderConfiguration({ modelId: 'haiku' }))
+        await expect(runtime.updateProviderConfiguration({ modelId }))
           .resolves.toMatchObject({ status: 'applied', timing: 'next_idle' });
         expect(port.sentLiteral).toEqual([]);
 
         await onStatuslineUpdate({ session_id: 'attached-claude', version });
-        await expect(runtime.updateProviderConfiguration({ modelId: 'haiku' }))
+        await expect(runtime.updateProviderConfiguration({ modelId }))
           .resolves.toMatchObject({ status: 'applied', timing });
-        expect(port.sentLiteral).toEqual(timing === 'current_window' ? ['/model haiku'] : []);
+        expect(port.sentLiteral).toEqual(timing === 'current_window' ? [modelCommand] : []);
+        expect(observedModels).toEqual(observedModelId ? [observedModelId] : []);
       } finally {
+        unsubscribeModel();
         await runtime.disposeProviderSession();
         await rm(configDir, { recursive: true, force: true });
       }

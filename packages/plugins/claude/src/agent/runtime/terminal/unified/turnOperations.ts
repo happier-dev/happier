@@ -55,6 +55,7 @@ import {
 } from '../../../hooks/protocol.js';
 import { resolveClaudePermissionHookCeilingMs, resolveClaudePermissionHookTimeoutSeconds } from '../../../hooks/permissionHookTimeout.js';
 import { createClaudeStatuslineApplier, type ClaudeStatuslineRuntimeTruth } from '../../../statusline/apply.js';
+import { CLAUDE_STATIC_MODELS } from '../../../models.js';
 import {
   readClaudeAssistantModelId,
   readClaudeMainChainAssistantModelId,
@@ -1605,7 +1606,15 @@ export function createClaudeUnifiedTerminalTurnOperations(
     const observedChanges = outcome.changes.filter(change => change.status === 'applied'
       && !isDeferredTiming(change.timing) && change.reason !== 'delivered_unverified');
     const model = observedChanges.find(change => change.key === 'model');
-    const modelId = typeof model?.effective === 'string' ? model.effective : null;
+    const observed = typeof model?.effective === 'string' ? model.effective : null;
+    const requested = typeof model?.requested === 'string' ? model.requested : null;
+    // The terminal can confirm a catalog model by display name. Publish its identity for host readback.
+    const catalogModel = observed && observed !== requested
+      ? CLAUDE_STATIC_MODELS.find(entry => entry.name === observed)
+      : undefined;
+    const modelId = requested && catalogModel?.aliases?.includes(requested)
+      ? requested
+      : catalogModel?.id ?? observed;
     const reasoningEffort = readVerifiedRuntimeConfigEffort({ status: 'applied', changes: observedChanges });
     if (modelId || reasoningEffort) {
       await statuslineApplier.applyModelEvidence({ source: 'control', modelId, reasoningEffort });
