@@ -53,6 +53,41 @@ describe('public registry presentation', () => {
     } finally { mounted.unmount(); }
   });
 
+  it.each([1, 1.2])('keeps fitting cards on one 832 px Discover row at text scale %s', (textScale) => {
+    const context = createSurfaceContext({ textScale });
+    const showAll = vi.fn();
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(832);
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(480);
+    const mounted = mountThroughReactNativeWeb(
+      <PluginUiProvider context={context} hostApi={createHostApiStub(context)}>
+        <PluginUi.RegistryShelf
+          testID="jobs" title="Browse by job" columnTitle="Job" loading={false}
+          items={['uptime', 'review', 'deploy'].map(id => ({ id }))}
+          projection={{ keyOf: job => job.id, title: job => job.id, description: () => 'From the registry', testID: job => job.id }}
+          where={() => null} action={() => null} onOpen={() => {}}
+          browseAll={{ label: 'Show all', onPress: showAll }}
+        />
+      </PluginUiProvider>,
+    );
+    try {
+      const layout = [...mounted.container.querySelectorAll<HTMLElement>('div')].find(node =>
+        typeof Reflect.get(node, '__reactLayoutHandler') === 'function' && node.style.marginLeft === '-16px');
+      expect(layout).toBeDefined();
+      act(() => Reflect.get(layout!, '__reactLayoutHandler')({ nativeEvent: { layout: { x: 0, y: 0, width: 832, height: 480 } } }));
+      const byId = (id: string) => mounted.container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+      const cards = ['uptime', 'review', 'deploy'].map(id => byId(`jobs.${id}:card`));
+      const firstRow = cards[0]?.parentElement;
+      expect(firstRow).toBeTruthy();
+      expect(cards.map(card => card ? card.parentElement === firstRow : null)).toEqual(textScale === 1 ? [true, true, true] : [true, true, null]);
+      act(() => byId('jobs.browseAll')!.click());
+      expect(showAll).toHaveBeenCalledOnce();
+    } finally {
+      mounted.unmount();
+      width.mockRestore();
+      height.mockRestore();
+    }
+  });
+
   it('keeps outage details collapsed and retries each distinct read once', () => {
     const Outage = publicUi.RegistrySourcesUnavailable;
     const shared = vi.fn();
