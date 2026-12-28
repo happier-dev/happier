@@ -2323,6 +2323,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const readForRun = () => inTx(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, pin));
             expect(await readForRun()).toEqual({
                 status: 'available',
+                scheduled: false,
                 grant: first,
                 teamController: { presetId, installation: controllerInstallation, requesterBinding: accountBinding.proof },
                 frozenInputs: {
