@@ -13,6 +13,7 @@ import type { SelectedForkDraft } from '@/session/fork/resolveForkCutoffSeqInclu
 import { prepareForkSessionBirth } from './prepareForkSessionBirth';
 
 import type { ExactTrackedRunnerStopWitness } from '@/daemon/sessions/stopSession';
+import { isTerminalHostPhysicallyRetiredStopResult } from '@/daemon/sessions/stopSessionContract';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 
 import {
@@ -95,13 +96,14 @@ export async function recoverFailedNativeForkChild(params: Readonly<{
     expectedTrackedRunner?: ExactTrackedRunnerStopWitness;
     error: unknown;
 }>): Promise<void> {
-    await cleanupForkChildBestEffort({
+    const stop = await cleanupForkChildBestEffort({
         credentials: params.credentials,
         fallbackStopSession: params.fallbackStopSession,
         sessionId: params.sessionId,
         ...(params.expectedTrackedRunner ? { expectedTrackedRunner: params.expectedTrackedRunner } : {}),
     });
     if (isAuthenticationError(params.error)) throw params.error;
+    if (!stop || (stop.status !== 'not_found' && !isTerminalHostPhysicallyRetiredStopResult(stop))) return;
     try {
         await archiveSessionBestEffort(params.credentials.token, params.sessionId);
     } catch {

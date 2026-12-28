@@ -64,6 +64,7 @@ const forkBackendResolution = {
 describe('attemptNativeForkOpen', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mocks.cleanupForkChildBestEffort.mockResolvedValue({ status: 'stopped' });
         mocks.fetchForkChildSessionOrThrow.mockResolvedValue({ id: 'host-child', metadata: '{}' });
         mocks.updateSessionMetadataWithRetry.mockResolvedValue(undefined);
     });

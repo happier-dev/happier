@@ -4,7 +4,8 @@ import type { ExactTrackedRunnerStopWitness } from '@/daemon/sessions/stopSessio
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
-import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
+import { StopSessionResultSchema, type StopSessionResult } from '@happier-dev/protocol/sessionStop';
+import { isTerminalHostPhysicallyRetiredStopResult } from '@/daemon/sessions/stopSessionContract';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import type { ForkLifecycleRawSession, ForkStopSession } from './forkLifecycleTypes';
@@ -43,12 +44,12 @@ export async function cleanupForkChildBestEffort(
         sessionId: string;
         expectedTrackedRunner?: ExactTrackedRunnerStopWitness;
     }>,
-): Promise<void> {
+): Promise<StopSessionResult | undefined> {
     // Refusal carries a host-private generation witness. Public Stop cannot
     // express it, and a later Session-wide fallback could select a replacement.
     if (params.expectedTrackedRunner) {
         try {
-            await params.fallbackStopSession(params.sessionId, {
+            return await params.fallbackStopSession(params.sessionId, {
                 expectedTrackedRunner: params.expectedTrackedRunner,
             });
         } catch {
@@ -82,15 +83,15 @@ export async function cleanupForkChildBestEffort(
                     },
                 }),
             );
-            if (stopResult.success && stopResult.data.status === 'stopped') {
-                return;
+            if (stopResult.success && isTerminalHostPhysicallyRetiredStopResult(stopResult.data)) {
+                return stopResult.data;
             }
         } catch {
             // Fall back to the daemon-local stop below so a server outage cannot leave a runner alive.
         }
     }
     try {
-        await params.fallbackStopSession(params.sessionId);
+        return await params.fallbackStopSession(params.sessionId);
     } catch {
         // Best-effort only: the important part is surfacing the original fork failure.
     }
