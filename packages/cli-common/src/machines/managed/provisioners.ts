@@ -9,7 +9,6 @@ import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/ma
 import { isManagedResizeActionIdV1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { ManagedMachineControllerError } from './controllerErrors.js';
 
 export type ManagedProvisionerDiscoveryAction = 'machines.provisioners.list' | 'machines.provisioners.check' | 'machines.provisioners.options';
 export type ManagedProvisionerDiscoveryEntry = MachineProvisionersListResultV1['provisioners'][number];
@@ -151,12 +150,13 @@ export async function prepareManagedPowerProvisionerAdmissionV1(machine: Managed
     }
     const resize = isManagedResizeActionIdV1(actionId);
     const entries = await readSelected(machine.launch.provider.pluginId);
+    const providerUnavailable = async () => new (await import('./controllerErrors.js')).ManagedMachineControllerError('provider_unavailable')
+        .toActionFailure(actionId);
     if (entries && 'ok' in entries) {
-        return entries.errorCode === 'plugin_account_execution_unavailable'
-            ? new ManagedMachineControllerError('provider_unavailable').toActionFailure(actionId) : entries;
+        return entries.errorCode === 'plugin_account_execution_unavailable' ? await providerUnavailable() : entries;
     }
     const provisioner = resolveRetainedMachineProvisioner(entries ?? undefined, machine.launch)?.descriptor;
-    if (!provisioner) return new ManagedMachineControllerError('provider_unavailable').toActionFailure(actionId);
+    if (!provisioner) return await providerUnavailable();
     const { readMachineProvisionerActionRolesV1, readManagedLifecycleProvisionerRolesV1 } = await import('@happier-dev/protocol/plugins/contributions/machineProvisioners');
     // Account Cancel reviews the same cleanup children as Delete.
     const roles = readManagedLifecycleProvisionerRolesV1(actionId === MANAGED_CANCEL_ACTION_ID_V1 ? MANAGED_DELETE_ACTION_ID_V1 : actionId,
