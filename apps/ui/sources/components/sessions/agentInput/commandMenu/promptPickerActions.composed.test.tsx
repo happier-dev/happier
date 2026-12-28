@@ -5,6 +5,7 @@ import { createPromptDocInLibrary } from '@happier-dev/protocol/prompts/library/
 import { ComposerSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/composer';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { renderScreen, standardCleanup, flushHookEffects } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
@@ -13,6 +14,7 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    useWindowDimensions: () => ({ width: 1200, height: 900, scale: 1, fontScale: 1 }),
     Platform: { OS: 'ios', select: (value: Record<string, unknown>) => value.ios ?? value.native ?? value.default },
 }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -146,6 +148,44 @@ describe('Agent/MCP picker Actions at the real mounted controller', () => {
         await act(async () => { expect(await executor.execute('ui.prompts.picker.apply', { composerRef: ref, mode: 'insert' }, context)).toMatchObject({ ok: true, result: { status: 'applied' } }); });
         expect(input.stateRef.current).toEqual({ text: 'before Review  please after', selection: { start: 14, end: 14 } });
         expect(input.sent).toEqual([]);
+    });
+
+    it.each([['LF', '\n'], ['CRLF', '\r\n']])('previews the complete sent message with %s delimiters before inserting or sending it', async (_lineEndings, lineBreak) => {
+        const { serverId } = await seed();
+        const ref = { kind: 'session', sessionId: 'picker-session' } as const;
+        const text = ['---', 'Review every changed file.', '---'].join(lineBreak);
+        const messageId = 'prior-prompt';
+        storage.getState().applySessions([createSessionFixture({ id: ref.sessionId, serverId })]);
+        storage.getState().applyMessages(ref.sessionId, [{
+            id: messageId, localId: null, createdAt: 1, isSidechain: false, role: 'user',
+            content: { type: 'text', text },
+        }]);
+        const input = mountedInput();
+        const screen = await renderScreen(<MountedPicker serverId={serverId} composerRef={ref} input={input} />);
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: 'picker-account' } as const;
+        const previews: unknown[] = [];
+        for (const mode of ['insert', 'send'] as const) {
+            input.stateRef.current = { text: '', selection: { start: 0, end: 0 } };
+            await act(async () => { await executor.execute('ui.prompts.picker.open', { composerRef: ref }, context); });
+            await act(async () => {
+                expect(await executor.execute('ui.prompts.picker.select', {
+                    composerRef: ref,
+                    selection: { kind: 'history', serverId, sessionId: ref.sessionId, messageId },
+                }, context)).toMatchObject({ ok: true, result: { status: 'selected' } });
+            });
+            await flushHookEffects();
+            const preview = screen.findByTestId('prompt-picker-preview');
+            expect(preview).not.toBeNull();
+            previews.push(preview?.findAll(node => node.props.selectable === true && typeof node.props.children === 'string')[0]?.props.children);
+            await act(async () => {
+                expect(await executor.execute('ui.prompts.picker.apply', { composerRef: ref, mode }, context))
+                    .toMatchObject({ ok: true, result: { status: 'applied' } });
+            });
+            if (mode === 'insert') expect(input.stateRef.current.text).toBe(text);
+        }
+        expect(input.sent).toEqual([text]);
+        expect(previews).toEqual([text, text]);
     });
 
     it('sends through the host, refuses a stale draft, and never falls through to a different composer', async () => {

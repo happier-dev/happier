@@ -158,9 +158,8 @@ function markArguments(markdown: string): string {
 }
 
 function PreviewText(props: Readonly<{ text: string; markdown: boolean }>) {
-    const text = promptPreviewDisplayText(props.text);
-    if (props.markdown) return <MarkdownView profile="widget" markdown={markArguments(text)} />;
-    return <Text selectable style={styles.previewText}>{text}</Text>;
+    if (props.markdown) return <MarkdownView profile="widget" markdown={markArguments(promptPreviewDisplayText(props.text))} />;
+    return <Text selectable style={styles.previewText}>{readableMessageText(props.text)}</Text>;
 }
 
 export function PromptPickerSkeletonRow(props: Readonly<{ testID?: string }>) {
