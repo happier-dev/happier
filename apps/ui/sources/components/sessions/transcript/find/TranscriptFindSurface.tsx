@@ -26,7 +26,8 @@ import type { WorkflowRunDetailState } from '@/components/sessions/workState/ses
 import type { SessionTranscriptSource } from '../source/types';
 import { useTranscriptWorkflowRunCardsAvailable } from '../source/useTranscriptWorkflowRuns';
 import { readTranscriptToolResultCardKind } from '../references/transcriptToolResultCardModel';
-import { formatTranscriptWorkflowRunTitle, resolveTranscriptWorkflowRunReference } from '../references/transcriptWorkflowRunReference';
+import { formatWorkflowRunRowTitle } from '@/components/workflows/presentation/workflowRunDisplayName';
+import { resolveTranscriptWorkflowRunReference } from '../references/transcriptWorkflowRunReference';
 import type { ChatTranscriptListItem } from '../chatListTypes';
 import { collectTranscriptNavigationMessageIdsForItem } from '../viewport/lifecycle/transcriptRowClassification';
 import { useSessionTranscriptAgentAttributionIndex } from '../attribution/SessionTranscriptAgentAttributionContext';
@@ -179,7 +180,7 @@ function useWorkflowRunCardFindText(messages: readonly Message[], serverId: stri
     const lifetime = useActiveServerAccountScopeLifetime(runIds.length > 0);
     const rows = useWorkflowRunRows(runIds, { scope: lifetime?.scope ?? null, retainDemand: true });
     const titlesByRunId = React.useMemo(() => new Map(rows.flatMap(row => row.summary
-        ? [[row.id, formatTranscriptWorkflowRunTitle(row)] as const] : [])), [rows]);
+        ? [[row.id, formatWorkflowRunRowTitle(row)] as const] : [])), [rows]);
     const selection = React.useMemo(() => ({ lifetime, runIds }), [lifetime, runIds]);
     const [settled, setSettled] = React.useState<typeof selection>();
     React.useEffect(() => {

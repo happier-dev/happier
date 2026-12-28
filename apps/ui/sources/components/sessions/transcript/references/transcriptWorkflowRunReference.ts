@@ -5,8 +5,6 @@ import {
 } from '@happier-dev/protocol/workflows/actionsV1';
 
 import type { ToolCall } from '@happier-dev/session-core/messages';
-import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
-import type { WorkflowRunListRow } from '@/sync/store/domains/workflowRuns';
 
 import {
     readHappierActionCallId,
@@ -33,10 +31,6 @@ import {
 export type TranscriptWorkflowRunReference = WorkflowRunActionResultReferenceV1;
 
 export const TRANSCRIPT_WORKFLOW_RUN_TITLE_BLOCK_ID = 'tool-workflow-run-title';
-
-export function formatTranscriptWorkflowRunTitle(row: Pick<WorkflowRunListRow, 'metadata' | 'summary'> | null | undefined): string {
-    return formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(row?.metadata), row?.summary?.state);
-}
 
 export function resolveTranscriptWorkflowRunReference(call: Readonly<{
     toolName: string;

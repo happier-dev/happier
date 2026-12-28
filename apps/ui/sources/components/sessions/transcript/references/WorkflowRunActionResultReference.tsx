@@ -22,6 +22,7 @@ import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflo
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
 import { useToolFindState } from '@/components/tools/renderers/core/ToolFindText';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
+import { formatWorkflowRunRowTitle } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { useSaveRunAsWorkflow } from '@/components/workflows/run/useSaveRunAsWorkflow';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { Typography } from '@/constants/Typography';
@@ -36,7 +37,6 @@ import { t } from '@/text';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 
 import {
-    formatTranscriptWorkflowRunTitle,
     resolveTranscriptWorkflowRunReference,
     TRANSCRIPT_WORKFLOW_RUN_TITLE_BLOCK_ID,
     type TranscriptWorkflowRunReference,
@@ -156,7 +156,7 @@ function MountedWorkflowRunReference(props: Readonly<{
 
     if (!readable) return null;
 
-    const title = formatTranscriptWorkflowRunTitle(row);
+    const title = formatWorkflowRunRowTitle(row);
     const status = summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) })
         : notice ? resolveWorkStatusTone({ kind: 'worker_update', facts: { update: notice } }) : null;
     const progress = summary ? describeWorkflowRunProgress(summary.stepProgress) : null;
