@@ -12,7 +12,7 @@ import { ExternalActionAccountServerPrincipalV1Schema, ExternalActionTerminalSer
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
     bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
     projectExternalActionApprovalDecisionEnvelopeAdmissionV1, projectExternalActionContributedActionEnvelopeV1,
-    parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
+    parseExternalActionDaemonDispatchResult, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { isReviewScmPreparationEffectV1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -260,6 +260,9 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
         expect(envelope.target).toEqual({ kind: 'machine', machineId: input.machineId });
         const approvalDecisionAdmission = projectExternalActionApprovalDecisionEnvelopeAdmissionV1({ actionId, envelope });
         const contributedAction = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope });
+        const managedAdmission = envelope.v === 2
+            ? envelope.managedAdmission
+            : projectExternalActionManagedAdmissionV1(actionId, envelope.input);
         const custodianAccountId = input.readInstalledAccount?.().accountId ?? input.accountId;
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
             token: `fixture-decision-admission-${computeExternalActionRequestEnvelopeDigestV1(envelope)}`,
@@ -272,6 +275,7 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
                 ...(approvalDecisionAdmission ? { approvalDecisionAdmission } : {}),
+                ...(managedAdmission ? { managedAdmission } : {}),
                 ...(contributedAction ? { contributedActionId: formatQualifiedPluginActionId(contributedAction) } : {}),
             } });
         issued.set(authorization.token, authorization);

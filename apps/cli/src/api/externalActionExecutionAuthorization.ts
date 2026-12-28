@@ -41,7 +41,7 @@ import { actionInputValidationFailure } from '@happier-dev/protocol/actions/exec
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
-import { isMachineSetupPlanOrApplyActionIdV1, isManagedStartV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedAccountNativeControlInvocationV1, managedAccountNativeReadEffectActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1, SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isMachineSetupPlanOrApplyActionIdV1, isManagedStartV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, isManagedAccountNativeControlInvocationV1, managedAccountNativeReadEffectActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1, SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readSessionAgentReadinessChildActionV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readReviewedMachineRpcChildFamilyV1,
   type ReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -1689,7 +1689,8 @@ async function prepareOriginalAccountAction(
         ...(input.signal ? { signal: input.signal } : {}) }));
       if (row.id !== managed.managedId || row.homeId !== managed.homeId
         || (row.controller && row.controller.machineId !== input.target.machineId)) return fail('controller_retired');
-      if (!row.controller && !isManagedAccountNativeControlInvocationV1(input.actionId, input.input)) {
+      if (!row.controller && managedAdmission.actionId !== MANAGED_INSPECT_ACTION_ID_V1
+        && !isManagedAccountNativeControlInvocationV1(input.actionId, input.input)) {
         return fail(managedAdmission.actionId === MANAGED_EXEC_ACTION_ID_V1 ? 'controller_unavailable' : 'controller_retired');
       }
       if ((row.enrollmentAccountId === accountId || managedAdmission.actionId === MANAGED_EXEC_ACTION_ID_V1)

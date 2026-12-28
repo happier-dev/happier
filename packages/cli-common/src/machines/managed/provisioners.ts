@@ -127,10 +127,15 @@ export async function prepareManagedAcquireProvisionerAdmissionV1(
         : { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
 }
 
+function provisionerExecutionFacts({ title: _title, kindTitle: _kindTitle, description: _description, icon: _icon,
+    ...facts }: MachineProvisionerContributionV1) {
+    return facts;
+}
+
 function matchesSelectedProvisioner(provider: ManagedProvisionerDiscoveryEntry['contribution'],
     descriptor: MachineProvisionerContributionV1, entries: readonly ManagedProvisionerDiscoveryEntry[] | null): boolean {
     const selected = entries?.find(entry => sameStrictJsonValue(entry.contribution, provider));
-    return Boolean(selected && sameStrictJsonValue(selected.descriptor, descriptor));
+    return Boolean(selected && sameStrictJsonValue(provisionerExecutionFacts(selected.descriptor), provisionerExecutionFacts(descriptor)));
 }
 
 /** Review facts name roles only; a denied read leaves control permission to Home admission. */

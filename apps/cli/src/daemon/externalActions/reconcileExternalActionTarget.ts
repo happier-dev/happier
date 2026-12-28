@@ -11,7 +11,7 @@ import type { ActionExecutorContext, ExternalActionTargetV1, ActionId, ExternalA
 import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { isManagedAccountNativeControlInvocationV1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedAccountNativeControlInvocationV1, MANAGED_INSPECT_ACTION_ID_V1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readManagedMachine } from '@/machines/managed/readManagedMachine';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MachinePresetActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
@@ -50,11 +50,12 @@ export async function resolveManagedControlControllerTarget(input: Readonly<{
 export function requiresManagedMachineDaemonIngress(actionId: ActionId,
   placement: ReturnType<typeof resolveActionExecutionPlacementForInput> | null,
   controlControllerTarget?: Readonly<{ kind: 'machine'; machineId: string }> | null,
-  originalCliInput?: unknown): boolean {
+  originalCli?: Readonly<{ input: unknown; machineSignIn: boolean }>): boolean {
   return placement === 'machine' && MANAGED_MACHINE_ACTION_IDS_V1.some(id => id === actionId)
     || controlControllerTarget != null
-    || originalCliInput !== undefined && placement === 'account'
-      && (isManagedAccountNativeControlInvocationV1(actionId, originalCliInput)
+    || originalCli !== undefined && placement === 'account'
+      && ((originalCli.machineSignIn && actionId === MANAGED_INSPECT_ACTION_ID_V1)
+        || isManagedAccountNativeControlInvocationV1(actionId, originalCli.input)
         || readManagedProvisionerCredentialRootRoleV1(actionId) !== null);
 }
 

@@ -470,7 +470,7 @@ describe('P2a CLI cold Action live-daemon fast-path & parity', () => {
         eligible.push(id);
         const placement = resolveActionExecutionPlacementForInput(spec, {}, undefined, 'cli');
         const proof = requiresOriginalAccountMachineActionProof(id, {}, { surface: 'cli' }, placement, { kind: 'machine', machineId: 'machine' });
-        const managed = requiresManagedMachineDaemonIngress(id, placement, null, {});
+        const managed = requiresManagedMachineDaemonIngress(id, placement, null, { input: {}, machineSignIn: true });
         const pluginDispatch = isPluginActionExecutionDispatchId(id);
         const approvalObs = isApprovalRequestObservationActionIdV1(id);
         const settingsDecl = isSettingsDeclarationActionIdV1(id);

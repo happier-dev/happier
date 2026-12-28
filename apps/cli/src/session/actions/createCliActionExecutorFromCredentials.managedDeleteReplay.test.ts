@@ -3,7 +3,7 @@ import nacl from 'tweetnacl';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { AccountSettingsSchema, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { AccountSettingsSchema, encodePlainArtifactStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { ClientToServerEvents } from '@/api/types';
@@ -18,6 +18,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { configuration } from '@/configuration';
+import { writeDaemonState } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { registerAccountHomeHttp, registerAccountArtifactRoutes, registerMachineActionAuthorizationHomeHttp } from './widgetApproval.testkit';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
@@ -35,6 +36,92 @@ import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 afterEach(() => vi.restoreAllMocks());
+
+it.each([
+    { target: 'local daemon', machineId: undefined, liveDaemon: true },
+    { target: 'explicit Machine', machineId: 'own-machine', liveDaemon: false },
+    { target: 'missing local daemon', machineId: undefined, liveDaemon: false },
+    { target: 'unbound Account', machineId: undefined, liveDaemon: false },
+] as const)('routes a controllerless CLI Check with $target', async ({ target, machineId, liveDaemon }) => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-managed-check-' }, async () => {
+        const accountId = 'check-owner';
+        const origin = 'https://check-home.test';
+        const homeId = 'srv_home';
+        const accountBearer = target === 'unbound Account';
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
+            provenance: accountBearer ? { v: 1, kind: 'account', authority: 'present_user' }
+                : { v: 2, kind: 'terminal', authority: 'account_automation',
+                    evidence: [{ kind: 'home_method', methodId: 'key_challenge' }] } })).toString('base64url')}.signature`;
+        const credentials = { token, encryption: null, ...(!accountBearer ? { credentialProvenance: 'stored_session' as const } : {}) };
+        const installationKeys = nacl.sign.keyPair();
+        const installation = { version: 1 as const, installationId: 'installation', createdAt: 1,
+            publicKey: encodeBase64(installationKeys.publicKey, 'base64url'),
+            privateKey: encodeBase64(installationKeys.secretKey, 'base64url') };
+        const settings = AccountSettingsSchema.parse({});
+        const app = Fastify();
+        const features = registerAccountHomeHttp(app, { accountId, serverId: homeId, encryptionMode: 'plain' });
+        const { issued } = registerMachineActionAuthorizationHomeHttp(app, { accountId, machineId: 'own-machine',
+            serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: origin,
+            credentials, accountEncryptionMode: 'plain', installation, actionId: 'machines.managed.inspect' });
+        const managed = { id: 'controllerless', homeId, custodianAccountId: accountId,
+            launch: { provider: { pluginId: 'test.provider', localId: 'cloud' }, schemaVersion: 1, name: 'Cloud', choices: {} },
+            allocation: 'confirmed-absent', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 0,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as const;
+        app.post(managedMachineActionEndpointPathV1('machines.managed.get'), async () => managed);
+        app.post('/v1/machines/managed/controller/context', async (request, reply) => {
+            if (!accountBearer) return reply.code(403).send({ code: 'permission_denied' });
+            expect(request.headers.authorization).toBe(`Bearer ${token}`);
+            return { machine: managed, requestId: 'retained-check' };
+        });
+        const receiver = { id: 'own-machine', kind: 'persistent', active: true, installationId: installation.installationId,
+            installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64'), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            revokedAt: null, replacedByMachineId: null,
+            metadataVersion: 1, metadata: createMachineContentCodec({ encryptionMode: 'plain' }).encodeStored({
+                host: 'own-machine', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
+            access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+        app.get('/v1/machines/own-machine', async () => ({ machine: receiver }));
+        app.get('/v1/machines', async () => [receiver]);
+        app.post('/v1/actions/machines.managed.inspect', async request => {
+            const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(body.executionAuthorization);
+            expect(issued.get(authorization.token)?.binding).toEqual(authorization.binding);
+            expect(authorization.binding).toMatchObject({ machineId: 'own-machine', actionId: 'machines.managed.inspect' });
+            return ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'machines.managed.inspect',
+                requestId: body.envelope.requestId, execution: { ok: true, result: { machine: managed } } });
+        });
+        const restore = installAxiosFastifyAdapter({ app, origin });
+        try {
+            if (liveDaemon) {
+                const controlToken = 'check-daemon-fixture';
+                app.post('/ping', async request => {
+                    expect(request.headers['x-happier-daemon-token']).toBe(controlToken);
+                    return { status: 'ok' };
+                });
+                app.post('/actions/root/execute', async request => {
+                    expect(request.headers['x-happier-daemon-token']).toBe(controlToken);
+                    expect(request.body).toMatchObject({ actionId: 'machines.managed.inspect', input: { homeId, managedId: managed.id } });
+                    return { ok: true, result: { machine: managed } };
+                });
+                const address = await app.listen({ port: 0, host: '127.0.0.1' });
+                writeDaemonState({ pid: process.pid, httpPort: Number(new URL(address).port), startedAt: Date.now(),
+                    startedWithCliVersion: 'test-cli', controlToken, accountId, machineId: 'own-machine' });
+            }
+            const executor = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials,
+                serverId: configuration.activeServerId, serverApiUrl: origin, serverIdentityId: homeId,
+                ...(machineId ? { machineId } : {}),
+                resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
+                actionsSettingsProvider: { getActionsSettings: () => settings.actionsSettingsV1, getAccountSettings: () => settings } });
+            const result = await executor.execute('machines.managed.inspect', { homeId, managedId: managed.id },
+                { surface: 'cli', authority: accountBearer ? 'present_user' : 'account_automation', actionRequestId: 'controllerless-check' });
+            expect(result, JSON.stringify(result)).toMatchObject(machineId || liveDaemon || accountBearer
+                ? { ok: true, result: { machine: { id: managed.id } } }
+                : { ok: false, errorCode: 'daemon_unavailable', details: { remedy: expect.any(String) } });
+        } finally {
+            restore();
+            await app.close();
+        }
+    });
+});
 
 it.each(([
     ['machines.managed.delete', 'plain'], ['machines.managed.power.set', 'plain'],

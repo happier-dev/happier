@@ -2060,7 +2060,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         })) };
       }
       const managedMachineDaemonIngress = requiresManagedMachineDaemonIngress(spec.id, executionPlacement, controlControllerTarget,
-        ordinary || machineCliSignIn ? admittedInput : undefined);
+        ordinary || machineCliSignIn ? { input: admittedInput, machineSignIn: machineCliSignIn } : undefined);
       const clientAction = spec.cli !== undefined && (!settingsAction || settingsInput?.success)
         && executionPlacement === 'client';
       const declaredDaemonIngress = hasDeclaredActionDaemonIngress(spec, 'cli');

@@ -1662,14 +1662,10 @@ export function createAccountServerActionDeps(input: Readonly<{
       }
       const post: Parameters<typeof executeCliManagedAccountPower>[0]['post'] = async (suffix, request, schema, requestSignal = signal) => {
         const path = `/v1/machines/managed/controller/${suffix}`;
-        const headers = resolveRequestHeaders({ context: actionContext, effectActionId: actionId, method: 'POST', path, body: request });
-        if (!headers.ok) {
-          if (actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) {
-            throw createActionExecuteFailureError(externalActionHeaderRefusalFailure(headers));
-          }
-          throw new ManagedMachineControllerError('admission_unavailable');
-        }
-        const dispatch = await dispatchAccountServerActionHttpRequest({ headers: headers.headers, method: 'POST', path, body: request,
+        const headers = requireExternalActionHeaders(resolveRequestHeaders({
+          context: actionContext, effectActionId: actionId, method: 'POST', path, body: request,
+        }));
+        const dispatch = await dispatchAccountServerActionHttpRequest({ headers, method: 'POST', path, body: request,
           sideEffectClass: spec.sideEffectClass, ...(requestSignal ? { signal: requestSignal } : {}) });
         if (!dispatch.ok) throw new ManagedMachineControllerError(dispatch.errorCode ?? 'managed_request_failed');
         if (dispatch.response.status < 200 || dispatch.response.status >= 300) {

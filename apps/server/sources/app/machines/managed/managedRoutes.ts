@@ -15,7 +15,7 @@ import { isSessionSpawnNewActionIdV1, getManagedBoundSetupReportActionIdsV1, SES
 import { ExternalActionRetainedWorkflowRootV1Schema, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedControllerResizeReportV1Schema, ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { reportManagedResize } from './managedMutations';
-import { isManagedEnrollmentRecoveryChildV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_HTTP_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedEnrollmentRecoveryChildV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_HTTP_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { z } from 'zod/mini';
 import type { Fastify } from "@/app/api/types";
@@ -192,7 +192,13 @@ async function requireManagedOperationRequest(request: FastifyRequest, input: Re
                 }) : null;
                 const executor = await resolveSignedManagedAccountExecutorInTx(tx, machine, { custodianAccountId: row.custodianAccountId,
                     managedId: row.id, enrolledMachineId: row.enrolledMachineId, ownerControlProof: ownerControlWithoutController });
-                if (!executor) throw new ManagedMachineError('permission_denied');
+                if (!executor) {
+                    if (options.retainedContext && row.controllerMachineId === null && request.userId === row.custodianAccountId
+                        && request.externalActionEffectActionId === MANAGED_INSPECT_ACTION_ID_V1) {
+                        throw new ManagedMachineError('controller_unavailable');
+                    }
+                    throw new ManagedMachineError('permission_denied');
+                }
                 executionMachineId ??= executor.id;
             }
             const proof = requireManagedControllerProof(request, executionMachineId, allowedEffects);
