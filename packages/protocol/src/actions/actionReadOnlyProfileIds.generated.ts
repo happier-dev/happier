@@ -53,7 +53,6 @@ export function isBuiltInReadOnlyProfileActionId(id: string): boolean {
     "automation.event.sources.list",
     "automation.schedule.preferred_slot",
     "boards.list",
-    "browser.automation.semanticSnapshot",
     "browser.automation.status",
     "browser.automation.timeline.get",
     "browser.automation.waitFor",

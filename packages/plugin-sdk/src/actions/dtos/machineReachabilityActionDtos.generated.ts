@@ -64,6 +64,7 @@ export type MachineReachabilityActionResultById = {
         observation: ActionDtoShape_cf83fa8b35ec9687;
         errorCode?: string | undefined;
         credentialCleanup?: 'recoveryRequired' | undefined;
+        credentialCleanupPath?: string | undefined;
         recovery?: ActionDtoShape_3990225ca26de62f;
         relayAccess?: ActionDtoShape_373747cb89065a23;
         nextStep?: 'apply_firewall_recipe' | undefined;

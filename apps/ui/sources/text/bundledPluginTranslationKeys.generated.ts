@@ -8738,6 +8738,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.afterADeploy'
     | 'plugins.seo.ui.afterDeploy'
     | 'plugins.seo.ui.agent'
+    | 'plugins.seo.ui.aiAssistantsAndCrawlers'
     | 'plugins.seo.ui.aiMentions'
     | 'plugins.seo.ui.aiReferrals'
     | 'plugins.seo.ui.aiSearch'
@@ -8778,7 +8779,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.blocked'
     | 'plugins.seo.ui.blockedByRobotsTxt'
     | 'plugins.seo.ui.blockingTimeStandsInFor'
+    | 'plugins.seo.ui.botVisitsCouldNotBe'
+    | 'plugins.seo.ui.botVisitsPerDay'
     | 'plugins.seo.ui.bothLoadThePageOn'
+    | 'plugins.seo.ui.botsFromScript'
+    | 'plugins.seo.ui.botsFromTraces'
+    | 'plugins.seo.ui.botsThatVisited'
+    | 'plugins.seo.ui.botsThatVisitedDescription'
     | 'plugins.seo.ui.brokenBacklinks'
     | 'plugins.seo.ui.buildAListWithAgent'
     | 'plugins.seo.ui.campaigns'
@@ -9036,6 +9043,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.newList'
     | 'plugins.seo.ui.no'
     | 'plugins.seo.ui.no2'
+    | 'plugins.seo.ui.noBotsInTraces'
+    | 'plugins.seo.ui.noBotsRanScript'
     | 'plugins.seo.ui.noBrokenBacklinksFound'
     | 'plugins.seo.ui.noChanges'
     | 'plugins.seo.ui.noChangesMatch'
@@ -9061,6 +9070,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.noSearchConsole'
     | 'plugins.seo.ui.noTaggedPostHasSent'
     | 'plugins.seo.ui.none'
+    | 'plugins.seo.ui.noneSeen'
     | 'plugins.seo.ui.notAttachedYet'
     | 'plugins.seo.ui.notCheckedYet'
     | 'plugins.seo.ui.notConfirmed'
@@ -9094,12 +9104,15 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.openDeployDiff'
     | 'plugins.seo.ui.openInLibrary'
     | 'plugins.seo.ui.openPost'
+    | 'plugins.seo.ui.openTelemetry'
     | 'plugins.seo.ui.opportunities'
     | 'plugins.seo.ui.optimizeFor'
     | 'plugins.seo.ui.optimizeWithAgent'
     | 'plugins.seo.ui.optimizeWithAgent2'
     | 'plugins.seo.ui.optionalAddsClicksAndQueries'
     | 'plugins.seo.ui.organicSearch'
+    | 'plugins.seo.ui.otherBots'
+    | 'plugins.seo.ui.otherBotsLine'
     | 'plugins.seo.ui.outsideTheReportedTopPages'
     | 'plugins.seo.ui.over1000'
     | 'plugins.seo.ui.overview'
@@ -9112,6 +9125,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.pageDetailForThisOlder'
     | 'plugins.seo.ui.pageFetch'
     | 'plugins.seo.ui.pageShareImage'
+    | 'plugins.seo.ui.pageViews'
     | 'plugins.seo.ui.pages'
     | 'plugins.seo.ui.pages2'
     | 'plugins.seo.ui.pagesByHealth'
@@ -9151,6 +9165,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.quoteYourPagesInAi'
     | 'plugins.seo.ui.rankedByTheTimeEach'
     | 'plugins.seo.ui.readFromThePagesAlready'
+    | 'plugins.seo.ui.readingBotVisits'
     | 'plugins.seo.ui.readingCrawledPages'
     | 'plugins.seo.ui.readingDeploymentEnvironments'
     | 'plugins.seo.ui.readingKeywordLists'
@@ -9178,6 +9193,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.removeSite'
     | 'plugins.seo.ui.rendering'
     | 'plugins.seo.ui.replies'
+    | 'plugins.seo.ui.requests'
     | 'plugins.seo.ui.retry'
     | 'plugins.seo.ui.reviewWhichCrawlersTheSite'
     | 'plugins.seo.ui.runALabAudit'
@@ -9210,6 +9226,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.searchConsoleAndBingTerms'
     | 'plugins.seo.ui.searchConsoleProperty'
     | 'plugins.seo.ui.searchConsoleThrough'
+    | 'plugins.seo.ui.searchEngines'
     | 'plugins.seo.ui.searchFilterCouldNotBe'
     | 'plugins.seo.ui.searchHistoryCouldNotBe'
     | 'plugins.seo.ui.searchImpact'
@@ -20511,6 +20528,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.afterADeploy",
   "plugins.seo.ui.afterDeploy",
   "plugins.seo.ui.agent",
+  "plugins.seo.ui.aiAssistantsAndCrawlers",
   "plugins.seo.ui.aiMentions",
   "plugins.seo.ui.aiReferrals",
   "plugins.seo.ui.aiSearch",
@@ -20551,7 +20569,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.blocked",
   "plugins.seo.ui.blockedByRobotsTxt",
   "plugins.seo.ui.blockingTimeStandsInFor",
+  "plugins.seo.ui.botVisitsCouldNotBe",
+  "plugins.seo.ui.botVisitsPerDay",
   "plugins.seo.ui.bothLoadThePageOn",
+  "plugins.seo.ui.botsFromScript",
+  "plugins.seo.ui.botsFromTraces",
+  "plugins.seo.ui.botsThatVisited",
+  "plugins.seo.ui.botsThatVisitedDescription",
   "plugins.seo.ui.brokenBacklinks",
   "plugins.seo.ui.buildAListWithAgent",
   "plugins.seo.ui.campaigns",
@@ -20809,6 +20833,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.newList",
   "plugins.seo.ui.no",
   "plugins.seo.ui.no2",
+  "plugins.seo.ui.noBotsInTraces",
+  "plugins.seo.ui.noBotsRanScript",
   "plugins.seo.ui.noBrokenBacklinksFound",
   "plugins.seo.ui.noChanges",
   "plugins.seo.ui.noChangesMatch",
@@ -20834,6 +20860,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.noSearchConsole",
   "plugins.seo.ui.noTaggedPostHasSent",
   "plugins.seo.ui.none",
+  "plugins.seo.ui.noneSeen",
   "plugins.seo.ui.notAttachedYet",
   "plugins.seo.ui.notCheckedYet",
   "plugins.seo.ui.notConfirmed",
@@ -20867,12 +20894,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.openDeployDiff",
   "plugins.seo.ui.openInLibrary",
   "plugins.seo.ui.openPost",
+  "plugins.seo.ui.openTelemetry",
   "plugins.seo.ui.opportunities",
   "plugins.seo.ui.optimizeFor",
   "plugins.seo.ui.optimizeWithAgent",
   "plugins.seo.ui.optimizeWithAgent2",
   "plugins.seo.ui.optionalAddsClicksAndQueries",
   "plugins.seo.ui.organicSearch",
+  "plugins.seo.ui.otherBots",
+  "plugins.seo.ui.otherBotsLine",
   "plugins.seo.ui.outsideTheReportedTopPages",
   "plugins.seo.ui.over1000",
   "plugins.seo.ui.overview",
@@ -20885,6 +20915,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.pageDetailForThisOlder",
   "plugins.seo.ui.pageFetch",
   "plugins.seo.ui.pageShareImage",
+  "plugins.seo.ui.pageViews",
   "plugins.seo.ui.pages",
   "plugins.seo.ui.pages2",
   "plugins.seo.ui.pagesByHealth",
@@ -20924,6 +20955,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.quoteYourPagesInAi",
   "plugins.seo.ui.rankedByTheTimeEach",
   "plugins.seo.ui.readFromThePagesAlready",
+  "plugins.seo.ui.readingBotVisits",
   "plugins.seo.ui.readingCrawledPages",
   "plugins.seo.ui.readingDeploymentEnvironments",
   "plugins.seo.ui.readingKeywordLists",
@@ -20951,6 +20983,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.removeSite",
   "plugins.seo.ui.rendering",
   "plugins.seo.ui.replies",
+  "plugins.seo.ui.requests",
   "plugins.seo.ui.retry",
   "plugins.seo.ui.reviewWhichCrawlersTheSite",
   "plugins.seo.ui.runALabAudit",
@@ -20983,6 +21016,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.searchConsoleAndBingTerms",
   "plugins.seo.ui.searchConsoleProperty",
   "plugins.seo.ui.searchConsoleThrough",
+  "plugins.seo.ui.searchEngines",
   "plugins.seo.ui.searchFilterCouldNotBe",
   "plugins.seo.ui.searchHistoryCouldNotBe",
   "plugins.seo.ui.searchImpact",
