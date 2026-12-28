@@ -7,6 +7,7 @@ import {
   deriveWorkspaceSyncTopology,
   resolveWorkspaceSyncReadControllerV1,
   resolveWorkspaceSyncEndpoint,
+  resolveWorkspaceSyncHandoffRoute,
   resolveWorkspaceSyncTransportAddress,
   resolveWorkspaceSyncTransferRoute,
   resolveWorkspaceSyncRelationshipEndpointRoles,
@@ -297,5 +298,24 @@ describe('workspaceSyncTopology', () => {
       sourceWorkspaceRefId: 'c',
       targetWorkspaceRefId: 'b',
     })).toMatchObject({ ok: false, code: 'relationship_paused', relationshipId: 'ab' });
+  });
+
+  it('reads each workspace a fixed number of times while it looks for the one linked folder on a computer', () => {
+    const ref = (id: string, machineId: string, rootPath: string) => ({ id, serverId: 'server', machineId, rootPath, createdAtMs: 1 });
+    const outer = ref('outer', 'machine-a', '/source');
+    const link = relationship('link', outer.id, 'target-0', 'machine-a');
+    const readsPerWorkspace = [20, 200].map(count => {
+      const workspaceRefs = [outer, ref('inner', 'machine-a', '/source/inner'),
+        ...Array.from({ length: count }, (_, index) => ref(`target-${index}`, 'machine-b', `/target-${index}`))];
+      let reads = 0;
+      expect(resolveWorkspaceSyncHandoffRoute({ serverId: 'server', sourceMachineId: 'machine-a', sourceSessionPath: '/source/inner/task',
+        targetMachineId: 'machine-b', workspaceRefs, relationships: [link],
+        context: { normalizeServerId: id => { reads += 1; return id; } },
+      })).toMatchObject({ ok: true, source: outer, targetRootPath: '/target-0', sessionRelativeCwd: 'inner/task',
+        route: { kind: 'direct', relationships: [link] } });
+      return reads / workspaceRefs.length;
+    });
+    // Ten times the workspaces must not mean ten times the reads for each of them.
+    expect(readsPerWorkspace[1]).toBeLessThan(2 * readsPerWorkspace[0]!);
   });
 });

@@ -404,14 +404,17 @@ export function resolveWorkspaceSyncTransferRoute(input: Readonly<{
   sourceWorkspaceRefId: string;
   targetWorkspaceRefId: string;
   childMachines?: readonly WorkspaceSyncChildMachineFacts[];
-}>, computedTopology?: WorkspaceSyncTopology): WorkspaceSyncTransferRoute {
+}>, computedTopology?: WorkspaceSyncTopology,
+  resolveRef?: ReturnType<typeof createWorkspaceRefResolverV1<WorkspaceRefV1>>): WorkspaceSyncTransferRoute {
   let sourceWorkspaceRefId = input.sourceWorkspaceRefId.trim();
   let targetWorkspaceRefId = input.targetWorkspaceRefId.trim();
-  const source = resolveWorkspaceRefV1(input.workspaceRefs, { id: sourceWorkspaceRefId, serverId: input.serverId }, input.context);
+  const lookup: NonNullable<typeof resolveRef> = resolveRef
+    ?? (locator => resolveWorkspaceRefV1(input.workspaceRefs, locator, input.context));
+  const source = lookup({ id: sourceWorkspaceRefId, serverId: input.serverId });
   if (source.kind !== 'resolved') {
     return { ok: false, code: 'workspace_ref_not_ready', workspaceRefId: sourceWorkspaceRefId };
   }
-  const target = resolveWorkspaceRefV1(input.workspaceRefs, { id: targetWorkspaceRefId, serverId: input.serverId }, input.context);
+  const target = lookup({ id: targetWorkspaceRefId, serverId: input.serverId });
   if (target.kind !== 'resolved') {
     return { ok: false, code: 'workspace_ref_not_ready', workspaceRefId: targetWorkspaceRefId };
   }
@@ -558,7 +561,9 @@ export function resolveWorkspaceSyncHandoffRoute(input: Readonly<{
   const targetCandidates = targetResolution === null
     ? workspaceRefs.filter((ref) => ref.machineId?.trim() === targetMachineId)
     : targetResolution.kind === 'resolved' ? [targetResolution.ref] : [];
-  const topology = deriveWorkspaceSyncTopology({ serverId, workspaceRefs, relationships, context });
+  // Every candidate pair reads the same rows: index them once.
+  const resolveRef = createWorkspaceRefResolverV1(workspaceRefs, context);
+  const topology = deriveWorkspaceSyncTopology({ serverId, workspaceRefs, relationships, context }, resolveRef);
   const routeCandidates = [];
   for (const candidate of sourceCandidates) {
     for (const target of targetCandidates) {
@@ -568,7 +573,7 @@ export function resolveWorkspaceSyncHandoffRoute(input: Readonly<{
         relationships,
         sourceWorkspaceRefId: candidate.source.id,
         targetWorkspaceRefId: target.id,
-      }, topology);
+      }, topology, resolveRef);
       if (!route.ok) {
         if (route.code === 'workspace_sync_child_unavailable') return { ok: false, code: route.code };
         continue;
