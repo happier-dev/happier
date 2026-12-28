@@ -1,3 +1,13 @@
+import { createServer } from 'node:http';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { createRunnerDaemonPluginServicesHost, projectRunnerDaemonPluginServiceOperationFailure } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
+import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { RunnerDaemonPluginServiceOperationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+import { dispatchCurrentRunnerDaemonPluginService } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
+import { createCloudTranscriptObservation } from '@happier-dev/agent-session-host/cloudTranscriptObservation';
 import { expect, it, vi } from 'vitest';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { cursorPortableAccountRuntime } from '../../../../../../packages/plugins/cursor/src/connectedAccounts/portableRuntime';
@@ -27,7 +37,7 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
     'cancelled-seed', 'cancelled-fragment', 'cancelled-stream-seed', 'cancelled-stream-fragment',
     'request-failure', 'stream-request-failure', 'request-dispatcher-failure',
     'authored-request-failure', 'authored-stream-failure',
-    'cursor-first-refused', 'cursor-follow-up-refused', 'cursor-response-lost', 'cursor-read-refused'] as const)('keeps issued credential custody at the HTTP owner (%s)', async scenario => {
+    'cursor-first-refused', 'cursor-follow-up-refused', 'cursor-response-lost', 'cursor-read-refused', 'cursor-computer-read-recovery'] as const)('keeps issued credential custody at the HTTP owner (%s)', async scenario => {
     const cursor = scenario.startsWith('cursor-');
     const purpose = cursor ? CURSOR_CLOUD_SESSION_PURPOSE : { consumer: { pluginId: 'acme.purpose', localId: 'read' }, purpose: 'read-api' };
     const { consumer } = purpose;
@@ -113,9 +123,12 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
         const followUpPath = `${firstPath}/${agentId}/runs`;
         const followUp = scenario === 'cursor-follow-up-refused';
         const lost = scenario === 'cursor-response-lost';
-        const readsCursor = scenario === 'cursor-read-refused';
+        const computer = scenario === 'cursor-computer-read-recovery';
+        const readsCursor = computer || scenario === 'cursor-read-refused';
         const refusedPath = readsCursor ? null : followUp ? followUpPath : firstPath;
         let runReadStatus = 200;
+        const scheduledResponses: number[] = [];
+        const automaticReads: number[] = [];
         const submissions: { path: string; authorization: string | null }[] = [];
         const adapter = createFetchPluginHttpRuntime(async (url, init) => {
             const path = new URL(url).pathname;
@@ -130,7 +143,12 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
             if (path === '/v1/environments/saved-one') return Response.json({ id: 'saved-one', name: 'Named environment' });
             if (readsCursor && path === followUpPath + '/run-one') {
                 expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${secret}`);
-                return Response.json({ id: 'run-one', agentId, status: 'RUNNING' }, { status: runReadStatus });
+                const status = scheduledResponses.shift();
+                if (status !== undefined) automaticReads.push(status);
+                if (status === 200) return Response.json({
+                    id: 'run-one', agentId, status: 'FINISHED', result: 'Recovered reply',
+                });
+                return Response.json({ id: 'run-one', agentId, status: 'RUNNING' }, { status: status ?? runReadStatus });
             }
             if (path.endsWith('/stream')) return new Response(
                 readsCursor ? '' : 'event: result\ndata: {"runId":"run-one","status":"FINISHED","text":"First reply"}\n\n',
@@ -139,61 +157,153 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
             if (path.endsWith('/usage')) return Response.json({ runs: [] });
             throw new Error(`Unexpected Cursor Cloud request ${path}`);
         });
-        const services = { ...createUnavailablePluginServices(),
+        const unavailable = createUnavailablePluginServices();
+        const localServices = { ...unavailable,
+            availability: (id: Parameters<typeof unavailable.availability>[0]) => id === 'http'
+                ? { status: 'available' as const } : unavailable.availability(id),
             http: createStablePluginHttpHost({ adapter, purposeHost: host }).bind(seed, serviceBinding) };
         const agent = PluginAgentContributionV2Schema.parse(cursorManifest.contributes.agents?.find(agent => agent.id === consumer.localId));
-        const fixture = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId: 'session',
-            directory: '/fixture', signal: seed.signal, services,
-            protocols: { acp: { open: unexpected, openExecutionRunConversationV1: unexpected } } });
-        const runtime = createCursorAgentRuntime({ plugin: fixture.context.plugin, agent, signal: seed.signal });
-        try {
-            const descriptor = runtime.sessions.resolveCloudSourceDescriptor({ kind: 'environment', selection: { savedEnvironmentId: 'saved-one' } });
-            if (!descriptor) throw new Error('Expected a Cursor cloud runtime descriptor');
-            const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session', cwd: '/fixture',
-                runtimeDescriptorV1: descriptor, connectedAccounts: [{ purpose: purpose.purpose, account }] }, fixture.context);
+        const runSession = async (services: typeof localServices) => {
+            const fixture = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId: 'session',
+                directory: '/fixture', signal: seed.signal, services,
+                protocols: { acp: { open: unexpected, openExecutionRunConversationV1: unexpected } } });
+            const runtime = createCursorAgentRuntime({ plugin: fixture.context.plugin, agent, signal: seed.signal });
             try {
-                const events: AgentSessionRuntimeEvent[] = [];
-                session.watch(event => events.push(event));
-                const send = (id: string) => session.send({ inputIds: [id], input: { text: 'Prompt' }, delivery: { kind: 'newTurn', turnId: id } });
-                if (readsCursor) {
-                    await expect(send('tested')).resolves.toEqual({ status: 'admitted' });
-                    if (!session.readCloudTranscript) throw new Error('Expected a Cursor cloud transcript reader');
-                    const read = session.readCloudTranscript.bind(session, { after: null, signal: seed.signal });
-                    const progress = () => events.filter(event => event.kind === 'turn-progress').at(-1);
+                const descriptor = runtime.sessions.resolveCloudSourceDescriptor({ kind: 'environment', selection: { savedEnvironmentId: 'saved-one' } });
+                if (!descriptor) throw new Error('Expected a Cursor cloud runtime descriptor');
+                const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session', cwd: '/fixture',
+                    runtimeDescriptorV1: descriptor, connectedAccounts: [{ purpose: purpose.purpose, account }] }, fixture.context);
+                try {
+                    const events: AgentSessionRuntimeEvent[] = [];
+                    session.watch(event => events.push(event));
+                    const send = (id: string) => session.send({ inputIds: [id], input: { text: 'Prompt' }, delivery: { kind: 'newTurn', turnId: id } });
+                    if (readsCursor) {
+                        await expect(send('tested')).resolves.toEqual({ status: 'admitted' });
+                        if (!session.readCloudTranscript) throw new Error('Expected a Cursor cloud transcript reader');
+                        const read = session.readCloudTranscript.bind(session, { after: null, signal: seed.signal });
+                        const progress = () => events.filter(event => event.kind === 'turn-progress').at(-1);
 
-                    runReadStatus = 503;
-                    await expect(read()).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'cursor_cloud_http_failed' } });
-                    expect(progress()).toMatchObject({ turnId: 'tested', retry: { reason: 'server_error' } });
+                        if (computer) {
+                            scheduledResponses.push(503, 401, 200);
+                            const turn = new AbortController();
+                            const reportFailure = vi.fn();
+                            const observation = createCloudTranscriptObservation({
+                                lifetime: seed.signal, committedLocalIds: new Set(),
+                                readCloudTranscript: session.readCloudTranscript.bind(session),
+                                async projectReplayEvent() { return true; },
+                                observeTerminalTurn() {},
+                            });
+                            const follow = observation.followTurn(15, turn.signal, reportFailure);
+                            try {
+                                await vi.waitFor(() => {
+                                    expect(events.flatMap(event => event.kind === 'turn-progress' && event.retry ? [event.retry.reason] : []))
+                                        .toEqual(['server_error', 'authentication_required']);
+                                    expect(automaticReads).toEqual([503, 401, 200]);
+                                    expect(progress()).not.toHaveProperty('retry');
+                                    expect(events).toContainEqual(expect.objectContaining({
+                                        kind: 'transcript-message-committed', role: 'assistant', text: 'Recovered reply',
+                                    }));
+                                    expect(events).toContainEqual(expect.objectContaining({
+                                        kind: 'turn-complete', turnId: 'tested',
+                                    }));
+                                }, { timeout: 1_500, interval: 15 });
+                                expect(reportFailure).not.toHaveBeenCalled();
+                                expect(submissions).toEqual([{ path: firstPath, authorization: `Bearer ${secret}` }]);
+                            } finally {
+                                turn.abort();
+                                await follow;
+                            }
+                            return;
+                        }
 
-                    runReadStatus = 401;
-                    await expect(read()).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'credential_unavailable' } });
-                    expect(progress()).toMatchObject({ turnId: 'tested', retry: { reason: 'authentication_required' } });
+                        runReadStatus = 503;
+                        await expect(read()).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'cursor_cloud_http_failed' } });
+                        expect(progress()).toMatchObject({ turnId: 'tested', retry: { reason: 'server_error' } });
 
-                    runReadStatus = 200;
-                    await expect(read()).resolves.toEqual({ status: 'replay', events: [], nextCursor: null });
-                    expect(progress()).not.toHaveProperty('retry');
-                    expect(events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toBe(false);
-                    expect(submissions).toEqual([{ path: firstPath, authorization: `Bearer ${secret}` }]);
-                    return;
+                        runReadStatus = 401;
+                        await expect(read()).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'credential_unavailable' } });
+                        expect(progress()).toMatchObject({ turnId: 'tested', retry: { reason: 'authentication_required' } });
+
+                        runReadStatus = 200;
+                        await expect(read()).resolves.toEqual({ status: 'replay', events: [], nextCursor: null });
+                        expect(progress()).not.toHaveProperty('retry');
+                        expect(events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toBe(false);
+                        expect(submissions).toEqual([{ path: firstPath, authorization: `Bearer ${secret}` }]);
+                        return;
+                    }
+                    if (followUp) {
+                        await expect(send('first')).resolves.toEqual({ status: 'admitted' });
+                        expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'first' }));
+                    }
+                    const result = await send('tested');
+                    expect(submissions).toEqual((followUp ? [firstPath, followUpPath] : [firstPath])
+                        .map(path => ({ path, authorization: `Bearer ${secret}` })));
+                    if (lost) {
+                        expect(result).toEqual({ status: 'admitted' });
+                        expect(events).toContainEqual(expect.objectContaining({ kind: 'input-custody-unknown', inputIds: ['tested'],
+                            issue: expect.objectContaining({ code: 'outcome_unknown' }) }));
+                    } else {
+                        expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'credential_unavailable' } });
+                        expect(events).toContainEqual(expect.objectContaining({ kind: 'input-rejected', inputIds: ['tested'],
+                            diagnostic: expect.objectContaining({ code: 'credential_unavailable' }) }));
+                    }
+                } finally { await session.dispose(); }
+            } finally { await fixture.dispose(); }
+        };
+        if (computer) {
+            await withTempDir('cursor-runner-http-', async happyHomeDir => {
+                const retainedAgent = createAgentSessionRunnerFactoryBinding({
+                    v: 1, pluginId, pluginVersion: '1.0.0', agentId: `${pluginId}/${consumer.localId}`,
+                    localAgentId: consumer.localId,
+                    sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'localPath' },
+                    locator: { module: './agent.js', export: 'createRuntime', runtimeApiVersion: 1 },
+                    normalizedModulePath: '/fixture/agent.js', loadMode: 'immutable-js',
+                });
+                const authority = {
+                    sessionId: 'session', runner: { pid: 123, processStartTimeMs: 1, processCommandHash: '4'.repeat(64), snapshotIdentity: 'snapshot-1' },
+                    retainedAgent, happyHomeDir, publicReleaseRing: 'stable' as const,
+                    path: await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir, publicReleaseRing: 'stable' }),
+                };
+                const host = createRunnerDaemonPluginServicesHost({ async createInvocation() {
+                    return {
+                        services: localServices, resourceDescriptors: {},
+                        subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                        dispose() {}, authorizeOperation: () => true,
+                        executeCurrentGlobalAction: localServices.actions.execute,
+                        currentGlobalMcp: localServices.mcp, currentGlobalExternalSessions: localServices.sessions.external,
+                    };
+                } });
+                const daemon = createServer(async (req, res) => {
+                    const chunks: Buffer[] = [];
+                    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+                    const envelope = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+                    const operation = RunnerDaemonPluginServiceOperationV1Schema.parse(envelope.operation);
+                    const response = await host.dispatch({ ...authority, operation, signal: seed.signal }).then(
+                        result => ({ ok: true, result }),
+                        error => ({ ok: false, error: projectRunnerDaemonPluginServiceOperationFailure(error, operation) }),
+                    );
+                    res.end(JSON.stringify(AgentRuntimeDaemonServiceResponseV1Schema.parse(response)));
+                });
+                await new Promise<void>(resolve => daemon.listen(0, '127.0.0.1', resolve));
+                try {
+                    const address = daemon.address();
+                    if (!address || typeof address === 'string') throw new Error('Expected loopback daemon');
+                    await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: address.port });
+                    const services = await prepareRunnerDaemonPluginServices({
+                        invocationId: seed.occurrenceId, signal: seed.signal, local: createUnavailablePluginServices(),
+                        readActiveTurnAdmissionWitness: () => ({ inputId: 'tested', turnId: 'tested', userMessageSeq: 1, userMessageSeqs: [1] }),
+                        dispatch: (operation, options) => dispatchCurrentRunnerDaemonPluginService({ authority, operation, ...options }),
+                    });
+                    await runSession(services);
+                } finally {
+                    invocationAbort.abort();
+                    await host.dispose();
+                    await new Promise<void>(resolve => daemon.close(() => resolve()));
                 }
-                if (followUp) {
-                    await expect(send('first')).resolves.toEqual({ status: 'admitted' });
-                    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'first' }));
-                }
-                const result = await send('tested');
-                expect(submissions).toEqual((followUp ? [firstPath, followUpPath] : [firstPath])
-                    .map(path => ({ path, authorization: `Bearer ${secret}` })));
-                if (lost) {
-                    expect(result).toEqual({ status: 'admitted' });
-                    expect(events).toContainEqual(expect.objectContaining({ kind: 'input-custody-unknown', inputIds: ['tested'],
-                        issue: expect.objectContaining({ code: 'outcome_unknown' }) }));
-                } else {
-                    expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'credential_unavailable' } });
-                    expect(events).toContainEqual(expect.objectContaining({ kind: 'input-rejected', inputIds: ['tested'],
-                        diagnostic: expect.objectContaining({ code: 'credential_unavailable' }) }));
-                }
-            } finally { await session.dispose(); }
-        } finally { await fixture.dispose(); }
+            });
+        } else {
+            await runSession(localServices);
+        }
         return;
     }
     if (scenario === 'authored-request-failure' || scenario === 'authored-stream-failure') {

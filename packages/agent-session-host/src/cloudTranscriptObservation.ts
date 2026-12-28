@@ -72,12 +72,13 @@ export function createCloudTranscriptObservation(input: Readonly<{
     /** Null while only a person's look can go on. */
     let gap: number | null = 0;
     const longerGap = () => Math.min((gap ?? 0) * 2, LONGEST_READING_GAP_MS);
-    const unavailable = { status: 'unavailable', code: 'target_unavailable' } as const;
+    type Reading = SessionCloudTranscriptObservationResultV1 & { retry?: true };
+    const unavailable: Reading = { status: 'unavailable', code: 'target_unavailable' };
 
-    const read = (demand?: AbortSignal) => lock.inLock(async (): Promise<SessionCloudTranscriptObservationResultV1> => {
+    const read = (demand?: AbortSignal) => lock.inLock(async (): Promise<Reading> => {
         const signal = demand ? AbortSignal.any([demand, input.lifetime]) : input.lifetime;
         if (signal.aborted) return unavailable;
-        if (pace.heldUntilMs > Date.now()) return { status: 'unavailable', code: pace.heldCode };
+        if (pace.heldUntilMs > Date.now()) return { status: 'unavailable', code: pace.heldCode, retry: true };
         try {
             if (retainedTurn === undefined && input.readTurns) {
                 const turns = await input.readTurns(signal);
@@ -94,7 +95,8 @@ export function createCloudTranscriptObservation(input: Readonly<{
                     pace.heldUntilMs = Math.max(pace.heldUntilMs, Date.now() + (result.retryAfterMs ?? longerGap()));
                     pace.heldCode = result.diagnostic.code;
                 }
-                return { status: result.status, code: result.diagnostic.code };
+                return { status: result.status, code: result.diagnostic.code,
+                    ...(result.retryAfterMs === undefined ? {} : { retry: true as const }) };
             }
             if (result.events.length > 0 && !hasBaseline && input.loadCommittedLocalIds) {
                 const baseline = await input.loadCommittedLocalIds({ signal });
@@ -123,7 +125,8 @@ export function createCloudTranscriptObservation(input: Readonly<{
     return {
         async observe(demand?: AbortSignal): Promise<SessionCloudTranscriptObservationResultV1> {
             try {
-                return await read(demand);
+                const { retry: _retry, ...result } = await read(demand);
+                return result;
             } finally {
                 looked?.();
             }
@@ -151,8 +154,8 @@ export function createCloudTranscriptObservation(input: Readonly<{
                     reportFailure(error);
                     return unavailable;
                 });
-                // Without a usable sign-in only a person can go on: their next look reads again.
-                gap = result.status === 'unavailable' && result.code === 'credential_unavailable' ? null
+                // A missing local credential needs a person's action. A vendor refusal can recover at the next read.
+                gap = result.status === 'unavailable' && result.code === 'credential_unavailable' && !result.retry ? null
                     : committed.size === known ? longerGap() : intervalMs;
             }
         },

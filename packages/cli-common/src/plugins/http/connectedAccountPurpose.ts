@@ -63,6 +63,19 @@ export function bindHostedDeploymentBearer(input: HttpRequest, scope: Readonly<{
     return { ...request, headers: { ...request.headers, authorization: `Bearer ${bearer}` } };
 }
 
+function rejectedCredential(): PluginError {
+    return new PluginError({
+        code: 'credential_unavailable',
+        details: { httpStatus: 401 },
+        failureCause: {
+            phase: 'connected_account.http.execute',
+            errorClass: 'HttpStatusError',
+            errorCode: 'credential_unavailable',
+            httpStatus: 401,
+        },
+    });
+}
+
 /** Both physical hosts spend their existing admitted purpose service here. */
 export function createConnectedAccountHttpPurposeHost<
     Seed extends PluginHttpInvocationSeed, Binding extends PluginHttpServiceBinding,
@@ -190,7 +203,7 @@ export function createConnectedAccountHttpPurposeHost<
             try {
                 entered = true;
                 const response = await input.execute(prepared.injection);
-                if (response.status === 401) throw new PluginError({ code: 'credential_unavailable', details: { httpStatus: response.status } });
+                if (response.status === 401) throw rejectedCredential();
                 return redactPluginHttpResponse(response, prepared.lease.redact);
             } catch (error) { return await sanitizeFailure(error, entered, prepared.lease.containsSensitiveValue); }
             finally { prepared.lease.close(); }
@@ -223,7 +236,7 @@ export function createConnectedAccountHttpPurposeHost<
                 }
                 entered = true;
                 response = await input.execute(material.injection, resolvedUrl);
-                if (response.status === 401) throw new PluginError({ code: 'credential_unavailable', details: { httpStatus: response.status } });
+                if (response.status === 401) throw rejectedCredential();
                 const retained = response;
                 return { ...response, finalUrl: material.lease.redact(response.finalUrl),
                     headers: Object.fromEntries(Object.entries(response.headers).map(([name, value]) =>

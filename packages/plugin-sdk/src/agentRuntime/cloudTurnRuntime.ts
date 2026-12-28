@@ -60,7 +60,8 @@ function readUnsentPrompt(error: unknown): PluginDiagnosticData | undefined {
 
 function readCloudHttpDetails(error: PluginError) {
   const details = isRecord(error.data.details) ? error.data.details : {};
-  const { status = details.httpStatus, retryAfter } = details;
+  const cause = isRecord(error.data.failureCause) ? error.data.failureCause : undefined;
+  const { status = details.httpStatus ?? cause?.httpStatus, retryAfter } = details;
   return { status, retryAfter };
 }
 
@@ -93,7 +94,7 @@ function readCloudVendorFailure(error: unknown, diagnostic: PluginDiagnosticData
   const { status, retryAfter } = readCloudHttpDetails(error);
   if (status === 404 && !taskMayBePending) return { code: 'cloud_task_gone' } as const;
   if (status === 403) return { code: 'cloud_task_not_allowed' } as const;
-  if (status === 401 || diagnostic.code === 'provider_endpoint_auth_required') return { reason: 'authentication_required' } as const;
+  if (status === 401 || diagnostic.code === 'provider_endpoint_auth_required') return { reason: 'authentication_required', retryAfterMs: null } as const;
   if (typeof status !== 'number' || (status !== 429 && status < 500)) return undefined;
   const { retryAfterMs } = parseRetryAfterHeader(retryAfter, { nowMs: Date.now() });
   if (status === 429) return { reason: 'rate_limited', retryAfterMs } as const;
@@ -213,7 +214,7 @@ export function createCloudTurnRuntime(
     emit({ kind: 'turn-progress', turnId });
   }
 
-  /** Vendor HTTP errors carry `details: { status, retryAfter }`, or `httpStatus` for the status; anything that isn't a PluginError never reached the vendor. */
+  /** Publish the vendor's current read failure and pass its pacing advisory to the follower. */
   function readingFailed(
     error: unknown,
     diagnostic: PluginDiagnosticData,
