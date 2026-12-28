@@ -373,7 +373,7 @@ function canReplayRecordedLaunch(session: PtySession): boolean {
 
 function isRecordedProgramFailure(session: PtySession): boolean {
   const exit = session.exit;
-  return Boolean(session.recordedRestart && exit && ((exit.exitCode !== null && exit.exitCode !== 0) || exit.signal));
+  return Boolean(canReplayRecordedLaunch(session) && exit && ((exit.exitCode !== null && exit.exitCode !== 0) || exit.signal));
 }
 
 function resolveTerminalSpawnEnv(env: ProcessEnvInput): Record<string, string> {
@@ -1441,8 +1441,8 @@ export function createTerminalPtySessionManager(params: Readonly<{
       return okDisabled('terminal_not_found');
     }
     if (input.data) {
-      // Once the shell accepts later input, replay can close unrelated work it started.
-      if (!isLaunchInput && canReplayRecordedLaunch(session)) {
+      // Later input can start unrelated work in the shell that received the saved command.
+      if (!isLaunchInput && session.recordedRestart?.launchProcess?.initialInput && canReplayRecordedLaunch(session)) {
         session.hasPostLaunchInput = true;
         terminalRegistry?.clearRestartTerminalKey({ terminalKey: session.storageKey, terminalId: session.terminalId });
       }
@@ -1725,7 +1725,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
     ensure,
     getRecordedRestartInput: terminalId => {
       const terminal = getSession(terminalId);
-      if (!terminal?.recordedRestart || (!canReplayRecordedLaunch(terminal) && !isRecordedProgramFailure(terminal))) return;
+      if (!terminal?.recordedRestart || !canReplayRecordedLaunch(terminal)) return;
       return { ...terminal.recordedRestart, cols: terminal.cols, rows: terminal.rows };
     },
     readRecordedProgramFailures: accountId => allSessions()

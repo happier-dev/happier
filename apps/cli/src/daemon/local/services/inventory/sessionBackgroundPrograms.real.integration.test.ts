@@ -351,7 +351,13 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin').each([
     { savedListener: true, typedListeners: 0 },
     { savedListener: false, typedListeners: 2 },
     { savedListener: true, typedListeners: 1 },
-])('replays only the saved launch (saved listener: $savedListener, later listeners: $typedListeners)', async ({ savedListener, typedListeners }) => {
+    { savedListener: false, typedListeners: 0, exitCase: { kind: 'later shell command', code: 0 } },
+    { savedListener: false, typedListeners: 0, exitCase: { kind: 'later shell command', code: 17 } },
+    { savedListener: false, typedListeners: 0, exitCase: { kind: 'saved shell command', code: 17 } },
+    { savedListener: false, typedListeners: 0, exitCase: { kind: 'direct program', code: 17 } },
+] as const)('replays only the saved launch (saved listener: $savedListener, later listeners: $typedListeners, exit: $exitCase)', async (scenario) => {
+    const { savedListener, typedListeners } = scenario;
+    const exitCase = 'exitCase' in scenario ? scenario.exitCase : undefined;
     await withTempDir('session-program-replay-', async cwd => {
         if (process.platform === 'darwin') {
             await symlink('/usr/sbin/lsof', join(cwd, 'lsof'));
@@ -369,6 +375,7 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin').each([
         });
         const runtime = createLocalServicesDaemonRuntime({
             machineId, accountId, terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+            readRecordedProgramFailures: manager.readRecordedProgramFailures,
         });
         const execute = createLocalServicesDaemonRuntimeActionExecutor({
             routes: runtime,
@@ -413,6 +420,45 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin').each([
             return ready;
         }
         try {
+            if (exitCase) {
+                const { kind, code } = exitCase;
+                const launchProcess = kind === 'direct program'
+                    ? { file: process.execPath, args: ['-e', `process.stdin.once('data', () => process.exit(${code}))`],
+                        recordedShellCommand: true }
+                    : await resolveDaemonTerminalLaunch({ kind: 'shell_command', command: kind === 'saved shell command'
+                        ? `exit ${code}` : 'echo DONE:' }, { env });
+                const saved = await manager.ensure({ sessionId, terminalKey: 'saved', cwd, requesterAccountId: accountId, launchProcess });
+                if (!saved.ok) throw new Error(saved.errorCode);
+                terminals.add(saved.terminalId);
+                if (kind === 'later shell command') {
+                    await observed(saved.terminalId, 'DONE:');
+                    expect(await manager.input({ terminalId: saved.terminalId, data: `exit ${code}\n` })).toEqual({ ok: true });
+                } else if (kind === 'direct program') {
+                    expect(await manager.input({ terminalId: saved.terminalId, data: 'continue\n' })).toEqual({ ok: true });
+                }
+                await expect(manager.waitForExit({ terminalId: saved.terminalId }))
+                    .resolves.toMatchObject({ kind: 'exited', exit: { exitCode: code } });
+                const { recordedProgramFailures = [] } = LocalServiceInventorySnapshotV1Schema.parse(
+                    projectLocalServiceInventorySnapshotV1(await runtime.refreshInventoryNow()),
+                );
+                expect.soft(recordedProgramFailures).toEqual(kind === 'later shell command' ? [] : [
+                    expect.objectContaining({ terminalId: saved.terminalId, cwd, exit: { exitCode: code, signal: null } }),
+                ]);
+                const replay = await restart(saved.terminalId);
+                if (replay.ok) terminals.add(replay.terminalId);
+                if (kind === 'later shell command') {
+                    expect(replay).toMatchObject({ ok: false, errorCode: 'terminal_not_found' });
+                } else {
+                    if (!replay.ok) throw new Error(replay.errorCode);
+                    expect(manager.get(replay.terminalId)).toMatchObject({ cwd });
+                    if (kind === 'direct program') {
+                        expect(await manager.input({ terminalId: replay.terminalId, data: 'continue\n' })).toEqual({ ok: true });
+                    }
+                    await expect(manager.waitForExit({ terminalId: replay.terminalId }))
+                        .resolves.toMatchObject({ kind: 'exited', exit: { exitCode: code } });
+                }
+                return;
+            }
             const saved = await manager.ensure({
                 sessionId, terminalKey: 'saved', cwd, requesterAccountId: accountId,
                 launchProcess: await resolveDaemonTerminalLaunch({
