@@ -2663,7 +2663,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       const facts = readDaemonServiceFailureFacts(error) ?? {
         error: knownCode ?? (failurePhase === 'arguments' ? 'service_invalid_arguments'
           : failurePhase === 'preflight' ? 'service_preflight_failed' : 'service_command_failed'),
-        serviceStep: failurePhase === 'command' ? 'command' : 'preflight',
+        serviceStep: failurePhase === 'arguments' || failurePhase === 'preflight' ? 'preflight' : 'command',
         serviceStepStatus: 'failed',
       };
       await reportDaemonServiceCliFailure({

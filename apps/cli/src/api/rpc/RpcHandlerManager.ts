@@ -1735,9 +1735,10 @@ export class RpcHandlerManager {
                     await settleRequesterActionCleanup('RPC continuation', () => operationContinuation?.dispose());
                 }
                 nextPhase('requester_cleanup');
-                if (disposeRequesterAccountContext) {
+                const disposeAccountContext = disposeRequesterAccountContext;
+                if (disposeAccountContext) {
                     await settleRequesterActionCleanup('RPC Account custody', () =>
-                        timeWebLatencyPhase('machineRpc.requesterCleanup', disposeRequesterAccountContext));
+                        timeWebLatencyPhase('machineRpc.requesterCleanup', disposeAccountContext));
                 }
             } finally {
                 nextPhase('complete');
