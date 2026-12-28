@@ -24742,6 +24742,9 @@ export type ActionDtoShape_64da82c2c75ba897 = [
         pathPrefix?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_64e1c5e4214e8efb = [
+    undefined | ActionDtoShape_2468239e9e23bbb1
+][0];
 export type ActionDtoShape_64e3a0a9f3c8eb7b = [
     undefined | ActionDtoShape_107987b54ce4c274
 ][0];
