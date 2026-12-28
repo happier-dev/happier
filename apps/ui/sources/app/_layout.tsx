@@ -110,7 +110,7 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 // Primary shell wrappers and embed roots must load without waiting on launchUsable so they never hold up the first destination.
 const DeferredPersonalHomeBootstrapRuntimeMount = createDeferredMount<Readonly<{ children: React.ReactNode }>>(
     () => import('@/components/personalHome/bootstrap/usePersonalHomeBootstrapRuntime').then((module) => module.PersonalHomeBootstrapRuntimeMount),
-    { waitForLaunchUsable: false },
+    { waitForLaunchUsable: false, required: true },
 );
 const DeferredNewSessionDockedRuntime = createDeferredMount(
     () => import('@/components/sessions/new/components/NewSessionDockedHost').then((module) => module.NewSessionDockedRuntime),
@@ -143,7 +143,7 @@ const DeferredEmbedAppShell = createDeferredMount(async () => {
             </EmbedSessionRuntimeProvider>
         );
     };
-}, { waitForLaunchUsable: false });
+}, { waitForLaunchUsable: false, required: true });
 const DeferredDesktopFallbackShellChrome = createDeferredMount<Readonly<{
     chromeSafeArea: Readonly<{ top: number; left: number }>;
 }>>(async () => {
