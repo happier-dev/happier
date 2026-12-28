@@ -1919,17 +1919,28 @@ describe('WorkflowEditorHostScreen composition', () => {
         ]);
     });
 
-    it.each(['unedited', 'keep', 'replace', 'cancel', 'deleted-child', 'offline'] as const)('compares a Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
+    it.each(['unedited', 'keep', 'replace', 'cancel', 'deleted-child', 'offline', 'mixed'] as const)('compares a Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
         const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
         const v1Definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
             kind: 'wait', id: 'review', document: { text: 'Review version one', references: [], attachments: [] },
         }] });
-        const localDefinition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
-            kind: 'wait', id: 'review', document: { text: 'Keep my local review', references: [], attachments: [] },
-        }] });
-        const v2Definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
-            kind: 'wait', id: 'review', document: { text: 'Review version two', references: [], attachments: [] },
-        }] });
+        const mixed = choice === 'mixed';
+        const mixedDefinition = (name: string, text: string, newer: boolean) => {
+            const review = { kind: 'step', id: 'review', name, document: { text, references: [], attachments: [] },
+                ...(newer ? { retry: { maxAttempts: 2, allowSideEffects: true } } : {}) };
+            const prepare = { kind: 'wait', id: 'prepare', document: { text: 'Prepare the release', references: [], attachments: [] } };
+            return WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            }, blocks: newer ? [prepare, review] : [review, prepare] });
+        };
+        const localDefinition = mixed ? mixedDefinition('Local review', 'Keep my local review', false)
+            : WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
+                kind: 'wait', id: 'review', document: { text: 'Keep my local review', references: [], attachments: [] },
+            }] });
+        const v2Definition = mixed ? mixedDefinition('Release review', 'Review version two', true)
+            : WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
+                kind: 'wait', id: 'review', document: { text: 'Review version two', references: [], attachments: [] },
+            }] });
         const catalogUrl = 'https://workflow-mcp.test/v1/community-index/catalog.json';
         const source = { sourceId: deriveMarketplaceSourceId(catalogUrl), itemId: 'weekly-review', version: '1' };
         const memberId = 'c0d9392b-44fe-4fdc-bc35-023c8ba34989';
@@ -1974,6 +1985,19 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(screen.findHostByTestId(`${comparison}-block:review-field:0`)?.props['aria-pressed']).toBe(true);
         expect(screen.getTextContent()).toContain(choice === 'unedited' ? 'Review version one' : 'Keep my local review');
         expect(screen.getTextContent()).toContain('Review version two');
+        const generalRow = screen.findHostByTestId(`${comparison}-block:review`);
+        if (mixed) {
+            const nameLabel = t('workflows.page.saveStatus.compareFieldOf', {
+                part: 'Local review', field: t('workflows.page.saveStatus.compareName'),
+            });
+            expect(screen.getTextContent()).toContain(nameLabel);
+            expect(screen.getTextContent()).toContain(t('workflows.page.saveStatus.compareSaved', { value: 'Release review' }));
+            expect(generalRow?.props['aria-pressed']).toBe(true);
+            expect(screen.findHostByTestId(`${comparison}-block:prepare`)).toBeNull();
+            expect(screen.findAll(node => typeof node.type === 'string' && node.props.selectable === true)).toHaveLength(0);
+            return;
+        }
+        expect(generalRow).toBeNull();
         expect(registryPaths).toEqual([
             'GET /v1/community-index/listings/weekly-review',
             'GET /v1/community-index/listings/weekly-review/versions/2',

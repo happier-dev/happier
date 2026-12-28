@@ -266,20 +266,26 @@ function comparisonRows(differences: WorkflowDraftDifferences, localDraft: Workf
             ...differences.blocks.flatMap(block => {
                 const word = t(savedRevisions && block.kind === 'onlyLocal'
                     ? 'workflows.page.saveStatus.compareOnlyPrevious' : DIFFERENCE_WORD[block.kind]);
-                if (block.fields?.length) return block.fields.map((field, index) => ({ key: `block:${block.blockId}-field:${index}`,
-                    blockId: block.blockId, word,
-                    label: t('workflows.page.saveStatus.compareFieldOf', { part: block.label,
-                        field: comparisonFieldLabel(field.target) }),
-                    values: { yours: comparisonFieldValue(localDraft, field.local, field.target.input),
-                        saved: comparisonFieldValue(currentDraft, field.current, field.target.input) } }));
-                return [{ key: `block:${block.blockId}`, blockId: block.blockId, word: t(savedRevisions && block.kind === 'onlyLocal'
-                ? 'workflows.page.saveStatus.compareOnlyPrevious' : DIFFERENCE_WORD[block.kind]),
-                ...(block.field ? {
-                    label: t('workflows.page.saveStatus.compareFieldOf', { part: block.label, field: block.field.target.kind === 'name'
-                        ? t('workflows.page.saveStatus.compareName')
-                        : t('workflows.page.saveStatus.compareLaneName', { position: block.field.target.position }) }),
-                    values: { yours: block.field.local, saved: block.field.current },
-                } : { label: block.label }) }];
+                const fields = block.fields ?? [];
+                const names = block.names ?? [];
+                const key = `block:${block.blockId}`;
+                const general = block.otherChanges === true || (names.length === 0 && fields.length === 0);
+                return [
+                    ...fields.map((field, index) => ({ key: `${key}-field:${index}`, blockId: block.blockId, word,
+                        label: t('workflows.page.saveStatus.compareFieldOf', { part: block.label,
+                            field: comparisonFieldLabel(field.target) }),
+                        values: { yours: comparisonFieldValue(localDraft, field.local, field.target.input),
+                            saved: comparisonFieldValue(currentDraft, field.current, field.target.input) } })),
+                    ...names.map((name, index) => ({
+                        key: names.length === 1 && fields.length === 0 && !general ? key : `${key}-name:${index}`,
+                        blockId: block.blockId, word,
+                        label: t('workflows.page.saveStatus.compareFieldOf', { part: block.label, field: name.target.kind === 'name'
+                            ? t('workflows.page.saveStatus.compareName')
+                            : t('workflows.page.saveStatus.compareLaneName', { position: name.target.position }) }),
+                        values: { yours: name.local, saved: name.current },
+                    })),
+                    ...(general ? [{ key, blockId: block.blockId, word, label: block.label }] : []),
+                ];
             }),
             ...(prompts ?? []).map(({ key, local, current, locallyModified }) => {
                 const title = local?.title ?? current?.title ?? '';

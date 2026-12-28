@@ -16,9 +16,10 @@ export type WorkflowDraftBlockDifference = Readonly<{
   label: string;
   /** `changed`: in both, differently; `onlyLocal`: only in the person's edits; `onlyCurrent`: only in the other version. */
   kind: 'changed' | 'onlyLocal' | 'onlyCurrent';
-  /** A `changed` block whose only difference is one name the editor shows: that name as the editor shows it, in each version. */
-  field?: WorkflowDraftNameDifference;
+  names?: readonly WorkflowDraftNameDifference[];
   fields?: readonly WorkflowDraftContentDifference[];
+  /** A block with detailed rows also changed in a way those rows do not show. */
+  otherChanges?: true;
 }>;
 
 export type WorkflowDraftContentDifference = Readonly<{
@@ -58,32 +59,45 @@ export type WorkflowDraftDifferences = Readonly<{
     kind: WorkflowDraftBlockDifference['kind']; differences?: WorkflowDraftDifferences }>[];
 }>;
 
-function contentDifferences(local: WorkflowBlock, current: WorkflowBlock): readonly WorkflowDraftContentDifference[] {
+function compareContent(local: WorkflowBlock, current: WorkflowBlock) {
   const fields: WorkflowDraftContentDifference[] = [];
-  const compareDocument = (left: { text: string; references: readonly { token: string; ref: string }[] },
-    right: typeof left, input?: string) => {
+  const compareDocument = <Document extends { text: string; references: readonly { token: string; ref: string }[] }>(
+    left: Document, right: Document, input?: string,
+  ) => {
     const target = input === undefined ? {} : { input };
     if (left.text !== right.text) fields.push({ target: { kind: 'prompt', ...target }, local: left.text, current: right.text });
     if (!pluginJsonValuesEqual(left.references, right.references)) fields.push({ target: { kind: 'references', ...target },
       local: left.references.map(reference => `${reference.token} · ${reference.ref}`).join('\n'),
       current: right.references.map(reference => `${reference.token} · ${reference.ref}`).join('\n') });
+    return [{ ...left, text: '', references: [] }, { ...right, text: '', references: [] }] as const;
   };
   if ((local.kind === 'step' || local.kind === 'wait') && (current.kind === 'step' || current.kind === 'wait')) {
-    compareDocument(local.document, current.document);
-  } else if (local.kind === 'workflow' && current.kind === 'workflow' && local.workflowRef !== current.workflowRef) {
+    const [before, after] = compareDocument(local.document, current.document);
+    return { fields, local: { ...local, document: before }, current: { ...current, document: after } };
+  }
+  if (local.kind === 'workflow' && current.kind === 'workflow' && local.workflowRef !== current.workflowRef) {
     fields.push({ target: { kind: 'reference' }, local: local.workflowRef, current: current.workflowRef });
-  } else if (local.kind === 'action' && current.kind === 'action') {
+    return { fields, local: { ...local, workflowRef: '' }, current: { ...current, workflowRef: '' } };
+  }
+  if (local.kind === 'action' && current.kind === 'action') {
+    const localInput = { ...local.input };
+    const currentInput = { ...current.input };
     for (const name of new Set([...Object.keys(local.input), ...Object.keys(current.input)])) {
       const binding = Object.hasOwn(local.input, name) ? local.input[name] : undefined;
       const other = Object.hasOwn(current.input, name) ? current.input[name] : undefined;
       if (binding?.kind === 'text' && other?.kind === 'text' && pluginJsonValuesEqual(binding.input, other.input)) {
-        compareDocument(binding.document, other.document, name);
+        const [before, after] = compareDocument(binding.document, other.document, name);
+        localInput[name] = { ...binding, document: before };
+        currentInput[name] = { ...other, document: after };
       } else if (!pluginJsonValuesEqual(binding, other)) {
         fields.push({ target: { kind: 'actionParameter', input: name }, local: binding, current: other });
+        delete localInput[name];
+        delete currentInput[name];
       }
     }
+    return { fields, local: { ...local, input: localInput }, current: { ...current, input: currentInput } };
   }
-  return fields;
+  return { fields, local, current };
 }
 
 function automationDifferences(local: readonly AutomationRecipe[], current: readonly AutomationRecipe[]): readonly WorkflowDraftAutomationDifference[] {
@@ -115,30 +129,30 @@ function ownFields(block: WorkflowBlock): unknown {
   );
 }
 
-/** A block's fields without the names the editor shows, so a rename alone compares equal. */
+/** A block's own fields without the names already shown in their own rows. */
 function unnamedFields(block: WorkflowBlock): unknown {
   const { name: _name, ...rest } = block;
   return ownFields((rest.kind === 'parallel'
     ? { ...rest, branches: rest.branches.map(({ name: _lane, ...branch }) => branch) } : rest) as WorkflowBlock);
 }
 
-/** The one name that differs between two versions of a block, when a rename is its only change. */
-function nameDifference(local: WorkflowBlock, current: WorkflowBlock): WorkflowDraftNameDifference | undefined {
-  if (!pluginJsonValuesEqual(unnamedFields(local), unnamedFields(current))) return undefined;
+function nameDifferences(local: WorkflowBlock, current: WorkflowBlock): readonly WorkflowDraftNameDifference[] {
   const differences: WorkflowDraftNameDifference[] = [];
   if (local.name !== current.name) {
     differences.push({ target: { kind: 'name' }, local: workflowBlockReferenceLabel(local), current: workflowBlockReferenceLabel(current) });
   }
   if (local.kind === 'parallel' && current.kind === 'parallel') {
+    const currentLanes = new Map(current.branches.map((branch, index) => [branch.id, { branch, position: index + 1 }]));
     local.branches.forEach((branch, index) => {
-      const other = current.branches[index]?.name;
-      if (branch.name === other) return;
-      // An unnamed lane reads as the editor captions it.
-      const caption = (name: string | undefined) => name?.trim() || t('workflows.page.inspector.lane', { position: index + 1 });
-      differences.push({ target: { kind: 'laneName', position: index + 1 }, local: caption(branch.name), current: caption(other) });
+      const other = currentLanes.get(branch.id);
+      if (other === undefined || branch.name === other.branch.name) return;
+      const caption = (name: string | undefined, position: number) => name?.trim() || t('workflows.page.inspector.lane', { position });
+      const position = index + 1;
+      differences.push({ target: { kind: 'laneName', position },
+        local: caption(branch.name, position), current: caption(other.branch.name, other.position) });
     });
   }
-  return differences.length === 1 ? differences[0] : undefined;
+  return differences;
 }
 
 /** Everything the definition holds outside its authored block lists, as JSON. */
@@ -213,17 +227,22 @@ export function listWorkflowDraftDifferences(
     else {
       const ownFieldsEqual = pluginJsonValuesEqual(ownFields(block), ownFields(other));
       // Compare only the leaf's own result. Its failure handler and other child blocks are compared by id.
-      const orderChanged = ownFieldsEqual && ('result' in block || block.kind === 'code')
+      const resultOrderChanged = () => ('result' in block || block.kind === 'code')
         && !sameWorkflowResultFieldOrderV1([withoutFailureHandler(block)], [withoutFailureHandler(other)]);
-      if (!moved && ownFieldsEqual && !orderChanged) continue;
-      const field = moved || orderChanged ? undefined : nameDifference(block, other);
-      const fields = contentDifferences(block, other);
+      if (!moved && ownFieldsEqual && !resultOrderChanged()) continue;
+      const names = nameDifferences(block, other);
+      const content = compareContent(block, other);
+      const hasDetails = names.length > 0 || content.fields.length > 0;
+      const otherChanges = hasDetails && (moved
+        || !pluginJsonValuesEqual(unnamedFields(content.local), unnamedFields(content.current))
+        || resultOrderChanged());
       blocks.push({
         blockId: block.id,
         label: workflowBlockReferenceLabel(block),
         kind: 'changed',
-        ...(field ? { field } : {}),
-        ...(fields.length ? { fields } : {}),
+        ...(names.length ? { names } : {}),
+        ...(content.fields.length ? { fields: content.fields } : {}),
+        ...(otherChanges ? { otherChanges: true } : {}),
       });
     }
   }
