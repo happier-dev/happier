@@ -20,8 +20,8 @@ import {
  */
 export function useAccountEncryptionModeRevision(serverId: string | null | undefined): number {
     const subscribe = React.useCallback((listener: () => void) =>
-        subscribeAccountEncryptionModeCacheInvalidation(listener, serverId), [serverId]);
-    const getRevision = React.useCallback(() => getAccountEncryptionModeCacheRevision(serverId), [serverId]);
+        serverId ? subscribeAccountEncryptionModeCacheInvalidation(listener, serverId) : () => {}, [serverId]);
+    const getRevision = React.useCallback(() => serverId ? getAccountEncryptionModeCacheRevision(serverId) : 0, [serverId]);
     return React.useSyncExternalStore(subscribe, getRevision, getRevision);
 }
 

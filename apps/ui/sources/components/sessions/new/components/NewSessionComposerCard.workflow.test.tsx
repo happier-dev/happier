@@ -10,6 +10,7 @@ import { createConnectedServicesAuthActionChip } from '@/components/sessions/age
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { useNewSessionWorkflowStart } from '../hooks/useNewSessionWorkflowStart';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 import { act } from 'react-test-renderer';
 import { View } from 'react-native';
@@ -400,6 +401,9 @@ describe('New workflow entry', () => {
         });
         try {
             const settled = renders;
+            // Without a pending Preset, the composer has no Account mode to read after a reconnect.
+            await act(async () => invalidateAccountEncryptionModeCache({ serverId, reason: 'transport-withdrawal' }));
+            expect(renders).toBe(settled);
             await act(async () => store.getState().applyMachines([createMachineFixture({ id: 'unrelated-machine' })], false,
                 { sourceServerId: serverId, sourceAccountId: 'account-a' }));
             expect(renders).toBe(settled);
