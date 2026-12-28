@@ -1455,13 +1455,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         .filter(entry => isWorkflowAttentionInvocation(entry.lifecycle, invocationStructure.get(entry.id)?.coverageKind, summary?.state)),
     [invocationStructure, visibleInvocations, summary?.state]);
     const reviewOpeningId = React.useMemo(() => {
-        if (!reviewIntent || !canEdit || summary === null || isTerminalWorkflowRunState(summary.state)) return null;
+        if (!reviewIntent || !canStop || summary === null || isTerminalWorkflowRunState(summary.state)) return null;
         const permissionInvocationId = summary.heldStep?.kind === 'child_session_permission' ? summary.heldStep.invocationId : undefined;
         const rows = allInvocations.filter(entry =>
             isWorkflowAttentionInvocation(entry.lifecycle, invocationStructure.get(entry.id)?.coverageKind, summary.state, cancelRequested));
         return projectWorkflowAttentionIndexRows(rows, invocationStructure, permissionInvocationId)
             .find(row => row.invocation.lifecycle === 'waiting_for_review')?.invocation.id ?? null;
-    }, [allInvocations, canEdit, cancelRequested, invocationStructure, reviewIntent, summary]);
+    }, [allInvocations, canStop, cancelRequested, invocationStructure, reviewIntent, summary]);
     const openedReviewIntent = React.useRef<string | null>(null);
     React.useEffect(() => {
         if (!reviewIntent) openedReviewIntent.current = null;
@@ -2526,8 +2526,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         <T,>(callback: T | undefined): T | undefined => (canEdit && selectedEvidenceConfirmed ? callback : undefined),
         [canEdit, selectedEvidenceConfirmed],
     );
-    const canAnswerSelectedWait = canStop && selectedInvocation?.lifecycle === 'waiting_for_review' && selectedReviewProgress?.blockKind === 'wait';
-    const stopFromSelectedWait = canAnswerSelectedWait && selectedEvidenceConfirmed
+    const canAnswerSelectedReview = canStop && selectedInvocation?.lifecycle === 'waiting_for_review';
+    const stopFromSelectedWait = canAnswerSelectedReview && selectedReviewProgress?.blockKind === 'wait' && selectedEvidenceConfirmed
         && summary?.availability.cancel && selectedInvocation
         && !isWorkflowActionApprovalInvocationV1(selectedInvocation)
         && selectedInvocationContentRevision !== null && (visibleAcceptedContext && visibleDefinition)
@@ -2838,7 +2838,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                                 : WorkflowResultContractSchema.safeParse(selectedReviewProgress.resultContract).data?.kind === 'json'
                                     && selectedReviewProgress.result !== undefined && readWorkflowPlanResult(selectedReviewProgress.result) !== null)))
                     ? (onDiscuss, placement) => <>{pausedReviewFeedback}<WorkflowInvocationReview key={`${contentIdentity}:${selectedInvocation.id}`}
-                        run={summary} callerAccess={{ canEdit: canEdit || canAnswerSelectedWait }} acceptedContext={visibleAcceptedContext ?? undefined} invocation={selectedInvocation}
+                        run={summary} callerAccess={{ canEdit: canEdit || canAnswerSelectedReview }} acceptedContext={visibleAcceptedContext ?? undefined} invocation={selectedInvocation}
                         definition={visibleDefinition ?? undefined}
                         progress={selectedReviewProgress} contentRevision={selectedInvocationContentRevision} buffers={reviewBuffers}
                         generation={selectedGeneration} previousAttemptResult={previousAttemptResult}
@@ -2860,7 +2860,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                         stepTitle={placement?.title} stepSubtitle={placement?.subtitle}
                         viewerAccountId={activeAccountScope?.accountId ?? null}
                         current={reviewCurrent} onSettled={settleReview}
-                        onDiscuss={props.workflowsEnabled ? onDiscuss : undefined} machineName={runMachineName}
+                        allowAuthoring={props.workflowsEnabled} onDiscuss={onDiscuss} machineName={runMachineName}
                         acknowledgeUncertainPriorEffects={uncertaintyAcknowledged ? acknowledgedUncertainInvocation ?? undefined : undefined}
                         machineReachable={runMachineReachable}
                         onOpenDraft={(seed) => {

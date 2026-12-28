@@ -60,6 +60,7 @@ export function WorkflowInvocationReview(props: Readonly<{
     onOpenDraft: (seed: WorkflowReviewedRunSeed) => void;
     onOpenRun: (runId: string) => void;
     onDiscuss?: () => void;
+    allowAuthoring?: boolean;
     readState?: React.ReactNode;
     /** The step's other facts, scrolled with the value above the pinned decision. */
     belowResult?: React.ReactNode;
@@ -71,7 +72,7 @@ export function WorkflowInvocationReview(props: Readonly<{
         'title' | 'subtitle' | 'waitingLabel' | 'primaryLabel' | 'consequence' | 'onStop' | 'stopConsequence' | 'previousResult'>;
     acknowledgeUncertainPriorEffects?: Readonly<{ recordId: string; contentRevision: string }>;
 }>): React.ReactElement {
-    const { invocation, buffers } = props;
+    const { invocation, buffers, allowAuthoring = true } = props;
     const accountLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
     const { openResource } = useOpenResource({ serverId: accountLifetime?.scope.serverId, expectedAccountId: accountLifetime?.scope.accountId,
         sessionId: props.run.origin.originSessionId ?? undefined });
@@ -115,6 +116,7 @@ export function WorkflowInvocationReview(props: Readonly<{
         props.waitPresentation, invocation, progress.blockKind, progress.input, progress.invocationPath, approvalFacts]);
     const mounted = useMountedRef();
     const [draft, setDraft] = React.useState(() => buffers.drafts.get(invocation.id));
+    const visibleDraft = allowAuthoring || progress.blockKind === 'wait' ? draft : undefined;
     const [reading, setReading] = React.useState<WorkflowReviewReading>(() => buffers.readings.get(invocation.id)
         ?? { value: progress.result, revision: props.contentRevision });
     // Acceptance settles the pinned review to the authoritative invocation,
@@ -134,7 +136,7 @@ export function WorkflowInvocationReview(props: Readonly<{
     }, [buffers, invocation.id, draft]);
     const contractResult = React.useMemo(() => WorkflowResultContractSchema.safeParse(progress.resultContract), [progress.resultContract]);
     const contract = contractResult.success ? contractResult.data : undefined;
-    const shown = React.useMemo(() => draft ? decodeWorkflowReviewDraft(draft.text, contract) : reading.value, [contract, draft, reading]);
+    const shown = React.useMemo(() => visibleDraft ? decodeWorkflowReviewDraft(visibleDraft.text, contract) : reading.value, [contract, visibleDraft, reading]);
     const canShowPlan = contract?.kind === 'json' && progress.blockKind !== 'wait';
     const plan = canShowPlan && shown !== undefined ? readWorkflowPlanResult(shown) : null;
     const rawProposal = plan?.proposal;
@@ -144,7 +146,7 @@ export function WorkflowInvocationReview(props: Readonly<{
     const uncertaintyAcknowledgementRequired = requiresUncertainPriorEffectsAcknowledgement({ invocation, progress });
     const uncertaintyAcknowledged = props.acknowledgeUncertainPriorEffects?.recordId === invocation.id
         && props.acknowledgeUncertainPriorEffects.contentRevision === props.contentRevision;
-    const canGenerate = progress.blockKind === 'step' && (!uncertaintyAcknowledgementRequired || uncertaintyAcknowledged);
+    const canGenerate = allowAuthoring && progress.blockKind === 'step' && (!uncertaintyAcknowledgementRequired || uncertaintyAcknowledged);
     const proposalMap = React.useMemo(() => proposal ? projectWorkflowFlow(proposal) : null, [proposal]);
     const resultSource = progress.review?.resultSource;
     const answeredBy = useAnsweredByLabel(resultSource);
@@ -190,7 +192,7 @@ export function WorkflowInvocationReview(props: Readonly<{
     draftOwner.current = { props, contract, contractResult, changeDraft, changeReading };
     React.useLayoutEffect(() => {
         const lifetime = accountLifetime;
-        if (!lifetime || actionApproval) return;
+        if (!lifetime || actionApproval || !allowAuthoring) return;
         return registerMountedWorkflowDraftOwner({
             kind: 'review',
             getAddress: () => {
@@ -236,10 +238,10 @@ export function WorkflowInvocationReview(props: Readonly<{
                 return { status: 'applied' };
             },
         });
-    }, [accountLifetime, props.run.id, invocation.id, props.active, invocation.lifecycle, actionApproval]);
+    }, [accountLifetime, props.run.id, invocation.id, props.active, invocation.lifecycle, actionApproval, allowAuthoring]);
 
     React.useEffect(() => {
-        if (!props.active || proposalContent === undefined) return;
+        if (!allowAuthoring || !props.active || proposalContent === undefined) return;
         const controller = new AbortController();
         let current = true;
         void validateWorkflowPlanProposal(JSON.parse(proposalContent), controller.signal, accountLifetime).then((definition) => {
@@ -248,7 +250,7 @@ export function WorkflowInvocationReview(props: Readonly<{
             if (current && props.current()) setError(resolveWorkflowProblemPresentation(cause));
         });
         return () => { current = false; controller.abort(); };
-    }, [accountLifetime, props.active, props.current, proposalContent]);
+    }, [accountLifetime, allowAuthoring, props.active, props.current, proposalContent]);
 
     const canReadPlanRun = props.active && invocation.lifecycle !== 'superseded' && canShowPlan
         && ((reading.value !== undefined && readWorkflowPlanResult(reading.value) !== null)
@@ -304,7 +306,7 @@ export function WorkflowInvocationReview(props: Readonly<{
             invocation: { recordId: invocation.id }, ...choice,
             ...(actionApproval && choice.mode === 'use_result' ? { value: choice.value ?? 'allow' } : {}),
             ...(choice.mode === 'generate' && uncertaintyAcknowledgementRequired ? { acknowledgeUncertainPriorEffects: true as const } : {}),
-            ...(choice.mode === 'use_result' && startedPlanRunId ? { followUp: { kind: 'run_started' as const, runId: startedPlanRunId } } : {}),
+            ...(choice.mode === 'use_result' && allowAuthoring && startedPlanRunId ? { followUp: { kind: 'run_started' as const, runId: startedPlanRunId } } : {}),
         });
         if (!current()) return;
         // `use_result` on a hold that is already completed (a plan result) leaves its lifecycle as it is.
@@ -346,7 +348,9 @@ export function WorkflowInvocationReview(props: Readonly<{
                 onStop: props.generation.onStop ? () => perform(async () => { await props.generation?.onStop?.(); }) : undefined } : undefined}
             contentRevision={props.contentRevision} lifecycle={invocation.lifecycle} isCurrent={invocation.lifecycle !== 'superseded'}
             reading={reading} onChangeReading={changeReading}
-            draft={draft} onChangeDraft={changeDraft} onComplete={complete} onDiscuss={props.onDiscuss} onEditPlan={editPlan} onRunPlan={runPlan}
+            draft={visibleDraft} onChangeDraft={changeDraft} onComplete={complete} canEditResult={allowAuthoring}
+            onDiscuss={allowAuthoring ? props.onDiscuss : undefined}
+            onEditPlan={allowAuthoring ? editPlan : undefined} onRunPlan={allowAuthoring ? runPlan : undefined}
             startedPlanRunId={startedPlanRunId} earlierPlanRunId={earlierPlanRunId}
             onOpenPlanRun={props.onOpenRun} planProposalValid={proposal !== null}
             resultSourceLabel={resultSourceLabel}

@@ -16,9 +16,9 @@ import { WorkflowRunStartRequestV1Schema, type WorkflowRunStartResultV1} from '@
 import { WorkflowAcceptedSnapshotV1Schema,
     type WorkflowAcceptedSnapshotV1, type WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowProgressEnvelopeV1Schema, WorkflowInvocationDetailV1Schema, WorkflowFinalResultV1Schema, type WorkflowProgressEnvelopeV1} from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowActionApprovalIdV1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import {
-    sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowProgressStoredEnvelopeV1,
+    openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowProgressStoredEnvelopeV1,
     sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import {
     SOCKET_RPC_EVENTS} from '@happier-dev/protocol/socketRpc';
@@ -975,7 +975,11 @@ async function materializeRunFixtureEnvelope(detail: WorkflowRunGetResultV1) {
         definition: detail.authoredDefinition ?? detail.definition, admission: { kind: 'user' },
         roleOverrides: context.roleOverrides,
         ingressContext: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
-        effects: { resolveTargetAvailability: async () => true },
+        effects: {
+            resolveTargetAvailability: async () => true,
+            readActionContract: async actionId => freezeWorkflowActionContractV1(
+                actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+        },
         context: { ...context, authorization: { principal: { kind: 'host' } } },
     });
     if (!materialized.ok) throw new Error(`Run fixture materialization failed: ${JSON.stringify(materialized.error)}`);
@@ -1435,6 +1439,91 @@ describe('WorkflowRunScreen', () => {
         } else {
             await vi.waitFor(() => expect(readContentProps()).toMatchObject({ cancelRequested: true, errorLabel: null, pendingControl: null }));
         }
+    });
+
+    it.each([
+        { review: 'Agent result', decision: 'use', control: 'workflow-review-use' },
+        { review: 'Action approval', decision: 'allow', control: 'workflow-review-use' },
+        { review: 'Action approval', decision: 'deny', control: 'workflow-review-stop-wait' },
+    ] as const)('answers an admitted $review ($decision) on the mounted Run page with Workflows off', async ({ decision, control }) => {
+        const actionApproval = decision !== 'use';
+        workflowsEnabled = false;
+        routeState.serverId = servedHomeId;
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId: servedHomeId, force: true });
+        const { WorkflowRunDetailRoute } = await import('@/app/(app)/workflows/runs/[runId]');
+        const run = createWorkflowRunSummaryFixture({
+            id: routeState.runId, state: 'waiting_for_review', revision: 3, machineId: 'machine-1',
+            origin: { kind: 'direct' }, availability: { cancel: true },
+        });
+        const root = createWorkflowInvocationIndexFixture({ runId: run.id, id: '33333333-3333-4333-8333-333333333333', sequence: '0' });
+        const step = createWorkflowInvocationIndexFixture({ runId: run.id, id: '55555555-5555-4555-8555-555555555555',
+            parentRecordId: root.id, memberOrdinal: '0', sequence: '1', contentRevision: '7', lifecycle: actionApproval ? 'running' : 'waiting_for_review' });
+        const held = actionApproval ? createWorkflowInvocationIndexFixture({ runId: run.id, id: workflowActionApprovalIdV1(step.id),
+            parentRecordId: step.id, memberOrdinal: '0', sequence: '2', contentRevision: '7', lifecycle: 'waiting_for_review' }) : step;
+        const originalResult = 'The Agent found two tests to update';
+        const approvalFacts = { actionId: 'projects.sources.list', input: { serverId: 'approved-home' }, actionRecordId: step.id };
+        const definition = createWorkflowDefinitionFixture({ blocks: [actionApproval ? {
+            kind: 'action', id: 'analyze', actionId: approvalFacts.actionId,
+            input: { serverId: { kind: 'literal', value: approvalFacts.input.serverId } },
+        } : {
+            kind: 'step', id: 'analyze', document: { text: 'Analyze the repository', references: [], attachments: [] },
+            input: [], result: { kind: 'text' }, pauseForReview: true,
+        }] });
+        const makeDetail = (index: typeof held, blockKind: WorkflowProgressEnvelopeV1['blockKind'], blockId: string,
+            content?: Pick<WorkflowProgressEnvelopeV1, 'result' | 'resultContract'>) => ({
+            index, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind, attempt: index.attempt, logicalInvocationRecordId: index.id,
+                invocationPath: { blockId, scope: [] }, ...content,
+            }),
+        });
+        const details = [makeDetail(root, 'root', '$root'), ...(actionApproval ? [
+            makeDetail(step, 'action', 'analyze'), makeDetail(held, 'wait', held.id, { result: approvalFacts }),
+        ] : [makeDetail(step, 'step', 'analyze', { result: originalResult, resultContract: { kind: 'text' } })])];
+        detailActions.getInvocation.mockImplementation(async ({ invocationId }: { invocationId: string }) => ({
+            invocation: details.find(detail => detail.index.id === invocationId) ?? null,
+        }));
+        onTestFinished(() => { detailActions.completeReview.mockReset(); });
+        detailActions.completeReview.mockImplementation(async (input: { contentEnvelope: string }) => {
+            const resumed = createWorkflowRunSummaryFixture({ ...run, state: 'queued', revision: 4 });
+            const detail = WorkflowRunGetResultV1Schema.parse(storedRunDetails.get(run.id));
+            const reply = { ...detail, run: resumed };
+            storedRunDetails.set(run.id, reply);
+            detailActions.getRun.mockResolvedValue(reply);
+            return { run: resumed, disposition: 'completed', invocation: {
+                index: { ...held, lifecycle: 'completed', contentRevision: '8' },
+                contentEnvelope: input.contentEnvelope, parentRevision: resumed.revision,
+            } };
+        });
+        routeState.invocationId = held.id;
+        const screen = await renderRunScreen({ run, definition, invocations: details.map(detail => detail.index), invocationDetails: details,
+            wrap: () => <AppPaneProvider><ModalProvider><WorkflowRunDetailRoute /></ModalProvider></AppPaneProvider> });
+        await vi.waitFor(() => {
+            if (actionApproval) {
+                expect(screen.getTextContent()).toContain('workflows.review.actionApprovalPrompt');
+            } else {
+                expect(screen.getTextContent()).toContain(originalResult);
+            }
+        });
+        expect(screen.findByTestId(control)).not.toBeNull();
+        for (const id of ['workflow-review-generate', 'workflow-review-edit', 'workflow-review-discuss',
+            'workflow-review-previous-attempt', 'workflow-review-plan-edit', 'workflow-review-plan-run', 'workflow-run-run-again', 'workflow-run-save-as-workflow']) {
+            expect(screen.findByTestId(id), id).toBeNull();
+        }
+        await screen.pressByTestIdAsync(control);
+        await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('queued'));
+        const request = requireDefined(detailActions.completeReview.mock.calls[0]?.[0], 'Missing review decision at the Home');
+        expect(request).toMatchObject({
+            runId: run.id, invocationId: held.id, expectedContentRevision: held.contentRevision, mode: 'use_result',
+        });
+        const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: {
+            v: 1, purpose: 'invocation_progress', accountId: run.ownerAccountId, runId: run.id,
+            recordId: held.id, sequence: held.sequence, parentRecordId: held.parentRecordId,
+            memberOrdinal: held.memberOrdinal, attempt: held.attempt,
+        }, envelope: parseWorkflowStoredContentEnvelopeV1(request.contentEnvelope) });
+        expect(opened).toMatchObject({ kind: 'available', content: {
+            result: actionApproval ? { ...approvalFacts, answer: { decision, revision: held.contentRevision } } : originalResult,
+        } });
     });
 
     it.each(['session', 'session-disabled', 'detached_run', 'unconfirmed'] as const)('FIN selected hold preserves the prior result while its requested %s generation runs', async executionKind => {
@@ -2121,8 +2210,16 @@ describe('WorkflowRunScreen', () => {
         });
         await screen.unmount();
     });
-    it.each([390, 1440])('opens the first actionable review in Needs you order (%s)', async width => {
+    it.each([
+        { width: 390, workflowsOn: true },
+        { width: 1440, workflowsOn: true },
+        { width: 390, workflowsOn: false },
+    ])('opens the first actionable review in Needs you order (width: $width, Workflows on: $workflowsOn)', async ({ width, workflowsOn }) => {
         Object.assign(platformViewport, { width, height: 900 });
+        workflowsEnabled = workflowsOn;
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId: servedHomeId, force: true });
+        const { WorkflowRunDetailRoute } = await import('@/app/(app)/workflows/runs/[runId]');
         const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' }, heldCount: 2,
             invocationAttentionRequired: true });
         const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'loop', id: 'items',
@@ -2148,10 +2245,10 @@ describe('WorkflowRunScreen', () => {
         const setParams = vi.fn();
         routeState.review = '1';
         const render = () => renderRunScreen({ run, definition, invocations: [root, loop, second.index, first.index],
-            attentionInvocations: [second.index, first.index], invocationDetails: [second, first], wrap: body =>
-                <DestinationInstanceHost tabId="review-intent" ref={{ kind: 'workflowRun', params: { runId: run.id, ...(routeState.review === undefined ? {} : { review: routeState.review }) } }}
+            attentionInvocations: [second.index, first.index], invocationDetails: [second, first], wrap: () =>
+                <DestinationInstanceHost tabId="review-intent" ref={{ kind: 'workflowRun', params: { runId: run.id, serverId: servedHomeId, ...(routeState.review === undefined ? {} : { review: routeState.review }) } }}
                     pathname={`/workflows/runs/${run.id}`} focused visible phone={width === 390} navigation={{ ...routerSpy, replace: vi.fn(), push, setParams }}>
-                    {body}
+                    <AppPaneProvider><ModalProvider><WorkflowRunDetailRoute /></ModalProvider></AppPaneProvider>
                 </DestinationInstanceHost> });
         try {
             const screen = await render();

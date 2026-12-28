@@ -95,6 +95,7 @@ export type WorkflowReviewCardProps = Readonly<{
     pending?: boolean;
     problem?: WorkflowProblemPresentation | null;
     canGenerate?: boolean;
+    canEditResult?: boolean;
     readOnly?: boolean;
     /** Edit authority remains, but the exact evidence is not confirmed yet. */
     disabled?: boolean;
@@ -358,7 +359,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     const showNewer = () => {
         if (props.pending === true) return;
         setReading({ value: props.progress.result, revision: props.contentRevision });
-        props.onChangeDraft(undefined);
+        if (supplied) props.onChangeDraft(undefined);
     };
     const use = async () => {
         if (blocked || !held || !canUse) return;
@@ -419,7 +420,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
             items={decisionChoices.map((value) => ({ id: value, title: value }))}
             selectedId={typeof shown === 'string' ? shown : null} onSelect={selectDecision} />;
     // The label says what happens, so the choice needs no paragraph; its accessible hint keeps the detail.
-    const quietActions = !props.readOnly && held && !props.waitForYou && !props.generation ? <View testID={`${prefix}-quiet-actions`} style={styles.quietActions}>
+    const quietActions = !props.readOnly && props.canEditResult !== false && held && !props.waitForYou && !props.generation ? <View testID={`${prefix}-quiet-actions`} style={styles.quietActions}>
         {editing ? null : <RoundButton testID={`${prefix}-edit`} size="small" display="inverted"
             title={t('common.edit')} accessibilityLabel={t('workflows.review.editResult')} disabled={blocked} onPress={seedEdit} />}
         {!editing && props.previousAttemptResult !== undefined ? <RoundButton testID={`${prefix}-previous-attempt`} size="small" display="inverted"
