@@ -13,6 +13,7 @@ import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAut
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import sodium from '@/encryption/libsodium.lib';
 import { prepareAccountEncryptionMigrateToE2eeKey } from '@/sync/ops/account/prepareAccountEncryptionMigrateToE2eeKey';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -503,6 +504,34 @@ describe('generated-key provisioning on a Plain Home', () => {
     expect(failed).toHaveBeenCalledTimes(1);
     expect(loginWithCredentials).not.toHaveBeenCalled();
   });
+
+  it.each(['declines Retry', 'leaves the page that shows the wait', 'closes the App screen'] as const)(
+    'shows the only copy of the key of an Account the Home already made when the person %s', async (exit) => {
+      const home = installHome('e2ee');
+      const working = boundary.request.getMockImplementation()!;
+      const controller = new AbortController();
+      boundary.request.mockImplementation(async (input, init) => {
+        if (new URL(String(input)).pathname !== '/v1/account/encryption') return await working(input, init);
+        if (exit === 'closes the App screen') controller.abort();
+        throw new TypeError('Failed to fetch');
+      });
+      const { Modal } = await import('@/modal');
+      const shown: Uint8Array[] = [];
+      vi.mocked(Modal.show).mockImplementationOnce(((modal: { props: { secret: Uint8Array; onSaved: () => Promise<void> } }) => {
+        shown.push(modal.props.secret.slice());
+        void modal.props.onSaved();
+        return 'recovery-key';
+      }) as never);
+      const loginWithCredentials = vi.fn();
+      await executeHomeAuthentication({
+        request, loginWithCredentials: loginWithCredentials as never, returnTo: '/', signal: controller.signal,
+        ...(exit === 'leaves the page that shows the wait'
+          ? { progress: { started: () => {}, failed: async () => false } } : {}),
+      });
+      expect(loginWithCredentials).not.toHaveBeenCalled();
+      // The key shown is the one the Home registered for the new Account.
+      expect(shown.map(secret => encodeBase64(sodium.crypto_sign_seed_keypair(secret).publicKey))).toEqual([home.registered().publicKey]);
+    });
 
   it('still fails closed with restore_required on a device that lacks the registered material', async () => {
     const { registered } = await provisionAccount('plain');

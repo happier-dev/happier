@@ -4,7 +4,7 @@ import { log } from '@/log';
 import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
-import { completeHomeCredentialAuthentication } from '@/components/account/auth/completeHomeCredentialAuthentication';
+import { completeHomeCredentialAuthentication, discloseProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
 import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
@@ -460,6 +460,8 @@ async function runExecutableHomeAuthentication(
                 }
             }
         } finally {
+            // Once the Home answered with a sign-in the Account exists, and this device kept nothing of it.
+            if (secret && credentials && !signedIn) await discloseProvisionedRecoveryKey(secret, persistenceTarget, true);
             secret?.fill(0);
         }
     }
