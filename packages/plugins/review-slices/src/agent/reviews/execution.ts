@@ -66,12 +66,14 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
             ? flattenCodexConfig({ model_provider: materialization.engineConfig.modelProvider!,
               ...materialization.engineConfig.config as Readonly<Record<string, JsonValue>> }) : undefined;
           const runner = await request.resolveRunnerExecutable?.(provider === 'codex' ? 'codex' : undefined);
+          const model = request.providerBinding?.model.id ?? request.modelSelection?.modelId ?? options.model;
           const result = await runClawpatchReview({ exec: context.services.exec, fs: context.services.fs,
             cwd: scope.worktreeRoot,
             // This plugin owns the native state identity; the SDK owns its storage root.
-            stateRelativePath: `repositories/${computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v1', [scope.worktreeRoot])}`,
+            stateRelativePath: `repositories/${computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v2',
+              [scope.worktreeRoot, provider ?? '', model ?? ''])}`,
             ...options, ...(featureIds?.length ? { featureIds } : {}),
-            provider, model: request.providerBinding?.model.id ?? request.modelSelection?.modelId ?? options.model,
+            provider, model,
             reasoningEffort: readProviderReasoningEffortSelection(request.configuration?.options),
             codexConfig,
             instructions: review.instructions, signal,

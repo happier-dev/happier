@@ -57,8 +57,10 @@ is not converted to a numeric estimate. A failed review can still return useful
 findings and is shown as failed or incomplete.
 
 Stop cancels the local run. Native state remains in the plugin's durable data
-directory outside the repository, so another run can reuse it. Happier owns
-finding decisions; the plugin does not invoke native fixes or open pull requests.
+directory outside the repository. Hunts reuse state for the same repository,
+runner, and model. The first Hunt for each combination starts fresh. Older
+repository-only state stays on disk. Happier owns finding decisions; the
+plugin does not invoke native fixes or open pull requests.
 
 ## Related
 

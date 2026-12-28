@@ -37,15 +37,15 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
   await git('add', '--', ...slices.map(id => `${id}.ts`));
   await git('-c', 'user.name=Review Test', '-c', 'user.email=review@example.test', 'commit', '-qm', 'Initial files');
   const controller = new AbortController();
-  const state = join(directory, '.git', 'clawpatch-state');
-  let stateRelativePath = 'repository-a';
-  const nativeStatePath = (relativePath: string) => {
-    expect(relativePath.startsWith(`${stateRelativePath}/`)).toBe(true);
-    return join(state, relativePath.slice(stateRelativePath.length + 1));
-  };
+  const stateRoot = join(directory, '.git', 'clawpatch-state');
+  let stateDirectory = join(stateRoot, 'repository-a');
+  const nativeStatePath = (relativePath: string) => join(stateRoot, relativePath);
   // OS boundary fixture: native process writes and rooted host reads share real files.
   const fs: Pick<FileSystemService, 'getPluginDataDirectory' | 'readFile' | 'stat' | 'list'> = {
-    async getPluginDataDirectory(input) { stateRelativePath = input?.relativePath ?? ''; return state; },
+    async getPluginDataDirectory(input) {
+      stateDirectory = nativeStatePath(input?.relativePath ?? '');
+      return stateDirectory;
+    },
     async readFile(path) { expect(path.root).toBe('pluginData'); return readFile(nativeStatePath(path.relativePath)); },
     async stat(path) { expect(path.root).toBe('pluginData'); const item = await stat(nativeStatePath(path.relativePath)).catch(error => {
       if (error.code === 'ENOENT') throw new PluginError({ code: 'plugin_fs_not_found', message: 'Missing fixture state.' });
@@ -85,7 +85,8 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
     if (args.includes('--config')) configs.push(JSON.parse(await readFile(args[args.indexOf('--config') + 1]!, 'utf8')));
     expect(request.executable).toEqual({ kind: 'managedDependency', id: 'review-executable' });
     expect(options?.signal?.aborted).toBe(false);
-    expect(args.slice(-5)).toEqual(['--root', directory, '--state-dir', state, '--json']);
+    const state = args[args.indexOf('--state-dir') + 1]!;
+    expect(args.slice(-5)).toEqual(['--root', directory, '--state-dir', stateDirectory, '--json']);
     if (args[0] === 'init') {
       await mkdir(join(state, 'runs'), { recursive: true });
       await writeFile(join(state, 'project.json'), '{}');
@@ -191,7 +192,7 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
       },
     };
   } };
-  return { directory, state, git, fs, commands, environments, unsets, configs, controller, exec, pauseNextReview, selected: () => selected,
+  return { directory, get state() { return stateDirectory; }, git, fs, commands, environments, unsets, configs, controller, exec, pauseNextReview, selected: () => selected,
     run: () => runClawpatchReview({ exec, fs, cwd: directory,
       stateRelativePath: 'repository-a', signal: controller.signal }) };
 }

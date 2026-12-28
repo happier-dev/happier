@@ -8,7 +8,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { activate, PLUGIN_MANIFEST } from '../../manifest.js';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ReviewFindingsV2Schema } from '@happier-dev/plugin-sdk/reviews';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { computeCanonicalDomainSeparatedDigest, PluginError } from '@happier-dev/plugin-sdk';
 
 describe('native clawpatch review', () => {
   it.each([{ featureIds: ['slice-b'] }, { featureIds: [] }])('passes the requested slice selection ($featureIds)', async ({ featureIds }) => {
@@ -84,11 +84,38 @@ describe('native clawpatch review', () => {
   });
   it('explains partial and empty default Hunts in the Review overview', async () => {
     const f = await fixture();
-    await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
-      featureIds: ['slice-a'], signal: f.controller.signal });
-    const run = async () => {
+    const run = async (featureIds?: string[]) => {
       const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId: 'host-run', cwd: f.directory,
         profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
+        input: { text: 'Review', structuredInput: { scope: 'repository', engines: featureIds ? { clawpatch: { featureIds } } : {}, scmReviewScope: {
+          scope: 'repository', status: 'supported', worktreeRoot: f.directory,
+        } } },
+      }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
+      const output: string[] = [];
+      try {
+        await new Promise<void>(resolve => { runtime.watch(event => {
+          if (event.kind === 'output-delta' && event.channel === 'assistant') output.push(event.text);
+          if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve();
+        }); });
+        return ReviewFindingsV2Schema.parse(JSON.parse(output.join('')));
+      } finally { await runtime.dispose(); }
+    };
+    await run(['slice-a']);
+    expect((await run()).overviewMarkdown).toMatch(/Reviewed 1 of 2 slices\./u);
+    expect((await run()).overviewMarkdown).toMatch(/^Nothing new to review: /u);
+  });
+  it('reuses coverage for the same runner and model and gives other reviewers fresh coverage', async () => {
+    const f = await fixture();
+    const legacyKey = computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v1', [f.directory]);
+    await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: `repositories/${legacyKey}`,
+      signal: f.controller.signal });
+    const legacyFeature = join(f.state, 'features', 'slice-a.json');
+    const legacyBytes = await readFile(legacyFeature);
+    const [codex, claude] = PLUGIN_MANIFEST.contributes.agents[0].runnerAgents;
+    const run = async (runId: string, runnerAgentTarget: NonNullable<AgentExecutionRunOpenRequest['runnerAgentTarget']>, modelId: string) => {
+      const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId, cwd: f.directory,
+        profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
+        runnerAgentTarget, modelSelection: { modelId },
         input: { text: 'Review', structuredInput: { scope: 'repository', engines: {}, scmReviewScope: {
           scope: 'repository', status: 'supported', worktreeRoot: f.directory,
         } } },
@@ -102,8 +129,11 @@ describe('native clawpatch review', () => {
         return ReviewFindingsV2Schema.parse(JSON.parse(output.join('')));
       } finally { await runtime.dispose(); }
     };
-    expect((await run()).overviewMarkdown).toMatch(/Reviewed 1 of 2 slices\./u);
-    expect((await run()).overviewMarkdown).toMatch(/^Nothing new to review: /u);
+    expect((await run('first', codex!.agentTarget, 'model-one')).findings).toHaveLength(2);
+    expect((await run('repeat', codex!.agentTarget, 'model-one')).findings).toHaveLength(0);
+    expect((await run('other-model', codex!.agentTarget, 'model-two')).findings).toHaveLength(2);
+    expect((await run('other-runner', claude!.agentTarget, 'model-two')).findings).toHaveLength(2);
+    expect(await readFile(legacyFeature)).toEqual(legacyBytes);
   });
   it('lets the native process release an abandoned slice after Stop and start', async () => {
     const f = await fixture();
