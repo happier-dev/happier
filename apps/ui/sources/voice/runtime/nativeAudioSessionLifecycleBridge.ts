@@ -115,6 +115,7 @@ export function createNativeAudioSessionLifecycleBridge(input: Readonly<{
       if (!event.shouldResume) return await stopActive();
       return await resume('interruption');
     }
+    if (event.kind === 'restoration_completed') return await resume('interruption');
     if (event.kind === 'focus_duckable') {
       // Ducking is distinct from a transient loss. It must not downgrade a
       // true capture/output suspension before Android has returned focus.

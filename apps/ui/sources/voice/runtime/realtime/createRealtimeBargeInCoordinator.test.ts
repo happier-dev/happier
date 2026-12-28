@@ -59,6 +59,99 @@ describe('directed realtime playback controls', () => {
   });
 
   it.each([
+    [100, 'Stop and change it to Tuesday.', ['stop playback', 'stop work', 'reply']],
+    [1_500, 'Stop and change it to Tuesday.', ['stop playback', 'stop work', 'reply']],
+    [100, 'Stop.', ['stop playback', 'stop work']],
+    [1_500, 'Stop.', ['stop playback', 'stop work']],
+  ] as const)('handles a sustained spoken control at %d ms: %s', async (onset, text, expected) => {
+    let now = 0;
+    const effects: string[] = [];
+    const coordinator = createRealtimeBargeInCoordinator({
+      beginOutputInterruptionCandidate: () => 'retained',
+      resolveOutputInterruptionCandidate: () => {},
+      interrupt: async () => { effects.push('stop playback'); },
+      onStop: async (_playback, outputAlreadyInterrupted) => {
+        effects.push('stop work');
+        if (!outputAlreadyInterrupted) effects.push('stop playback');
+      },
+      continueAfterConfirmedSpeech: async () => { effects.push('reply'); },
+      transitionToSpeaking: () => {},
+      transitionToConnected: () => {},
+      getControlSessionId: () => 'control',
+      getInterruptionPolicy: () => 'client_two_stage',
+      now: () => now,
+    });
+    vi.useFakeTimers();
+    try {
+      coordinator.onAssistantOutputStarted();
+      now = onset;
+      coordinator.onInputSpeechStarted();
+      await vi.advanceTimersByTimeAsync(800);
+      expect(effects).toEqual(['stop playback']);
+      coordinator.onAssistantOutputStopped();
+      await coordinator.onTranscript({ role: 'user', type: 'voice.transcript.final', text });
+      coordinator.onInputSpeechStopped();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(effects).toEqual(expected);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['Stop.', 'idle', ['stop']],
+    ['Pause.', 'idle', ['pause', 'interrupt']],
+    ['Let me take over.', 'idle', ['take_over', 'interrupt']],
+    ['Stop.', 'playing', ['stop', 'interrupt']],
+    ['Pause.', 'playing', ['pause', 'interrupt']],
+  ] as const)('acts once on a late %s final during the next input (%s)', async (text, phase, expected) => {
+    const playing = phase === 'playing';
+    const effects: string[] = [];
+    const coordinator = createRealtimeBargeInCoordinator({
+      beginOutputInterruptionCandidate: () => 'retained',
+      resolveOutputInterruptionCandidate: () => {},
+      interrupt: async () => { effects.push('interrupt'); },
+      onStop: async () => {
+        effects.push('stop');
+        if (playing) effects.push('interrupt');
+      },
+      onPause: async () => { effects.push('pause'); },
+      onTakeOver: async () => { effects.push('take_over'); },
+      continueAfterConfirmedSpeech: async () => { effects.push('reply'); },
+      transitionToSpeaking: () => {},
+      transitionToConnected: () => {},
+      getControlSessionId: () => 'control',
+      getInterruptionPolicy: () => 'client_two_stage',
+    });
+    vi.useFakeTimers();
+    try {
+      if (playing) coordinator.onAssistantOutputStarted({ itemId: 'earlier-reply' });
+      coordinator.onInputSpeechStarted({ itemId: 'command' });
+      coordinator.onInputSpeechStopped();
+      if (playing) {
+        coordinator.onAssistantOutputStopped();
+        coordinator.onAssistantOutputStarted({ itemId: 'current-reply' });
+      }
+      coordinator.onInputSpeechStarted({ itemId: 'next-input' });
+      const beforeCommand = effects.length;
+
+      await coordinator.onTranscript({ role: 'user', type: 'voice.transcript.final', itemId: 'command', text });
+      expect(effects.slice(beforeCommand)).toEqual(expected);
+
+      if (playing) coordinator.onAssistantOutputStopped();
+      coordinator.onInputSpeechStopped();
+      await coordinator.onTranscript({
+        role: 'user', type: 'voice.transcript.final', itemId: 'next-input', text: 'What time is the meeting?',
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(effects.slice(beforeCommand)).toEqual([...expected, 'reply']);
+    } finally {
+      coordinator.reset();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
     ['Stop.', 'stop', 'speaking'],
     ['Pause.', 'pause', 'speaking'],
     ['Let me take over.', 'take_over', 'speaking'],
@@ -568,6 +661,38 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     expect(conversation.remoteAudio.volume).toBe(1);
     expect(conversation.controls()).toEqual([]);
     expect(createVoiceConversationRuntimeMachine().getSnapshot()).toMatchObject({ state: 'speaking' });
+  });
+
+  it.each([true, false])('keeps answering when the question final arrives before acknowledgement final: %s', async (questionFirst) => {
+    const conversation = await startActualOpenAiConversation();
+    conversation.browser.peer.remoteTrack(conversation.browser.micTrack, [conversation.browser.micStream]);
+    await conversation.playbackEntered;
+    vi.useFakeTimers();
+    conversation.startSpeech('question');
+    conversation.stopSpeech('question');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(conversation.controls()).toEqual(['response.create']);
+    await conversation.startOutput();
+    conversation.advanceClock(1_500);
+    conversation.startSpeech('acknowledgement');
+    await conversation.waitForVolume(volume => volume < 1);
+    conversation.advanceClock(100);
+    conversation.stopSpeech('acknowledgement');
+    const question = 'What time is the meeting?';
+    for (const [item, text] of questionFirst
+      ? [['question', question], ['acknowledgement', 'okay']] as const
+      : [['acknowledgement', 'okay'], ['question', question]] as const) {
+      conversation.finalizeUser(text, item);
+      await vi.advanceTimersByTimeAsync(0);
+      await conversation.waitForUser(text);
+    }
+    expect(conversation.controls()).toEqual(['response.create']);
+    expect(conversation.remoteAudio.volume).toBe(1);
+
+    conversation.startSpeech('correction');
+    conversation.finalizeUser('Change it to Tuesday.', 'correction');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(conversation.controls()).toEqual(['response.create', 'response.cancel', 'output_audio_buffer.clear']);
   });
 
   it.each(['Привет, как дела', 'こんにちは', 'مرحبا بالعالم'])('confirms a meaningful Unicode interruption: %s', async text => {

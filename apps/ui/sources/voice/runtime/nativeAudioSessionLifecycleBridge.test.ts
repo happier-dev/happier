@@ -417,6 +417,29 @@ function createReconfigurationHarness() {
 }
 
 describe('createNativeAudioSessionLifecycleBridge', () => {
+  it('suspends input again after End restores the interrupted audio session', async () => {
+    await withNativeBridge(async ({ lifecycle, conversation, emit, coordinator }) => {
+      emit({ generation: 1, kind: 'interruption_began' });
+      await waitForTestEvent(conversation.subscribe, conversation.isMuted, Boolean);
+      await lifecycle.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
+      expect(coordinator.getSnapshot().leaseCount).toBe(0);
+      emit({ generation: 1, kind: 'restoration_completed' });
+      await settleBridge();
+
+      await lifecycle.toggle(null);
+      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected' });
+      expect(conversation.isMuted()).toBe(false);
+      emit({ generation: 1, kind: 'interruption_began' });
+      await settleBridge();
+      expect(conversation.isMuted()).toBe(true);
+
+      await lifecycle.setMuted(VOICE_AGENT_GLOBAL_SESSION_ID, true);
+      emit({ generation: 1, kind: 'interruption_ended', shouldResume: true });
+      await settleBridge();
+      expect(conversation.isMuted()).toBe(true);
+    });
+  });
+
   it('auto-mutes across overlapping transient suspension reasons and resumes only after all clear', async () => {
     await withNativeBridge(async ({ lifecycle, conversation, emit }) => {
     emit({ generation: 1, kind: 'interruption_began' });
