@@ -9,6 +9,7 @@ import { SessionHabitsSection } from '@/components/sessions/work/SessionSetupSec
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { buildScopedSessionRouteHref, createSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
@@ -77,6 +78,9 @@ function SessionInfoRouteBody() {
                 <SurfaceStateCard testID="session-info-loading" kind="loading" title={t('common.loading')} />
             </View>
         );
+    }
+    if (!session && isSessionRouteHydrationMissing(routeHydrationState)) {
+        return <SessionInvalidLinkFallback hydration={routeHydrationState} />;
     }
     if (!address) {
         return (

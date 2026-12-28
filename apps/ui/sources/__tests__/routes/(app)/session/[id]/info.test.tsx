@@ -638,6 +638,10 @@ describe('/session/[id]/info', () => {
                     });
                 }
                 if (routeHydrationState.kind === 'retrying') return Response.json({ error: 'server_unavailable' }, { status: 503 });
+                if (fixtureHomeId === routeHydrationState.serverId && routeHydrationState.kind === 'missing'
+                    && routeHydrationState.cause === 'team_authentication_required') {
+                    return Response.json({ error: routeHydrationState.cause, signInTeamId: routeHydrationState.signInTeamId }, { status: 403 });
+                }
                 if (!mockSession || routeHydrationState.kind === 'missing') return Response.json(
                     V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }), { status: 404 });
                 const record = sessionRecordForHttp;
@@ -875,7 +879,8 @@ describe('/session/[id]/info', () => {
         const account = await renderHook(() => useMountedActionExecution(mockSession?.serverId ?? mockServerId ?? resolvedServerId));
         await vi.waitFor(() => expect(account.getCurrent().resolution.kind).not.toBe('resolving'));
         await account.unmount();
-        if (routeHydrationState.kind === 'missing' || (!mockSession && routeHydrationState.kind === 'available')) {
+        if (routeHydrationState.kind === 'missing' && routeHydrationState.cause === 'not_found'
+            || (!mockSession && routeHydrationState.kind === 'available')) {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.sessionDeleted'));
         }
         return screen;
@@ -1010,6 +1015,22 @@ describe('/session/[id]/info', () => {
         const screen = await renderInfoScreen();
         expect(screen.getTextContent()).toContain('common.loading');
         expect(screen.getTextContent()).not.toContain('errors.sessionDeleted');
+    });
+
+    it.each([undefined, 'automations'])('opens the Team sign-in on the route Home from Info section %s', async section => {
+        mockServerId = 'server-b';
+        mockSection = section;
+        routeHydrationState = {
+            kind: 'missing', sessionId: 'session-1', serverId: mockServerId,
+            cause: 'team_authentication_required', signInTeamId: 'team-acme',
+        };
+        const screen = await renderInfoScreen();
+        await vi.waitFor(() => expect(screen.findByTestId('session-team-sign-in-required-action')).not.toBeNull());
+        await screen.pressByTestIdAsync('session-team-sign-in-required-action');
+        expect(routerPushSpy).toHaveBeenCalledOnce();
+        const target = new URL(String(routerPushSpy.mock.calls[0]?.[0]), 'https://app.test');
+        expect(target.pathname).toBe('/teams/team-acme/sign-in');
+        expect(target.searchParams.get('serverId')).toBe('server-b');
     });
 
     it('renders terminal fallback when route hydration is missing', async () => {
