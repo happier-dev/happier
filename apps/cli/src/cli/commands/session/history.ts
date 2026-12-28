@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { cmd, fail, ok, yellow } from '@happier-dev/cli-common/output';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
+import { readActionCliServerId, resolveActionCliCredentialTarget } from '@/cli/actions/actionServerTarget';
 import type { StoredCredentials } from '@/persistence';
 import { invalidCommandArguments, readIntFlagValue, readFlagValue, hasFlag, hasFlagValue, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -20,7 +21,7 @@ import {
 } from './shared/normalizeActionExecuteResult';
 import { tryHandleApprovalRequestCreated } from './shared/tryHandleApprovalRequestCreated';
 import { assertSessionCommandArguments } from './shared/assertSessionCommandArguments';
-import { SESSION_HELP_LINES } from './shared/sessionCommandUsage';
+import { SESSION_HELP_LINES, SESSION_HISTORY_VALUE_FLAGS } from './shared/sessionCommandUsage';
 
 const SESSION_HISTORY_FOLLOW_POLL_MS = 250;
 const SESSION_HISTORY_USAGE = `Usage: ${SESSION_HELP_LINES.history}`;
@@ -277,14 +278,14 @@ export async function cmdSessionHistory(
     usage: SESSION_HISTORY_USAGE,
     startIndex: 1,
     booleanFlags: ['--raw', '--include-meta', '--include-structured-payload', '--json', '--follow', '--jsonl'],
-    valueFlags: ['--tail', '--limit', '--format', '--machine-id'],
+    valueFlags: SESSION_HISTORY_VALUE_FLAGS,
     maxPositionals: 1,
   });
   const json = wantsJson(argv);
   const follow = hasFlag(argv, '--follow');
   const jsonl = hasFlag(argv, '--jsonl');
 
-  const [idOrPrefix = ''] = readCommandPositionals(argv, { startIndex: 1, valueFlags: ['--tail', '--limit', '--format', '--machine-id'] });
+  const [idOrPrefix = ''] = readCommandPositionals(argv, { startIndex: 1, valueFlags: SESSION_HISTORY_VALUE_FLAGS });
   if (!idOrPrefix) {
     throw invalidCommandArguments(SESSION_HISTORY_USAGE);
   }
@@ -323,7 +324,19 @@ export async function cmdSessionHistory(
     throw invalidCommandArguments('Usage: happier session history <session-id-or-prefix> --follow --jsonl');
   }
 
-  const credentials = await deps.readCredentialsFn();
+  const requestedServerId = readActionCliServerId(argv, true);
+  const readCredentialsForServerIdFn = async (serverId: string) =>
+    (await import('@/persistence')).readStoredCredentials({ serverId });
+  const selectedHome = requestedServerId === null ? null : await resolveActionCliCredentialTarget({
+    requestedServerId,
+    signal: deps.signal,
+    deps: {
+      readCredentialsFn: deps.readCredentialsFn,
+      readCredentialsForServerIdFn,
+      getServerProfileFn: (await import('@/server/serverProfiles')).getServerProfile,
+    },
+  });
+  const credentials = selectedHome ? selectedHome.credentials : await deps.readCredentialsFn();
   if (!credentials) {
     if (json || jsonl) {
       await printJsonEnvelope({ ok: false, kind: 'session_history', error: { code: 'not_authenticated' } });
@@ -343,10 +356,14 @@ export async function cmdSessionHistory(
       idleTtlMs: DEFAULT_SESSION_TRANSCRIPT_FOLLOW_LEASE_IDLE_TTL_MS,
     }))
     : undefined;
+  const fixedServer = selectedHome?.fixedServer;
+  const readCredentials = fixedServer ? () => readCredentialsForServerIdFn(fixedServer.serverId) : deps.readCredentialsFn;
   const actionExecutor = createCliActionExecutorFromCredentials({
     credentials,
+    ...(fixedServer ? { serverId: fixedServer.serverId, serverApiUrl: fixedServer.serverApiUrl } : {}),
+    ...(selectedHome?.serverIdentityId ? { serverIdentityId: selectedHome.serverIdentityId } : {}),
     ...(!follow ? { includeInheritedHistory: true as const } : {}),
-    ...(follow && deps.initialFollowCursor === undefined ? { readCredentials: deps.readCredentialsFn } : {}),
+    ...(follow && deps.initialFollowCursor === undefined ? { readCredentials } : {}),
     ...(settledHistoryFollow ? { settledHistoryFollow, transcriptFollowLeaseRegistry } : {}),
     ...(machineId !== null ? { machineId } : {}),
   });
@@ -410,7 +427,7 @@ export async function cmdSessionHistory(
       });
       return;
     }
-    throwNormalizedActionError(normalized, normalized.errorCode === 'machine_offline' ? undefined : normalized.errorCode);
+    throwNormalizedActionError(normalized);
   }
 
   if (await tryHandleApprovalRequestCreated({ envelopeKind: 'session_history', json, result: normalized.data })) {

@@ -24,11 +24,13 @@ import {
   readActionSessionTargetField,
   replaceActionSessionTargetField,
 } from '@happier-dev/protocol/actions/executor/sessionTargets';
+import { readExternalActionSessionSelectionV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import {
   LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS,
   readLocalServiceControlActionRequest,
 } from '@happier-dev/protocol/actions/specs/localServices';
+import { parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { DeploymentPrepareInputV1Schema } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isSessionBoardActionIdV1 } from '@happier-dev/protocol/sessions/board/actionIds';
@@ -265,18 +267,18 @@ export async function resolvePatSessionTarget(params: Readonly<{
         allowConfiguredMachineTarget: params.allowConfiguredMachineTarget,
       });
   if (machineTarget && !machineTarget.ok) return machineTarget;
-  return await resolveSessionIdOrPrefixFromSessionList({
-    idOrPrefix: params.idOrPrefix,
-    ...(params.signal ? { signal: params.signal } : {}),
-    listPage: async ({ limit, cursor, archivedOnly }) => {
-      const sdk = await import('@happier-dev/sdk');
-      const client = params.sdkClient
-        ? await params.sdkClient.acquire(sdk)
-        : sdk.connect({
-            endpoint: params.serverApiUrl,
-            token: resolveCliApiTokenForSdk(params.credentials.token),
-          });
-      try {
+  const sdk = await import('@happier-dev/sdk');
+  const client = params.sdkClient
+    ? await params.sdkClient.acquire(sdk)
+    : sdk.connect({
+        endpoint: params.serverApiUrl,
+        token: resolveCliApiTokenForSdk(params.credentials.token),
+      });
+  try {
+    return await resolveSessionIdOrPrefixFromSessionList({
+      idOrPrefix: params.idOrPrefix,
+      ...(params.signal ? { signal: params.signal } : {}),
+      listPage: async ({ limit, cursor, archivedOnly }) => {
         const result = await client.actions.execute(
           'session.list',
           {
@@ -294,19 +296,18 @@ export async function resolvePatSessionTarget(params: Readonly<{
           },
         );
         return readPatSessionListPage(result);
-      } catch (error) {
-        if (error instanceof sdk.HappierTransportError && error.code === 'credential_scope_denied') {
-          const refusal = readActionCredentialScopeDeniedHttpFailureV1(error.status ?? 0, error.details);
-          if (refusal) throw createActionExecuteFailureError(refusal);
-        }
-        throw error;
-      } finally {
-        if (!params.sdkClient) {
-          await client.close();
-        }
-      }
-    },
-  });
+      },
+    });
+  } catch (error) {
+    // When listing is outside the token grant, Home can still admit the supplied exact ID.
+    if (error instanceof sdk.HappierTransportError && error.code === 'credential_scope_denied'
+      && readActionCredentialScopeDeniedHttpFailureV1(error.status ?? 0, error.details)) {
+      return { ok: true, sessionId: params.idOrPrefix.trim() };
+    }
+    throw error;
+  } finally {
+    if (!params.sdkClient) await client.close();
+  }
 }
 
 export async function readAccountWorkspaceRef(params: Readonly<{
@@ -389,6 +390,32 @@ export function readSourceWorkspaceSelector(actionId: string, input: unknown, ho
     return prepare.success ? prepare.data.workspace : null;
   }
   return undefined;
+}
+
+async function usesSessionOnlyPatTargets(params: Readonly<{
+  credentials: StoredCredentials;
+  serverApiUrl: string;
+  sdkClient?: PatSdkClientHandle;
+  signal?: AbortSignal;
+}>): Promise<boolean> {
+  const token = resolveCliApiTokenForSdk(params.credentials.token);
+  const credential = parseAccountApiTokenCredentialV1(token);
+  if (credential && !credential.permissionPublicKey) return false;
+
+  const sdk = await import('@happier-dev/sdk');
+  const client = params.sdkClient
+    ? await params.sdkClient.acquire(sdk)
+    : sdk.connect({ endpoint: params.serverApiUrl, token });
+  try {
+    const { grant } = await client.apiTokens.self(params.signal ? { signal: params.signal } : undefined);
+    return grant.targets !== null && grant.targets.sessions.length > 0 && grant.targets.machines.length === 0;
+  } catch (error) {
+    // Older endpoints and the daemon's local Action API may omit token introspection.
+    if (error instanceof sdk.HappierTransportError && error.status === 404) return Boolean(credential?.permissionPublicKey);
+    throw error;
+  } finally {
+    if (!params.sdkClient) await client.close();
+  }
 }
 
 export async function resolvePatActionTransportPlan(params: Readonly<{
@@ -604,10 +631,18 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
   // In each case the selector remains this adapter's only Session-target input
   // and is resolved to the immutable Session id before crossing the API seam.
   // MCP contextual binding can also copy the host label into `sessionId`.
-  const requestedSessionId = executionPlacement === 'session'
-    ? readBoundSessionId(inputSessionId ?? params.context?.defaultSessionId ?? '')
+  const requestedSessionId = readBoundSessionId(inputSessionId
+    ?? (executionPlacement === 'session' ? params.context?.defaultSessionId ?? '' : ''));
+  const sessionSelection = targetInput
+    ? readExternalActionSessionSelectionV1(publicActionId.data, targetInput)
     : null;
-  if (requestedSessionId) {
+  const sessionOnlyTarget = requestedSessionId !== null && !projectTarget
+    && (executionPlacement === 'session'
+      ? !isSessionBoardActionIdV1(publicActionId.data) && (daemonLocalMachineId !== null || params.machineId !== undefined)
+      : executionPlacement === 'machine' && sessionSelection?.kind === 'exact'
+        && sessionSelection.target.sessionId === requestedSessionId)
+    && await usesSessionOnlyPatTargets({ ...params, ...(signal ? { signal } : {}) });
+  if (requestedSessionId && (executionPlacement === 'session' || sessionOnlyTarget)) {
     const resolved = await resolvePatSessionTarget({
       credentials: params.credentials,
       idOrPrefix: requestedSessionId,
@@ -630,7 +665,7 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
       kind: 'ready',
       // Board authorization is revalidated at its exact Session-owned effect
       // route. Local daemon delivery does not change that authority target.
-      ...(isSessionBoardActionIdV1(publicActionId.data)
+      ...(sessionOnlyTarget || isSessionBoardActionIdV1(publicActionId.data)
         ? { target: { kind: 'session' as const, sessionId: resolved.sessionId } }
         : daemonLocalMachineId
           ? { target: encryptedDaemonTarget(params.credentials, daemonLocalMachineId) }

@@ -28,7 +28,8 @@ function normalizeIdOrPrefix(value: string): string {
 }
 
 export function isFullSessionId(value: string): boolean {
-  return /^c[a-z0-9]{24}$/.test(value);
+  return /^c[a-z0-9]{24}$/.test(value)
+    || /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
 export type SessionSelectorListPage = Readonly<{

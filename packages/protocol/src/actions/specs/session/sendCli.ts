@@ -165,6 +165,7 @@ export function bindSessionSendCliInput(
  * input, with no parser, delivery policy or executor of its own.
  */
 export const SESSION_SEND_CLI_PROJECTION: ActionCliProjection = {
+  acceptsServerId: true,
   commands: [
     { path: ['session', 'send'], positionals: ['sessionId', 'message'], visibility: 'canonical' },
     { path: ['send'], positionals: ['sessionId', 'message'], visibility: 'alias' },
