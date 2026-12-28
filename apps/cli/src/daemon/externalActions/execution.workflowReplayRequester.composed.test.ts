@@ -67,6 +67,7 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { createDaemonExternalActionExecution, createRequesterAccountOperationContext } from './execution';
 import { holdWorkflowStepInteraction } from '@/daemon/workflows/heldStepInteraction';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from './daemonExternalActionTargetResolver';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
   import('@/plugins/projection/registry/builtIn/locators.testkit')
@@ -505,6 +506,7 @@ it.each(custodyCases)(
         // The daemon's installed ingress owner prepares a signed root's requester exactly as
         // startDaemonSessionControlRuntime wires prepareInstalledRequesterAccountActionContext.
         const ingressOwner: ExternalActionIngressOwner = {
+          receivingCustody: testAccountActionCustody,
           currentServerId: serverId, currentServerHttpBaseUrl: endpoint,
           resolveTarget: unmounted('ingressResolveTarget'), executor: unmounted('ingressExecutor'),
           prepareRequesterAccountContext: async ({ authorization, purpose, signal }) => await prepareInstalledRequesterAccountActionContext({

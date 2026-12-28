@@ -63,6 +63,7 @@ import { executeExternalAction } from '../externalActions/executeExternalAction'
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -607,7 +608,7 @@ it.each([
           invocation: operation === 'load' ? { ...invocation, selectedProviderConnection } : invocation,
           transportMaterial: transport.material,
         });
-        const outcome = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+        const outcome = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
           principal: { accountId: binding.accountId, authentication, authority: 'account_automation', sessionActionOrigin },
           currentMachineId: fixture.machineId, currentAccountId: 'worker-b', currentServerId: homeId,
           currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,
@@ -776,7 +777,7 @@ it.each([
           credentials: encryptedRequester ? await encodeRequesterCredentials(encryptedRequester) : { token: requesterToken },
           ...(transport ? { invocation, transportMaterial: transport.material } : {}),
         });
-      const outcome = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+      const outcome = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
         principal: { accountId: binding.accountId, authentication, authority: readExternalActionBindingAuthority(root.binding) }, surface,
         currentMachineId: fixture.machineId, currentAccountId: 'worker-b', currentServerId: homeId,
         currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,
@@ -884,7 +885,7 @@ it.each([
       if (exactRestart) {
         const ingress = host.runtime.externalActionIngressOwner!;
         const verifiedTargets: string[] = [];
-        const execution = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+        const execution = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
           principal: { accountId: root.binding.accountId, authentication, authority: 'present_user' },
           currentMachineId: fixture.machineId, currentAccountId: 'worker-b', currentServerId: homeId,
           currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,

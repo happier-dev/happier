@@ -28,6 +28,7 @@ import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/te
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -167,7 +168,7 @@ it.each([
                 randomBytes: tweetnacl.randomBytes });
             // Home's verifier is the network boundary. The public receiver must
             // validate the envelope and produce its own retained requester proof.
-            const received = await executeExternalAction({ actionId, envelope,
+            const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope,
                 principal: { accountId, authentication, authority: 'present_user' }, surface: 'ui',
                 currentMachineId: target.machineId, currentServerId: target.serverId, currentInstallationId: 'installation',
                 externalActionMachineRequestPrivateKey: installation.secretKey,

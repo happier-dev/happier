@@ -110,6 +110,7 @@ import { registerAuthPingRoute } from '../../../../server/sources/app/api/routes
 import { createExternalActionDaemonDispatcher } from '../../../../server/sources/app/api/socket/externalActionDispatcher';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -420,7 +421,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       const resolveTarget = createDaemonExternalActionTargetResolver({ credentials });
       receiveAction = async request => {
         const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
-        const execution = await executeExternalAction({ actionId: dispatch.actionId, envelope: dispatch.envelope,
+        const execution = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: dispatch.actionId, envelope: dispatch.envelope,
           principal: dispatch.principal, executionAuthorization: dispatch.executionAuthorization,
           currentMachineId: controller.machineId, currentInstallationId: installationId,
           currentServerId: profile.id, currentServerHttpBaseUrl: serverUrl, currentAccountId: owner.id,
@@ -900,7 +901,7 @@ describe('two-Account Team provisioner managed entry point', () => {
         // Only the Home-to-Machine RPC transport is replaced, keeping real admission and the receiver.
         receiveAction = async request => {
           const dispatched = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
-          const execution = await executeExternalAction({ actionId: dispatched.actionId, envelope: dispatched.envelope,
+          const execution = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: dispatched.actionId, envelope: dispatched.envelope,
             principal: dispatched.principal, executionAuthorization: dispatched.executionAuthorization,
             currentMachineId: controller.machineId, currentInstallationId: installationId,
             currentServerId: 'two-account-home', currentServerHttpBaseUrl: serverUrl, currentAccountId: shared.recipient.id,
@@ -918,7 +919,7 @@ describe('two-Account Team provisioner managed entry point', () => {
         const control = createDaemonControlApp({ machineId: controller.machineId, getChildren: () => [],
           stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => { throw new Error('Unexpected spawn'); },
           requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'test-control-token',
-          externalActionApi: { currentServerId: 'two-account-home', currentAccountId: shared.recipient.id,
+          externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'two-account-home', currentAccountId: shared.recipient.id,
             currentServerHttpBaseUrl: serverUrl, verifyPat: async () => { throw new Error('Unexpected PAT verification'); },
             executor, resolveTarget,
             executeOriginalAccountAction: request => dispatchOriginalAccountAction({ credentials, serverHttpBaseUrl: serverUrl,

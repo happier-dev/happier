@@ -160,6 +160,7 @@ import { createHostActionOperationRuntime } from '../../../../../../cli/src/daem
 import { admitManagedControl, requireManagedPolicyPurposeInTx } from '@/app/machines/managed/managedMutations';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -705,7 +706,7 @@ describe('composed CLI managed Action origination', () => {
         const instance = await app(async request => {
             const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
             expect(request.targetUserId).toBe(owner.account.id);
-            const result = await executeExternalAction({ ...admitted, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...admitted, executor: receiver,
                 currentAccountId: owner.account.id, currentMachineId: machineId,
                 currentInstallationId: installationId, currentServerId: homeId,
                 currentServerHttpBaseUrl: serverHttpBaseUrl, externalActionMachineRequestPrivateKey: owner.keys.secretKey,
@@ -948,7 +949,7 @@ describe('composed CLI managed Action origination', () => {
             dispatchedRoot = dispatch;
             if ('authentication' in dispatch.principal) rootAuthentications.push(dispatch.principal.authentication.kind);
             rootAuthorities.push(dispatch.principal.authority);
-            const result = await executeExternalAction({ ...dispatch, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...dispatch, executor: receiver,
                 currentMachineId: selected.controller.machineId, currentInstallationId: selected.controller.installationId,
                 currentServerId: homeId, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
                 prepareRequesterAccountContext: request => prepareRequester(request.authorization, request.signal),
@@ -969,7 +970,7 @@ describe('composed CLI managed Action origination', () => {
         const daemon = createDaemonControlApp({ getChildren: () => [], machineId: selected.controller.machineId,
             controlToken: 'native-test-control', stopSession: async () => false,
             spawnSession: async () => { throw new Error('No native-control process spawn'); }, requestShutdown: () => {}, onHappySessionWebhook: () => {},
-            externalActionApi: { currentServerId: homeId, currentAccountId: selected.account.id, executor: receiver, resolveTarget,
+            externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: homeId, currentAccountId: selected.account.id, executor: receiver, resolveTarget,
                 resolveInstallationId: () => selected.controller.installationId,
                 resolvePluginExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: selected.controller.machineId }),
                 verifyPat: async () => { throw new Error('No PAT'); },
@@ -1363,7 +1364,7 @@ describe('composed CLI managed Action origination', () => {
         const instance = await app(async request => {
             try {
                 const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
-                const result = await executeExternalAction({ ...admitted, executor: receiver,
+                const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...admitted, executor: receiver,
                     currentAccountId: selected.account.id, currentMachineId: selected.controller.machineId,
                     currentInstallationId: selected.controller.installationId,
                     currentServerId: homeId, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
@@ -2092,7 +2093,7 @@ describe('composed CLI managed Action origination', () => {
         });
         const receiver = createReceiver();
         const instance = await app(async request => {
-            const result = await executeExternalAction({ ...ExternalActionDaemonDispatchRequestSchema.parse(request.callParams), executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...ExternalActionDaemonDispatchRequestSchema.parse(request.callParams), executor: receiver,
                 currentAccountId: owner.account.id, currentMachineId: owner.controller.machineId, currentInstallationId: owner.controller.installationId,
                 currentServerId: homeId, externalActionMachineRequestPrivateKey: owner.keys.secretKey,
                 verifyExecutionAuthorization: async ({ authorization }) => await verifyCurrentExternalActionPrincipal(authorization.binding) !== null,
@@ -2834,7 +2835,7 @@ describe('composed CLI managed Action origination', () => {
                 expect(unrelated.statusCode).toBe(401);
                 expect(unrelated.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
             }
-            const result = await executeExternalAction({ ...admitted, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...admitted, executor: receiver,
                 currentAccountId: selected.account.id, currentMachineId: selected.controller.machineId,
                 currentInstallationId: selected.controller.installationId, currentServerId: homeId,
                 currentServerHttpBaseUrl: serverHttpBaseUrl, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
@@ -3214,7 +3215,7 @@ describe('composed CLI managed Action origination', () => {
             const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
             expect(dispatch.executionAuthorization?.binding).toMatchObject({ accountId: requester.account.id,
                 custodianAccountId: selected.account.id });
-            const result = await executeExternalAction({ ...dispatch, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...dispatch, executor: receiver,
                 currentAccountId: selected.account.id, currentMachineId: selected.controller.machineId,
                 currentInstallationId: selected.controller.installationId, currentServerId: homeId,
                 currentServerHttpBaseUrl: serverHttpBaseUrl, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
@@ -3501,7 +3502,7 @@ describe('composed CLI managed Action origination', () => {
             cleanupAdmission = { machineAdmission: request.machineAdmission };
             expect(cleanupAdmission.machineAdmission).toMatchObject({ actorAccountId: requester.account.id,
                 custodianAccountId: selected.account.id, machineId: selected.controller.machineId });
-            const result = await executeExternalAction({ ...dispatch, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...dispatch, executor: receiver,
                 currentAccountId: selected.account.id, currentMachineId: selected.controller.machineId,
                 currentInstallationId: selected.controller.installationId, currentServerId: homeId,
                 currentServerHttpBaseUrl: serverHttpBaseUrl, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
@@ -3657,7 +3658,7 @@ describe('composed CLI managed Action origination', () => {
             const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
             issuedAuthorization = dispatch.executionAuthorization;
             if (!issuedAuthorization) throw new Error('Missing Home authorization');
-            const result = await executeExternalAction({ ...dispatch, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...dispatch, executor: receiver,
                 currentMachineId: selected.controller.machineId, currentInstallationId: selected.controller.installationId,
                 currentServerId: homeId, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
                 prepareRequesterAccountContext: request => prepareRequester(request.authorization),
@@ -3756,6 +3757,7 @@ describe('composed CLI managed Action origination', () => {
         });
         let receive: RpcHandler | undefined;
         registerExternalActionRpcHandler({ registerHandler: (_method, handler) => { receive = handler; } }, {
+            receivingCustody: testAccountActionCustody,
             executor: receiver, machineId, resolveAccountId: async () => owner.account.id,
             resolveInstallationId: () => installationId, currentServerId: homeId, currentServerHttpBaseUrl: serverHttpBaseUrl,
             externalActionMachineRequestPrivateKey: owner.keys.secretKey, verifyExecutionAuthorization, resolveTarget,
@@ -3890,6 +3892,7 @@ describe('composed CLI managed Action origination', () => {
         });
         let receive: RpcHandler | undefined;
         registerExternalActionRpcHandler({ registerHandler: (_method, handler) => { receive = handler; } }, {
+            receivingCustody: testAccountActionCustody,
             executor: receiver, machineId: selected.controller.machineId,
             resolveAccountId: async () => selected.account.id,
             resolveInstallationId: () => selected.controller.installationId,
@@ -4019,7 +4022,7 @@ describe('composed CLI managed Action origination', () => {
         });
         const instance = await app(async request => {
             const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
-            const result = await executeExternalAction({ ...dispatch, executor: receiver,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...dispatch, executor: receiver,
                 currentMachineId: selected.controller.machineId, currentInstallationId: selected.controller.installationId,
                 currentServerId: homeId, externalActionMachineRequestPrivateKey: selected.keys.secretKey,
                 prepareRequesterAccountContext: request => prepareRequester(request.authorization, request.signal),

@@ -14,6 +14,7 @@ import type { RpcHandlerManager } from './rpc/RpcHandlerManager';
 import { ApiMachineClient } from './apiMachine';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 function createMachine(): Machine {
   return {
@@ -64,6 +65,7 @@ describe('ApiMachineClient filesystem handlers', () => {
         stopSession: async () => true, requestShutdown: () => {},
       } satisfies Parameters<ApiMachineClient['setRPCHandlers']>[0];
       client.setRPCHandlers(handlers, { externalActionIngressOwner: {
+        receivingCustody: testAccountActionCustody,
         currentServerId: 'home', executor, resolveTarget: async () => ({ kind: 'machine', machineId: 'machine-test' }),
       } });
       await expect(rpc.invokeLocal('daemon.filesystem.createDirectory', input)).resolves.toMatchObject(missingIdentity);

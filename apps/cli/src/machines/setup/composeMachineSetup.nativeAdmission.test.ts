@@ -23,6 +23,7 @@ import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/action
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createCombinedMachineSetupActionDeps } from './composeMachineSetup';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const homeUrl = 'https://home.test';
 
@@ -155,7 +156,7 @@ describe('native Setup reviewed child admission', () => {
       }
       expect(String(url)).toBe('https://home.test/v1/actions/machines.setup.apply');
       const authorization = request.executionAuthorization!;
-      const received = await executeExternalAction({ actionId: 'machines.setup.apply', envelope: request.envelope,
+      const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'machines.setup.apply', envelope: request.envelope,
         principal: { accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 }, authority: 'account_automation',
           workflowActionOrigin: authorization.binding.workflowActionOrigin },
         currentMachineId: target.machineId, currentAccountId: 'alice', currentServerId: 'fixture-home',

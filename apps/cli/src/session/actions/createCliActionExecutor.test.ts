@@ -222,6 +222,7 @@ import {
 } from '@happier-dev/protocol';
 import { createTargetComposerAttachmentRegistry } from '@/plugins/runtime/lifecycle/contributions/targetComposerAttachments';
 import { ActionDiscoveryDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const env = process.env;
 const PLUGIN_ACTION_ID = 'acme.cli-action-exec.plugin/actions/review-start';
@@ -1712,6 +1713,7 @@ describe('createCliActionExecutor', () => {
       return { status: 200, data: { ok: true } };
     });
     const execute = async () => await executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: 'action.spec.search',
       envelope,
       principal,

@@ -35,6 +35,7 @@ import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessio
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import type { ExternalActionRequesterHttpProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const boundary = vi.hoisted(() => ({
     control: null as Parameters<typeof startDaemonControlServer>[0] | null,
@@ -105,7 +106,7 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode => (['http', 'socket'] as cons
                 isCurrent: async () => true,
                 createRequestHeaders: async () => ({}),
             } satisfies ExternalActionRequesterHttpProjectionV1 });
-            const result = await executeExternalAction({ actionId: binding.actionId, envelope, principal, executionAuthorization: authorization,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: binding.actionId, envelope, principal, executionAuthorization: authorization,
                 currentMachineId: target.machineId, currentAccountId: admission.custodianAccountId, currentInstallationId: admission.installationId,
                 currentServerId: home, surface: 'ui', signal: h.signal, verifyExecutionAuthorization: async () => true,
                 ...(transport === 'socket' ? { machineAdmission: admission, verifyMachineAdmissionCurrent: async () => true } : {}),

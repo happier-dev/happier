@@ -99,6 +99,7 @@ import { createBrokerTestAccount, createBrokerTestDatabase } from './privateBrok
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import * as installationStore from '../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -945,6 +946,7 @@ describe('hosted deployment admission', () => {
                                     }))?.sessionAgentSpawnPolicyV1 ?? null,
                             }),
                             prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+                                receivingCustody: testAccountActionCustody,
                                 machineId: machine.id, serverId, serverBaseUrl: origin, daemonWorkSignal: new AbortController().signal,
                                 resolveCurrentMachineExecutionOriginContext: resolveExecutionOrigin,
                                 prepareRequesterAccountContext: input => prepareInstalledRequesterAccountActionContext({

@@ -85,6 +85,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createCliApprovalsArtifactStore } from './artifactStore';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -784,6 +785,7 @@ describe('plugin install approval Artifact rejoin', () => {
       isApprovalExecutionOriginCurrent,
       pluginActionExecutionOwner: 'current_process' });
     registerExternalActionRpcHandler(rpc, {
+      receivingCustody: testAccountActionCustody,
       machineId: origin.machineId, currentServerId: 'home-1', currentServerHttpBaseUrl: 'http://plugin-approval.invalid',
       resolveAccountId: async signal => (await fetchAccountProfile({ token: storedCredentials.token,
         projection: 'self', ...(signal ? { signal } : {}) })).id,
@@ -839,7 +841,7 @@ describe('plugin install approval Artifact rejoin', () => {
     const app = createDaemonControlApp({ machineId: origin.machineId, controlToken: 'test-control',
       getChildren: () => [], stopSession: async () => { throw new Error('Unexpected stop'); }, spawnSession: async () => { throw new Error('Unexpected spawn'); },
       requestShutdown: () => {}, onHappySessionWebhook: () => {}, pluginChangeService: owner.changeService,
-      externalActionApi: { currentServerId: 'home-1', currentAccountId: 'account-1', executor: daemonExecutor,
+      externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'home-1', currentAccountId: 'account-1', executor: daemonExecutor,
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials: storedCredentials }),
         resolvePluginExecutionOriginContext: async () => origin, resolveInstallationId: () => installation.installationId,
         verifyPat: async () => { throw new Error('Unexpected PAT'); } } });

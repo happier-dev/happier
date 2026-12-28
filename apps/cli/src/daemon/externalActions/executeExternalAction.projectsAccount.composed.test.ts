@@ -50,6 +50,7 @@ import { createOwnServerDeploymentRuntimeForHost } from '@/deployments/targets/o
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -230,7 +231,7 @@ async function run(actionId: SignedRootActionId, input: Readonly<Record<string, 
       ...(context ? { savedSecretOperationContext: context.savedSecretOperationContext } : {}),
       projectWorkerAccountAction: createAccountServerActionDeps(accountInput).projectWorkerAction }).executor;
   };
-  return executeExternalAction({ actionId, ...request, executionAuthorization: request.authorization,
+  return executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, ...request, executionAuthorization: request.authorization,
     currentMachineId: target.machineId, currentServerId: profileId, currentServerHttpBaseUrl: serverUrl,
     currentInstallationId: 'project-installation', externalActionMachineRequestPrivateKey: installation.secretKey,
     surface: kind === 'terminal' ? 'cli' : 'ui', resolveTarget: async () => target,
@@ -438,7 +439,7 @@ describe('paired terminal Project Account Actions through CLI custody and signed
         ...(context ? { savedSecretOperationContext: context.savedSecretOperationContext } : {}),
       }, deployment).executor;
     };
-    const result = await executeExternalAction({ actionId: 'deployments.deploy', ...request,
+    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'deployments.deploy', ...request,
       executionAuthorization: request.authorization, currentMachineId: target.machineId, currentServerId: profileId,
       currentServerHttpBaseUrl: serverUrl, currentInstallationId: 'project-installation', externalActionMachineRequestPrivateKey: installation.secretKey,
       surface: kind === 'terminal' ? 'cli' : 'ui', resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),

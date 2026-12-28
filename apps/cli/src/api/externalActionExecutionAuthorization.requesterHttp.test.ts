@@ -62,6 +62,7 @@ import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protoco
 import { createMachineContentCodec } from './machine/machineStoredContent';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -1238,7 +1239,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         } };
         const receiving = { installationId: 'controller-installation', privateKey: keys.secretKey,
           serverHttpBaseUrl: 'https://home.test' };
-        const received = await executeExternalAction({ actionId, envelope: request.envelope, principal: {
+        const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: request.envelope, principal: {
           accountId: 'bob', authentication, authority: 'account_automation', workflowActionOrigin: { runId, requestId },
         }, currentMachineId: controller.machineId, currentAccountId: 'bob',
         currentServerId: 'srv_bob_home', currentServerHttpBaseUrl: receiving.serverHttpBaseUrl,
@@ -1605,6 +1606,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 403, data: payload });
     const app = fastify();
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: machineId, currentServerId: 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN',
       verifyPat: createDaemonPatVerifier({ accountId: 'bob', introspect: async () => ({ ok: true, ...principal, expiresAt: null }) }),
       executor: createActionExecutor(createUnavailableActionTransportDeps()),
@@ -1663,6 +1665,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: refusal.statusCode, data: refusal.payload });
     const app = fastify();
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: target.machineId, currentServerId: 'bob-profile',
       verifyPat: createDaemonPatVerifier({ accountId: 'bob', introspect: async () => ({
         ok: true, ...principal, expiresAt: null,
@@ -1693,6 +1696,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const sessionSpawnNew = vi.fn(async () => ({ type: 'pending' as const, retryWithSameCreationKey: true, outcome: 'accepted' as const }));
     const app = fastify();
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: target.machineId, currentServerId: 'bob-profile',
       verifyPat: createDaemonPatVerifier({ accountId: 'bob', introspect: async () => ({ ok: true, ...principal, expiresAt: null }) }),
       executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
@@ -2198,7 +2202,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         return { attemptedChannels: 1, deliveredChannels: valid ? 1 : 0 };
       },
     });
-    const result = await executeExternalAction({ actionId: 'notifications.notify_me', envelope, principal,
+    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'notifications.notify_me', envelope, principal,
       currentMachineId: target.machineId, currentServerId: 'bob-profile', currentServerHttpBaseUrl: 'https://bob-home.test',
       currentInstallationId: 'alice-installation', executionAuthorization: authorization,
       externalActionMachineRequestPrivateKey: keys.secretKey,
@@ -2259,7 +2263,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         return { attemptedChannels: 1, deliveredChannels: 0 };
       },
     });
-    await executeExternalAction({ actionId: 'notifications.notify_me', envelope, principal,
+    await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'notifications.notify_me', envelope, principal,
       currentMachineId: target.machineId, currentServerId: 'bob-profile', currentServerHttpBaseUrl: 'https://bob-home.test',
       currentInstallationId: 'alice-installation', executionAuthorization: authorization,
       externalActionMachineRequestPrivateKey: keys.secretKey,

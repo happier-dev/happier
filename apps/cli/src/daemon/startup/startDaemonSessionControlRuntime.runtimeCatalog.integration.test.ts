@@ -4166,6 +4166,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 executor: expect.objectContaining({ execute: expect.any(Function) }),
             }));
             if (!externalActionApi) throw new Error('Expected daemon external Action API');
+            const { receivingCustody } = externalActionApi;
+            if (receivingCustody.kind !== 'account') throw new Error('Expected installed Account custody');
+            await expect(receivingCustody.readInstalledAccountKeys()).resolves.toMatchObject({
+                encryption: { type: 'legacy', secret: legacySecret },
+            });
             const resolveEncryption = externalActionApi.resolveEncryption;
             if (!resolveEncryption) throw new Error('Expected daemon external Action encryption resolver');
             await expect(externalActionApi.resolveTarget({
@@ -4208,6 +4213,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 randomBytes: (length) => new Uint8Array(length).fill(7),
             });
             const protectedResult = await executeExternalAction({
+                receivingCustody,
                 actionId: protectedBinding.actionId,
                 envelope: protectedRequest,
                 principal: {
@@ -4253,6 +4259,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 randomBytes: (length) => new Uint8Array(length).fill(8),
             });
             await expect(executeExternalAction({
+                receivingCustody,
                 actionId: wrongHomeBinding.actionId,
                 envelope: wrongHomeRequest,
                 principal: {

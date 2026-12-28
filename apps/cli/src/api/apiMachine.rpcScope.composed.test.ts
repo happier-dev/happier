@@ -74,6 +74,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createMachineSetupNativeBackend } from '@happier-dev/cli-common/machineSetup';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const installedDatabase = vi.hoisted(() => ({ current: null as ReturnType<typeof createInstalledMachineRpcDatabaseBoundary> | null }));
 const nativeDiffBoundary = vi.hoisted(() => ({ executable: null as string | null, logPath: null as string | null }));
@@ -627,6 +628,7 @@ describe('installed Machine filesystem requester custody', () => {
             filesystemActionExecute: f.machine.createFilesystemActionExecutor(f.serverId) });
         f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
             stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+            receivingCustody: testAccountActionCustody,
             currentServerId: f.serverId,
             executor: { execute: (id, input, context) => executor.execute(id, input, { ...context, serverId: f.serverId, actionsSettings }) },
             resolveTarget: async () => ({ kind: 'machine', machineId: 'machine' }),

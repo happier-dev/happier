@@ -168,6 +168,7 @@ import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/sp
 import { createProjectServiceRelocationRoute } from '@/daemon/local/services/actions/projectServiceRelocationRoute';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
 import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // OS process boundary only; the installed operation, preparation, success and PTY owners stay real.
 class SetupBoundaryPty implements PtyProcess {
@@ -698,7 +699,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         expect(authorization.binding).toMatchObject({ actionId: 'projects.inspect', requestId: request.envelope.requestId,
           machineId: ref.machineId, installationId: sourceInstallation.installationId,
           target: { kind: 'machine', machineId: ref.machineId } });
-        const result = await rpcInstallation.run(sourceInstallation, () => executeExternalAction({ actionId: requestedActionId,
+        const result = await rpcInstallation.run(sourceInstallation, () => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: requestedActionId,
           envelope: request.envelope,
           principal, surface, executionAuthorization: authorization,
           currentMachineId: ref.machineId, currentServerId: 'srv_n2', currentServerHttpBaseUrl: params.serverHttpBaseUrl,
@@ -718,7 +719,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
           ...(result.response.execution.ok ? {} : { errorCode: result.response.execution.errorCode }) });
         return { status: 200, data: result.response };
       }
-      const result = await executeExternalAction({ actionId: requestedActionId, envelope: request.envelope,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: requestedActionId, envelope: request.envelope,
         // Home's readExternalActionRequestPrincipal retains the terminal token's
         // automation floor. The receiving host must consume its sealed invocation.
         principal: { accountId: authorization.binding.accountId, authority: authorization.binding.authentication.kind === 'terminal'
@@ -1607,6 +1608,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     const source = worker && ref.machineId !== target.machineId && request.envelope.target?.kind === 'machine'
       && request.envelope.target.machineId === ref.machineId;
     return rpcInstallation.run(source ? sourceInstallation : installation, () => executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       ...request, currentMachineId: source ? ref.machineId : target.machineId, currentServerId: 'srv_n2',
       currentServerHttpBaseUrl: params.serverHttpBaseUrl,
       currentInstallationId: source ? sourceInstallation.installationId : installation.installationId,
@@ -1727,7 +1729,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       const app = createDaemonControlApp({ machineId: ref.machineId, controlToken: 'source-control',
         getChildren: () => [], stopSession: async () => ({ status: 'not_found' }),
         spawnSession: async () => { throw new Error('Unexpected Session spawn'); }, requestShutdown() {}, onHappySessionWebhook() {},
-        externalActionApi: { currentServerId: 'srv_n2', currentAccountId: 'account', executor: sourceExecutor,
+        externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'srv_n2', currentAccountId: 'account', executor: sourceExecutor,
           resolveTarget, verifyPat: async () => { throw new Error('Unexpected PAT'); } } });
       await app.listen({ host: '127.0.0.1', port: 0 });
       try {
@@ -2042,6 +2044,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
               admission: workerAdmission,
               isFiniteExecutionLive: () => false, isServiceExecutionLive: () => true }),
             prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+              receivingCustody: testAccountActionCustody,
               machineId: moveTarget.machineId, serverId: 'srv_n2', serverBaseUrl: params.serverHttpBaseUrl,
               resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
                 serverUrl: params.serverHttpBaseUrl, resolveCurrentMachineId: () => moveTarget.machineId,
@@ -2069,7 +2072,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
               const rootAuthentication = root.binding.authentication;
               const sourceActionId = root.binding.actionId;
               if (sourceActionId !== 'projects.service.relocate' && sourceActionId !== 'approval.request.decide') throw new Error('Unexpected SOURCE ingress');
-              return await rpcInstallation.run(moveInstallation, () => executeExternalAction({ actionId: sourceActionId, envelope: request.envelope,
+              return await rpcInstallation.run(moveInstallation, () => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: sourceActionId, envelope: request.envelope,
                 principal: { accountId: 'account', authority: resolveExternalActionRootInvocationAuthority(root), authentication: rootAuthentication },
                 ...(sourceActionId === 'approval.request.decide' ? { surface: 'ui' as const } : {}),
                 executionAuthorization: root, currentMachineId: ref.machineId, currentServerId: 'srv_n2',
@@ -2083,7 +2086,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
             const app = createDaemonControlApp({ machineId: ref.machineId, controlToken: 'source-control',
               getChildren: () => [], stopSession: async () => ({ status: 'not_found' }),
               spawnSession: async () => { throw new Error('Unexpected Session spawn'); }, requestShutdown() {}, onHappySessionWebhook() {},
-              externalActionApi: { currentServerId: 'srv_n2', currentAccountId: 'account', executor: sourceExecutor,
+              externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'srv_n2', currentAccountId: 'account', executor: sourceExecutor,
                 resolveTarget, verifyPat: async () => { throw new Error('Unexpected PAT'); } } });
             await app.listen({ host: '127.0.0.1', port: 0 });
             try {

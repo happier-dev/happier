@@ -16,6 +16,7 @@ import { createCliCapabilitiesService } from '@/rpc/handlers/capabilities';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { configuration } from '@/configuration';
 import { createCliActionDeps } from './createCliActionDeps';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -98,7 +99,7 @@ describe('spawn-only frame model discovery', () => {
         } },
       }));
       let currentnessReads = 0;
-      const invoke = () => executeExternalAction({ actionId: 'action.options.resolve', envelope,
+      const invoke = () => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'action.options.resolve', envelope,
         principal: { accountId: 'owner', principalId: 'owner', credentialId: 'spawn-child', authority: 'account_automation', grant },
         currentMachineId: target.machineId, currentServerId: 'home', currentAccountId: 'owner', currentInstallationId: 'installation',
         executionAuthorization: authorization, externalActionMachineRequestPrivateKey: keys.secretKey,

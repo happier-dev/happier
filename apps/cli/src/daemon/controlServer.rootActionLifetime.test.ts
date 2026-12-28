@@ -30,6 +30,7 @@ import { resolveManagedControlControllerTarget } from './externalActions/reconci
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -104,7 +105,7 @@ describe('signed root Action lifetime', () => {
       serverIdentityId: 'srv_home', serverHttpBaseUrl, sessionId: '', mode: 'plain', ctx: null,
       actionsSettingsProvider: createActionSettingsProvider({ scopeKey: `managed-root-${surface}`,
         accountSettings: accountSettingsParse({}) }) });
-    const externalActionApi = { currentServerId: 'server-local', currentAccountId: 'account', executor,
+    const externalActionApi = { receivingCustody: testAccountActionCustody, currentServerId: 'server-local', currentAccountId: 'account', executor,
       resolveManagedControlControllerTarget: async (actionId: string, input: unknown, signal: AbortSignal) => await resolveManagedControlControllerTarget({
         actionId, rawInput: input, credentials, serverHttpBaseUrl, signal,
       }),
@@ -262,7 +263,7 @@ describe('signed root Action lifetime', () => {
     const app = createDaemonControlApp({ getChildren: () => [], machineId: 'machine-local',
       controlToken: 'private-control-token', stopSession: async () => { throw new Error('Unexpected stop'); },
       spawnSession: async () => { throw new Error('Unexpected spawn'); }, requestShutdown: () => {},
-      onHappySessionWebhook: () => {}, externalActionApi: { currentServerId: 'server-local', executor,
+      onHappySessionWebhook: () => {}, externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'server-local', executor,
         verifyPat: async () => { throw new Error('Signed root does not verify PATs'); },
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
       } });
@@ -369,6 +370,7 @@ describe('signed root Action lifetime', () => {
       requestShutdown: () => { throw new Error('Unexpected process shutdown'); },
       onHappySessionWebhook: () => {},
       externalActionApi: {
+        receivingCustody: testAccountActionCustody,
         currentServerId: 'server-local', currentAccountId: 'account', executor,
         verifyPat: async () => { throw new Error('Signed root does not use PAT verification'); },
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
@@ -516,6 +518,7 @@ describe('signed root Action lifetime', () => {
       requestShutdown: () => { throw new Error('Unexpected process shutdown'); },
       onHappySessionWebhook: () => {},
       externalActionApi: {
+        receivingCustody: testAccountActionCustody,
         currentServerId: 'server-local', executor,
         verifyPat: async () => { throw new Error('Signed root does not use the PAT network verifier'); },
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),

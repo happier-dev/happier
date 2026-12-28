@@ -397,6 +397,7 @@ import { COPY_ENVIRONMENT_BINDINGS_ROLE } from '../../../../../../cli/src/deploy
 
 import { machineOperationSupportForTest } from '@/testkit/machineOperationSupport.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -762,7 +763,7 @@ describe("external Action execution authorization", () => {
                     externalActionMachineRequestPrivateKey: key.secretKey, externalActionMachineInstallationId: installationId,
                     pluginActionExecutionOwner: 'current_process', isApprovalExecutionOriginCurrent,
                     actionsSettingsProvider: { getActionsSettings: () => settings, getAccountSettings: () => null },
-                    prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({ machineId: receiver.id,
+                    prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId: receiver.id,
                         serverId: homeId, serverBaseUrl: address, daemonWorkSignal: work.signal, resolveEncryption,
                         resolveCurrentMachineExecutionOriginContext }),
                     // The native Machine effect is an external boundary; Home admission, the hold and replay use their owners.
@@ -774,7 +775,7 @@ describe("external Action execution authorization", () => {
                                 workspace: { serverId: homeId, machineId: receiver.id, workspaceId, rootPath: '/project/target' } };
                         } },
                 });
-                receive = (request, machineAdmission) => own(() => executeExternalAction({ ...request, machineAdmission,
+                receive = (request, machineAdmission) => own(() => executeExternalAction({ receivingCustody: testAccountActionCustody, ...request, machineAdmission,
                     approvalAcknowledgement: acknowledgement, currentMachineId: receiver.id, currentAccountId: account.id,
                     currentInstallationId: installationId, currentServerId: homeId, currentServerHttpBaseUrl: address,
                     externalActionMachineRequestPrivateKey: key.secretKey, isInstallationCurrent: () => true,
@@ -1535,7 +1536,7 @@ describe("external Action execution authorization", () => {
                         actionId, input, registry: scm, workingDirectory: directory,
                     }),
                 }).executor;
-                const result = await executeExternalAction({ actionId, envelope, executionAuthorization: sealed,
+                const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: sealed,
                     principal: { accountId: account.id, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
                         authority: 'present_user' },
                     currentMachineId: machine.id, currentInstallationId: installationId, currentAccountId: account.id,
@@ -6204,7 +6205,7 @@ describe("external Action execution authorization", () => {
                         } });
                 } };
                 machineSide = async (request, machineAdmission) => {
-                    const result = await executeExternalAction({ actionId: request.actionId, envelope: request.envelope,
+                    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: request.actionId, envelope: request.envelope,
                         principal: request.principal, executionAuthorization: request.executionAuthorization,
                         currentMachineId: machineId, currentInstallationId: installation.installationId,
                         currentAccountId: fixture.account.id, currentServerId: machineServerId, currentServerHttpBaseUrl: serverHttpBaseUrl,
@@ -7855,7 +7856,7 @@ describe("external Action execution authorization", () => {
                 const request = callParams as ExternalActionDaemonDispatchRequest;
                 if (!targetExecutor) throw new Error('Real target executor is not initialized');
                 reached.push(request.actionId);
-                const result = await executeExternalAction({ actionId: request.actionId, envelope: request.envelope,
+                const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: request.actionId, envelope: request.envelope,
                     principal: request.principal, executionAuthorization: request.executionAuthorization,
                     currentMachineId: fixture.machine.id, currentInstallationId: fixture.machine.installationId!,
                     currentServerId: 'registry-admission-profile', currentAccountId: fixture.account.id,
@@ -10938,7 +10939,7 @@ describe("external Action execution authorization", () => {
         const dispatch = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
             forwardRpc: async ({ callParams, machineAdmission }) => {
                 const forwarded = callParams as ExternalActionDaemonDispatchRequest;
-                const result = await executeExternalAction({ actionId: forwarded.actionId, envelope: forwarded.envelope,
+                const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: forwarded.actionId, envelope: forwarded.envelope,
                     principal: forwarded.principal, executionAuthorization: forwarded.executionAuthorization,
                     ...(machineAdmission ? { machineAdmission } : {}),
                     currentMachineId: machineId, currentInstallationId: installationId, currentAccountId: custodian.id,
@@ -15735,7 +15736,7 @@ describe("external Action execution authorization", () => {
                 // Substitute the HTTP relay's daemon network hop. The native source read uses the live socket below.
                 const request = callParams as ExternalActionDaemonDispatchRequest;
                 forwarded.push(request.actionId);
-                const result = await executeExternalAction({ actionId: request.actionId, envelope: request.envelope,
+                const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: request.actionId, envelope: request.envelope,
                     principal: request.principal, executionAuthorization: request.executionAuthorization,
                     currentMachineId: machineId, currentInstallationId: installationId, currentAccountId: fixture.account.id,
                     currentServerId: serverId, currentServerHttpBaseUrl: serverHttpBaseUrl,
@@ -20197,6 +20198,10 @@ describe("external Action execution authorization", () => {
         const bearer = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const installed = { token: bearer, encryption: { type: 'dataKey' as const, machineKey: retiredContent.secretKey,
             publicKey: retiredContent.publicKey, contentRoot: rotatedRoot } };
+        const receivingCustody = {
+            ...testAccountActionCustody,
+            readInstalledAccountKeys: async () => installed,
+        };
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId,
             publicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
             privateKey: Buffer.from(fixture.keyPair.secretKey).toString('base64url'), createdAt: 1 });
@@ -20264,10 +20269,10 @@ describe("external Action execution authorization", () => {
                 externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey, externalActionMachineInstallationId: installationId,
                 pluginActionExecutionOwner: 'current_process', isApprovalExecutionOriginCurrent,
                 actionsSettingsProvider: { getActionsSettings: () => settings, getAccountSettings: () => null },
-                prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({ machineId,
+                prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody, machineId,
                     serverId: homeId, serverBaseUrl: address, daemonWorkSignal: work.signal, resolveEncryption,
-                    resolveCurrentMachineExecutionOriginContext }) });
-            receive = (request, machineAdmission) => own(() => executeExternalAction({ ...request, approvalAcknowledgement, machineAdmission,
+                    installedAccountId: accountId, resolveCurrentMachineExecutionOriginContext }) });
+            receive = (request, machineAdmission) => own(() => executeExternalAction({ receivingCustody, ...request, approvalAcknowledgement, machineAdmission,
                 currentMachineId: machineId, currentAccountId: accountId, currentInstallationId: installationId,
                 currentServerId: homeId, currentServerHttpBaseUrl: address, isInstallationCurrent: () => true,
                 externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey, resolveEncryption,
@@ -20976,7 +20981,7 @@ describe("external Action execution authorization", () => {
                         attribution: { serverId: homeId, accountId: fixture.account.id, machineId: fixture.machine.id,
                             installationId: fixture.machine.installationId! } } });
                 if (!projected) throw new Error('Real requester custody unavailable');
-                return executeExternalAction({ actionId, envelope: requestEnvelope, executionAuthorization: projected,
+                return executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: requestEnvelope, executionAuthorization: projected,
                     principal: { accountId: fixture.account.id, authentication: encryptionBinding.authentication, authority: 'present_user' },
                     currentMachineId: fixture.machine.id, currentInstallationId: fixture.machine.installationId!,
                     currentServerId: homeId, currentAccountId: fixture.account.id, currentServerHttpBaseUrl: serverHttpBaseUrl,
@@ -24964,6 +24969,7 @@ describe("external Action execution authorization", () => {
                     isUsageLimitRecoveryEnabled: async () => true,
                 }), ...artifacts, isApprovalExecutionOriginCurrent,
                     prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+                        receivingCustody: testAccountActionCustody,
                         machineId, serverId, serverBaseUrl: serverHttpBaseUrl, resolveCurrentMachineExecutionOriginContext,
                         daemonWorkSignal: daemonWork.signal,
                         prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({

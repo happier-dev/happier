@@ -52,7 +52,7 @@ import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
 import {
   registerExternalActionRpcHandler,
 } from './externalAction';
-import { authorizedDispatch } from './externalAction.testkit';
+import { testAccountActionCustody, authorizedDispatch } from './externalAction.testkit';
 import type {
   ExternalActionExecutor,
   ResolveExternalActionTarget,
@@ -160,6 +160,7 @@ describe('registerExternalActionRpcHandler', () => {
       targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update }),
     });
     registerExternalActionRpcHandler(registrar, {
+      receivingCustody: testAccountActionCustody,
       machineId: target.machineId, currentServerId: 'home-profile', currentServerHttpBaseUrl: 'https://home.test',
       resolveAccountId: async () => principal.accountId, ...currentInstallationBoundary,
       externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
@@ -264,7 +265,7 @@ describe('registerExternalActionRpcHandler', () => {
       admitOpenApprovalDecision: ({ artifactId: waitingId }) => coordinator.getLiveWaiterCount(waitingId) > 0 ? { kind: 'local' } : null,
       isApprovalExecutionOriginCurrent: async () => true,
     });
-    registerExternalActionRpcHandler(registrar, { machineId: target.machineId, currentServerId: 'home-profile', currentServerHttpBaseUrl: 'https://home.test',
+    registerExternalActionRpcHandler(registrar, { receivingCustody: testAccountActionCustody, machineId: target.machineId, currentServerId: 'home-profile', currentServerHttpBaseUrl: 'https://home.test',
       resolveAccountId: async () => principal.accountId, ...currentInstallationBoundary,
       externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
       resolveEncryption: async () => {
@@ -405,6 +406,7 @@ describe('registerExternalActionRpcHandler', () => {
         authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, machineBoundary, source) });
       const detector = vi.fn(async () => ({ status: 'completed' as const }));
       registerExternalActionRpcHandler(rpc, {
+        receivingCustody: testAccountActionCustody,
         machineId, currentServerId: serverIdentityId, resolveAccountId: async () => custodianAccountId,
         ...currentInstallationBoundary, externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
         resolveEncryption: async () => ({ serverIdentityId, material }),
@@ -444,6 +446,7 @@ describe('registerExternalActionRpcHandler', () => {
       const request = authorizedDispatch({ actionId: 'action.spec.get', envelope, principal,
         placement: { machineId: target.machineId, target } });
       registerExternalActionRpcHandler(registrar, {
+        receivingCustody: testAccountActionCustody,
         machineId: branch === 'placement' ? 'other-machine' : target.machineId, currentServerId: 'home-profile',
         resolveAccountId: async () => ['custodian', 'requester_context'].includes(branch) ? 'other-account' : principal.accountId,
         resolveInstallationId: () => branch === 'installation' ? 'other-installation' : 'installation-1',
@@ -492,6 +495,7 @@ describe('registerExternalActionRpcHandler', () => {
       });
       const { handlers, registrar } = registerHandlerForTest();
       registerExternalActionRpcHandler(registrar, {
+        receivingCustody: testAccountActionCustody,
         machineId: 'machine-1', currentServerId: 'server-reserved-rpc',
         resolveAccountId: async () => 'account-1', resolveInstallationId: () => 'installation-1',
         verifyExecutionAuthorization: async verification => {
@@ -552,7 +556,7 @@ describe('registerExternalActionRpcHandler', () => {
       withdrawAtEffect = false;
       expect(refusalCode(await handler(request, ingress))).toBe('not_authenticated');
       expect(reads).toBe(3);
-      const local = await executeExternalAction({ actionId: request.actionId, envelope,
+      const local = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: request.actionId, envelope,
         principal: { authority: 'present_user' }, currentMachineId: 'machine-1', currentServerId: 'server-reserved-rpc',
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'boundary-token', encryption: null } }), executor });
       expect(local.kind === 'response' && local.response.v === 1 && !local.response.execution.ok
@@ -608,7 +612,7 @@ describe('registerExternalActionRpcHandler', () => {
     const dispatch = { ...admittedDispatch, executionAuthorization: { ...admittedDispatch.executionAuthorization,
       binding: { ...admittedDispatch.executionAuthorization.binding, serverIdentityId: binding.serverIdentityId,
         accountEncryptionMode: mode } } };
-    registerExternalActionRpcHandler(registrar, { machineId: peer, currentServerId: 'home-profile',
+    registerExternalActionRpcHandler(registrar, { receivingCustody: testAccountActionCustody, machineId: peer, currentServerId: 'home-profile',
       resolveAccountId: async () => 'account-1', ...currentInstallationBoundary,
       externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
       resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material }),
@@ -636,6 +640,7 @@ describe('registerExternalActionRpcHandler', () => {
     const execute = vi.spyOn(executor, 'execute');
     let installationId = 'installation-1';
     registerExternalActionRpcHandler(registrar, {
+      receivingCustody: testAccountActionCustody,
       machineId: 'machine-1', currentServerId: 'home-profile',
       resolveAccountId: async () => 'account-1', resolveInstallationId: () => installationId,
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'daemon-token', encryption: null } }),
@@ -668,6 +673,7 @@ describe('registerExternalActionRpcHandler', () => {
     const executor = createActionExecutor(createUnavailableActionTransportDeps());
     const execute = vi.spyOn(executor, 'execute');
     registerExternalActionRpcHandler(registrar, {
+      receivingCustody: testAccountActionCustody,
       machineId: 'machine-1', currentServerId: 'home-profile',
       resolveAccountId: async () => 'alice', resolveInstallationId: () => 'alice-installation',
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice-daemon-token', encryption: null } }),
@@ -711,6 +717,7 @@ describe('registerExternalActionRpcHandler', () => {
     const execute = vi.spyOn(executor, 'execute');
     const controller = { machineId: 'machine-1', installationId: 'alice-installation' };
     registerExternalActionRpcHandler(registrar, {
+      receivingCustody: testAccountActionCustody,
       machineId: controller.machineId, currentServerId: 'home-profile',
       resolveAccountId: async () => 'alice', resolveInstallationId: () => controller.installationId,
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice-daemon-token', encryption: null } }),
@@ -762,6 +769,7 @@ describe('registerExternalActionRpcHandler', () => {
     let currentInstallation: string = scope.installationId;
     let currentHomeAuthorization = true;
     registerExternalActionRpcHandler(registrar, {
+      receivingCustody: testAccountActionCustody,
       machineId: target.machineId, currentServerId: scope.homeId,
       resolveAccountId: async () => 'alice', resolveInstallationId: () => currentInstallation,
       resolveRestrictedMachineScope: () => currentScope,
@@ -827,6 +835,7 @@ describe('registerExternalActionRpcHandler', () => {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     });
     registerExternalActionRpcHandler(registrar, {
+      receivingCustody: testAccountActionCustody,
       machineId: 'machine-1',
       currentServerId: 'server-reserved-rpc',
       resolveAccountId: async () => 'account-1',
@@ -886,6 +895,7 @@ describe('registerExternalActionRpcHandler', () => {
       { ok: true, result: { invoked: true } }
     ));
     registerExternalActionRpcHandler(registrar, {
+      receivingCustody: testAccountActionCustody,
       machineId: 'machine-1',
       currentServerId: 'server-reserved-rpc',
       resolveAccountId: async () => 'account-1',
@@ -959,6 +969,7 @@ describe('registerExternalActionRpcHandler', () => {
     const execute = vi.fn<ExternalActionExecutor['execute']>();
     const executor = { execute } satisfies ExternalActionExecutor;
     registerExternalActionRpcHandler(registrar, {
+      receivingCustody: testAccountActionCustody,
       machineId: 'machine-1',
       currentServerId: 'server-reserved-rpc',
       resolveAccountId: async () => 'account-1',
@@ -1001,6 +1012,7 @@ describe('registerExternalActionRpcHandler', () => {
     const execute = vi.fn<ExternalActionExecutor['execute']>();
     const executor = { execute } satisfies ExternalActionExecutor;
     registerExternalActionRpcHandler(registrar, {
+      receivingCustody: testAccountActionCustody,
       machineId: 'machine-1',
       currentServerId: 'server-reserved-rpc',
       resolveAccountId: async () => 'account-1',
@@ -1038,6 +1050,7 @@ describe('registerExternalActionRpcHandler', () => {
     const { handlers, registrar } = registerHandlerForTest();
     const execute = vi.fn<ExternalActionExecutor['execute']>();
     registerExternalActionRpcHandler(registrar, {
+      receivingCustody: testAccountActionCustody,
       machineId: 'machine-1',
       currentServerId: 'server-reserved-rpc',
       resolveAccountId: async () => 'account-1',

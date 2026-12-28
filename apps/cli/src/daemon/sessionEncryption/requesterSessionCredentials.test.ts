@@ -172,6 +172,7 @@ import { normalizeMaterializationKeyForPath } from '../connectedServices/materia
 import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { resolveRequesterSessionRuntimeDirectories } from './requesterSessionRuntimeDirectories';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -1591,6 +1592,7 @@ describe('requester Session lifecycle custody', () => {
     } });
     host.setSessionActionAuthorization(authorization);
     registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      receivingCustody: testAccountActionCustody,
       machineId: 'machine', currentServerId: attribution.serverId, currentServerHttpBaseUrl: origin,
       resolveAccountId: async () => 'alice', resolveInstallationId: () => attribution.installationId,
       externalActionMachineRequestPrivateKey: host.keyPair.secretKey, verifyExecutionAuthorization: current,
@@ -1758,6 +1760,7 @@ describe('requester Session lifecycle custody', () => {
     } });
     host.setSessionActionAuthorization(authorization);
     registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      receivingCustody: testAccountActionCustody,
       machineId: 'machine', currentServerId: attribution.serverId, currentServerHttpBaseUrl: origin,
       resolveAccountId: async () => 'alice', resolveInstallationId: () => attribution.installationId,
       externalActionMachineRequestPrivateKey: host.keyPair.secretKey,
@@ -2705,7 +2708,7 @@ describe('requester Session lifecycle custody', () => {
           invocation: { caller: { kind: 'host' }, surface: 'ui', authority, requesterPolicy: { actionId, requestId, approvalRequired: false } } } : {}),
         ...installationRecipientFixture(host.keyPair), randomBytes: tweetnacl.randomBytes });
       host.setSessionActionAuthorization(authorization);
-      const result = await executeExternalAction({ actionId, envelope, principal: accountPrincipal,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, principal: accountPrincipal,
         currentMachineId: 'machine', currentServerId: attribution.serverId, currentInstallationId: 'installation',
         executionAuthorization: authorization, externalActionMachineRequestPrivateKey: host.keyPair.secretKey,
         verifyExecutionAuthorization: current,
@@ -3385,7 +3388,7 @@ describe('requester Session lifecycle custody', () => {
       credentials: { token: credentials.token }, accountProofKeys: resolveAccountProofKeys(credentials), purpose: { kind: 'external_action' },
       ...installationRecipientFixture(host.keyPair), randomBytes: tweetnacl.randomBytes });
     host.setSessionActionAuthorization(authorization);
-    const result = await executeExternalAction({ actionId: 'session.fork', envelope, principal,
+    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'session.fork', envelope, principal,
       currentMachineId: machineId, currentAccountId: 'alice', currentServerId: attribution.serverId,
       currentInstallationId: attribution.installationId, executionAuthorization: authorization, machineAdmission,
       externalActionMachineRequestPrivateKey: host.keyPair.secretKey, verifyExecutionAuthorization: current,

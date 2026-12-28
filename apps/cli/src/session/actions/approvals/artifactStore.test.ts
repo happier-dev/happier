@@ -74,6 +74,7 @@ import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKi
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -324,7 +325,7 @@ describe('createCliApprovalsArtifactStore', () => {
       material, ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     // Home verification and installed keys are external boundaries. The real
     // receiver chooses its context, executes and seals the typed refusal.
-    const received = await executeExternalAction({ actionId, envelope: wireEnvelope,
+    const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: wireEnvelope,
       principal: { accountId: 'requester', authentication: binding.authentication, authority: 'account_automation' },
       executionAuthorization: authorization, surface: 'cli', currentAccountId: 'company',
       currentMachineId: target.machineId, currentServerId: binding.serverIdentityId,

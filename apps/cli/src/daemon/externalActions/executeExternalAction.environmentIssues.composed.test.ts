@@ -64,6 +64,7 @@ import { createDaemonExternalActionTargetResolver } from './daemonExternalAction
 import { executeExternalAction } from './executeExternalAction';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -250,8 +251,7 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
         const result = await executeExternalAction({ actionId: binding.actionId, envelope, executionAuthorization: authorization,
             principal: { accountId, authentication: binding.authentication, authority },
             currentMachineId: machineId, currentAccountId: 'collector-owner', currentInstallationId: installationId, currentServerId: serverId,
-            admitPlainOwnAccount: async () => {},
-            readInstalledAccountKeys: async () => mode === 'e2ee' ? ownerCredentials : credentials,
+            receivingCustody: { ...testAccountActionCustody, readInstalledAccountKeys: async () => mode === 'e2ee' ? ownerCredentials : credentials },
             surface, signal: new AbortController().signal, externalActionMachineRequestPrivateKey: installation.secretKey,
             verifyExecutionAuthorization: async ({ authorization }) => mode === 'e2ee' ||
                 (await auth.verifyExternalActionExecutionAuthorization(authorization.token))?.requestId === binding.requestId,

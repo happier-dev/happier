@@ -59,6 +59,7 @@ import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatch
 import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -2815,7 +2816,7 @@ describe('RpcHandlerManager external Action cancellation', () => {
       verifyExternalActionExecutionAuthorizationCurrent({ authorization, effectActionId: binding.actionId, target,
         installationId, privateKey: installation.secretKey, serverHttpBaseUrl, signal: request });
     const executor = createActionExecutor(createUnavailableActionTransportDeps());
-    registerExternalActionRpcHandler(rpc, { machineId: target.machineId, currentServerId: 'home-profile',
+    registerExternalActionRpcHandler(rpc, { receivingCustody: testAccountActionCustody, machineId: target.machineId, currentServerId: 'home-profile',
       currentServerHttpBaseUrl: serverHttpBaseUrl, resolveAccountId: async () => accountId,
       resolveInstallationId: () => installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
       verifyExecutionAuthorization: request => verify(request.signal), resolveTarget: async () => target, executor,

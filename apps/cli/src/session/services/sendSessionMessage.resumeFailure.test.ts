@@ -40,6 +40,7 @@ import tweetnacl from 'tweetnacl';
 import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -234,7 +235,7 @@ describe('a message send after Stop', () => {
       if (url.endsWith(`/v1/actions/${actionId}/execution-authorization/verify`)) return { status: 200, data: { ok: true } };
       return post?.(url, body);
     });
-    const result = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
       principal: { accountId, authority: 'present_user', authentication }, currentMachineId: machineId,
       currentAccountId: custodianAccountId, currentServerId: serverId, currentServerHttpBaseUrl: serverHttpBaseUrl,
       currentInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,

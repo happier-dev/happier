@@ -180,6 +180,7 @@ import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemon
 import * as processIdentity from '@/daemon/processIdentity';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -750,7 +751,7 @@ it('admits an owner cross-Session Review apply and replays its admitted Session 
       isSessionCallerCurrent: async () => true, isRuntimeCurrent: () => true, readTrackedSessionAttribution: () => undefined });
     const channel = await createRequesterCurrentnessSocketHarness();
     const currentOrigin = async () => ({ serverIdentityId: storage.state.homeId, machineId: storage.state.machineId });
-    const prepareReplay = createDaemonApprovalExecutionAuthorizationPreparer({ machineId: storage.state.machineId,
+    const prepareReplay = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId: storage.state.machineId,
       serverId, serverBaseUrl: serverHttpBaseUrl, daemonWorkSignal: new AbortController().signal,
       resolveCurrentMachineExecutionOriginContext: currentOrigin,
       prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ ...request,

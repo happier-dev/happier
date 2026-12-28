@@ -12,12 +12,14 @@ import {
   type ExternalActionDaemonDispatchRequest,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
+import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import type { RpcHandler } from '@/api/rpc/types';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { LocalHistoryStatusResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -59,10 +61,10 @@ it.each([false, true])('admits encrypted-Account Local History metadata without 
     } },
   });
   const executor = createActionExecutor(deps);
-  const receive = (ownerIsPlain: Readonly<{ admitPlainOwnAccount?: (accountId: string) => Promise<void> }>) => {
+  const receive = (receivingCustody: Parameters<typeof registerExternalActionRpcHandler>[1]['receivingCustody']) => {
   const handlers = new Map<string, RpcHandler>();
   registerExternalActionRpcHandler({ registerHandler: (method, handle) => { handlers.set(method, handle); } }, {
-    ...ownerIsPlain,
+    receivingCustody,
     machineId, currentServerId: home, currentServerHttpBaseUrl: 'https://history-metadata.test',
     resolveAccountId: async () => 'different-installed-account', resolveInstallationId: () => 'history-installation',
     externalActionMachineRequestPrivateKey: installation.secretKey,
@@ -77,7 +79,7 @@ it.each([false, true])('admits encrypted-Account Local History metadata without 
   return receiver;
   };
   // Home's answer that the computer's owner has a plain Account.
-  const receiver = receive({ admitPlainOwnAccount: async () => {} });
+  const receiver = receive(testAccountActionCustody);
   const dispatch = { actionId: LOCAL_HISTORY_ACTION.status, envelope, principal,
     placement: { machineId, target }, executionAuthorization: authorization,
   } satisfies ExternalActionDaemonDispatchRequest;
@@ -95,7 +97,9 @@ it.each([false, true])('admits encrypted-Account Local History metadata without 
       : envelope.v === 2 ? openExternalActionResponseV2({ envelope: response, binding, request: envelope, material }) : null;
   };
   // A computer that can't tell whether its owner is encrypted reads nothing out.
-  expect(readExecution(await receive({})(dispatch, admitted))).toMatchObject({ ok: false,
+  expect(readExecution(await receive({ ...testAccountActionCustody, admitPlainOwnAccount: async () => {
+    throw new CliAccountModeDowngradeUnverifiedError();
+  } })(dispatch, admitted))).toMatchObject({ ok: false,
     errorCode: 'requester_account_context_unavailable', effectAttempted: false });
   expect(invoked).toEqual([]);
   const result = await receiver(dispatch, admitted);

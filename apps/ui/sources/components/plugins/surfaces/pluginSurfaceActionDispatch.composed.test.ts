@@ -129,6 +129,7 @@ import { createExternalWorkItemsPluginFixture } from '@/dev/testkit/fixtures/wor
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { buildV2PluginProjectionById } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { testAccountActionCustody } from '../../../../../cli/src/rpc/handlers/externalAction.testkit';
 // Configure responses only at the physical daemon boundary, after real scoped
 // Home/Account and per-caller read admission have run.
 const daemonRpc = vi.hoisted(() => vi.fn());
@@ -1936,7 +1937,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                     if (change === 'request') confirmation.requestId = 'another-request';
                     if (change === 'machine') confirmation.target = { kind: 'machine', machineId: 'another-machine' };
                 }
-                const result = await executeExternalAction({ actionId: 'action.invoke', envelope: context.envelope,
+                const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'action.invoke', envelope: context.envelope,
                     principal: { accountId: lifetime.scope.accountId, authentication: { kind: 'account', tokenEpoch: 0 }, authority: 'present_user' },
                     currentMachineId: 'machine-local', currentAccountId: lifetime.scope.accountId, currentServerId: home.id,
                     currentInstallationId: context.authorization.binding.installationId,
@@ -6678,6 +6679,7 @@ describe('Account Action placement through the executable dispatcher', () => {
                         authentication: { kind: 'account' as const, tokenEpoch: 0 } };
                     const resolveRequesterTarget = createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: home.serverUrl });
                     const receive = (accountId: string) => executeExternalAction({
+                        receivingCustody: testAccountActionCustody,
                         actionId: 'action.invoke', envelope: context.envelope, principal: { ...requesterPrincipal, accountId },
                         currentMachineId: selectedMachineId, currentAccountId: installedAccountId, currentServerId: home.id,
                         currentInstallationId: context.authorization.binding.installationId,

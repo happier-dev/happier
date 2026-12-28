@@ -24,6 +24,7 @@ import { DeploymentTemplateInstantiateInputV1Schema } from '@happier-dev/protoco
 import { DeploymentMoveToRepositoryInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => {
     stubUndiciFetch((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
@@ -265,7 +266,7 @@ it.each([
         const app = createDaemonControlApp({ machineId: machine.id, controlToken: 'fixture-control',
             getChildren: () => [], stopSession: async () => ({ status: 'not_found' }),
             spawnSession: async () => ({ type: 'success', sessionId: 'session' }), requestShutdown: () => {}, onHappySessionWebhook: () => {},
-            externalActionApi: { currentServerId: configuration.activeServerId, currentAccountId: 'owner',
+            externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: configuration.activeServerId, currentAccountId: 'owner',
                 verifyPat: async () => ({ ok: false, code: 'invalid_token' }) as const, resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
                 executor: createActionExecutor(createCliActionDeps({ token, credentials, sessionId: '', mode: 'plain', ctx: null,
                     serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.test',

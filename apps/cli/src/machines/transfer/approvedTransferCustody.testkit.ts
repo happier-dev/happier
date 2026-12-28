@@ -42,6 +42,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { defineProtocolObject, FileDownloadDestinationV1ProtocolSchema, FileDownloadResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { logger } from '@/ui/logger';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const confirmationSource = new URL('../../../../ui/sources/sync/ops/actions/presentUserConfirmation.ts', import.meta.url).href;
 const { bindPresentUserActionConfirmation }: {
@@ -307,7 +308,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
         invocation: ExternalActionRequesterInvocationV1Schema.parse({ caller: { kind: 'host' }, surface, authority, ...confirmation }),
         credentials: { token: token(actorAccountId, surface === 'agent') }, ...recipient });
     // Terminal (agent) requests arrive through CLI ingress; the sealed invocation keeps its own surface.
-    const outcome = await executeExternalAction({ actionId, envelope, surface: surface === 'agent' ? 'cli' : 'ui', signal: cancellation.signal,
+    const outcome = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, surface: surface === 'agent' ? 'cli' : 'ui', signal: cancellation.signal,
       principal: ExternalActionServerPrincipalV1Schema.parse({ accountId: actorAccountId, authentication, authority }),
       currentMachineId: 'machine', currentServerId: homeId, currentServerHttpBaseUrl: endpoint, currentInstallationId: installation.installationId,
       currentAccountId: 'alice',

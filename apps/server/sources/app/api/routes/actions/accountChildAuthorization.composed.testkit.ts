@@ -67,6 +67,7 @@ import { registerAccountProfileRoute } from '../account/registerAccountProfileRo
 import { registerAccountSettingsRoutes } from '../account/registerAccountSettingsRoutes';
 import { registerAccountUsageRoutes } from '../account/registerAccountUsageRoutes';
 import { createReviewedChildAuthorizationFixture } from './reviewedChildAuthorization.composed.testkit';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 type Fixture = Awaited<ReturnType<typeof createReviewedChildAuthorizationFixture>>;
 function signedUsageHeaders(input: Omit<Parameters<typeof signExternalActionMachineRequestV1>[0], 'privateKey'>, privateKey: Uint8Array) {
@@ -268,6 +269,7 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                     const accountId = packet.principal.accountId;
                     const environmentId = accountId === guest.account.id ? guestEnvironment.id : selected.id;
                     const receive = (destination: typeof receiver) => executeExternalAction({
+                        receivingCustody: testAccountActionCustody,
                         ...packet, machineAdmission, signal: cancellation?.signal,
                         currentMachineId: destination.machineId, currentAccountId: destination.accountId, currentServerId: serverId,
                         currentInstallationId: destination.installationId, currentServerHttpBaseUrl: f.origin,

@@ -44,6 +44,7 @@ import { tryDecryptSessionOwnerMetadataView } from '../../../../../../cli/src/se
 import { fetchServerFeaturesSnapshot } from '../../../../../../cli/src/features/serverFeaturesClient';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -127,7 +128,7 @@ async function exerciseStoppedSessionControl(control: 'goal-and-wait' | 'rollbac
                 verifyExternalActionExecutionAuthorizationCurrent({ ...request, privateKey: machine.keys.secretKey,
                     installationId: machine.installationId, serverHttpBaseUrl: server.baseUrl });
             const installedResolver = createDaemonExternalActionTargetResolver({ credentials: ownCredentials, serverApiUrl: server.baseUrl });
-            registerExternalActionRpcHandler(registrar, { machineId: machine.id, currentServerId: server.homeId,
+            registerExternalActionRpcHandler(registrar, { receivingCustody: testAccountActionCustody, machineId: machine.id, currentServerId: server.homeId,
                 currentServerHttpBaseUrl: server.baseUrl, resolveAccountId: async () => server.accountId,
                 resolveInstallationId: () => machine.installationId, externalActionMachineRequestPrivateKey: machine.keys.secretKey,
                 verifyExecutionAuthorization: verify, resolveTarget: installedResolver, executor: createExecutor(ownCredentials),

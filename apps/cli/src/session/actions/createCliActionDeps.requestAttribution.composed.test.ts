@@ -46,6 +46,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { sealExternalActionRequestV2, openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import tweetnacl from 'tweetnacl';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const accountId = 'cli-sender';
 const serverId = 'srv_request_attribution';
@@ -210,7 +211,7 @@ describe('CLI input requester through protected custody and danger approval', ()
       const envelope = mode === 'plain' ? { v: 1 as const, requestId: binding.requestId, target, input }
         : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), binding, material, input, randomBytes: tweetnacl.randomBytes,
           projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
-      const result = await executeExternalAction({ actionId: 'session.message.send', envelope,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'session.message.send', envelope,
         principal: { accountId, authority: 'account_automation', authentication }, localRootInvocation: invocation,
         currentMachineId: machineId, currentServerId: serverId, currentInstallationId: 'installed-machine',
         executionAuthorization: { v: 1, token: 'continuation-authorization', binding: {

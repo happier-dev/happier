@@ -114,6 +114,7 @@ import {
   type SessionExecutionRunPendingEnqueueRequestV1,
 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const nativeOpen = vi.hoisted(() => vi.fn<(request: AgentSessionOpenRequest) => Promise<AgentSessionRuntime>>());
 const nativeModule = vi.hoisted(() => ({ ready: undefined as Promise<void> | undefined }));
@@ -1000,7 +1001,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
             ...authorization.binding, authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'e2ee',
             requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
           } });
-          const response = await executeExternalAction({ actionId: 'session.message.send', envelope, executionAuthorization: root,
+          const response = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'session.message.send', envelope, executionAuthorization: root,
             principal: { accountId: 'account-1', authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 0 } },
             currentMachineId: 'machine-1', currentServerId: configuration.activeServerId, currentAccountId: 'account-1',
             currentServerHttpBaseUrl: origin, currentInstallationId: 'waiter-installation',

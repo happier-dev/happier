@@ -170,6 +170,7 @@ import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/d
 import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -3729,7 +3730,7 @@ describe('installed deployment storage and target composition', () => {
                 if (rootSource) {
                     // The actual replay preparer restores private root proof before
                     // core deployment preparation; only Home/installation IO is replaced.
-                    const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ machineId: 'machine-a', serverId: 'home',
+                    const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId: 'machine-a', serverId: 'home',
                         serverBaseUrl: 'https://platform.test', daemonWorkSignal: new AbortController().signal,
                         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine-a' }),
                         prepareRequesterAccountContext: input => prepareRequesterAccountActionContext({ ...input,
@@ -3769,7 +3770,7 @@ describe('installed deployment storage and target composition', () => {
                             approvalDecisionAdmission: projectExternalActionApprovalDecisionAdmissionV1(decideInput),
                             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(decideEnvelope) } });
                         sourceRequesters.length = 0;
-                        const decided = await executeExternalAction({ actionId: 'approval.request.decide', envelope: decideEnvelope,
+                        const decided = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'approval.request.decide', envelope: decideEnvelope,
                             executionAuthorization: decideAuthorization, surface: 'ui', principal: { accountId: 'owner',
                                 authentication: { kind: 'account', tokenEpoch: 1 }, authority: 'present_user' },
                             currentMachineId: 'machine-a', currentAccountId: 'owner', currentServerId: 'home',
@@ -3895,7 +3896,7 @@ describe('installed deployment storage and target composition', () => {
                         if (path.endsWith('/actions/deployments.receipts.observe')) {
                             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
                             expect(request.executionAuthorization?.requesterAccountContext).toBeDefined();
-                            const receiverInput = { actionId: 'deployments.receipts.observe',
+                            const receiverInput = { receivingCustody: testAccountActionCustody, actionId: 'deployments.receipts.observe',
                                 envelope: request.envelope, executionAuthorization: request.executionAuthorization,
                                 principal: { accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, authority: 'account_automation' },
                                 currentMachineId: 'machine-a', currentAccountId: 'owner', currentServerId: 'home',

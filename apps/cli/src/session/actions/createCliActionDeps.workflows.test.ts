@@ -167,6 +167,7 @@ import { createEncryptedWorkflowRunKeyCensusFixture } from '@/daemon/workflows/w
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -753,7 +754,7 @@ describe('createCliActionDeps workflow boundary', () => {
       getChildren: () => [], stopSession: async () => { throw new Error('Unexpected stop'); },
       spawnSession: async () => { throw new Error('Unexpected spawn'); },
       requestShutdown: () => { throw new Error('Unexpected shutdown'); }, onHappySessionWebhook: () => {},
-      externalActionApi: { currentServerId: serverId, currentAccountId: 'account-1', executor: receiver,
+      externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: serverId, currentAccountId: 'account-1', executor: receiver,
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
         verifyPat: async () => { throw new Error('Unexpected PAT'); },
         executeOriginalAccountAction: request => dispatchOriginalAccountAction({
@@ -863,6 +864,7 @@ describe('createCliActionDeps workflow boundary', () => {
     let admittedModeReads: number | undefined;
     const handlers = new Map<string, RpcHandler>();
     registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      receivingCustody: testAccountActionCustody,
       machineId: 'machine-1', currentServerId: serverId, currentServerHttpBaseUrl: serverApiUrl,
       resolveAccountId: async () => 'account-1', resolveInstallationId: () => identity.installationId,
       externalActionMachineRequestPrivateKey: installationPrivateKey, verifyExecutionAuthorization: async () => true,
@@ -3468,7 +3470,7 @@ describe('createCliActionDeps workflow boundary', () => {
       stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'private-control-token',
-      externalActionApi: { currentServerId: 'server-local', currentAccountId: 'account-1', verifyPat: vi.fn(),
+      externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'server-local', currentAccountId: 'account-1', verifyPat: vi.fn(),
         resolveTarget, executor,
       } });
     const invoke = (restricted = false) => app.inject({ method: 'POST', url: '/actions/root/execute',
@@ -3496,7 +3498,7 @@ describe('createCliActionDeps workflow boundary', () => {
       } });
       // Home verification is the network boundary; exact signed target scope,
       // installed request signing and the Workflow owner remain real.
-      expect(await executeExternalAction({ actionId, envelope,
+      expect(await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope,
         principal: { accountId: 'account-1', authority: 'present_user', authentication },
         currentMachineId: 'machine-relay', currentAccountId: 'account-1', currentServerId: 'server-local',
         currentInstallationId: identity.installationId, executionAuthorization: authorization,
@@ -3514,7 +3516,7 @@ describe('createCliActionDeps workflow boundary', () => {
 
   it('keeps malformed unqualified Account input at canonical Action validation', async () => {
     const credentials = { token: workflowAccountPersonToken, encryption: null };
-    await expect(executeExternalAction({ actionId: 'skills.read', envelope: { v: 1, input: {} },
+    await expect(executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'skills.read', envelope: { v: 1, input: {} },
       principal: { authority: 'present_user' }, currentMachineId: 'machine-relay',
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
       executor: createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,

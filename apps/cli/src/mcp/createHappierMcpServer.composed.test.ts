@@ -101,6 +101,7 @@ import { createClaudeUnifiedTerminalTurnOperations } from '../../../../packages/
 import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { buildPiRpcArgs } from '../../../../packages/plugins/pi/src/agent/runtime/rpc/args';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // The native socket fixture owns TMPDIR. Isolate only its OS-user startup
 // lock from running native Agents, preserving the real lock and JSON-RPC path.
@@ -125,6 +126,7 @@ function installActionCatalogDaemonControlTransport(
     spawnSession: async () => { throw new Error('Unexpected Session spawn'); },
     requestShutdown: () => {}, onHappySessionWebhook: () => {},
     externalActionApi: {
+      receivingCustody: testAccountActionCustody,
       currentServerId: getTestServerBinding().serverId, executor,
       verifyPat: async () => { throw new Error('Catalog transport does not verify PATs'); },
       resolveTarget: async () => ({ kind: 'machine' as const, machineId: 'machine-1' }),

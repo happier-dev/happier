@@ -56,6 +56,7 @@ import {
     createPluginSessionHookManagementHost,
     type PluginSessionHookManagementHostDependencies,
 } from './pluginSessionHookManagementHost';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 describe('managed Session hook control', () => {
     it('reports the live Session inventory without returning executable commands', async () => {
@@ -709,7 +710,7 @@ describe('createPluginSessionHookManagementHost', () => {
         // The Home HTTP transport is the boundary. The receiver opens its signed Action normally.
         const relay = vi.spyOn(axios, 'post').mockImplementation(async (_url, raw) => {
             const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
-            const result = await executeExternalAction({ actionId, envelope: body.envelope,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: body.envelope,
                 executionAuthorization: body.executionAuthorization, principal,
                 currentMachineId: target.machineId, currentInstallationId: 'installation', currentServerId: 'test-home',
                 externalActionMachineRequestPrivateKey: installation.secretKey,

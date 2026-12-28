@@ -40,6 +40,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ed25519 } from '@noble/curves/ed25519';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const credentials = { token: 'mcp-test-token', encryption: null, credentialProvenance: 'stored_session' } as const;
 const workspace = { ok: true, tabs: [], groups: [], splits: [], rootNodeId: 'main', focusedGroupId: 'main', maximizedGroupId: null };
@@ -354,6 +355,7 @@ describe('standalone MCP client Action admission', () => {
       controlToken: 'private-link-control', stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {}, externalActionApi: {
+        receivingCustody: testAccountActionCustody,
         currentServerId: configuration.activeServerId, executor,
         verifyPat: async () => { throw new Error('Account MCP must not use PAT admission'); },
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
@@ -503,7 +505,7 @@ describe('standalone MCP client Action admission', () => {
       stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {},
-      externalActionApi: { currentServerId: configuration.activeServerId, executor,
+      externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: configuration.activeServerId, executor,
         verifyPat: async () => { throw new Error('Reveal must not use PAT admission'); },
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
       },
@@ -601,7 +603,7 @@ describe('standalone MCP client Action admission', () => {
       stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {},
-      externalActionApi: { currentServerId: configuration.activeServerId, currentAccountId: accountId, executor,
+      externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: configuration.activeServerId, currentAccountId: accountId, executor,
         executeOriginalAccountAction, verifyPat: async () => { throw new Error('The review must use signed root admission'); },
         resolveTarget: request => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveTarget(request)),
       },
@@ -685,7 +687,7 @@ describe('standalone MCP client Action admission', () => {
       stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {},
-      externalActionApi: { currentServerId: configuration.activeServerId, executor,
+      externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: configuration.activeServerId, executor,
         verifyPat: async () => { throw new Error('Certificate review requires the signed-in Account'); },
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
       },
@@ -888,6 +890,7 @@ describe('standalone MCP client Action admission', () => {
       spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {},
       externalActionApi: {
+        receivingCustody: testAccountActionCustody,
         currentServerId: 'mcp-home', executor,
         verifyPat: async () => { throw new Error('Account MCP must not use PAT admission'); },
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: `http://127.0.0.1:${homeAddress.port}` }),

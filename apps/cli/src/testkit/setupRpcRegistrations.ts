@@ -15,6 +15,7 @@ import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWork
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 
 import { createUnavailableActionTransportDeps } from './actionTransportDeps';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 /** Declared family coverage; absent methods outside this scope remain unverified. */
 export const SETUP_RPC_REGISTRATION_ACTION_IDS = Object.freeze([
@@ -76,6 +77,7 @@ export async function withSetupRpcRegistrations<T>(
             stopSession: async () => true,
             requestShutdown() {},
         }, { externalActionIngressOwner: {
+            receivingCustody: testAccountActionCustody,
             currentServerId: 'home', executor, resolveTarget: async () => null,
         } });
         const attachments = createDaemonMachineRpcRouteAttachmentCache({

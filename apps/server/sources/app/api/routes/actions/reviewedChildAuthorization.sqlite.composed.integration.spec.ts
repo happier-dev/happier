@@ -126,6 +126,7 @@ import type { LoadedPlugin } from '../../../../../../cli/src/plugins/discovery/l
 import { PLUGIN_MANIFEST as githubManifest } from '../../../../../../../packages/plugins/scm-github/src/manifest';
 import { PLUGIN_MANIFEST as machineServicesManifest } from '../../../../../../../packages/plugins/machine-services/src/manifest';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -437,6 +438,7 @@ describe('public roots through real reviewed-child packet producers', () => {
             expect(f.dispatches).toHaveLength(1);
             const dispatch = f.dispatches[0];
             const received = await runWithServerHttpBaseUrl(f.origin, () => executeExternalAction({
+                receivingCustody: testAccountActionCustody,
                 actionId: dispatch.actionId, envelope: dispatch.envelope, principal: dispatch.principal,
                 executionAuthorization: rootObserver, executor, currentMachineId: f.machine.id,
                 currentInstallationId: f.machine.installationId!, currentServerId: f.serverId,

@@ -36,6 +36,7 @@ import {
   EXTENSION_BRIDGE_EVENTS_PATH,
   EXTENSION_BRIDGE_REPLY_PATH,
 } from './nativeHost';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 async function readNdjsonStream(
   response: Response,
@@ -157,16 +158,16 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const ready = { kind: 'response', response: { execution: { ok: true,
       result: { status: 'not_installed', attachedTabCount: 0 } } } };
     const refused = { kind: 'response', response: { execution: { ok: false, errorCode: 'permission_denied' } } };
-    const terminal = { ...request, surface: 'cli', principal: { authority: 'present_user' } } as const;
+    const terminal = { receivingCustody: testAccountActionCustody, ...request, surface: 'cli', principal: { authority: 'present_user' } } as const;
     await expect(executeExternalAction(terminal)).resolves.toMatchObject(refused);
-    await expect(executeExternalAction({ ...terminal, authenticatedLocalRootCustody: {
+    await expect(executeExternalAction({ receivingCustody: testAccountActionCustody, ...terminal, authenticatedLocalRootCustody: {
       accountId: custodianAccountId, machineId, installationId, serverIdentityId,
     } })).resolves.toMatchObject(ready);
 
     const authentication = { kind: 'account', tokenEpoch: 1 } as const;
     const externalActionMachineRequestPrivateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17)).secretKey;
     for (const accountId of [custodianAccountId, 'account-guest']) {
-      await expect(executeExternalAction({ ...request, surface: 'ui',
+      await expect(executeExternalAction({ receivingCustody: testAccountActionCustody, ...request, surface: 'ui',
         principal: { accountId, authentication, authority: 'present_user' },
         executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
           accountId, authentication, actionId, requestId: envelope.requestId, target, custodianAccountId,

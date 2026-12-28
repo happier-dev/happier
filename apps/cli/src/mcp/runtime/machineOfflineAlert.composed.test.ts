@@ -49,6 +49,7 @@ import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority,
   removeAgentRuntimeDaemonServiceAuthorityIfOwned } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const processIdentity = vi.hoisted(() => vi.fn());
 const machineRpc = vi.hoisted(() => vi.fn<(event: string, args: unknown[]) => unknown>());
@@ -284,7 +285,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
   const service = createDaemonControlApp({ getChildren: () => [tracked], machineId,
     stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId }),
     requestShutdown() {}, onHappySessionWebhook() {}, controlToken: 'A'.repeat(43),
-    externalActionApi: { currentServerId: serverId, currentAccountId: 'alert-account',
+    externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: serverId, currentAccountId: 'alert-account',
       verifyPat: async () => { throw new Error('Private CLI ingress must not use PAT verification'); },
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverUrl }),
       executor: { execute: async (...args) => {

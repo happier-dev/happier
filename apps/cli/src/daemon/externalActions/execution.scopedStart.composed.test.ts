@@ -41,6 +41,7 @@ import type { SessionLifecycleActionHandler } from '@/session/actions/lifecycle/
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // The listener and Home HTTP/socket are boundaries. Ingress, installation
@@ -273,7 +274,7 @@ it.each([
     resolveRestrictedMachineScope: () => undefined,
     verifyExecutionAuthorization: async () => true,
     // The owner's own Account is encrypted. Their share record admitted this person before the call got here.
-    admitPlainOwnAccount: async () => { throw new CliAccountModeDowngradeUnverifiedError(); } });
+    receivingCustody: { ...testAccountActionCustody, admitPlainOwnAccount: async () => { throw new CliAccountModeDowngradeUnverifiedError(); } } });
   const receive: RpcHandler = receiving === 'Full' ? handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!
     : (params, context) => manager.handleRequest({ method: `machine:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`, params, requestId: randomUUID(),
       authorization: context?.authorization, machineAdmission: context?.machineAdmission }, undefined, 'authenticated_home_socket');

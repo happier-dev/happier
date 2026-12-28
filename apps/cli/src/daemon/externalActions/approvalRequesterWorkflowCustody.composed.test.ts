@@ -48,6 +48,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 it.each([
   { sealed: false, mode: 'plain' as const, workflow: true },
@@ -170,7 +171,7 @@ it.each([
       else expect(stored.requesterAccountContext).toBeUndefined();
       expect(JSON.stringify(stored)).not.toContain(credentials.token);
       const executor = createActionExecutor(createUnavailableActionTransportDeps());
-      const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ machineId,
+      const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId,
         serverId: configuration.activeServerId, serverBaseUrl: endpoint,
         ...(switchedForeign ? {} : { requesterAccountContext: requester }), daemonWorkSignal: new AbortController().signal,
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),

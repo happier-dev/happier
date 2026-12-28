@@ -150,6 +150,7 @@ import { createWorktreeDatabaseTargets } from '../../../../../../../packages/plu
 import { prepareRequesterNativeOperation } from '@/daemon/agentIsolation/prepareNativeOperation';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -2126,7 +2127,7 @@ describe('accepted Project Service declaration starter', () => {
                     reasonCode: 'service_control_unsupported',
                 } } }) };
             const signal = options?.signal instanceof AbortSignal ? options.signal : f.ingress.signal;
-            const response = await executeExternalAction({ actionId, envelope, executionAuthorization: request.executionAuthorization!,
+            const response = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: request.executionAuthorization!,
                 principal: { accountId: 'owner', authority: 'account_automation', authentication: { kind: 'terminal', tokenEpoch: 1 } },
                 currentMachineId: f.targetWorkspace.machineId, currentServerId: 'home', currentAccountId: 'owner',
                 currentServerHttpBaseUrl: 'https://home.example', currentInstallationId: f.ingress.machineAdmission!.installationId,
@@ -4461,6 +4462,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
                     approvalsUpdate: async ({ request }) => { artifact = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
                     isApprovalExecutionOriginCurrent: async () => true,
                     prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+                        receivingCustody: testAccountActionCustody,
                         machineId: 'machine', serverId: 'home', serverBaseUrl: 'https://home.example',
                         daemonWorkSignal: h.ingress.signal!,
                         prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ ...request,

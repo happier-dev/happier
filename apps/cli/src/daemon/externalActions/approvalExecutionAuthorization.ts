@@ -32,8 +32,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       'authorization' | 'actionsSettings'> & Readonly<{ runId: string }> | undefined;
   resolveEncryption?: ResolveExternalActionEncryption;
   installedAccountId?: string | null;
-  readInstalledAccountKeys?: Parameters<typeof admitOwnAccountAction>[0]['readInstalledAccountKeys'];
-  admitPlainOwnAccount?: (accountId: string) => Promise<void>;
+  receivingCustody: Parameters<typeof admitOwnAccountAction>[0]['receivingCustody'];
   /** Snapshot from this admitted requester's Account/Home owner, never the deciding caller's policy. */
   readAdmittedRequesterActionsSettings?: (request: Parameters<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>[0]) =>
     Promise<ActionExecutorContext['actionsSettings'] | null>;
@@ -49,7 +48,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
   const admitAccount = (binding: Request['authorization']['binding'], signal?: AbortSignal,
     evidence?: Pick<Parameters<typeof admitOwnAccountAction>[0], 'opened' | 'openedCodec' | 'limitedToken' | 'accountKeyProofChecked'>) =>
     admitOwnAccountAction({ binding, signal, installedAccountId: input.installedAccountId,
-      readInstalledAccountKeys: input.readInstalledAccountKeys, admitPlainOwnAccount: input.admitPlainOwnAccount, ...evidence });
+      receivingCustody: input.receivingCustody, ...evidence });
   const prepareRequesterContext = async ({ authorization, approvedAction, originalActionEnvelope, signal }: Request): Promise<Reopened | null> => {
     if ('credentialId' in authorization.binding) {
       // Artifact decoding drops private ports. Rebuild the same signed

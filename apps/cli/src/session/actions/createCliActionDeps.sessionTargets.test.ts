@@ -57,6 +57,7 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { executeSessionDelete } from '@happier-dev/protocol/actions/executor/session/delete';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -1125,7 +1126,7 @@ describe('CLI Session target composition', () => {
             serverId: 'srv_target_home', serverIdentityId: pins.serverIdentityId, serverHttpBaseUrl: home, isCurrent: async () => true });
           if (!admitted) throw new Error('Expected authenticated Home requester custody');
           try {
-          const result = await executeExternalAction({ actionId, envelope,
+          const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope,
             currentMachineId: wrongMachine ? 'misbound-machine' : 'machine-selected', currentServerId: 'srv_target_home',
             currentInstallationId: 'installation', externalActionMachineRequestPrivateKey: keys.secretKey,
             executionAuthorization: admitted.authorization, verifyExecutionAuthorization: async () => true,

@@ -55,6 +55,7 @@ import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountA
 import { createCliArtifactActions } from '../artifactActions';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -576,6 +577,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
         verifyExternalActionExecutionAuthorizationCurrent({ ...input, privateKey, installationId: installation.installationId,
           serverHttpBaseUrl: 'https://approval.test' });
       registerExternalActionRpcHandler(rpc, {
+        receivingCustody: testAccountActionCustody,
         machineId: 'origin-machine', currentServerId: serverId, currentServerHttpBaseUrl: 'https://approval.test',
         resolveAccountId: async () => 'owner', resolveInstallationId: () => installation.installationId,
         externalActionMachineRequestPrivateKey: privateKey,

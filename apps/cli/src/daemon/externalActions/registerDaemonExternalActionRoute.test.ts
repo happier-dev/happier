@@ -49,6 +49,7 @@ import { prepareRequesterAccountActionContext } from '../sessionEncryption/reque
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -133,6 +134,7 @@ function externalActionJsonPayloadWithByteLength(byteLength: number): string {
 async function createApp(overrides: Partial<Parameters<typeof registerDaemonExternalActionRoute>[1]> = {}) {
   const app = fastify({ bodyLimit: 8 * 1024 * 1024 });
   registerDaemonExternalActionRoute(app, {
+    receivingCustody: testAccountActionCustody,
     currentMachineId: 'machine-local',
     currentServerId: 'server-local',
     verifyPat: verifier(),
@@ -651,6 +653,7 @@ describe('registerDaemonExternalActionRoute', () => {
       done(null, { received: body });
     });
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: 'machine-local',
       currentServerId: 'server-local',
       verifyPat,
@@ -760,6 +763,7 @@ describe('registerDaemonExternalActionRoute', () => {
       done(null, { v: 1, input: Number.NaN });
     });
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: 'machine-local',
       currentServerId: 'server-local',
       verifyPat: verifier(),

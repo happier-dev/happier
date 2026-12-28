@@ -13,6 +13,7 @@ import { createDaemonExternalActionTargetResolver } from './daemonExternalAction
 import { executeExternalAction } from './executeExternalAction';
 import { ApiMachineClient } from '@/api/apiMachine';
 import type { Machine } from '@/api/types';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -137,7 +138,7 @@ it.each(['available', 'agent', 'metadata absent', 'empty', 'wrong Home', 'wrong 
     externalActionMachineRequestPrivateKey: key.secretKey, externalActionMachineInstallationId: 'installation',
     actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({}) },
   });
-  const result = await executeExternalAction({ actionId, envelope, principal, executionAuthorization: authorization,
+  const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, principal, executionAuthorization: authorization,
     currentMachineId: target.machineId, currentServerId: 'profile', currentInstallationId: 'installation', executor,
     externalActionMachineRequestPrivateKey: key.secretKey, verifyExecutionAuthorization: async () => true,
     resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),

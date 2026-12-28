@@ -28,6 +28,7 @@ import { logger } from '@/ui/logger';
 import { executeExternalAction } from './executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -114,7 +115,7 @@ describe('managed controller invocation codec', () => {
     });
     const executor = createExecutor();
     const run = (current: boolean, received = authorization, surface: 'ui' | 'cli' = 'ui', includeHttp = true, selectedExecutor = executor,
-      selectedEnvelope = envelope) => executeExternalAction({ actionId, envelope: selectedEnvelope,
+      selectedEnvelope = envelope) => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: selectedEnvelope,
       principal: { accountId: 'member', authority: 'present_user', authentication },
       ...(surface === 'cli' ? { surface } : {}),
       ...(includeHttp ? { currentServerHttpBaseUrl: homeHttpUrl } : {}),
@@ -281,7 +282,7 @@ describe('managed controller invocation codec', () => {
       throw new Error(`Unexpected Home write ${String(url)}`);
     });
     try {
-      const result = await executeExternalAction({ actionId: 'machines.setup.apply', envelope,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'machines.setup.apply', envelope,
         principal: { accountId: 'member', authority: 'account_automation', authentication, workflowActionOrigin: { runId, requestId } },
         currentServerHttpBaseUrl: serverHttpBaseUrl, currentMachineId: target.machineId, currentAccountId: 'owner',
         currentServerId: 'profile', currentInstallationId: 'owner-installation', executionAuthorization: authorization,

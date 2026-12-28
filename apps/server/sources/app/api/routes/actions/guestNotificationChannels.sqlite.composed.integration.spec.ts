@@ -22,6 +22,7 @@ import { restoreServerAccountForTest, installDisconnectedServerSocketBoundary, c
 import { loadSyncSingletonForTests } from '../../../../../../ui/sources/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '../../../../../../ui/sources/dev/testkit/harness/actionHomesHttpHarness';
 import { standardCleanup } from '../../../../../../ui/sources/dev/testkit';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('../../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -80,6 +81,7 @@ async function withGuestApp<T>(accessClass: 'full' | 'restricted', run: (guest: 
                 verifyExternalActionExecutionAuthorizationCurrent({ ...request, privateKey: machine.keys.secretKey,
                     installationId: machine.installationId, serverHttpBaseUrl: server.baseUrl });
             registerExternalActionRpcHandler({ registerHandler: (method: string, handler: RpcHandler) => { handlers.set(method, handler); } }, {
+                receivingCustody: testAccountActionCustody,
                 machineId: machine.id, currentServerId: server.homeId, currentServerHttpBaseUrl: server.baseUrl,
                 resolveAccountId: async () => server.accountId, resolveInstallationId: () => machine.installationId,
                 externalActionMachineRequestPrivateKey: machine.keys.secretKey, verifyExecutionAuthorization: verify,

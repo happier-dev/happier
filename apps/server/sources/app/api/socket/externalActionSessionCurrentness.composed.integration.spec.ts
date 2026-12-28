@@ -73,6 +73,7 @@ import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabe
 import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import * as installationStore from '../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { createInstalledAccountActionCustody, projectInstalledAccountEncryption } from '../../../../../cli/src/daemon/externalActions/installedAccountEncryption';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -148,6 +149,7 @@ describe('original external Session Action currentness composition', () => {
         // effect reads below must never carry this ambient credential.
         const daemonToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const credentials = { token: daemonToken, encryption: accountMode === 'plain' ? null : { ...material, publicKey: contentKey } };
+        const receivingCustody = createInstalledAccountActionCustody(credentials, account.id);
         const homeId = await getOrCreateServerIdentityId();
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         const httpReads: Array<{ path: string; status: number; signed: boolean; bearer: boolean }> = [];
@@ -301,7 +303,7 @@ describe('original external Session Action currentness composition', () => {
             received += 1;
             const request = ExternalActionDaemonDispatchRequestSchema.parse(raw.params);
             lastAuthorization = request.executionAuthorization;
-            const result = await executeExternalAction({ actionId: request.actionId, envelope: request.envelope,
+            const result = await executeExternalAction({ receivingCustody, actionId: request.actionId, envelope: request.envelope,
                 principal: request.principal, executionAuthorization: request.executionAuthorization,
                 currentMachineId: machineId, currentAccountId: account.id, currentServerId: 'qa8-profile',
                 currentInstallationId: installationId, currentServerHttpBaseUrl: serverHttpBaseUrl,
@@ -309,8 +311,9 @@ describe('original external Session Action currentness composition', () => {
                 verifyExecutionAuthorization: input => verifyExternalActionExecutionAuthorizationCurrent({ ...input,
                     privateKey: installation.secretKey, installationId, serverHttpBaseUrl }),
                 resolveEncryption: async () => {
-                    if (accountMode === 'plain') throw new Error('Plain Action must not request encryption material');
-                    return { serverIdentityId: homeId, material };
+                    const installed = projectInstalledAccountEncryption(credentials);
+                    if (!installed) throw new Error('Plain Action must not request encryption material');
+                    return { serverIdentityId: homeId, ...installed };
                 }, resolveTarget, executor,
             });
             if (result.kind !== 'response') {

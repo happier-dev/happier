@@ -118,6 +118,7 @@ import { projectRequesterActionChoicesV1, type ExternalActionRequesterInvocation
 import { prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createDaemonSessionAccountActionAuthorizationPreparer } from './createDaemonSessionAccountActionAuthorizationPreparer';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 /** Real Sync receiver/native/controller composition; callers install OS boundaries only. */
 type RelationshipWriteActionId = 'workspace.sync.relationship.create' | 'workspace.sync.relationship.replace';
@@ -1133,6 +1134,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       resolveCurrentMachineExecutionOriginContext: resolveOrigin,
       createExecutor: admitted => createExecutor(admitted.credentials, undefined, undefined, undefined, undefined, undefined, admitted) });
     const ingressOwner: ExternalActionIngressOwner = {
+      receivingCustody: testAccountActionCustody,
       currentServerId: installed.serverId, currentServerHttpBaseUrl: installed.serverHttpBaseUrl,
       prepareRequesterAccountContext,
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installed.bootstrap.credentials,

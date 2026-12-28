@@ -16,6 +16,7 @@ import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkit } from 
 import { createWorkflowRunActionOwner } from './workflowRunActions';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const unexpectedDefinition = async (): Promise<never> => { throw new Error('unexpected_definition_read'); };
 
@@ -74,7 +75,7 @@ describe('local root Review requester', () => {
       const app = createDaemonControlApp({ machineId: 'machine-local', controlToken: 'private-token', getChildren: () => [],
         stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'session' }),
         requestShutdown: () => {}, onHappySessionWebhook: () => {},
-        externalActionApi: { currentServerId: 'profile', currentAccountId: 'account-1',
+        externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'profile', currentAccountId: 'account-1',
           verifyPat: async () => ({ ok: false, code: 'invalid_token' }),
           resolveTarget: async ({ target }) => scenario === 'nonlocal-session' ? null : target ?? { kind: 'machine', machineId: 'machine-local' },
           ...(scenario === 'missing-custody' ? {} : {

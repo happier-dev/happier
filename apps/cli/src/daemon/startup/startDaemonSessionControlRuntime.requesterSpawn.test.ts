@@ -32,6 +32,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -191,7 +192,7 @@ it.each([
         }
         const { prepareRequesterAccountContext } = ingress;
         const startedAs: unknown[] = [];
-        const invoke = (surface?: 'ui') => executeExternalAction({ actionId: 'session.spawn_new', envelope,
+        const invoke = (surface?: 'ui') => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'session.spawn_new', envelope,
             ...(surface ? { surface } : {}),
             principal,
             currentMachineId: 'machine', currentServerId: homeId, currentServerHttpBaseUrl: endpoint,

@@ -70,6 +70,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createCredentialedWorkflowAcceptedAuthorizationCurrentness } from '@/daemon/workflows/daemonRuntime';
 import { registerDaemonDeploymentChildRpcHandler } from './daemonDeploymentChildRpc';
 import type { DeploymentSourceRequesterIdentityResolver } from './readDeploymentSourceIntentForHost';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 export function readS0ControllerCredentials(home: DeploymentSocketHomeFixture) {
     const credentials = decodeStoredCredentials(encodeStoredCredentials({ token: home.token, encryption: home.encryption }));
@@ -254,6 +255,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
                 resolveCurrentMachineExecutionOriginContext, isSessionCallerCurrent: input.isSessionCallerCurrent,
             }) } : {}),
             prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+                receivingCustody: testAccountActionCustody,
                 machineId: home.machineId, serverId: home.serverId, serverBaseUrl: home.baseUrl,
                 resolveCurrentMachineExecutionOriginContext, requesterAccountContext: requester,
                 prepareRequesterAccountContext, daemonWorkSignal: daemonLifetime.signal,
@@ -308,6 +310,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         });
     }
     registerExternalActionRpcHandler(rpc, {
+        receivingCustody: testAccountActionCustody,
         ...(input.hostResourceFollow ? { invokeResource: (method, request, context) =>
             rpc.invokeLocal(method, request, { signal: context.signal, localActionContext: context.localActionContext, rpcContext: context }) } : {}),
         machineId: home.machineId, currentServerId: home.serverId, currentServerHttpBaseUrl: home.baseUrl,
@@ -555,7 +558,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         await expect.poll(async () => runWithServerHttpBaseUrl(home.baseUrl,
             async () => (await readPublishedMachineRow(home.machineId, credentials))?.active), { timeout: 300_000 }).toBe(true);
         return { actionOperations, executor, publishDaemonState: daemonStatePublication,
-            externalActionIngressOwner: { currentServerId: home.serverId, currentServerHttpBaseUrl: home.baseUrl,
+            externalActionIngressOwner: { receivingCustody: testAccountActionCustody, currentServerId: home.serverId, currentServerHttpBaseUrl: home.baseUrl,
                 prepareRequesterAccountContext, resolveEncryption, executor,
                 resolveTarget,
                 externalActionMachineRequestPrivateKey: home.keys.secretKey },

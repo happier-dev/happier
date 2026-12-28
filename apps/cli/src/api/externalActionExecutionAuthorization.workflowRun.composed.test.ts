@@ -65,6 +65,7 @@ import { sealHistoricalPresetFixture } from '../../../../packages/protocol/src/m
 import { fixture as nativeFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -445,7 +446,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
       const currentExecutor = machine === 'guest' ? executor : controllerExecutor;
       const installationId = machine === 'guest' ? 'guest-installation' : managedCreation.controller.installationId;
       const signingKeys = machine === 'guest' ? keys : controllerKeys;
-      const result = await executeExternalAction({ actionId: binding.actionId, envelope, executionAuthorization: authorization,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: binding.actionId, envelope, executionAuthorization: authorization,
         principal: { accountId: 'account', authority: 'present_user', authentication: binding.authentication },
         currentMachineId: machine, currentAccountId: signedSaved ? 'machine-owner' : 'account', currentServerId: 'home-profile',
         currentServerHttpBaseUrl: 'https://home.example', currentInstallationId: installationId,

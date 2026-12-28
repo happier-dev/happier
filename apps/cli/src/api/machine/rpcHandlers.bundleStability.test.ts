@@ -8,6 +8,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import * as machineRpcModule from './rpcHandlers';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 describe('rpcHandlers bundle stability', () => {
   it.each([false, true])('reports transition input permission support with admitted Action registration=%s', async (hasExternalAction) => {
@@ -20,6 +21,7 @@ describe('rpcHandlers bundle stability', () => {
         requestShutdown: () => undefined,
       },
       ...(hasExternalAction ? { deps: { externalAction: {
+        receivingCustody: testAccountActionCustody,
         machineId: 'machine-transition',
         currentServerId: 'server-transition',
         resolveAccountId: async () => 'account-transition',

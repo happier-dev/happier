@@ -29,6 +29,7 @@ import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps }
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); process.exitCode = undefined; });
 
@@ -174,7 +175,7 @@ it('retains the signed allocated-Source refusal and partial creation through tem
                 ...createUnavailableActionTransportDeps(), ...daemon,
                 actionAutomations: createEmptyActionAutomationPort(),
                 runActionOperation: operations.runActionOperation,
-                prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({ machineId, serverId,
+                prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId, serverId,
                     serverBaseUrl: endpoint, requesterAccountContext: admitted, daemonWorkSignal: new AbortController().signal,
                     resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({ serverUrl: endpoint,
                         resolveCurrentMachineId: () => machineId, resolveCurrentServerIdentityId: () => homeId }),

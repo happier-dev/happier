@@ -47,6 +47,7 @@ import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypt
 import { createMachineInstallationIdentityFixture } from '../../../../../packages/tests/src/testkit/machineIdentity';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -1390,6 +1391,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       if (request.routeOptions.url !== '/ping') receivedBodies.push(request.body);
     });
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: 'machine-daemon-local',
       currentServerId: 'server-daemon-local',
       verifyPat: async () => ({
@@ -1829,6 +1831,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     }));
     const app = fastify();
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: 'machine-selected',
       currentServerId: 'server-selected',
       verifyPat,

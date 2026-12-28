@@ -64,6 +64,7 @@ import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handl
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
 import { readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
   import('@/plugins/projection/registry/builtIn/locators.testkit')
@@ -454,6 +455,7 @@ async function startReview(request: ReviewRequest = {}) {
     };
     const handlers = new Map<string, RpcHandler>();
     registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      receivingCustody: testAccountActionCustody,
       currentServerId: homeId, currentServerHttpBaseUrl: homeUrl,
       machineId, resolveAccountId: async () => custodianAccountId,
       ...(request.restricted ? { resolveRestrictedMachineScope: () => ({ v: 1 as const, homeId, machineId,

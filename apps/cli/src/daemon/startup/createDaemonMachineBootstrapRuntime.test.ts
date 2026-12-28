@@ -156,6 +156,7 @@ import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packa
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -312,7 +313,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       let admitted: Parameters<WorkflowSessionStartup>[0]['actionAdmission'];
       // Home admission and delivery are boundaries. The codec opener and carrier
       // retention in executeExternalAction are the real producer, not fixture writes.
-      const response = await executeExternalAction({ actionId: 'session.spawn_new', envelope,
+      const response = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'session.spawn_new', envelope,
         principal: { accountId, authority: 'present_user', authentication: binding.authentication },
         currentMachineId: machineId, currentServerId: serverId, currentServerHttpBaseUrl: 'http://home.test',
         currentInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,
@@ -917,7 +918,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         issued++;
         const authorization = request.executionAuthorization;
         if (!authorization || !('authentication' in authorization.binding)) throw new Error('Missing SOURCE Account admission');
-        const result = await executeExternalAction({ actionId: 'projects.inspect', envelope,
+        const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'projects.inspect', envelope,
           principal: { accountId, authority: resolveExternalActionRootInvocationAuthority(authorization), authentication: authorization.binding.authentication },
           currentMachineId: source.machineId, currentServerId: serverId, currentServerHttpBaseUrl: serverHttpBaseUrl,
           currentInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,

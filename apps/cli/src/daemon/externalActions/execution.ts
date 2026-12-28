@@ -25,6 +25,7 @@ import { timeApprovalPhase, withApprovalActionTrace } from '@/daemon/externalAct
 import { createEndOwnerRemainder } from "@/daemon/processes/endOwnerRemainder";
 import { createApprovedApiTokenExecutionPreparer } from "@/daemon/externalActions/prepareApprovedApiTokenExecution";
 import { createDaemonApprovalExecutionAuthorizationPreparer } from "@/daemon/externalActions/approvalExecutionAuthorization";
+import { createInstalledAccountActionCustody } from "./installedAccountEncryption";
 import { join } from "node:path";
 import { createDaemonManagedMachineActionAdapter } from "@/daemon/startup/managedMachineActionAdapter";
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
@@ -957,8 +958,8 @@ resolveServerFeaturesSnapshot?: () =>
         },
         resolveEncryption: externalActionIngressOwner?.resolveEncryption,
         installedAccountId: readPreviewAccountIdFromToken(params.credentials.token),
-        readInstalledAccountKeys: externalActionIngressOwner?.readInstalledAccountKeys,
-        admitPlainOwnAccount: externalActionIngressOwner?.admitPlainOwnAccount,
+        receivingCustody: externalActionIngressOwner?.receivingCustody
+          ?? createInstalledAccountActionCustody(params.credentials, readPreviewAccountIdFromToken(params.credentials.token)),
         readAdmittedRequesterActionsSettings: async ({ authorization, signal }) => {
           const workSignal = signal ?? shutdownCancellationDomains.daemonWorkSignal;
           const runtime = await resolveInstalledObservationRuntime({

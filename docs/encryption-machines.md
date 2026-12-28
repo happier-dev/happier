@@ -2562,7 +2562,10 @@ without an installation key requires re-pairing.
   the SDK never downgrades a Runner target to plaintext or to Account-only sealing. The
   Runner opens the request with the same key it received in its verified bootstrap and
   executes only inside its own Session, so the Home relays bytes it cannot read in either
-  direction.
+  direction. In Happier 0.3 development, this bootstrap key is required for
+  external Action admission on an encrypted Runner. The Runner uses its own
+  verified bootstrap to select the receiving custody. A request without proof
+  from that key stops before the Action runs with `account_key_proof_required`.
   An endpoint that serves no bootstrap projection at all — a daemon-hosted Action API —
   keeps the released Account sealing, which discloses nothing and simply cannot be
   opened by a Runner.

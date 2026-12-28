@@ -72,6 +72,7 @@ import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { bindPresentUserActionConfirmation } from '../../../../../ui/sources/sync/ops/actions/presentUserConfirmation';
 import { executeMachineActionAtDaemon } from '../../../../../ui/sources/sync/ops/actions/executeMachineActionAtDaemon';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // A tiny valid ZIP with an executable and companion file; no real Chromium is fetched.
 const archive = Buffer.from('UEsDBBQAAAAAAKCqIl2/ze6ZDgAAAA4AAAASAAAAYWd5X2FjcF9zZXJ2ZXIucGFyc2VydmVyLWZpeHR1cmVQSwMEFAAAAAAAoKoiXeOBVF8PAAAADwAAABUAAABsb2NhbGhhcm5lc3NfZXh0ZXJuYWxoYXJuZXNzLWZpeHR1cmVQSwECFAMUAAAAAACgqiJdv83umQ4AAAAOAAAAEgAAAAAAAAAAAAAA7YEAAAAAYWd5X2FjcF9zZXJ2ZXIucGFyUEsBAhQDFAAAAAAAoKoiXeOBVF8PAAAADwAAABUAAAAAAAAAAAAAAO2BPgAAAGxvY2FsaGFybmVzc19leHRlcm5hbFBLBQYAAAAAAgACAIMAAACAAAAAAAA=', 'base64');
@@ -313,7 +314,7 @@ async function setupInstalledRequester(requesterAccountId = 'bob', replayRoute: 
                         callerAuthority: 'present_user', callerInputAuthorization: prepared.authorization } });
             } finally { await prepared.dispose(); }
         }
-        const outcome = await executeExternalAction({ actionId, envelope, surface,
+        const outcome = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, surface,
             principal: (surface === 'ui' ? ExternalActionAccountServerPrincipalV1Schema : ExternalActionTerminalServerPrincipalV1Schema)
                 .parse({ accountId: requesterAccountId, authentication, authority }),
             currentMachineId: 'machine', currentServerId: homeId, currentServerHttpBaseUrl: endpoint,

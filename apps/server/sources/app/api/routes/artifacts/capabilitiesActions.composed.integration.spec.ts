@@ -117,6 +117,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import serverIntegrationConfig from '../../../../../vitest.integration.config';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -1339,7 +1340,7 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
                         privateKey: installation.secretKey, daemonToken: machineToken, serverHttpBaseUrl: origin }),
                 }),
             });
-            registerExternalActionRpcHandler(rpcManager, { machineId, currentServerId: origin, currentServerHttpBaseUrl: origin,
+            registerExternalActionRpcHandler(rpcManager, { receivingCustody: testAccountActionCustody, machineId, currentServerId: origin, currentServerHttpBaseUrl: origin,
                 resolveAccountId: async () => accountId, resolveInstallationId: () => installationId,
                 externalActionMachineRequestPrivateKey: installation.secretKey,
                 verifyExecutionAuthorization: input => verifyExternalActionExecutionAuthorizationCurrent({ ...input,

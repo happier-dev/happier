@@ -6,6 +6,12 @@ import {
 import { projectExternalActionContributedActionEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
+export const testAccountActionCustody = {
+  kind: 'account',
+  admitPlainOwnAccount: async () => {},
+  readInstalledAccountKeys: async () => undefined,
+} as const;
+
 /** A dispatch as the Home admits it for the computer's own Account: the signed binding repeats what the request names. */
 export function authorizedDispatch<T extends ExternalActionDaemonDispatchRequest>(request: T): T & {
   executionAuthorization: NonNullable<ExternalActionDaemonDispatchRequest['executionAuthorization']>;

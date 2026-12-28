@@ -102,6 +102,7 @@ import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSe
 // Resolve the real API graph during collection rather than cold-transforming
 // the lazy requester HTTP owner inside the finite-operation test deadline.
 import '@/api/api';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const copySocketBoundary = vi.hoisted(() => ({ create: vi.fn() }));
 const nativeProcessBoundary = vi.hoisted(() => ({
@@ -157,7 +158,7 @@ function bindCurrentFilesystemOwner(client: ApiMachineClient, executor: External
     // Unused process-lifecycle boundaries; filesystem execution remains real.
     spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: 'Unavailable' } as const),
     stopSession: async () => true, requestShutdown: () => {},
-  }, { externalActionIngressOwner: { currentServerId: serverId, executor,
+  }, { externalActionIngressOwner: { receivingCustody: testAccountActionCustody, currentServerId: serverId, executor,
     resolveTarget: async () => ({ kind: 'machine', machineId }) } });
 }
 

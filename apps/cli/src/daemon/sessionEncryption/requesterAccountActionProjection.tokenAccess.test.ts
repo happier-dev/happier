@@ -23,6 +23,7 @@ import { readProjectLastOpenedMemoryMap } from '@/workspaces/projectLastOpenedMe
 import { USAGE_COACH_APPLY_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { admitOwnAccountAction, hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterDeploymentArtifactStore, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -301,9 +302,12 @@ it.each(['proven', 'widened', 'missing-root', 'held', 'held-unchanged', 'held-wi
   });
   const prepare = async (metadataOnly?: true) => {
     const admitted = await admitOwnAccountAction({ binding: authorization.binding, installedAccountId: accountId,
-      readInstalledAccountKeys: async () => ({ token: 'installed', encryption: scenario === 'missing-root'
-        ? { type: 'dataKey', machineKey: contentPrivateKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey }
-        : { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(18) } }) });
+      receivingCustody: {
+        ...testAccountActionCustody,
+        readInstalledAccountKeys: async () => ({ token: 'installed', encryption: scenario === 'missing-root'
+          ? { type: 'dataKey', machineKey: contentPrivateKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey }
+          : { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(18) } }),
+      } });
     return prepareApiTokenDeploymentAccountProjection(authorization, undefined, {
       metadataOnly, ...(admitted ? { openedOwnAccountRoot: admitted } : {}),
     });

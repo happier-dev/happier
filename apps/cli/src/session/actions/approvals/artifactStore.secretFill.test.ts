@@ -40,6 +40,7 @@ import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@
 import { createRequesterSessionControlRuntimeFixture } from '@/daemon/testkit/requesterSessionControlRuntimeFixture';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { join } from 'node:path';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), request: vi.fn() }));
 // Only authenticated HTTP/storage is substituted: codecs, approval transitions and Artifact CAS remain real.
@@ -192,6 +193,7 @@ describe('confidential continuation Artifact custody', () => {
               handlers: { spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
                 stopSession: async () => true, requestShutdown: () => {} },
               deps: { currentMachineId: 'machine', externalAction: {
+                receivingCustody: testAccountActionCustody,
                 machineId: 'machine', currentServerId: serverId, executor,
                 resolveAccountId: async () => 'alice', resolveInstallationId: () => 'installation',
                 // Home authorization is the network boundary; the installed Action/approval path is real.

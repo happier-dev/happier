@@ -51,6 +51,7 @@ import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/ext
 import { assertDeploymentContentAuthorityForHost } from '@/deployments/deploymentDefinitionAdmission';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -400,6 +401,7 @@ function harness(
     const workflowActionOrigin = authorization.binding.workflowActionOrigin;
     if (options.actualReceiver || options.productionReceiver || options.linkReplay) {
       const receive = () => executeExternalAction({
+        receivingCustody: testAccountActionCustody,
         actionId,
         envelope: request.envelope,
         principal: { accountId, authentication, authority: 'account_automation', workflowActionOrigin },
@@ -572,7 +574,7 @@ function harness(
       installationFile.identity = { installationId: targetFields.installationId,
         publicKey: encodeBase64(receiverKey.publicKey, 'base64url'), privateKey: encodeBase64(receiverKey.secretKey, 'base64url') };
       try {
-        const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ machineId: targetFields.machineId,
+        const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId: targetFields.machineId,
           serverId: targetFields.serverId, serverBaseUrl: 'https://deployment-home.test',
           daemonWorkSignal: new AbortController().signal,
           resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: targetFields.machineId, serverIdentityId: 'srv_deployment_home' }),

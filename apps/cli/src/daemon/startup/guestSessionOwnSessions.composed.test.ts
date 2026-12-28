@@ -149,6 +149,7 @@ import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from '../spawn/commitRestrictedDaemonSessionBirth';
 import { registerSessionCreationTargetPreparationRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -452,7 +453,7 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
     shutdownCancellationDomains: createDaemonShutdownCancellationDomains(), isSessionCallerCurrent,
     externalActionApprovalExecutionOriginCurrentness: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
       credentials: fixture.ownerCredentials, serverId, serverApiUrl: home.baseUrl, machineId: home.machineId, isSessionCallerCurrent }),
-    externalActionIngressOwner: { currentServerId: home.serverId, resolveTarget: unmounted('request target'), executor: unmounted('request executor'),
+    externalActionIngressOwner: { receivingCustody: testAccountActionCustody, currentServerId: home.serverId, resolveTarget: unmounted('request target'), executor: unmounted('request executor'),
       prepareRequesterAccountContext: request => fixture.requestRoad.current?.prepareRequesterAccountContext?.(request) ?? Promise.resolve(null) }, externalActionContributedApprovalReplay: null,
     observeContributedPluginExecution: machine ? request => machine.observePluginActionExecution(request) : unmounted('plugin execution'),
     relayDiscussionAgentPublication,

@@ -10,6 +10,7 @@ import { createDaemonControlApp } from '@/daemon/controlServer';
 import * as sockets from '@/api/session/sockets';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const database = vi.hoisted(() => ({ current: null as ReturnType<typeof createInstalledMachineRpcDatabaseBoundary> | null,
   homeServerIdentityId: null as string | null }));
@@ -95,7 +96,7 @@ describe('installed Machine isolation preview admission', () => {
     const app = createDaemonControlApp({ getChildren: () => [], machineId: f.machineId, controlToken: 'fixture-control',
       stopSession: async () => { throw new Error('No process stop expected'); }, spawnSession: async () => { throw new Error('No spawn expected'); },
       requestShutdown() { throw new Error('No shutdown expected'); }, onHappySessionWebhook() {},
-      externalActionApi: { currentServerId: f.serverId, currentAccountId: 'requester', executor: receiver,
+      externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: f.serverId, currentAccountId: 'requester', executor: receiver,
         verifyPat: async () => { throw new Error('No PAT expected'); }, resolveTarget: async () => target } });
     onTestFinished(() => app.close());
     const currentnessConnection = vi.mocked(sockets.createUserScopedSocketConnection).getMockImplementation();

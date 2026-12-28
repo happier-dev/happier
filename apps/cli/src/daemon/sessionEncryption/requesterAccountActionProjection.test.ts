@@ -91,6 +91,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
   readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { DeploymentEnvironmentArtifactHeaderV1Schema, readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -226,7 +227,7 @@ describe('admitted requester Action projection', () => {
       let admittedSettings: unknown;
       let executions = 0;
       let refusal: unknown;
-      const result = await executeExternalAction({ actionId: binding.actionId, envelope, surface: 'cli',
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: binding.actionId, envelope, surface: 'cli',
         principal: { accountId, authentication, authority: 'account_automation' },
         currentMachineId: machineId, currentAccountId: accountId, currentServerId: serverId,
         currentInstallationId: installation.installationId, executionAuthorization: wire,
@@ -792,7 +793,7 @@ describe('admitted requester Action projection', () => {
           material: { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(credentials.encryption.secret) } }))
           .toEqual({ input });
       } else expect(envelope.input).toEqual(input);
-      const result = await executeExternalAction({ actionId: root.binding.actionId, envelope,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: root.binding.actionId, envelope,
         principal: { accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, authority: 'present_user' },
         currentMachineId: 'machine', currentServerId: 'home-profile', currentInstallationId: 'installation',
         executionAuthorization: root, externalActionMachineRequestPrivateKey: keys.secretKey,
@@ -1062,7 +1063,7 @@ describe('admitted requester Action projection', () => {
       expect(custody?.accountSettingsContext!.settings.experiments).toBe(true);
       expect(prepared?.authorization.requesterAccountProjection?.accountEncryptionMode).toBe('e2ee');
       expect(await custody?.isCurrent()).toBe(true);
-      const result = await executeExternalAction({ actionId: binding.actionId, envelope,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: binding.actionId, envelope,
         principal: { accountId: 'bob', authentication, authority: 'present_user' },
         currentMachineId: 'machine', currentServerId: 'fx18-test-profile', currentInstallationId: installation.installationId,
         executionAuthorization: sealed, externalActionMachineRequestPrivateKey: installation.privateKey,
@@ -2205,6 +2206,7 @@ describe('admitted requester Action projection', () => {
       const handlers = new Map<string, RpcHandler>();
       const executor = createActionExecutor(createUnavailableActionTransportDeps());
       registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+        receivingCustody: testAccountActionCustody,
         machineId: 'machine', currentServerId: 'home-profile', currentServerHttpBaseUrl: 'https://requester-home.test',
         resolveAccountId: async () => 'bob', resolveInstallationId: () => 'installation',
         externalActionMachineRequestPrivateKey: privateKey, executor,

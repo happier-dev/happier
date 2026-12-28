@@ -21,6 +21,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { reloadConfiguration } from '@/configuration';
 import { registerAccountHomeHttp } from './widgetApproval.testkit';
 import type { RpcHandler } from '@/api/rpc/types';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // Provider HTTP and the Home HTTP adapter are the only substituted boundaries.
 vi.mock('undici', async original => {
@@ -449,7 +450,7 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
           }
           catch (error) { const result = parseActionExecuteFailure(error); if (result) return result; throw error; }
         } };
-        return await executeExternalAction({ actionId: selectedActionId, envelope, principal: requesterPatPrincipal, executionAuthorization: authorization,
+        return await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: selectedActionId, envelope, principal: requesterPatPrincipal, executionAuthorization: authorization,
           currentMachineId: machineId, currentAccountId: receiverAccountId, currentServerId: serverId, currentInstallationId: installationId,
           ...(probe === 'hosted-write' ? { machineAdmission: {
             actorAccountId: accountId, custodianAccountId: receiverAccountId, machineId, installationId,

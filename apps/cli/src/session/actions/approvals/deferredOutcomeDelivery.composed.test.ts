@@ -26,6 +26,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encryptWithDataKey } from '@/api/encryption';
 import { encryptSessionPayload, sealSessionStoredContent } from '@/session/transport/encryption/sessionEncryptionContext';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -154,7 +155,7 @@ it.each(([
     expect(new URL(url).pathname).toBe('/v1/actions/session.message.send');
     // Only network boundaries are replaced. The receiving external Action,
     // installation-private requester custody and Session input author stay real.
-    const received = await executeExternalAction({ actionId: 'session.message.send', envelope,
+    const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'session.message.send', envelope,
       principal: { accountId, authority: 'present_user', authentication: { kind: authenticationKind, tokenEpoch: 0 } },
       ...(carrier.success ? { executionAuthorization: carrier.data.executionAuthorization } : {}),
       currentMachineId: machineId, currentAccountId: accountId, currentServerId: serverId,

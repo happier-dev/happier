@@ -38,6 +38,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { PluginError, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import type { ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { testAccountActionCustody } from '../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 const packaged = vi.hoisted(() => ({ artifacts: [] as unknown[], declarations: [] as unknown[],
     files: new Map<number, Uint8Array>(), reads: 0 }));
@@ -778,7 +779,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                     const installationId = receiver.machine.installationId;
                     if (!installationId) throw new Error('Receiver installation unavailable');
                     const privateKey = receiver.installationPrivateKey;
-                    const result = await executeExternalAction({ actionId: 'action.invoke', envelope: context.envelope,
+                    const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'action.invoke', envelope: context.envelope,
                         principal: { accountId, authentication: { kind: 'account', tokenEpoch: 0 }, authority: 'present_user' },
                         currentMachineId: machineId, currentInstallationId: installationId,
                         currentAccountId: accountId, currentServerId: serverId, currentServerHttpBaseUrl: serverUrl,

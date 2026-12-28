@@ -45,6 +45,7 @@ import { SessionMessageReplyCapabilityV1Schema, SessionMessageReplyReadResultV1S
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema,
   SessionPendingAdmissionSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // HTTP and fetch are the real process boundaries; authoring, crypto envelopes,
 // Session resolution, capability parsing and Pending transport stay real.
@@ -245,6 +246,7 @@ describe('target Session input authoring through HTTP', () => {
     });
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null });
     const invoke = (localId: string, permissionModeOverride?: string) => executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: 'session.message.send', envelope: { v: 1, requestId: localId,
         input: { sessionId, message: 'Read this turn', localId, reply: 'none',
           requestedAction: { v: 1, kind: 'enqueue' }, ...(permissionModeOverride ? { permissionModeOverride } : {}) } },
@@ -618,6 +620,7 @@ describe('target Session input authoring through HTTP', () => {
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId,
       mode: 'plain', ctx: null });
     const result = await executeExternalAction({
+      receivingCustody: testAccountActionCustody,
       actionId: 'session.message.send',
       envelope: { v: 1, requestId: 'external-send', input: {
         sessionId, message: 'ordinary input', localId: 'external-retry',

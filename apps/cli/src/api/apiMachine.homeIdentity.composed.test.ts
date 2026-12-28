@@ -7,6 +7,7 @@ import { createMachineAdminAccessObserver } from '@/machines/adminAccess/observe
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -17,6 +18,7 @@ it('admits the held portable Home and refuses a foreign Home through installed r
     const executor = createActionExecutor({});
     f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
       stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+      receivingCustody: testAccountActionCustody,
       currentServerId: f.serverId, executor,
       resolveTarget: async () => ({ kind: 'machine', machineId: f.machineId }),
     } });
@@ -66,6 +68,7 @@ it('uses the held Home binding for admitted native filesystem effects without re
     serverHttpBaseUrl: f.serverHttpBaseUrl, sessionId: '', mode: 'plain', ctx: null }));
   f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
     stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+    receivingCustody: testAccountActionCustody,
     currentServerId: f.serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId: f.machineId }),
   } });
   const execute = (serverId: string, path: string) => f.machine.createFilesystemActionExecutor(f.serverId)({
@@ -93,6 +96,7 @@ it('serves the folder picker\'s browse Actions through the admitted daemon files
     serverHttpBaseUrl: f.serverHttpBaseUrl, sessionId: '', mode: 'plain', ctx: null }));
   f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
     stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+    receivingCustody: testAccountActionCustody,
     currentServerId: f.serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId: f.machineId }),
   } });
   const execute = (actionId: string, input: unknown) => f.machine.createFilesystemActionExecutor(f.serverId)({

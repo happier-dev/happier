@@ -24,6 +24,7 @@ import { accountSettingsParse } from '@happier-dev/protocol';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createFilesystemEffectAdmission } from './fileSystem/accessPolicy/filesystemEffectAdmission';
 import { createInstalledFilesystemMachineFixture } from '@/daemon/testkit/installedFilesystemMachineFixture';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 describe('language intelligence registered Machine transport', () => {
   const roots: string[] = [];
@@ -174,6 +175,7 @@ describe('language intelligence registered Machine transport', () => {
       });
       client.setRPCHandlers({ spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
         stopSession: async () => true, requestShutdown: () => {} }, { externalActionIngressOwner: {
+        receivingCustody: testAccountActionCustody,
         currentServerId: f.serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId: 'machine' }),
       } });
       const invoke = (method: string, request: unknown) => f.invoke(method,

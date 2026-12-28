@@ -174,6 +174,7 @@ import { createMachineReadBatchResponseFixture } from '../../../ui/sources/dev/t
 import { createDefaultActionExecutor } from '../../../ui/sources/sync/ops/actions/defaultActionExecutor';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -781,7 +782,7 @@ it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'app-binding', 'cl
     const verifyExecutionAuthorization: NonNullable<Parameters<typeof executeExternalAction>[0]['verifyExecutionAuthorization']> = request =>
       verifyExternalActionExecutionAuthorizationCurrent({ ...request, serverHttpBaseUrl: target.url,
         installationId, privateKey: target.privateKey });
-    receive = request => executeExternalAction({ actionId, envelope: request.envelope,
+    receive = request => executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: request.envelope,
       executionAuthorization: request.executionAuthorization,
       principal: { accountId: 'bob', authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 7 } },
       currentMachineId: machineTarget.machineId, currentAccountId: 'alice', currentServerId: serverId,
@@ -1356,7 +1357,7 @@ it('reopens a switched foreign Deploy approval and signed native child on the or
     const persisted = ApprovalExecutionOriginV1Schema.parse(JSON.parse(encodedOrigin));
     expect(persisted.externalActionExecutionAuthorization).toHaveProperty('invocationTransportKey');
     const durableRoot = persisted.externalActionExecutionAuthorization!;
-    const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ machineId, serverId,
+    const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId, serverId,
       serverBaseUrl: 'https://fixture.home.test', daemonWorkSignal: new AbortController().signal,
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: homeIdentityId }),
     });
@@ -1586,7 +1587,7 @@ it.each(['cli', 'ui'] as const)('enrolls real failure observers after admitted L
     const requesterExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...native });
     // Durable approval roots have no private ports. Reacquire them through the
     // same installed Account and replay owners that execute a real Link approval.
-    const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ machineId: 'machine', serverId,
+    const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId: 'machine', serverId,
       serverBaseUrl: endpoint, daemonWorkSignal: daemonWork.signal,
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: homeIdentityId }),
       prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ ...request,
@@ -2559,7 +2560,7 @@ async function privateAccountDaemon(serverApiUrl: string, events: string[], orig
     stopSession: async () => { throw new Error('Unexpected process stop'); },
     spawnSession: async () => { throw new Error('Unexpected process spawn'); },
     requestShutdown: () => { throw new Error('Unexpected daemon shutdown'); }, onHappySessionWebhook: () => {},
-    externalActionApi: { currentServerId: 'home', currentAccountId: 'bob', executor,
+    externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'home', currentAccountId: 'bob', executor,
       verifyPat: async () => { throw new Error('Private control does not verify PATs'); },
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl }),
       ...(originalCredentials ? { executeOriginalAccountAction: request => dispatchOriginalAccountAction({

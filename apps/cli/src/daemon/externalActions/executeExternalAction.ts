@@ -267,8 +267,7 @@ type ExecuteExternalActionInput = Readonly<{
   currentServerId?: string;
   /** Account admitted by the private receiving host; never an envelope field. */
   currentAccountId?: string;
-  admitPlainOwnAccount?: (accountId: string) => Promise<void>;
-  readInstalledAccountKeys?: () => Promise<StoredCredentials | undefined>;
+  receivingCustody: Parameters<typeof admitOwnAccountAction>[0]['receivingCustody'];
   /** Produced only by the authenticated installed private-root route. */
   authenticatedLocalRootCustody?: RpcActionExecutorContext['authenticatedLocalRootCustody'];
   /** Stamped by authenticated private terminal ingress, never accepted from an envelope. */
@@ -745,7 +744,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (!limitedToken && resolveEncryption === input.resolveEncryption && encryption.accountContentEncryption) {
       openedOwnTransport = { encryption };
     }
-    openedByRunnerSession = !limitedToken && resolveEncryption === input.resolveEncryption && input.currentSessionId !== undefined;
+    openedByRunnerSession = input.receivingCustody.kind === 'encrypted-runner'
+      && !limitedToken && resolveEncryption === input.resolveEncryption && input.currentSessionId !== undefined;
     decodedInput = opened.input;
     decodedWorkflowPreparation = opened.workflowPreparation;
     registryThemeContent = opened.registryThemeContent;
@@ -799,7 +799,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     requesterAccountId: apiTokenPrincipal?.accountId ?? accountPrincipal?.accountId,
     installedAccountId: input.currentAccountId, opened: openedOwnTransport, ...(limitedToken ? { limitedToken } : {}),
     ...(openedByRunnerSession ? { openedByRunnerSession } : {}),
-    admitPlainOwnAccount: input.admitPlainOwnAccount, readInstalledAccountKeys: input.readInstalledAccountKeys,
+    receivingCustody: input.receivingCustody,
     accountKeyProofChecked: requesterContext?.accountKeyProofChecked, openedCodec, signal: input.signal,
   }).catch((error: unknown): ActionExecuteFailure => {
     if (error instanceof PairingContentRelinkRequiredError) return { ok: false, errorCode: error.code, error: error.message };
@@ -1051,9 +1051,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   // The owner's share record admits guest API keys to start Sessions here.
   if (guestApiToken || executionAuthorization?.success && isGuestApiTokenLocalHistoryRead(executionAuthorization.data.binding)) {
     let ownerIsPlain = false;
-    if (input.admitPlainOwnAccount && input.currentAccountId) {
+    if (input.receivingCustody.kind === 'account' && input.currentAccountId) {
       try {
-        await input.admitPlainOwnAccount(input.currentAccountId);
+        await input.receivingCustody.admitPlainOwnAccount(input.currentAccountId);
         ownerIsPlain = true;
       } catch (error) {
         if (!(error instanceof CliAccountModeDowngradeUnverifiedError)) throw error;

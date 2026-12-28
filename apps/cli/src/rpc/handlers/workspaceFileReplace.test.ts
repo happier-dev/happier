@@ -43,6 +43,7 @@ import { spawnSessionHolderChild, type SessionHolderTarget } from '@/subprocess/
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 // Keep the filesystem real while exposing its write boundary as a configurable spy.
 vi.mock('node:fs/promises', async () => {
@@ -155,6 +156,7 @@ describe('registered workspace replace transport', () => {
         workspaceFilesReplace: f.machine.createWorkspaceFileReplaceActionExecutor(f.serverId) });
       f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
         stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+        receivingCustody: testAccountActionCustody,
         currentServerId: f.serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId: 'machine' }),
       } });
       const signed = async (actionId: 'workspace.files.replace.preview' | 'workspace.files.replace', request: Record<string, unknown>) => {
@@ -235,6 +237,7 @@ describe('registered workspace replace transport', () => {
     const receiver: RpcActionExecutor = { execute: (id, input, context) => executor.execute(id, input, { ...context, serverId: f.serverId }) };
     f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
       stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+      receivingCustody: testAccountActionCustody,
       currentServerId: f.serverId, executor: receiver, resolveTarget: async () => ({ kind: 'machine', machineId: 'machine' }),
     } });
     for (const path of ['a.txt', 'b.txt']) await writeFile(join(f.directory, path), 'old');
@@ -444,6 +447,7 @@ describe('registered workspace replace transport', () => {
       runActionOperation: runtime.runActionOperation });
     client.setRPCHandlers({ spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
       stopSession: async () => true, requestShutdown: () => {} }, { externalActionIngressOwner: {
+      receivingCustody: testAccountActionCustody,
       currentServerId: f.serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId: 'machine' }),
     } });
     const { rename: renameFile } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
@@ -569,6 +573,7 @@ describe('registered workspace replace transport', () => {
       });
       client.setRPCHandlers({ spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'unused' }),
         stopSession: async () => true, requestShutdown: () => {} }, { externalActionIngressOwner: {
+        receivingCustody: testAccountActionCustody,
         currentServerId: serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId }),
         ...(scenario === 'missing-witness' ? {} : { resolvePluginExecutionOriginContext: async () => {
           readingNativeWitness = true;

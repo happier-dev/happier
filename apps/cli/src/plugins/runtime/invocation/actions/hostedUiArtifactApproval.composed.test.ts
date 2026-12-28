@@ -15,6 +15,7 @@ import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots'
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createProductionPluginInvocationServiceOwners } from '../services/production';
 import { executeContributedAction } from './executeContributedAction';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 describe('hosted own-Account UI Artifact effects', () => {
     it.each([
@@ -121,6 +122,7 @@ describe('hosted own-Account UI Artifact effects', () => {
         if (foreignPerson) {
             // A real daemon admission must refuse a different Person presenting the owner's receipt.
             const result = await executeExternalAction({
+                receivingCustody: testAccountActionCustody,
                 actionId: ACTION_INVOKE_ACTION_ID_V1, envelope,
                 executionAuthorization: approvalContext.externalActionExecutionAuthorization,
                 principal: { accountId: 'unrelated', authentication: { kind: 'account', tokenEpoch: 1 }, authority: 'present_user' },

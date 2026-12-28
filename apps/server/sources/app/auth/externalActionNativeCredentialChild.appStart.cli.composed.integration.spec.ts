@@ -59,6 +59,7 @@ import { installAxiosFastifyAdapter } from '../../../../cli/src/testkit/http/axi
 import * as installationStore from '../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/testkit/machineSecretGrantKeys.testkit';
 import { installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { testAccountActionCustody } from '../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -163,7 +164,7 @@ describe('a start with a Team key that the cloud provider delivers', () => {
                 serverIdentityId: f.homeId, installationXWing: installationXWingFixture(controllerKeys.secretKey) };
             packets.push({ body: request.callParams, codec: openManagedControllerActionCodecV1({ ...opener, includeInvocation: true }),
                 signIn: openExternalActionRequesterAccountContextV1({ ...opener, purpose: { kind: 'external_action' } }) });
-            const result = await executeExternalAction({ ...dispatch, executor: receiver, currentMachineId: controller.machineId,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...dispatch, executor: receiver, currentMachineId: controller.machineId,
                 currentInstallationId: controller.installationId, currentServerId: f.homeId,
                 externalActionMachineRequestPrivateKey: controllerKeys.secretKey,
                 verifyExecutionAuthorization: async ({ authorization }) => await verifyCurrentExternalActionPrincipal(authorization.binding) !== null,

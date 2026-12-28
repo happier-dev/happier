@@ -24,6 +24,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { pluginReloadController } from './reload/singleton';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const callerId = 'example.placefix-caller';
 const receiverId = 'example.placefix-receiver';
@@ -116,7 +117,7 @@ async function fixture(crossMachine = false, captureOrigin = false, providerUrl?
         spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
         requestShutdown() {}, onHappySessionWebhook() {},
         pluginChangeService: createDaemonPluginChangeService({ prepare: async () => { throw new Error('Unexpected install'); } }),
-        externalActionApi: { currentServerId: 'placefix-home', currentAccountId: 'placefix-account',
+        externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: 'placefix-home', currentAccountId: 'placefix-account',
             verifyPat: async () => { throw new Error('Unexpected PAT verification'); },
             resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
             executor },

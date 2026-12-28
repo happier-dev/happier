@@ -31,6 +31,7 @@ import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/creat
 import { createCliActionDeps } from './createCliActionDeps';
 import { SessionMessageSendResultV1Schema, SessionInputRequestV2Schema, deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const sockets = vi.hoisted(() => ({ connect: vi.fn() }));
@@ -1043,6 +1044,7 @@ describe('CLI host Message admission', () => {
     });
     const app = fastify();
     registerDaemonExternalActionRoute(app, {
+      receivingCustody: testAccountActionCustody,
       currentMachineId: machineId,
       currentServerId: configuration.activeServerId,
       resolveInstallationId: () => 'api-installation',

@@ -56,6 +56,7 @@ import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorizatio
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { registerMachineTerminalRpcHandlers } from '@/api/machine/rpcHandlers.terminal';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const identity = { serverId: 'home', machineId: 'machine', installationId: 'install', custodianAccountId: 'owner' };
 const now = Date.UTC(2026, 9, 10, 12);
@@ -188,7 +189,7 @@ async function setup(useDefaultApiOwner = false, withCeilingOwner = false,
       daemonState: null, daemonStateVersion: 0 });
     cleanup.push(() => api.shutdown());
     // Install the real host executor as production composition does. No internal owner behavior is replaced.
-    Reflect.set(api, 'externalActionIngressOwner', { currentServerId: 'home', executor,
+    Reflect.set(api, 'externalActionIngressOwner', { receivingCustody: testAccountActionCustody, currentServerId: 'home', executor,
       resolveTarget: async () => null } satisfies ExternalActionIngressOwner);
     api.registerMachineGuardRoutes({ ...routes, dispatchUndoAction: undefined });
     const deps = createCliActionDeps({ token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,

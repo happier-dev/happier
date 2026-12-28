@@ -72,6 +72,7 @@ import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../se
 import { mutateQualifiedConnectedServiceCredential } from '../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -487,7 +488,7 @@ describe('registry native GitHub credentials after Machine admission', () => {
               return snapshot;
             }, savedSecretOperationContext) } : {}),
           });
-        const result = await executeExternalAction({ actionId, envelope, executionAuthorization, surface: 'ui',
+        const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization, surface: 'ui',
           principal: ExternalActionServerPrincipalV1Schema.parse({ accountId: requester.id,
             authority: 'present_user',
             authentication: 'authentication' in root.binding ? root.binding.authentication : undefined }),

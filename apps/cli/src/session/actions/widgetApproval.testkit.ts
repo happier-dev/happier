@@ -54,6 +54,7 @@ import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1,
     type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 export type CounterWidgetFixture = Readonly<{
     pluginId: string;
@@ -218,6 +219,7 @@ export function createMachineApprovalReplayPreparer(input: MachineReceiverFixtur
     const daemonWork = new AbortController();
     onTestFinished(() => daemonWork.abort());
     return createDaemonApprovalExecutionAuthorizationPreparer({
+        receivingCustody: testAccountActionCustody,
         machineId: input.machineId, serverId: input.serverId, serverBaseUrl: input.serverHttpBaseUrl,
         daemonWorkSignal: daemonWork.signal,
         resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
@@ -356,6 +358,7 @@ export async function registerMachineActionHomeHttp(app: FastifyInstance, input:
     registerApprovalRpcHandlers({ rpcHandlerManager: rpc, actionExecutor: input.executor });
     const verifyExecutionAuthorization = createFixtureExecutionAuthorizationVerifier(input);
     registerExternalActionRpcHandler(rpc, {
+        receivingCustody: testAccountActionCustody,
         machineId: input.machineId, currentServerId: input.serverId, currentServerHttpBaseUrl: input.serverHttpBaseUrl,
         resolveAccountId: async () => readInstalledAccount().accountId, resolveInstallationId: () => input.installation.installationId,
         externalActionMachineRequestPrivateKey: privateKey, verifyExecutionAuthorization,

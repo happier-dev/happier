@@ -82,6 +82,7 @@ import { reportManagedAcquire, submitManagedAcquire } from './managedMutations';
 import { createCloudRunPreset } from '@/app/workers/hostedServerProviders.testkit';
 import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -381,7 +382,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                 ownCredentials: credentials, resolveAuthenticatedOwnAccountId: async () => account.id,
                                 resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: homeId }),
                                 createExecutor: () => executor, ...(signal ? { signal } : {}) }),
-                            admitPlainOwnAccount: async () => { await admitCliReportedAccountMode('plain', credentials); },
+                            receivingCustody: { ...testAccountActionCustody, admitPlainOwnAccount: async () => { await admitCliReportedAccountMode('plain', credentials); } },
                             signal: new AbortController().signal,
                             machineAdmission: { actorAccountId: account.id, custodianAccountId: account.id, machineId,
                                 installationId: installation.installationId, role: 'manage', encryptionMode: 'plain' } });

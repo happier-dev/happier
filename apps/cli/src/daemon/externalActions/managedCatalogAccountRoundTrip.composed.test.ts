@@ -258,6 +258,7 @@ import { legacyPidSessionTrackingKey, trackedSessionForSingleSessionProcess, typ
 import * as installationStore from '@/daemon/identity/store';
 import { assertTestHomePath } from '../../../../../scripts/testing/testHomeEnvironment.mjs';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 vi.mock('../../../../ui/sources/modal', async () => (
   await import('../../../../ui/sources/dev/testkit/mocks/modal')
@@ -2790,7 +2791,7 @@ describe('managed catalog original Account transport', () => {
     registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io, forwardRpc: async request => {
       const { ExternalActionDaemonDispatchRequestSchema } = await import('@happier-dev/protocol/actions');
       const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
-      const result = await executeExternalAction({ actionId: admitted.actionId, envelope: admitted.envelope,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: admitted.actionId, envelope: admitted.envelope,
         principal: admitted.principal, executionAuthorization: admitted.executionAuthorization,
         currentMachineId: machineId, currentInstallationId: installationId, currentServerId: configuration.activeServerId,
         currentServerHttpBaseUrl: serverUrl, currentAccountId: account.id,
@@ -3082,7 +3083,7 @@ describe('managed catalog original Account transport', () => {
               actionId: admitted.actionId, requestId: root.requestId, target: root.target } }),
           'The real UI sealed envelope must open under genuine installed Account material').not.toBeNull();
         }
-        const dispatchOptions = { actionId: admitted.actionId, envelope: admitted.envelope, principal: admitted.principal,
+        const dispatchOptions = { receivingCustody: testAccountActionCustody, actionId: admitted.actionId, envelope: admitted.envelope, principal: admitted.principal,
           executionAuthorization: admitted.executionAuthorization, currentMachineId: target.machineId,
           currentInstallationId: installationId, currentServerId: target.serverId,
           currentServerHttpBaseUrl: serverUrl, currentAccountId: account.id,
@@ -3375,7 +3376,7 @@ describe('managed catalog original Account transport', () => {
         const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
         expect(admitted.executionAuthorization.binding).toMatchObject({ accountId: account.id, custodianAccountId: account.id,
           machineId: target.machineId, accountEncryptionMode: mode });
-        const result = await executeExternalAction({ actionId: admitted.actionId, envelope: admitted.envelope, principal: admitted.principal,
+        const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: admitted.actionId, envelope: admitted.envelope, principal: admitted.principal,
           executionAuthorization: admitted.executionAuthorization, currentMachineId: target.machineId,
           currentInstallationId: installationId, currentServerId: target.serverId, currentServerHttpBaseUrl: serverUrl,
           currentAccountId: account.id, surface: 'ui', signal: new AbortController().signal,
@@ -3571,7 +3572,7 @@ describe('managed catalog original Account transport', () => {
         expect(codec).toMatchObject({ material: { type: 'dataKey' } });
         expect(codec).not.toHaveProperty('credentials');
         admissions++;
-        const result = await executeExternalAction({ actionId: admitted.actionId, envelope: admitted.envelope, principal: admitted.principal,
+        const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: admitted.actionId, envelope: admitted.envelope, principal: admitted.principal,
           executionAuthorization: admitted.executionAuthorization, currentMachineId: target.machineId,
           currentInstallationId: installationId, currentServerId: target.serverId, currentServerHttpBaseUrl: serverUrl,
           currentAccountId: owner.id, signal: new AbortController().signal,
@@ -3728,7 +3729,7 @@ describe('managed catalog original Account transport', () => {
       if (!raw || typeof raw !== 'object' || !('envelope' in raw) || !('executionAuthorization' in raw) || !('principal' in raw)) throw new Error('Missing dispatch');
       const { ExternalActionDaemonDispatchRequestSchema } = await import('@happier-dev/protocol/actions');
       const admitted = ExternalActionDaemonDispatchRequestSchema.parse(raw);
-      admissionResult = await executeExternalAction({ actionId: admitted.actionId, envelope: admitted.envelope, principal: admitted.principal,
+      admissionResult = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: admitted.actionId, envelope: admitted.envelope, principal: admitted.principal,
         executionAuthorization: admitted.executionAuthorization, currentMachineId: controller.machineId, currentInstallationId: controller.installationId,
         currentServerId: configuration.activeServerId, currentServerHttpBaseUrl: serverUrl, currentAccountId: account.id,
         machineAdmission: request.machineAdmission, externalActionMachineRequestPrivateKey: installation.secretKey,
@@ -4053,6 +4054,7 @@ describe('managed catalog original Account transport', () => {
         invoke: (method, input, options) => controllerRpc.invokeLocal(method, input, options) },
       managedMachineAction: native,
       prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+        receivingCustody: testAccountActionCustody,
         machineId: controller.machineId, serverId: configuration.activeServerId, serverBaseUrl: serverUrl,
         resolveCurrentMachineExecutionOriginContext: resolveOrigin, requesterAccountContext: admitted,
         prepareRequesterAccountContext: prepareRequesterContext, daemonWorkSignal: new AbortController().signal }),
@@ -4089,7 +4091,7 @@ describe('managed catalog original Account transport', () => {
     registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io, forwardRpc: async request => {
       const { ExternalActionDaemonDispatchRequestSchema } = await import('@happier-dev/protocol/actions');
       const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
-      const result = await executeExternalAction({ actionId: admitted.actionId, envelope: admitted.envelope,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: admitted.actionId, envelope: admitted.envelope,
         principal: admitted.principal, executionAuthorization: admitted.executionAuthorization,
         currentMachineId: controller.machineId, currentInstallationId: controller.installationId,
         currentServerId: configuration.activeServerId, currentServerHttpBaseUrl: serverUrl, currentAccountId: account.id,
@@ -4399,7 +4401,7 @@ describe('managed catalog original Account transport', () => {
           custodianAccountId: owner.id, restrictedTarget: true, managedAcquireDelegation: true });
       }
       const machineAdmission = request.machineAdmission;
-      const result = await executeExternalAction({ actionId: admitted.actionId, envelope: admitted.envelope,
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: admitted.actionId, envelope: admitted.envelope,
         principal: admitted.principal, executionAuthorization: admitted.executionAuthorization,
         currentMachineId: controller.machineId, currentInstallationId: controller.installationId,
         ...(machineAdmission ? { machineAdmission } : {}),

@@ -63,6 +63,7 @@ import type { StoredCredentials } from '@/persistence';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, createDeploymentCandidatePublicationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { logger } from '@/ui/logger';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const credentialId = '00000000-0000-4000-8000-000000000001';
 const principal = { accountId: 'account-1', principalId: 'principal-1', credentialId,
@@ -104,6 +105,7 @@ function executionAuthorization(actionId: string, envelope: Parameters<typeof co
 
 function owner() {
   return {
+    receivingCustody: testAccountActionCustody,
     currentServerId: binding.serverIdentityId,
     resolveInstallationId: () => 'machine-installation-1',
     verifyExecutionAuthorization: async () => true,
@@ -152,6 +154,7 @@ describe('private external Action origins with the real CLI executor', () => {
       });
       const restore = installAxiosFastifyAdapter({ app, origin: home });
       const prepare = createDaemonApprovalExecutionAuthorizationPreparer({
+        receivingCustody: testAccountActionCustody,
         machineId: target.machineId, serverId: binding.serverIdentityId, serverBaseUrl: home,
         daemonWorkSignal: new AbortController().signal,
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: binding.serverIdentityId }),
@@ -190,6 +193,7 @@ describe('private external Action origins with the real CLI executor', () => {
       });
       const restore = installAxiosFastifyAdapter({ app, origin: home });
       const prepare = createDaemonApprovalExecutionAuthorizationPreparer({
+        receivingCustody: testAccountActionCustody,
         machineId: target.machineId, serverId: binding.serverIdentityId, serverBaseUrl: home,
         daemonWorkSignal: new AbortController().signal,
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: binding.serverIdentityId }),
@@ -243,6 +247,7 @@ describe('private external Action origins with the real CLI executor', () => {
       });
       const restore = installAxiosFastifyAdapter({ app, origin: home });
       const prepare = createDaemonApprovalExecutionAuthorizationPreparer({
+        receivingCustody: testAccountActionCustody,
         machineId: target.machineId, serverId: binding.serverIdentityId, serverBaseUrl: home,
         daemonWorkSignal: new AbortController().signal,
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: binding.serverIdentityId }),
@@ -961,7 +966,13 @@ describe('private external Action origins with the real CLI executor', () => {
       expect(frame?.body).toEqual(update);
       return reply.code(409).send(conflict);
     });
-    const host = { ...owner(), currentServerHttpBaseUrl: serverHttpBaseUrl, resolveEncryption: async () => projectedRoot(rootMaterial), executor: createCliActionExecutorHarness({
+    const encryption = projectedRoot(rootMaterial);
+    const host = { ...owner(), currentServerHttpBaseUrl: serverHttpBaseUrl, resolveEncryption: async () => encryption,
+      receivingCustody: {
+        ...testAccountActionCustody,
+        readInstalledAccountKeys: async () => ({ token: accountToken, encryption: encryption.accountContentEncryption }),
+      },
+      executor: createCliActionExecutorHarness({
       token: accountToken, serverId: binding.serverIdentityId, serverHttpBaseUrl, sessionId: '', mode: 'plain', ctx: null,
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {} }) },
     }, { actionAutomations: createEmptyActionAutomationPort(principal.accountId), ...createAccountServerActionDeps({

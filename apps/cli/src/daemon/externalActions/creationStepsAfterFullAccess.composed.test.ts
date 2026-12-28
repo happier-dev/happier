@@ -11,12 +11,12 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { projectManagedCreationContinuationV1, sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
-import { admitCliReportedAccountMode, readCliInstalledActiveAccountKeys } from '@/api/client/accountModeAdmission';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import type { StoredCredentials } from '@/persistence';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction, type ExternalActionExecutor } from './executeExternalAction';
+import { createInstalledAccountActionCustody } from './installedAccountEncryption';
 import { readOwnInstallationRecipient } from './openInstalledControllerCodec';
 
 const accountId = 'member';
@@ -79,8 +79,7 @@ async function createdComputer() {
         currentServerId: serverIdentityId, externalActionMachineRequestPrivateKey: privateKey,
         // The fixture supplies the Home's answer that the creation is still current.
         verifyExecutionAuthorization: async () => true,
-        readInstalledAccountKeys: () => readCliInstalledActiveAccountKeys(signIn),
-        admitPlainOwnAccount: async () => { await admitCliReportedAccountMode('plain', signIn); },
+        receivingCustody: createInstalledAccountActionCustody(signIn, accountId),
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials: signIn }),
         executor: { execute },
       });

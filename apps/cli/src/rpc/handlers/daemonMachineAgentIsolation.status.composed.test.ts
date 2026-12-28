@@ -35,6 +35,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createAgentIsolationEffectsBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -187,6 +188,7 @@ describe('installed own Machine isolation status admission', () => {
     // As in daemon startup, the receiving Machine opens the signed CALL's sealed requester context itself.
     f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
       stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+      receivingCustody: testAccountActionCustody,
       currentServerId: f.serverId, currentServerHttpBaseUrl: f.serverHttpBaseUrl, executor: receiver,
       resolveTarget: async () => target, externalActionMachineRequestPrivateKey: f.installation.privateKey,
       prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ ...request,
@@ -201,7 +203,7 @@ describe('installed own Machine isolation status admission', () => {
     const app = createDaemonControlApp({ getChildren: () => [], machineId: f.machineId, controlToken: 'fixture-control',
       stopSession: async () => { throw new Error('No process stop expected'); }, spawnSession: async () => { throw new Error('No spawn expected'); },
       requestShutdown() { throw new Error('No shutdown expected'); }, onHappySessionWebhook() {},
-      externalActionApi: { currentServerId: f.serverId, currentAccountId: 'requester', executor: receiver,
+      externalActionApi: { receivingCustody: testAccountActionCustody, currentServerId: f.serverId, currentAccountId: 'requester', executor: receiver,
         verifyPat: async () => { throw new Error('No PAT expected'); }, resolveTarget: async () => target,
         // Root control sends an Action that needs Home's Machine proof through the same signed dispatch as startup.
         executeOriginalAccountAction: request => dispatchOriginalAccountAction({ credentials,
@@ -271,7 +273,7 @@ describe('installed own Machine isolation status admission', () => {
       }
       if (path.endsWith(`/actions/${actionId}`)) {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        const result = await executeExternalAction({ actionId, envelope: request.envelope, executionAuthorization: request.executionAuthorization,
+        const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: request.envelope, executionAuthorization: request.executionAuthorization,
           principal: { accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 }, authority: 'present_user' },
           currentMachineId: f.machineId, currentAccountId: 'requester', currentServerId: f.serverId,
           currentServerHttpBaseUrl: f.serverHttpBaseUrl, currentInstallationId: f.installation.installationId,

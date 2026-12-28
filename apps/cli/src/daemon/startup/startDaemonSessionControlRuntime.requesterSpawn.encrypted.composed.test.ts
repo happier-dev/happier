@@ -49,6 +49,7 @@ import {
 } from '@/persistence';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -302,6 +303,7 @@ it.each(scenarios)(
         randomBytes: nacl.randomBytes,
       });
       const execution = executeExternalAction({
+        receivingCustody: testAccountActionCustody,
         actionId: 'session.spawn_new', envelope,
         principal: ExternalActionAccountServerPrincipalV1Schema.parse({ accountId: 'bob', authentication, authority: 'present_user' }),
         currentMachineId: 'machine', currentServerId: homeId, currentServerHttpBaseUrl: endpoint,

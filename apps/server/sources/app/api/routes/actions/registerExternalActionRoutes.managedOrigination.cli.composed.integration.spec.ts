@@ -121,6 +121,7 @@ import { computeTeamCredentialNativeBindingReadDigestV1 } from '@happier-dev/pro
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -3644,7 +3645,7 @@ describe('ordinary Account managed Action origination', () => {
         });
         const instance = await app(async request => {
             const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
-            const result = await executeExternalAction({ ...dispatch, currentMachineId: guestId,
+            const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, ...dispatch, currentMachineId: guestId,
                 currentAccountId: requester.account.id, currentInstallationId: guestInstallationId, currentServerId: homeId,
                 externalActionMachineRequestPrivateKey: guestKeys.secretKey,
                 verifyExecutionAuthorization: async ({ authorization }) =>

@@ -94,6 +94,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { logger } from '@/ui/logger';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -556,6 +557,7 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
             },
             isApprovalExecutionOriginCurrent: originCurrentness(daemonToken),
             prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+              receivingCustody: testAccountActionCustody,
               machineId: workspace.machineId, serverId: workspace.serverId, serverBaseUrl: 'https://prepare-home.test',
               daemonWorkSignal: new AbortController().signal,
               requesterAccountContext: readRequesterAccountActionContext(carrier) ?? undefined,

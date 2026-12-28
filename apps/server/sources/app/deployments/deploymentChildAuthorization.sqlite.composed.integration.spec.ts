@@ -297,6 +297,7 @@ import { requestOtherComputerSignIn } from '../../../../cli/src/api/accountSignI
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, AccountSignInForOtherComputerOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
+import { testAccountActionCustody } from '../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -7092,7 +7093,7 @@ describe('deployment children retain their controller Action authority', () => {
                             invokeContributedAction: createDaemonExternalActionContributedInvoker({
                                 acquireRuntimeRegistryLease: () => installed.controller.acquireRuntimeRegistry(),
                             }) });
-                    registerExternalActionRpcHandler(receiver, { machineId: f.controller.id, currentServerId: receiverServerId,
+                    registerExternalActionRpcHandler(receiver, { receivingCustody: testAccountActionCustody, machineId: f.controller.id, currentServerId: receiverServerId,
                         currentServerHttpBaseUrl: origin, resolveAccountId: async () => f.controller.accountId,
                         resolveInstallationId: () => f.controller.installationId,
                         externalActionMachineRequestPrivateKey: f.controller.keys.secretKey,

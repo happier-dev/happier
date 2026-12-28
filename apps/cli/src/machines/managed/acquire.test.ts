@@ -145,6 +145,7 @@ import type { StoredCredentials } from '@/persistence';
 import { createManagedPresetHydrator, openManagedPresetCarrier } from './presetHydration';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -3318,7 +3319,7 @@ describe('opaque managed preset admission', () => {
                     externalActionExecutionAuthorization: ownAuthorization, externalActionTarget: target });
             } else if ('credentialId' in identity) {
                 const app = fastify();
-                registerDaemonExternalActionRoute(app, { currentMachineId, currentServerId: 'daemon-local-profile',
+                registerDaemonExternalActionRoute(app, { receivingCustody: testAccountActionCustody, currentMachineId, currentServerId: 'daemon-local-profile',
                     currentServerHttpBaseUrl: 'https://home.example',
                     verifyPat: async () => ({ ok: true, ...patIdentity, authority: 'account_automation', expiresAt: null }),
                     mintExecutionAuthorization: async () => ({ ok: true, authorization }),
@@ -3336,7 +3337,7 @@ describe('opaque managed preset admission', () => {
                     response = http.statusCode === 200 ? { kind: 'response', errorCode: http.json().execution.errorCode }
                         : { kind: 'invalid_request', errorCode: http.json().code };
                 } finally { await app.close(); }
-            } else response = await executeExternalAction({ actionId: 'machines.managed.acquire', envelope, principal,
+            } else response = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: 'machines.managed.acquire', envelope, principal,
                 executionAuthorization: authorization, currentMachineId, currentAccountId: 'owner',
                 currentInstallationId: controller.installationId, currentServerId: 'daemon-local-profile',
                 currentServerHttpBaseUrl: 'https://home.example',

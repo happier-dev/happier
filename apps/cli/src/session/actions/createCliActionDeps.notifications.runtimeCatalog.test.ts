@@ -58,6 +58,7 @@ import { recordPresentUserApprovalV1 } from '@happier-dev/protocol/actions/execu
 import type { ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const accountToken = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
 const systemFetch = globalThis.fetch;
@@ -719,6 +720,7 @@ describe('CLI Notify me host composition', () => {
       handlers: { spawnSession: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'unused' }),
         stopSession: async () => true, requestShutdown: () => {} },
       deps: { currentMachineId: 'notification-machine', externalAction: {
+        receivingCustody: testAccountActionCustody,
         machineId: 'notification-machine', currentServerId: 'notification-home',
         resolveAccountId: async () => 'notification-account',
         resolveInstallationId: () => 'notification-installation', verifyExecutionAuthorization: async () => false,

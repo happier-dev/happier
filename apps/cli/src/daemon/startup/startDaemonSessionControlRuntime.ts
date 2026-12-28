@@ -246,8 +246,7 @@ import {
   ConnectedServiceIdSchema,
   readBuiltInLegacyConnectedAccountServiceKeyIngress,
 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { admitCliReportedAccountMode, readCliInstalledActiveAccountKeys } from '@/api/client/accountModeAdmission';
-import { projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
+import { createInstalledAccountActionCustody, projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
 import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { isVoiceConversationCustodySessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
 import { projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/accountUsage';
@@ -13362,10 +13361,7 @@ export async function startDaemonSessionControlRuntime(
       ? {
           currentServerId: params.serverId,
           get currentServerHttpBaseUrl() { return params.serverBaseUrl; },
-          readInstalledAccountKeys: () => readCliInstalledActiveAccountKeys(params.credentials),
-          admitPlainOwnAccount: async accountId => {
-            if (accountId === externalActionAccountId) await admitCliReportedAccountMode('plain', params.credentials);
-          },
+          receivingCustody: createInstalledAccountActionCustody(params.credentials, externalActionAccountId),
           approvalAcknowledgement: createSignedRootActionApprovalAcknowledgement(),
           invokeResource: async (method, request, context) => {
             const apiMachine = params.getApiMachineForSessions();

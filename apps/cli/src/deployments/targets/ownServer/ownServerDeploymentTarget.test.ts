@@ -175,6 +175,7 @@ import type { DeploymentEnvironmentBackupV1 } from '@happier-dev/deployments/con
 import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
 import { runningDeploymentDigestForEnvironment } from '@/deployments/secrets/environmentSecretAnchor';
 import { environmentSecretMarkFixture, machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -3451,6 +3452,7 @@ describe('own-server target at the Action host boundary', () => {
                                         async invoke() { throw new Error('Preview approval must stay on its installed controller'); } },
                                     actionsSettingsProvider: createActionSettingsProvider({ accountSettings: { ...accountSettings, actionsSettingsV1: reviewPolicy } }),
                                     prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+                                        receivingCustody: testAccountActionCustody,
                                         machineId: 'machine-a', serverId: 'home', serverBaseUrl: serverHttpBaseUrl,
                                         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine-a', serverIdentityId: host.serverId }),
                                         daemonWorkSignal: caller.signal, prepareRequesterAccountContext: ({ authorization: root }) => prepareRequester(root),

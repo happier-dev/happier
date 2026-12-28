@@ -25,6 +25,7 @@ import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inv
 import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/createDaemonMachineAdminAccessRoutes';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
 import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const installedDatabase = vi.hoisted(() => ({ current: null as ReturnType<typeof createInstalledMachineRpcDatabaseBoundary> | null }));
 // Home derives current access from persisted Machine and grant facts. Neither
@@ -57,6 +58,7 @@ it('refuses Can-use Machine administration through real Home before installed ef
   const executor = createCliActionExecutor(executorParams);
   f.machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No Session spawn expected'); },
     stopSession: async () => true, requestShutdown() {} }, { externalActionIngressOwner: {
+      receivingCustody: testAccountActionCustody,
       currentServerId: f.serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId: f.machineId }),
     } });
   const serviceActions = createLocalServiceActionRoutes({ machineId: f.machineId,

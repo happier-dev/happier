@@ -34,6 +34,7 @@ import { registerAccountApiTokenManagementRoutes } from './registerAccountApiTok
 import { registerApiTokenIntrospectionRoute } from './registerApiTokenIntrospectionRoute';
 import { registerExternalActionRoutes } from '../actions/registerExternalActionRoutes';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 type TestRpcHandler = (
     input: unknown,
@@ -184,6 +185,7 @@ describe('protected SDK invocation over HTTP', () => {
         const installationId = crypto.randomUUID();
         let monotonicNow = 0;
         const ingress = {
+            receivingCustody: testAccountActionCustody,
             currentServerId: serverIdentityId,
             currentServerHttpBaseUrl: serverUrl,
             resolveTarget: async () => target,
@@ -195,6 +197,7 @@ describe('protected SDK invocation over HTTP', () => {
             }).executor,
         };
         registerDaemonExternalActionRoute(daemon, {
+            receivingCustody: testAccountActionCustody,
             ...ingress, currentMachineId: target.machineId,
             verifyPat: createDaemonPatVerifier({ accountId: account.id, monotonicNow: () => monotonicNow,
                 introspect: createAccountServerPatIntrospector({ daemonConnectionToken: interactive, serverBaseUrl: serverUrl }),
@@ -207,6 +210,7 @@ describe('protected SDK invocation over HTTP', () => {
         registerExternalActionRpcHandler({
             registerHandler: (method: string, handler: TestRpcHandler) => { handlers.set(method, handler); },
         }, {
+            receivingCustody: testAccountActionCustody,
             ...ingress,
             machineId: target.machineId,
             resolveAccountId: async () => account.id,

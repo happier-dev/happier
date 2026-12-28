@@ -72,6 +72,7 @@ import { readInstallationIdentityIfExistsSync } from '../../../../../../cli/src/
 import { fetchServerFeaturesSnapshot } from '../../../../../../cli/src/features/serverFeaturesClient';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -397,7 +398,7 @@ it.each([
                         ? (selected: StoredCredentials) => daemonExecution(selected) : scopedExecutor;
                     registerExternalActionRpcHandler({ registerHandler: (method, handler) => {
                         if (method === EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1) receivers.set(machine.id, handler);
-                    } }, { machineId: machine.id, currentServerId: server.homeId, currentServerHttpBaseUrl: server.baseUrl,
+                    } }, { receivingCustody: testAccountActionCustody, machineId: machine.id, currentServerId: server.homeId, currentServerHttpBaseUrl: server.baseUrl,
                         resolveAccountId: async () => accountId, resolveInstallationId: () => machine.installationId,
                         externalActionMachineRequestPrivateKey: machine.keys.secretKey, verifyExecutionAuthorization: verify(machine),
                         executor: scopedExecutor(installed), resolveTarget,

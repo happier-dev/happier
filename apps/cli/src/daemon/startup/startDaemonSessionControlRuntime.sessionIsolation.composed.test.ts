@@ -63,6 +63,7 @@ import { createRequesterSessionControlRuntimeFixture } from '../testkit/requeste
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -441,6 +442,7 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
         onTestFinished(() => replayLifetime.abort());
         const resolveOrigin = async () => ({ machineId: 'controller', serverIdentityId: 'srv_home' });
         const prepareApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({
+            receivingCustody: testAccountActionCustody,
             machineId: 'controller', serverId: configuration.activeServerId, serverBaseUrl: serverUrl,
             resolveCurrentMachineExecutionOriginContext: resolveOrigin, daemonWorkSignal: replayLifetime.signal,
             // Match the daemon's admitted requester policy provider: it reads

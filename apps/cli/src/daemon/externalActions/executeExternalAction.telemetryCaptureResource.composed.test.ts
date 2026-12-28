@@ -53,6 +53,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { executeExternalAction } from './executeExternalAction';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationIdentity, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -244,7 +245,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
                 }) };
             } finally { await prepared.dispose(); }
         }
-        const result = await executeExternalAction({ actionId: binding.actionId, envelope, executionAuthorization: authorization,
+        const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: binding.actionId, envelope, executionAuthorization: authorization,
             principal: { accountId: requesterId, authentication: binding.authentication, authority: 'present_user' },
             currentMachineId: machineId, currentAccountId: 'capture-owner', currentInstallationId: installationId,
             currentServerId: serverIdentityId, surface: 'ui', signal,

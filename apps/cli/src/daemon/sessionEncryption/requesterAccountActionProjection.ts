@@ -242,13 +242,21 @@ function readRemoteAssistantContentRefusal(authorization: ExternalActionExecutio
 
 type OpenedOwnApiTokenAccountRoot = Readonly<{ encryption: NonNullable<StoredCredentials['encryption']>; assistant?: true }>;
 
-/** Admit an external call for the installed Account before it can create work or open content. */
+export type ExternalActionReceivingCustody =
+  | Readonly<{
+      kind: 'account';
+      admitPlainOwnAccount: (accountId: string) => Promise<void>;
+      readInstalledAccountKeys: () => Promise<StoredCredentials | undefined>;
+    }>
+  | Readonly<{ kind: 'encrypted-runner' }>
+  | Readonly<{ kind: 'plain-runner' }>;
+
+/** Admit an external call before it can create work or open content. */
 export async function admitOwnAccountAction(input: Readonly<{
   binding: ExternalActionExecutionAuthorizationBindingV1 | undefined;
   requesterAccountId?: string;
   installedAccountId?: string | null;
-  admitPlainOwnAccount?: (accountId: string) => Promise<void>;
-  readInstalledAccountKeys?: () => Promise<StoredCredentials | undefined>;
+  receivingCustody: ExternalActionReceivingCustody;
   accountKeyProofChecked?: true;
   openedCodec?: Readonly<{ provenRequest?: ProvenRequesterRequestV1 }>;
   opened?: Readonly<{ encryption: NonNullable<Awaited<ReturnType<ResolveExternalActionEncryption>>> }>;
@@ -258,21 +266,27 @@ export async function admitOwnAccountAction(input: Readonly<{
   openedByRunnerSession?: true;
   signal?: AbortSignal;
 }>): Promise<OpenedOwnApiTokenAccountRoot | null | undefined> {
-  const { binding, installedAccountId, opened } = input;
+  const { binding, installedAccountId, opened, receivingCustody } = input;
+  if (receivingCustody.kind === 'encrypted-runner') {
+    if (!input.openedByRunnerSession) throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
+    return undefined;
+  }
   if (!binding) {
     const accountId = input.requesterAccountId;
-    if (accountId && accountId === installedAccountId) await input.admitPlainOwnAccount?.(accountId);
+    if (receivingCustody.kind === 'account' && accountId && accountId === installedAccountId) {
+      await receivingCustody.admitPlainOwnAccount(accountId);
+    }
     return undefined;
   }
   const ownAccount = binding.accountId === (installedAccountId ?? binding.custodianAccountId);
   if (ownAccount && binding.accountEncryptionMode !== 'e2ee') {
-    if (binding.accountEncryptionMode === 'plain' || binding.accountId === installedAccountId) {
-      await input.admitPlainOwnAccount?.(binding.accountId);
+    if (receivingCustody.kind === 'account' && (binding.accountEncryptionMode === 'plain' || binding.accountId === installedAccountId)) {
+      await receivingCustody.admitPlainOwnAccount(binding.accountId);
     }
     return undefined;
   }
-  if (binding.accountId === installedAccountId && binding.accountEncryptionMode === 'e2ee' && input.readInstalledAccountKeys) {
-    const installed = await input.readInstalledAccountKeys();
+  if (binding.accountId === installedAccountId && binding.accountEncryptionMode === 'e2ee' && receivingCustody.kind === 'account') {
+    const installed = await receivingCustody.readInstalledAccountKeys();
     if (!installed) return undefined;
     if (binding.homeMcp) {
       const contentRoot = resolveCliAccountScopedCryptoMaterial(installed)?.contentRoot;
@@ -294,7 +308,7 @@ export async function admitOwnAccountAction(input: Readonly<{
         }
       }
     } else {
-      if (input.limitedToken || input.openedByRunnerSession || input.accountKeyProofChecked) return undefined;
+      if (input.limitedToken || input.accountKeyProofChecked) return undefined;
       if (opened?.encryption.accountContentEncryption && opened.encryption.serverIdentityId === binding.serverIdentityId) {
         return 'credentialId' in binding ? { encryption: opened.encryption.accountContentEncryption } : undefined;
       }
@@ -305,8 +319,6 @@ export async function admitOwnAccountAction(input: Readonly<{
   if (!ownAccount || !('credentialId' in binding)
     || binding.homeMcp || binding.sessionActionOrigin || binding.workflowActionOrigin) return undefined;
   if (input.limitedToken) return undefined;
-  // A Runner seals its key only to the Account, so a sender who has it holds the Account's keys: a full token.
-  if (input.openedByRunnerSession && binding.custodianAccountId === binding.accountId && !isApiTokenGrantRestrictedV1(binding.grant)) return undefined;
   if (binding.custodianAccountId !== binding.accountId || binding.accountEncryptionMode !== 'e2ee'
     || isApiTokenGrantRestrictedV1(binding.grant) || !opened?.encryption.accountContentEncryption
     || opened.encryption.serverIdentityId !== binding.serverIdentityId) return null;

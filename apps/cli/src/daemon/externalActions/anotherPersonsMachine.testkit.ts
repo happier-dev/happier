@@ -35,6 +35,7 @@ import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '.
 import { executeExternalAction } from './executeExternalAction';
 import { readOwnInstallationRecipient } from './openInstalledControllerCodec';
 import { createDaemonExternalActionExecution, createRequesterAccountOperationContext } from './execution';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const endpoint = 'http://carried-ask.test';
 export const homeId = 'srv_carried_ask';
@@ -224,7 +225,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
       });
       /** The signed request enters where the Home hands it to this daemon. */
       const deliver = async ({ actionId, authorization, envelope, material }: SealedDecision): Promise<unknown> => {
-        const received = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+        const received = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope, executionAuthorization: authorization,
           principal: { accountId: signerId, authority: 'present_user', authentication },
           currentMachineId: machineId, currentServerId: serverId, currentServerHttpBaseUrl: endpoint, currentAccountId: custodianId,
           currentInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,

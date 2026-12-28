@@ -158,6 +158,7 @@ import { rebindRequesterAccountActionContext } from '../sessionEncryption/reques
 import { createManagedPresetHydrator } from '@/machines/managed/presetHydration';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -1211,6 +1212,7 @@ describe('daemon managed Machine Action factory', () => {
             }) } }, { actionAutomations: createEmptyActionAutomationPort(principal.accountId),
             managedMachineAction: adapter(true, undefined, undefined, keys.secretKey) });
         registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+            receivingCustody: testAccountActionCustody,
             machineId: 'controller', currentServerId: configuration.activeServerId, currentServerHttpBaseUrl: serverUrl,
             resolveAccountId: async () => 'account', resolveInstallationId: () => 'installation',
             externalActionMachineRequestPrivateKey: keys.secretKey,
@@ -2612,7 +2614,7 @@ describe('daemon managed Machine Action factory', () => {
         let executor: ReturnType<typeof createCliActionExecutor> | undefined;
         const resolveOrigin = createCurrentMachineExecutionOriginContextResolver({ serverUrl, resolveCurrentMachineId: () => 'controller' });
         const execution = operations.observeExecution({ actionId: 'machines.managed.acquire', input, actionRequestId: 'voice-acquire', execute: async operation => {
-            const prepareApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({ machineId: 'controller',
+            const prepareApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId: 'controller',
                 serverId: configuration.activeServerId, serverBaseUrl: serverUrl, resolveCurrentMachineExecutionOriginContext: resolveOrigin,
                 daemonWorkSignal: operation.signal,
                 prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ ...request,
@@ -3816,6 +3818,7 @@ describe('daemon managed Machine Action factory', () => {
             const app = createDaemonControlApp({ getChildren: () => [], machineId: 'controller', controlToken: 'parity-control',
                 stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
                 requestShutdown: () => {}, onHappySessionWebhook: () => {}, externalActionApi: {
+                    receivingCustody: testAccountActionCustody,
                     currentServerId: configuration.activeServerId, executor: receiver,
                     verifyPat: async () => { throw new Error('Stored Account ingress must not use PAT admission'); },
                     resolveTarget: createDaemonExternalActionTargetResolver({ credentials: accountCredentials, serverApiUrl: serverUrl }),
