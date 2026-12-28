@@ -303,16 +303,21 @@ describe('runOpenSshRemoteCommand', () => {
 
 describe('transferOpenSshFile', () => {
   it.each([
-    ['upload', ['/work/home.tar', 'dev@example.test:/tmp/home.tar']],
-    ['download', ['dev@example.test:/tmp/home.tar', '/work/home.tar']],
-  ] as const)('runs an asynchronous bounded %s transfer in the canonical direction', async (direction, endpoints) => {
+    ['upload', 'dev@2001:db8::7', '/work/home.tar', 'dev@[2001:db8::7]:/tmp/home.tar'],
+    ['download', 'dev@2001:db8::7', '/work/home.tar', 'dev@[2001:db8::7]:/tmp/home.tar'],
+    ['download', '::1', '/work/home.tar', '[::1]:/tmp/home.tar'],
+    ['upload', 'dev@[2001:db8::7]', '/work/home.tar', 'dev@[2001:db8::7]:/tmp/home.tar'],
+    ['upload', 'dev@example.test', '/work/home.tar', 'dev@example.test:/tmp/home.tar'],
+    ['download', 'dev@192.0.2.7', 'C:\\work\\home.tar', 'dev@192.0.2.7:/tmp/home.tar'],
+  ] as const)('runs an asynchronous %s to or from %s', async (direction, target, localPath, remoteOperand) => {
     const child = createFakeChild();
     spawn.mockReturnValue(child);
     const pending = transferOpenSshFile({
       direction,
-      target: 'dev@example.test',
-      localPath: '/work/home.tar',
+      target,
+      localPath,
       remotePath: '/tmp/home.tar',
+      port: 2222,
       knownHostsMode: 'system',
       auth: { mode: 'agent' },
     });
@@ -322,7 +327,8 @@ describe('transferOpenSshFile', () => {
 
     await expect(pending).resolves.toBeUndefined();
     const argv = spawn.mock.calls[0]?.[1] as string[];
-    expect(argv.slice(-2)).toEqual(endpoints);
+    expect(argv.slice(-2)).toEqual(direction === 'upload' ? [localPath, remoteOperand] : [remoteOperand, localPath]);
+    expect(argv.slice(argv.indexOf('-P'), argv.indexOf('-P') + 2)).toEqual(['-P', '2222']);
     expect(argv).not.toContain('-r');
   });
 

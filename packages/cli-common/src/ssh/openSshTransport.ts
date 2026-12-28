@@ -1,3 +1,5 @@
+import { isIPv6 } from 'node:net';
+
 import { parseTimeoutSeconds } from './keyscanInvocation.js';
 import { buildSshAskpassEnv } from './sshAskpass.js';
 import { SSH_COMMAND_FAILURE_MESSAGES, type SshCommandFailureCode } from '@happier-dev/protocol/ssh/commandFailure';
@@ -210,10 +212,13 @@ export function buildOpenScpCommand(params: Readonly<{
     portFlag: '-P',
   });
 
+  const { username, host } = parseSshTarget(target);
+  const remoteTarget = isIPv6(host) ? buildSshTarget({ username, host: `[${host}]` }) : target;
+  const remoteOperand = `${remoteTarget}:${params.remotePath}`;
   const direction = params.direction ?? 'upload';
   const endpoints = direction === 'upload'
-    ? [params.localPath, `${target}:${params.remotePath}`]
-    : [`${target}:${params.remotePath}`, params.localPath];
+    ? [params.localPath, remoteOperand]
+    : [remoteOperand, params.localPath];
   return {
     command: params.scpBin,
     args: [...args, ...(params.preserveAttributes ? ['-p'] : []), ...(params.recursive === false ? [] : ['-r']), ...endpoints],
