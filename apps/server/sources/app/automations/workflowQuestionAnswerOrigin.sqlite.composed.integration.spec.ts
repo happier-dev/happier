@@ -69,7 +69,8 @@ let harness: LightSqliteHarness;
 beforeAll(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: "happier-workflow-answer-", initAuth: true,
         initEncrypt: false, initFiles: false });
-    harness.resetEnv({ HAPPIER_SERVER_IDENTITY_ID: sessionLifecycleTestServerId });
+    harness.resetEnv({ HAPPIER_SERVER_IDENTITY_ID: sessionLifecycleTestServerId,
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
 }, 120_000);
 afterAll(async () => await harness?.close());
 afterEach(() => {
@@ -97,6 +98,7 @@ it.each(["workflow", "reconnected workflow", "person"] as const)("%s answers a y
     } } });
     await db.accessKey.create({ data: { accountId, sessionId, machineId, data: "fixture-access" } });
     const credentials = { token: "fixture-token", encryption: null } as const;
+    const serverHttpBaseUrl = "https://answer.test";
     const metadata = createTestMetadata({ path: "/repo", machineId });
     const host = openQuestionHost(sessionId, accountId);
     const signal = new AbortController().signal;
@@ -151,7 +153,7 @@ it.each(["workflow", "reconnected workflow", "person"] as const)("%s answers a y
     if (!cause) throw new Error("Expected initial attention Run");
 
     const registerDelivery = (target: ReturnType<typeof openQuestionHost>) => registerSessionQuestionAnswerDelivery({
-        store: target.requestStore, sessionId, signal, serverUrl: "https://answer.test", targetMachineId: machineId,
+        store: target.requestStore, sessionId, signal, serverUrl: serverHttpBaseUrl, targetMachineId: machineId,
         readCredentials: async () => credentials, readAdmittedCause: async () => undefined,
         machineAdmissionTransport: async request => {
             if (request.v !== 1) throw new Error("Expected the primary Session input");
@@ -167,7 +169,8 @@ it.each(["workflow", "reconnected workflow", "person"] as const)("%s answers a y
                 id: "first-question", turnId, approved: true, answers: { revision: ["main"] },
             }, person);
         } else {
-            const cli = createCliActionDeps({ credentials, token: credentials.token, sessionId, mode: "plain", ctx: null });
+            const cli = createCliActionDeps({ credentials, token: credentials.token, sessionId, mode: "plain", ctx: null,
+                serverId: sessionLifecycleTestServerId, serverHttpBaseUrl });
             const profile = ApprovalProfileV1Schema.parse({ id: "attention", name: "Attention", actions: {
                 "session.user_action.answer": { sessionAttention: { allowedAttentionKinds: ["decision"], allowDanger: false } },
             } });
@@ -192,14 +195,15 @@ it.each(["workflow", "reconnected workflow", "person"] as const)("%s answers a y
                         approvalProfileId: profile.id, approvalProfile: { profile, resolution: { status: "available", requestedId: profile.id } } }),
                 },
             });
-            await expect(coordinator.run({ runId: run.id,
+            const outcome = await coordinator.run({ runId: run.id,
                 definition: { version: 1, inputs: [], blocks: [{ kind: "action", id: blockId, actionId: "session.user_action.answer",
                     input: { sessionId: { kind: "literal", value: sessionId }, turnId: { kind: "literal", value: turnId },
                         requestId: { kind: "literal", value: "first-question" },
                         answers: { kind: "literal", value: [{ question: "revision", values: ["main"] }] } } }] },
                 inputs: {}, automationCause: cause, executionTarget: { kind: "detached_run" },
                 authorization: { principal: { kind: "host" }, admittedPermissionCeiling: "default" },
-            })).resolves.toMatchObject({ state: "succeeded" });
+            });
+            expect(outcome, JSON.stringify(outcome)).toMatchObject({ state: "succeeded" });
             expect(wireActionRequestId).toBe(`${run.id}/answer-attempt-0/2`);
         }
         expect(host.readState().completedRequests?.["first-question"]).toMatchObject({ status: "approved" });
