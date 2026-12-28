@@ -56,6 +56,35 @@ describe('stored template preparation', () => {
         expect(prepared.connectToServices).toEqual(['app', 'cache']);
     });
 
+    it.each([
+        { fixed: 'external', reverse: false },
+        { fixed: 'external', reverse: true },
+        { fixed: 'bound', reverse: false },
+        { fixed: 'bound', reverse: true },
+    ])('adds distinct private and $fixed mounts with reversed definitions: $reverse', ({ fixed, reverse }) => {
+        const existing = current();
+        const fixedId = fixed === 'external' ? 'data-2' : 'archive';
+        const fixedDefinition = fixed === 'external' ? { external: true } : {};
+        const definitions = [['data', {}], [fixedId, fixedDefinition]] as const;
+        const prepared = prepareDeploymentTemplateInstantiationV1({
+            template: { ...template, volumes: [...template.volumes,
+                { ...template.volumes[0]!, id: fixedId, target: '/archive' }] },
+            templateRef, intent: 'add', bindings: [binding],
+            current: { ...existing, source: { ...existing.source, volumes: { data: {} } } },
+            source: {
+                services: { db: { ...source.services.db, volumes: [...source.services.db.volumes, `${fixedId}:/archive`] } },
+                volumes: Object.fromEntries(reverse ? [...definitions].reverse() : definitions),
+            },
+            ...(fixed === 'bound' ? { volumeBindings: [{ templateVolumeId: fixedId, source: 'data-2' }] } : {}),
+        });
+        expect(prepared.template.installation?.ordinal).toBe(3);
+        expect(JSON.parse(prepared.document)).toMatchObject({
+            services: { 'db-3': { volumes: ['data-3:/var/lib/postgresql/data', 'data-2:/archive'] } },
+            volumes: { data: {}, 'data-2': fixedDefinition, 'data-3': {} },
+        });
+        expect(prepared.template.volumes?.map(volume => volume.id)).toEqual(['data-3', 'data-2']);
+    });
+
     it('uses reviewed volume names in Compose mounts and retained backup metadata', () => {
         const prepared = prepareDeploymentTemplateInstantiationV1({ template, templateRef, source,
             bindings: [binding], volumeBindings: [{ templateVolumeId: 'data', source: 'application-data' }] });
@@ -559,6 +588,23 @@ function preparePostgresUpdate(
 }
 
 describe('PostgreSQL catalog updates', () => {
+    it('refuses a new fixed volume that would alias a private volume in a pinned installation', () => {
+        const input = { template, templateRef, source, bindings: [binding] };
+        const first = savePostgresPreparation(prepareDeploymentTemplateInstantiationV1(input));
+        const installed = savePostgresPreparation(prepareDeploymentTemplateInstantiationV1({
+            ...input, intent: 'add', current: first,
+        }), first.content);
+        expect(installed.content.template?.installation?.ordinal).toBe(2);
+
+        expect(() => preparePostgresUpdate({
+            ...input, bindings: [], templateRef: { ...templateRef, version: '2' },
+            source: {
+                services: { db: { ...source.services.db, volumes: [...source.services.db.volumes, 'data-2:/archive'] } },
+                volumes: { data: {}, 'data-2': { external: true } },
+            },
+        }, installed)).toThrowError(expect.objectContaining({ code: 'template_resource_conflict' }));
+    });
+
     it('previews and saves the next image on database-2, preserving the identical incumbent, local edits and saved bindings', async () => {
         const app = await packagedPostgres();
         const originalRef = { ...templateRef, itemId: 'postgresql' };
