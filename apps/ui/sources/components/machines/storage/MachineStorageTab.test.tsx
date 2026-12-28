@@ -1556,12 +1556,14 @@ describe('MachineStorageTab', () => {
     it.each([
         { threshold: { freeFraction: 0.05 }, free: 80 * GB, total: 1_000 * GB, full: false, volumeId: 'mac' },
         { threshold: { freeFraction: 0.2 }, free: 150 * GB, total: 1_000 * GB, full: true, volumeId: 'mac' },
-        { threshold: { freeBytes: 100 * GB }, free: 80 * GB, total: 500 * GB, full: true, volumeId: 'work' },
+        { threshold: { freeBytes: 100 * GB }, free: 10 * GB, total: 100 * GB, full: true, volumeId: 'work', afterCleanup: '35 GB' },
+        { threshold: { freeBytes: 100 * GB }, free: 10 * GB, total: 30 * GB, full: true, volumeId: 'work', afterCleanup: '30 GB' },
         { threshold: { freeBytes: 100 * GB }, free: 150 * GB, total: 2_000 * GB, full: false, volumeId: 'mac' },
         { threshold: { freeFraction: 0.1 }, free: 80 * GB, total: 1_000 * GB, full: true, volumeId: 'mac' },
-    ])('reviews the selected disk using its configured threshold $threshold and always preselects Trash', async ({ threshold, free, total, full, volumeId }) => {
+    ])('reviews the selected disk using its configured threshold $threshold and always preselects Trash', async ({ threshold, free, total, full, volumeId, afterCleanup }) => {
         const ref = { itemId: 'cache', path: volumeId === 'work' ? '/Volumes/Work/cache' : '/Users/leeroy/cache' };
-        const pile = { count: 1, freesBytes: GB, droppedSinceLastView: [] };
+        const reclaimable = volumeId === 'work' ? 25 * GB : GB;
+        const pile = { count: 1, freesBytes: reclaimable, droppedSinceLastView: [] };
         const summary = { ...SUMMARY, pile, volumes: SUMMARY.volumes.map(volume => volume.volume.volumeId === volumeId
             ? { ...volume, totalBytes: total, freeBytes: free } : volume) };
         const own = machine();
@@ -1570,7 +1572,7 @@ describe('MachineStorageTab', () => {
             if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return summary;
             if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [resolved(ref)], summary: pile };
             if (method === RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return { items: [{ ref: resolved(ref), expect: 'checked', verdict: 'safe',
-                reason: { code: 'rebuilds' }, size: size(GB), absorbs: [] }], staying: [], countedOnceBytes: 0, totalFreesBytes: GB,
+                reason: { code: 'rebuilds' }, size: size(reclaimable), absorbs: [] }], staying: [], countedOnceBytes: 0, totalFreesBytes: reclaimable,
                 trashVolumes: [{ volumeId, trashAvailable: true }] };
             return undefined;
         });
@@ -1587,6 +1589,11 @@ describe('MachineStorageTab', () => {
         // What moves now leaves the Trash after the machine's own number of days: a day, never "on when it empties".
         if (full) expect(where.props.subtitle).toBe(t('machineStorage.review.whereTrashFullRebuild', { volume: label, date: formatStorageDay(Date.now() + 7 * 86_400_000) }));
         expect(sheet.getTextContent()).toContain(t('machineStorage.review.moveToTrash', { count: 1 }));
+        if (afterCleanup) {
+            expect(sheet.findByTestId('machine-storage-volume-work-after')).not.toBeNull();
+            expect(sheet.getTextContent()).toContain(t('machineStorage.volumes.afterCleanupFree', { free: afterCleanup }));
+            expect(sheet.getTextContent()).not.toContain(t('machineStorage.volumes.inPile'));
+        }
     });
 
     it('queries unfiltered Large files, optional sizes and Old whole-day ages through the real scan Action, retaining values on invalid or canceled input', async () => {
