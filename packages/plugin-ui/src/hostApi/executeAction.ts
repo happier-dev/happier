@@ -152,6 +152,7 @@ export function useExecutePluginAction(
     setExecutionRecord({ token: bindingToken, execution: { status: 'pending' } });
 
     let settled: PluginActionExecution<JsonValue>;
+    let requestId: string | undefined;
     try {
       // `null` is an explicit author value (for example, a form clearing an
       // initially bound payload). An omitted value must stay omitted so the
@@ -161,7 +162,6 @@ export function useExecutePluginAction(
       // intentionally absent.
       const actionInput = overrideInput === undefined ? input : overrideInput;
       const executeAction = hostApi.executeAction as PluginUiActionExecutionWithOptionalInput;
-      let requestId: string | undefined;
       const result = await executeAction(action, actionInput, {
         ...options,
         onIssued: (issuedRequestId) => {
@@ -171,7 +171,11 @@ export function useExecutePluginAction(
       });
       settled = { ...settledFromResult(result), ...(requestId === undefined ? {} : { requestId }) };
     } catch (error) {
-      settled = projectPluginActionRejectionV1<JsonValue>(error, translateRef.current);
+      const rejection = projectPluginActionRejectionV1<JsonValue>(error, translateRef.current);
+      settled = (rejection.status === 'error' || rejection.status === 'outcomeUnknown')
+        && rejection.requestId === undefined && requestId !== undefined
+        ? { ...rejection, requestId }
+        : rejection;
     }
 
     if (pendingRef.current === pending) pendingRef.current = null;

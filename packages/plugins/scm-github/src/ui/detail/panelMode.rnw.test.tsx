@@ -989,7 +989,11 @@ describe('the GitHub detail as Triage panels', () => {
     await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Details' })); });
     expect(document.body.textContent).toContain('plugin_surface_action_projection_unavailable');
     expect(document.body.textContent).toContain(`retryable=${retryable}`);
-    expect(document.body.textContent).not.toContain('Request ID');
+    const details = document.body.textContent ?? '';
+    const requestIds = details.match(/plugin-ui-request-[0-9]+-[0-9]+/g) ?? [];
+    expect(requestIds.length).toBeGreaterThan(1);
+    expect(new Set(requestIds).size).toBe(requestIds.length);
+    expect(details.match(/Request ID/g)).toHaveLength(1);
     const retry = await detail.queryByRole('button', { name: 'Retry' });
     expect(retry !== undefined).toBe(retryable);
     if (retry !== undefined) {
