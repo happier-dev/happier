@@ -1,14 +1,15 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
-import { PanResponder, type GestureResponderEvent, type LayoutChangeEvent, type PanResponderGestureState } from 'react-native';
+import { Animated, Dimensions, PanResponder, StyleSheet, TextInput, type GestureResponderEvent, type LayoutChangeEvent, type PanResponderGestureState } from 'react-native';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
+import { CustomModal } from '../CustomModal';
 import { ModalCardFrame } from './ModalCardFrame';
 import { resolveSheetDragRelease, SheetDismissProvider, useSheetDrag } from './sheetDragDismiss';
 
 import { installModalComponentCommonModuleMocks } from '../modalComponentTestHelpers';
 
 installModalComponentCommonModuleMocks({
-    reactNative: async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
     text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key: string) => key }),
 });
 
@@ -54,6 +55,72 @@ describe('sheet drag to dismiss', () => {
         } finally {
             await hook.unmount();
             create.mockRestore();
+        }
+    });
+
+    it.each([false, true])('restores a guarded phone sheet after a refused swipe (reduced motion: %s)', async (reducedMotion) => {
+        setReducedMotionPreferenceOverride(reducedMotion);
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const create = vi.spyOn(PanResponder, 'create');
+        // Complete the platform animation in the renderer, which has no native animation driver.
+        const timing = vi.spyOn(Animated, 'timing').mockImplementation((value, options) => ({
+            start: callback => {
+                if (typeof options.toValue === 'number' && value instanceof Animated.Value) value.setValue(options.toValue);
+                callback?.({ finished: true });
+            },
+            stop: () => {},
+            reset: () => {},
+        }));
+        const close = vi.fn();
+        const guard = vi.fn<() => Promise<boolean>>()
+            .mockResolvedValueOnce(false)
+            .mockRejectedValueOnce(new Error('Dismissal unavailable'))
+            .mockResolvedValueOnce(true);
+        function Draft() {
+            const [value, setValue] = React.useState('');
+            return <TextInput testID="credential-draft" value={value} onChangeText={setValue} />;
+        }
+
+        try {
+            const screen = await renderScreen(<CustomModal
+                config={{ id: 'phone-sheet', type: 'custom', component: Draft, onDismissRequest: guard,
+                    chrome: { kind: 'card', title: 'Credential', phonePresentation: 'sheet', testID: 'credential-sheet' } }}
+                visible onClose={close}
+            />);
+            await act(async () => screen.changeTextByTestId('credential-draft', 'Unsaved value'));
+            expect(screen.findByTestId('credential-sheet.grabber')).not.toBeNull();
+            const frame = screen.findHostByTestId('credential-sheet')!;
+            const offset = (StyleSheet.flatten(frame.props.style)?.transform as
+                Array<{ translateY?: { __getValue(): number } }> | undefined)?.at(-1)?.translateY;
+            expect(offset).toBeInstanceOf(Animated.Value);
+            const readOffset = () => offset!.__getValue();
+            const event = {} as GestureResponderEvent;
+            const gesture: PanResponderGestureState = {
+                stateID: 1, moveX: 0, moveY: 0, x0: 0, y0: 0,
+                dx: 0, dy: 240, vx: 0, vy: 1, numberActiveTouches: 1, _accountsForMovesUpTo: 0,
+            };
+            const responder = create.mock.calls.map(([config]) => config)
+                .find(config => config.onMoveShouldSetPanResponder?.(event, gesture));
+            expect(responder).toBeDefined();
+            const swipe = () => act(async () => {
+                responder!.onPanResponderMove?.(event, gesture);
+                expect(readOffset()).toBe(240);
+                responder!.onPanResponderRelease?.(event, gesture);
+            });
+
+            for (let refusal = 0; refusal < 2; refusal++) {
+                await swipe();
+                expect(readOffset()).toBe(0);
+                expect(screen.findByTestId('credential-draft')?.props.value).toBe('Unsaved value');
+                expect(close).not.toHaveBeenCalled();
+            }
+            await swipe();
+            expect(close).toHaveBeenCalledOnce();
+        } finally {
+            timing.mockRestore();
+            create.mockRestore();
+            dimensions.mockRestore();
+            setReducedMotionPreferenceOverride(null);
         }
     });
 

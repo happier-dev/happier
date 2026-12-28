@@ -12,12 +12,13 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
  * draws the grabber and follows the finger only when one is provided, so a grabber always means the
  * gesture works. Escape, the scrim and Back keep closing it as before.
  */
-const SheetDismissContext = React.createContext<(() => void) | null>(null);
+type SheetDismiss = () => unknown;
+const SheetDismissContext = React.createContext<SheetDismiss | null>(null);
 const BottomSheetContext = React.createContext(false);
 
 export function SheetDismissProvider(props: Readonly<{
     isBottomSheet: boolean;
-    onDismiss: (() => void) | null;
+    onDismiss: SheetDismiss | null;
     children: React.ReactNode;
 }>): React.ReactElement {
     return (
@@ -31,7 +32,7 @@ export function useIsBottomSheet(): boolean {
     return React.useContext(BottomSheetContext);
 }
 
-export function useSheetDismiss(): (() => void) | null {
+export function useSheetDismiss(): SheetDismiss | null {
     return React.useContext(SheetDismissContext);
 }
 
@@ -56,7 +57,7 @@ export function resolveSheetDragRelease(input: Readonly<{ translationY: number; 
  * `headAtRest`: a head that scrolls with the body (a phone flow sheet) takes the sheet down from its own words too,
  * but only a downward drag while the body is at its top (`headPanHandlers`); any other drag there scrolls.
  */
-export function useSheetDrag(onDismiss: (() => void) | null, headAtRest?: () => boolean) {
+export function useSheetDrag(onDismiss: SheetDismiss | null, headAtRest?: () => boolean) {
     const reducedMotion = useReducedMotionPreference();
     const onDismissRef = React.useRef(onDismiss);
     onDismissRef.current = onDismiss;
@@ -72,6 +73,17 @@ export function useSheetDrag(onDismiss: (() => void) | null, headAtRest?: () => 
     const onLayout = React.useCallback((event: LayoutChangeEvent) => { height.current = event.nativeEvent.layout.height; }, []);
     const headAtRestRef = React.useRef(headAtRest);
     headAtRestRef.current = headAtRest;
+    const settle = React.useCallback(() => {
+        if (reducedMotionRef.current) {
+            offset.setValue(0);
+        } else {
+            const animation = Animated.timing(offset, { toValue: 0, duration: motionTokens.durationMs.fast, useNativeDriver: Platform.OS !== 'web' });
+            settleAnimationRef.current = animation;
+            animation.start(() => {
+                if (settleAnimationRef.current === animation) settleAnimationRef.current = null;
+            });
+        }
+    }, [offset]);
     // Only a sheet whose head scrolls (`headAtRest` given) has a second responder; every other sheet keeps the one.
     const hasScrollingHead = headAtRest !== undefined;
     const createDrag = React.useCallback((scrolledHead: boolean) => PanResponder.create({
@@ -90,25 +102,19 @@ export function useSheetDrag(onDismiss: (() => void) | null, headAtRest?: () => 
             const release = resolveSheetDragRelease({ translationY: gesture.dy, velocityY: gesture.vy, sheetHeightPx: height.current });
             const dismiss = onDismissRef.current;
             if (release === 'dismiss' && dismiss) {
-                dismiss();
+                void Promise.resolve(dismiss()).then(decision => {
+                    if (decision === false) settle();
+                }, settle);
                 return;
             }
-            if (reducedMotionRef.current) {
-                offset.setValue(0);
-            } else {
-                const animation = Animated.timing(offset, { toValue: 0, duration: motionTokens.durationMs.fast, useNativeDriver: Platform.OS !== 'web' });
-                settleAnimationRef.current = animation;
-                animation.start(() => {
-                    if (settleAnimationRef.current === animation) settleAnimationRef.current = null;
-                });
-            }
+            settle();
         },
         onPanResponderTerminate: () => {
             settleAnimationRef.current?.stop();
             settleAnimationRef.current = null;
             offset.setValue(0);
         },
-    }), [offset]);
+    }), [offset, settle]);
     const handlers = React.useMemo(() => createDrag(false), [createDrag]);
     const headHandlers = React.useMemo(() => hasScrollingHead ? createDrag(true) : null, [createDrag, hasScrollingHead]);
     return { offset, panHandlers: handlers.panHandlers, headPanHandlers: headHandlers?.panHandlers ?? null, onLayout };

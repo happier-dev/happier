@@ -170,7 +170,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
     const { phoneSheet, phoneFullscreen } = presentation;
     // A card hung from its trigger closes like every popover (outside press, Escape, its own Done), so it draws no ×.
     // A flow sheet keeps its head's × wherever it hangs (DESIGN.md "Flow surfaces").
-    const renderModal = (sharedDismiss: () => void) => {
+    const renderModal = (sharedDismiss: () => unknown) => {
         const frame = (style?: React.ComponentProps<typeof ModalCardFrame>['style'], closeButton = true) => <><ModalCardFrame
             contentReady={chrome?.contentReady}
             framed={chrome !== null}
@@ -245,7 +245,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
     };
     return <ModalCommands bridge={config.commandBridge} commands={dismissible
         ? [{ key: 'close', title: t('common.close'), invoke: handleSharedDismiss }] : []}>
-        {invoke => renderModal(() => { void invoke('close'); })}
+        {invoke => renderModal(() => invoke('close'))}
     </ModalCommands>;
 }
 

@@ -75,7 +75,7 @@ function isInsideWebModalCardBoundary(target: EventTarget | null): boolean {
 
 interface BaseModalProps {
     visible: boolean;
-    onClose?: () => void;
+    onClose?: () => unknown;
     /**
      * Escape and the hardware back step back instead of closing: a sheet that pushed a view inside itself
      * returns to the view under it. The scrim and the sheet's drag still close it (`onClose`).
