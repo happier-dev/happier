@@ -8,6 +8,9 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Message kinds that carry or edit what a sender wrote; Slack's own notices and deletes are not input. */
+const INPUT_SUBTYPES: readonly unknown[] = [undefined, 'message_changed', 'bot_message', 'file_share', 'thread_broadcast'];
+
 function timestamp(value: unknown): value is string {
   return typeof value === 'string' && /^\d+\.\d+$/.test(value);
 }
@@ -40,7 +43,7 @@ export function readSlackMessageCallback(payload: unknown, identity: Pick<SlackI
     || typeof payload.event_id !== 'string' || !payload.event_id || !isRecord(payload.event)) return null;
   const event = payload.event;
   if ((event.type !== 'message' && event.type !== 'app_mention') || typeof event.channel !== 'string'
-    || event.subtype === 'message_deleted') return null;
+    || !INPUT_SUBTYPES.includes(event.subtype)) return null;
   return { event, channelId: event.channel, eventId: payload.event_id };
 }
 
@@ -52,8 +55,6 @@ export function mapSlackMessageCallbackToIngress(input: Readonly<{
   if (callback.channelId !== channel.id) return null;
   const { event, eventId } = callback;
   const edited = event.subtype === 'message_changed';
-  if (!edited && event.subtype !== undefined
-    && event.subtype !== 'bot_message' && event.subtype !== 'file_share' && event.subtype !== 'thread_broadcast') return null;
   const message = edited && isRecord(event.message) ? event.message : event;
   if (!timestamp(message.ts)) return null;
   const providerTimestamp = Math.floor(Number(message.ts) * 1_000);

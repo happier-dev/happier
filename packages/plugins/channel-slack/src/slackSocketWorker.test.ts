@@ -52,11 +52,12 @@ function httpBoundary(channelResults: readonly Readonly<{ status: number; body: 
 }
 
 describe('Slack Socket Mode worker', () => {
-  it('acknowledges a delete from an unavailable channel and continues to admit messages', async () => {
-    const deleted = { ...envelope, envelope_id: 'envelope-delete', payload: { ...envelope.payload, event_id: 'EvDelete',
-      event: { type: 'message', subtype: 'message_deleted', channel: 'C2', deleted_ts: '1700000000.000002' },
-    } };
-    const boundary = socketBoundary([hello, deleted, envelope, { type: 'disconnect', reason: 'refresh_requested' }]);
+  it.each([
+    ['delete', { type: 'message', subtype: 'message_deleted', channel: 'C2', deleted_ts: '1700000000.000002' }],
+    ['join notice', { type: 'message', subtype: 'channel_join', channel: 'C2', user: 'U2', text: '<@U2> has joined the channel', ts: '1700000000.000002' }],
+  ])('acknowledges a %s from an unavailable channel and continues to admit messages', async (_name, event) => {
+    const ignored = { ...envelope, envelope_id: 'envelope-ignored', payload: { ...envelope.payload, event_id: 'EvIgnored', event } };
+    const boundary = socketBoundary([hello, ignored, envelope, { type: 'disconnect', reason: 'refresh_requested' }]);
     const http = httpBoundary();
     const request = http.request.getMockImplementation()!;
     const channels: string[] = [];
@@ -75,7 +76,7 @@ describe('Slack Socket Mode worker', () => {
     await expect(worker.result).resolves.toEqual({ kind: 'stopped' });
     expect(channels).toEqual(['C1']);
     expect(admissions).toMatchObject([{ entry: { observation: { observation: { message: { text: 'hello' } } } } }]);
-    expect(boundary.sent).toEqual(['envelope-delete', 'envelope-1'].map(envelope_id => ({
+    expect(boundary.sent).toEqual(['envelope-ignored', 'envelope-1'].map(envelope_id => ({
       kind: 'text', text: JSON.stringify({ envelope_id }),
     })));
   });
