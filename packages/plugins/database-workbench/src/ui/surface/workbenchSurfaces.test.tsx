@@ -771,6 +771,14 @@ describe('Database workbench surfaces', () => {
       ...descriptor, label: 'Shared billing database',
       target: { kind: 'connection' as const, ownerAccountId: 'owner-account', connectionId: 'billing' },
     };
+    const environment = { ...descriptor, label: 'Linked Environment database', target: {
+      kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+      deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev',
+    } } as const;
+    const saved = { ...shared, label: 'First personal connection', target: {
+      ...shared.target, ownerAccountId: scope.accountId, connectionId: 'first',
+    } };
+    const later = { ...saved, label: 'Later personal connection', target: { ...saved.target, connectionId: 'later' } };
     const query = SavedDatabaseQueryReadResultV1Schema.parse({
       ownerAccountId: shared.target.ownerAccountId, rowId: 'billing-query:1', queryId: 'billing-query', revision: 1,
       label: 'Shared billing query', connectionRef: {
@@ -828,6 +836,11 @@ describe('Database workbench surfaces', () => {
             if (!reachable) throw new PluginError({ code: 'offline' });
             await connectionsRecovered.promise;
           }
+          if (scope.kind === 'catalog' && !scope.teamId) {
+            return projectNativeJsonValueForTransport(scope.cursor
+              ? { targets: [saved, later], completeness: { complete: true } }
+              : { targets: [environment, saved], completeness: { complete: false, reason: 'page' }, nextCursor: 'later-connections' });
+          }
           return projectNativeJsonValueForTransport({
             targets: grantActive && isTeam ? [shared] : [],
             completeness: { complete: true },
@@ -845,10 +858,19 @@ describe('Database workbench surfaces', () => {
       } },
     });
     try {
+      const more = (await fixture.queryAllByRole('button')).find(button => button.name?.startsWith('More connections'));
+      await fixture.press(more!);
+      await settle();
+      expect(await fixture.getByText(later.label)).toBeTruthy();
+      expect.soft(await fixture.queryByText(environment.label)).toBeTruthy();
+      expect(await fixture.getByText(saved.label)).toBeTruthy();
       await fixture.press(await fixture.findByRole('button', { name: 'Show: Yours' }));
       await fixture.press(await fixture.findByRole('menuitemradio', { name: 'Analytics' }));
       await fixture.findByRole('button', { name: 'Show: Analytics' });
       await settle();
+      for (const label of [environment.label, saved.label, later.label]) {
+        expect(await fixture.queryByText(label)).toBeUndefined();
+      }
       const retryButtons = await fixture.queryAllByRole('button', { name: 'Try again' });
       expect(retryButtons).toHaveLength(1);
       const beforeRetry = { ...reads };
@@ -890,6 +912,11 @@ describe('Database workbench surfaces', () => {
       await settle();
       expect(await connectionIsVisible()).toBe(true);
       expect(await fixture.getByText(query.label)).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Show: Analytics' }));
+      await fixture.press(await fixture.findByRole('menuitemradio', { name: 'Yours' }));
+      await settle();
+      expect(await fixture.getByText(environment.label)).toBeTruthy();
+      expect(await fixture.queryByText(later.label)).toBeUndefined();
     } finally { await fixture.dispose(); }
     expect(observers.size).toBe(0);
   });

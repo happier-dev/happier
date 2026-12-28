@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1, DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseWorkbenchChartEditLaunchV1Schema, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { DatabaseDescriptorV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseDescriptorV1, DatabaseTargetV1, DatabaseTargetsListResultV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
   Button,
@@ -233,8 +233,19 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
   const [teamId, setTeamId] = React.useState<string>();
   const { resource, readPage } = React.useMemo(() => {
     let cursor: string | undefined;
-    const resource = createResource(
-      signal => client.targets({ scope: { kind: 'catalog', teamId, cursor } }, signal),
+    const resource = createResource<DatabaseTargetsListResultV1>(
+      async (signal): Promise<DatabaseTargetsListResultV1> => {
+        const after = cursor;
+        const previous = after === undefined ? undefined : resource.get().data;
+        const page = await client.targets({ scope: { kind: 'catalog', teamId, cursor: after } }, signal);
+        if (!previous) return page;
+        const targets = new Map([...previous.targets, ...page.targets]
+          .map(descriptor => [workbenchTargetKey(descriptor.target), descriptor]));
+        // A saved-connection continuation cannot resolve incomplete linked Environment discovery.
+        const completeness = !previous.completeness.complete && previous.completeness.reason === 'transport_unproven'
+          ? previous.completeness : page.completeness;
+        return { ...page, targets: [...targets.values()], completeness };
+      },
       undefined,
       // Grant changes can shift the Team's page boundaries.
       () => { cursor = undefined; },
@@ -263,7 +274,7 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
   React.useEffect(() => () => resource.cancel(), [resource]);
   const retry = () => {
     setOpenError(undefined);
-    resource.invalidate();
+    resource.refresh();
     if (queriesShareFailure) queries.retry();
   };
   const changeTeam = (nextTeamId: string | undefined) => {
