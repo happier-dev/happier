@@ -25,7 +25,13 @@ export function normalizeSafeOutputPath(filePath: string): string | null {
   return segments.join('/');
 }
 
-function record(value: unknown): Record<string, unknown> | null {
+export function markdownCode(value: string): string {
+  const ticks = value.match(/`+/g) ?? [];
+  const fence = '`'.repeat(ticks.reduce((length, span) => Math.max(length, span.length + 1), 1));
+  return ticks.length ? `${fence} ${value} ${fence}` : `${fence}${value}${fence}`;
+}
+
+export function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 

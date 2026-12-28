@@ -15,6 +15,7 @@ import { resolveDeepSecExecutable } from './executable.js';
 import { checkDeepSecReadiness, type DeepSecReadiness } from './readiness.js';
 import type { DeepSecProviderRoute } from '../providerBinding.js';
 import { parseDeepSecExport, type DeepSecExportFinding } from './exportOutput.js';
+import { readDeepSecIncompleteCoverage } from './tempFiles.js';
 import { DEEPSEC_SCOPE_FAILED } from './scopePreflight.js';
 
 export type DeepSecTempFileRequest = Readonly<{
@@ -51,7 +52,7 @@ export type DeepSecTempFiles = Readonly<{
 type DeepSecUsageEvent = Extract<AgentFiniteExecutionRunProgressEvent, { kind: 'usage-observed' }>;
 type DeepSecUsageUnavailable = 'not_reported' | 'unavailable';
 
-export type DeepSecReviewRunResult = Readonly<{ usageUnavailable?: DeepSecUsageUnavailable }> & (
+export type DeepSecReviewRunResult = Readonly<{ usageUnavailable?: DeepSecUsageUnavailable; incompletePaths?: readonly string[] }> & (
   | Readonly<{
       status: 'completed';
       result: PluginProcessResult;
@@ -404,6 +405,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         : { status: 'failed', diagnostic: processFailureDiagnostic(exportResult, 'export'), result: exportResult, usageUnavailable };
     }
     const exportedEntries = parseDeepSecExport(await params.tempFiles.readText(exportPath));
+    const incompletePaths = await readDeepSecIncompleteCoverage(join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID, 'files'));
     if (processFailed) {
       if (!audit && exportedEntries.length === 0) {
         return { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process'), result: processResult, usageUnavailable };
@@ -415,9 +417,10 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         result: processResult,
         exportedEntries,
         usageUnavailable,
+        incompletePaths,
       };
     }
-    return { status: 'completed', result: exportResult, exportedEntries, usageUnavailable };
+    return { status: 'completed', result: exportResult, exportedEntries, usageUnavailable, incompletePaths };
   } finally {
     try { await params.tempFiles.cleanup(); }
     catch { params.onCleanupFailure?.(); }

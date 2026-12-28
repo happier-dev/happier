@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
 
+import { normalizeSafeOutputPath, record } from './exportOutput.js';
 import type { DeepSecTempFiles, DeepSecTempFileRequest } from './run.js';
 
 export async function createDeepSecTempFiles(): Promise<DeepSecTempFiles> {
@@ -37,4 +38,43 @@ export async function createDeepSecTempFiles(): Promise<DeepSecTempFiles> {
       temporary.cleanup();
     },
   };
+}
+
+/** DeepSec stores the batch's coverage report on each analyzed file, even files with no findings. */
+export async function readDeepSecIncompleteCoverage(directory: string): Promise<readonly string[] | undefined> {
+  const skippedPaths = new Set<string>();
+  let incomplete = false;
+  async function visit(path: string): Promise<void> {
+    const entries = await readdir(path, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      const file = join(path, entry.name);
+      if (entry.isDirectory()) {
+        await visit(file);
+      } else if (entry.isFile() && entry.name.endsWith('.json')) {
+        let data: unknown;
+        try { data = JSON.parse(await readFile(file, 'utf8')); }
+        catch (error) {
+          // DeepSec's exporter also skips malformed native records.
+          if (error instanceof SyntaxError) continue;
+          throw error;
+        }
+        const history = record(data)?.analysisHistory;
+        if (!Array.isArray(history)) continue;
+        const latest = history.map(record).filter(analysis => analysis && analysis.phase !== 'revalidate').at(-1);
+        const refusal = record(latest?.refusal);
+        if (refusal?.refused === true) incomplete = true;
+        if (!Array.isArray(refusal?.skipped)) continue;
+        for (const entry of refusal.skipped) {
+          const filePath = record(entry)?.filePath;
+          const relative = typeof filePath === 'string' ? normalizeSafeOutputPath(filePath) : null;
+          if (relative) skippedPaths.add(relative);
+        }
+      }
+    }
+  }
+  await visit(directory);
+  return incomplete || skippedPaths.size ? [...skippedPaths].sort() : undefined;
 }

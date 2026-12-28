@@ -889,6 +889,42 @@ describe('activate', () => {
     });
   });
 
+  it('publishes the files DeepSec could not fully review even when the export is empty', async () => {
+    const fixture = createRuntimeContext({
+      async run(request) {
+        if (request.args?.[0] === 'process') {
+          const directory = join(request.env!.DEEPSEC_DATA_ROOT!, 'happier-review', 'files', 'src');
+          await mkdir(directory, { recursive: true });
+          const refusal = { refused: true, skipped: [{ filePath: 'src/partly-read.ts', reason: 'Read only one function.' }] };
+          await writeFile(join(directory, 'partly-read.ts.json'), JSON.stringify({
+            filePath: 'src/partly-read.ts',
+            analysisHistory: [{ phase: 'process', refusal }, { phase: 'revalidate' }],
+          }));
+          await writeFile(join(directory, 'read.ts.json'), JSON.stringify({
+            filePath: 'src/read.ts',
+            analysisHistory: [{ phase: 'process', refusal }, { phase: 'process', refusal: { refused: false } }],
+          }));
+        }
+        return runEmptyReview(request);
+      },
+    });
+    const { runtime } = await createNativeDeepSecRuntime();
+    const opened = await runtime.executionRuns?.open(createOpenRequest({
+      runId: 'run-incomplete-coverage',
+      profileLocalId: 'repository-security-audit',
+      includeExplicitMode: false,
+      confirmedCostWarning: true,
+    }), fixture.context);
+    if (!opened) throw new Error('Expected native DeepSec execution run');
+    const events = await watchToTerminal(opened);
+    await opened.dispose();
+
+    const output = readStructuredOutput(events);
+    expect(output).toMatchObject({ reviewOutcome: 'partial', findings: [] });
+    expect(output.overviewMarkdown).toContain('src/partly-read.ts');
+    expect(output.overviewMarkdown).not.toContain('src/read.ts');
+  });
+
   it('uses only host-resolved selected review-scope paths for selected-file reviews', async () => {
     let filesFromContents = '';
     const fixture = createRuntimeContext({

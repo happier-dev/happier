@@ -26,6 +26,7 @@ import {
   type DeepSecReviewRunResult,
   type DeepSecScopedPathListDiagnostic,
 } from './run.js';
+import { markdownCode } from './exportOutput.js';
 import { createDeepSecTempFiles } from './tempFiles.js';
 import { prepareDeepSecModelAccess, DeepSecProviderHarnessMismatchError } from './modelAccess.js';
 import { isPluginError } from '@happier-dev/plugin-sdk';
@@ -243,13 +244,15 @@ function createOutput(params: Readonly<{
   const usageNotice = params.runResult.usageUnavailable === 'not_reported'
     ? 'DeepSec did not report usage for this review.'
     : params.runResult.usageUnavailable === 'unavailable' ? 'DeepSec usage was unavailable for this review.' : undefined;
+  const incompletePaths = params.runResult.incompletePaths;
+  const coverageNotice = incompletePaths ? `⚠ ${incompletePaths.map(markdownCode).join(', ')}`.trimEnd() : undefined;
   const output: ReviewFindingsV2 = {
     runRef: {
       runId: params.runId,
       callId: `deepsec:${params.runId}`,
       backendId: 'deepsec',
     },
-    reviewOutcome: params.runResult.status === 'completed' ? (params.folder ? 'partial' : 'complete')
+    reviewOutcome: params.runResult.status === 'completed' ? (params.folder || incompletePaths ? 'partial' : 'complete')
       : params.runResult.status === 'partial' ? 'partial' : 'failed',
     summary: readiness
       ? 'DeepSec review readiness failed.'
@@ -258,7 +261,7 @@ function createOutput(params: Readonly<{
         : partialDiagnostics
           ? `DeepSec reported ${findingCount(count)} before it stopped early.`
           : `DeepSec reported ${findingCount(count)}.`,
-    overviewMarkdown: usageNotice ? `${overviewMarkdown}\n\n${usageNotice}` : overviewMarkdown,
+    overviewMarkdown: [overviewMarkdown, coverageNotice, usageNotice].filter(Boolean).join('\n\n'),
     findings: [...params.findings],
     questions: [],
     assumptions: [],
@@ -303,7 +306,7 @@ function createOutput(params: Readonly<{
         : failureDiagnostics
           ? { diagnostics: failureDiagnostics }
           : {}),
-    ...(params.runResult.status === 'partial'
+    ...(params.runResult.status === 'partial' || incompletePaths
       ? { limits: { findingsTruncated: true, patchesTruncated: false } }
       : {}),
   };
