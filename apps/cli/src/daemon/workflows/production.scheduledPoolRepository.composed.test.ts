@@ -42,8 +42,8 @@ const { machineId, homeId, installationId, branch, service, app, appToken } = RU
 const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
 let releaseHome = () => {};
 
-/** One enrolled computer of a Machine Pool, claiming the ticks of a guest's schedule. */
-async function createPoolComputer(input: Readonly<{ choice?: object; guestAccounts?: readonly string[]; forgeAccepts?: string; refuse?: string }> = {}) {
+/** One enrolled computer of a Machine Pool, claiming the Runs that a guest's schedule or event trigger starts. */
+async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'event'; choice?: object; guestAccounts?: readonly string[]; forgeAccepts?: string; refuse?: string }>) {
   const root = await realpath(await createTempDir('scheduled-pool-repository-'));
   onTestFinished(() => removeTempDir(root));
   const homeFolder = join(root, 'home');
@@ -93,9 +93,14 @@ async function createPoolComputer(input: Readonly<{ choice?: object; guestAccoun
 
   return { forge, usedByOwner, usedByGuest, home, homeFolder, tick: async (occurredAt: number) => {
     const runId = randomUUID();
-    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt,
-      evidence: { scheduledFor: occurredAt },
-      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: occurredAt } }) });
+    const event = { v: 1, kind: 'pluginEvent', eventRef: { pluginId: 'com.acme.github', localId: 'issue-opened-v1' },
+      sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631', occurrenceId: `issue-${occurredAt}`, occurredAt,
+      payload: { action: 'opened', issue: { number: 42 } } } as const;
+    const byEvent = input.startedBy === 'event';
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1, occurredAt,
+      ...(byEvent ? { triggerKind: 'pluginEvent', evidence: { eventRef: event.eventRef, sourceSelectorId: event.sourceSelectorId } }
+        : { triggerKind: 'schedule', evidence: { scheduledFor: occurredAt } }),
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: byEvent ? event : { v: 1, kind: 'schedule', scheduledFor: occurredAt } }) });
     const storage = createWorkflowRunStorageTestkit({ runId, accountId: 'guest', machineId,
       origin: { kind: 'automation', automationId: 'nightly', cause } });
     const requester = createWorkflowRunMachineTransport({ runId, credentials, requesterWorkAttributionV1: attribution,
@@ -115,7 +120,7 @@ async function createPoolComputer(input: Readonly<{ choice?: object; guestAccoun
             caller: { kind: 'originless', runId, runDepth: workDepth }, baseline: { machineId, directory },
             ledSubtreeSessionIds: [], roles: {}, workDepthLimit: 4, callerPermissionCeiling: facts.permissionCeiling }),
         }),
-        openScheduledRepository: requester.invokeProjectFilesSource,
+        openTriggeredRepository: requester.invokeProjectFilesSource,
         execution: {
           credentials, serverId: configuration.activeServerId, serverIdentityId: homeId,
           machineAdmissionTransport: async () => { throw new Error('unexpected Machine input RPC'); },
@@ -129,6 +134,7 @@ async function createPoolComputer(input: Readonly<{ choice?: object; guestAccoun
         },
         onCommittedTransition: () => {},
       })({ runId, attempt: 1, expectedRevision: 0, accountCurrentness, automationId: 'nightly', automationCause: cause, causeWorkDepth: 0,
+        ...(byEvent ? { automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: event }) } : {}),
         definitionEnvelope: JSON.stringify({ t: 'plain', v: {
           executionTarget: { kind: 'session' },
           workspace: { directory: '~', sessionPlacement: { kind: 'pool', homeId, poolId: '64c30260-70d7-4144-9065-e6adead71f0f',
@@ -159,9 +165,9 @@ afterEach(() => {
   resetInMemoryAccountSettingsContextForTests(); withdrawActiveProjectAccountRowsSnapshot();
 });
 
-describe.skipIf(process.platform === 'win32')('a scheduled Run on a computer of a Machine Pool', { timeout: 120_000 }, () => {
-  it('starts in its saved repository and branch, and the next tick in that branch as it then is', async () => {
-    const computer = await createPoolComputer();
+describe.skipIf(process.platform === 'win32').each(['schedule', 'event'] as const)('a Run that a trigger starts on a computer of a Machine Pool (%s)', { timeout: 120_000 }, startedBy => {
+  it('starts in its saved repository and branch, and the next Run in that branch as it then is', async () => {
+    const computer = await createPoolComputer({ startedBy });
     const first = await computer.tick(1_000);
     expect(first.outcome, JSON.stringify(first)).toMatchObject({ state: 'succeeded' });
     const directory = first.target!.project.directory;
@@ -183,7 +189,7 @@ describe.skipIf(process.platform === 'win32')('a scheduled Run on a computer of 
   });
 
   it('opens a private repository with the requester’s own account, never the computer owner’s', async () => {
-    const computer = await createPoolComputer({ guestAccounts: ['guest-default'], forgeAccepts: 'token-guest-default' });
+    const computer = await createPoolComputer({ startedBy, guestAccounts: ['guest-default'], forgeAccepts: 'token-guest-default' });
     const run = await computer.tick(1_000);
     expect(run.outcome, JSON.stringify(run)).toMatchObject({ state: 'succeeded' });
     expect(await readFile(join(run.target!.project.directory, 'second-step.txt'), 'utf8')).toBe('selected branch\n');
@@ -192,7 +198,7 @@ describe.skipIf(process.platform === 'win32')('a scheduled Run on a computer of 
   });
 
   it('opens the repository with the saved GitHub App, admitted for the requester', async () => {
-    const computer = await createPoolComputer({ choice: { gitHubApp: app }, forgeAccepts: appToken });
+    const computer = await createPoolComputer({ startedBy, choice: { gitHubApp: app }, forgeAccepts: appToken });
     const run = await computer.tick(1_000);
     expect(run.outcome, JSON.stringify(run)).toMatchObject({ state: 'succeeded' });
     expect(await readFile(join(run.target!.project.directory, 'second-step.txt'), 'utf8')).toBe('selected branch\n');
@@ -204,7 +210,7 @@ describe.skipIf(process.platform === 'win32')('a scheduled Run on a computer of 
     ['a GitHub App the requester can no longer use', { gitHubApp: app }, 'github_account_access_required'],
     ['a connected account of the computer’s owner', { gitAccount: { service, accountId: 'own-default' } }, 'REMOTE_AUTH_REQUIRED'],
   ])('does not start any step with %s', async (_choice, choice, reason) => {
-    const computer = await createPoolComputer({ choice, forgeAccepts: 'token-own-default', refuse: 'github_account_access_required' });
+    const computer = await createPoolComputer({ startedBy, choice, forgeAccepts: 'token-own-default', refuse: 'github_account_access_required' });
     const refused = await computer.tick(1_000);
     expect(refused.outcome, JSON.stringify(refused)).toMatchObject({ state: 'failed', admission: 'refused', reason });
     expect(refused.rows).toEqual([]);

@@ -2283,7 +2283,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   copyScheduledProjectFiles?: (claim: WorkflowClaimForCoordination,
     copy: Parameters<import('./resolveWorkflowWorkspace').CopyScheduledProjectFiles>[0]) => ReturnType<import('./resolveWorkflowWorkspace').CopyScheduledProjectFiles>;
   /** Project Open on this computer, for the claimed Run's requester. */
-  openScheduledRepository?: ReturnType<typeof import('./workflowMachineTransport').createWorkflowRunMachineTransport>['invokeProjectFilesSource'];
+  openTriggeredRepository?: ReturnType<typeof import('./workflowMachineTransport').createWorkflowRunMachineTransport>['invokeProjectFilesSource'];
   restoreManagedWorkspaceSource?: import('./resolveWorkflowWorkspace').RestoreManagedWorkflowWorkspaceSource;
   openRunSandbox?: OpenWorkflowRunSandbox;
   resolveRequesterFolder?: import('./resolveWorkflowWorkspace').ResolveWorkflowRequesterFolder;
@@ -2782,21 +2782,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             .openReadWithPresetFiles(read, claim.signal);
           return opened.presetProjectFiles;
         };
-        const openScheduledRepository = params.openScheduledRepository;
+        const openTriggeredRepository = params.openTriggeredRepository;
         const poolTarget = { serverId: workspaceServerId, machineId: params.machineId };
         let poolProject = sessionPlacement?.kind === 'pool' ? placeWorkflowPoolRunV1(poolTarget, sessionPlacement) : undefined;
         // The Pool's computer was picked for this claim, so its saved repository is opened here, once for the whole Run.
         // The attempt names the folder: a claim that ended before its Run was accepted leaves an unfinished one behind.
-        if (openScheduledRepository && !unused && poolProject && sessionPlacement?.kind === 'pool'
+        if (openTriggeredRepository && !unused && poolProject && sessionPlacement?.kind === 'pool'
           && sessionPlacement.projectFiles?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(sessionPlacement.projectFiles)
-          && claim.automationCause?.kind === 'trigger' && claim.automationCause.triggerKind === 'schedule') {
+          && claim.automationCause?.kind === 'trigger') {
           const signal = claim.signal ?? new AbortController().signal;
           const [{ prepareEnrolledSessionProjectFiles }, { createManagedSessionDirectories }] = await Promise.all([
             import('@/session/creation/prepareEnrolledSessionProjectFiles'), import('@/session/creation/managedSessionDirectories')]);
           const files = await prepareEnrolledSessionProjectFiles({ projectFiles: sessionPlacement.projectFiles, executionTarget: poolTarget,
             targetDirectory: createManagedSessionDirectories().prepareForCreation({
               sessionCreationTag: JSON.stringify(['workflow-project-files', claim.runId, claim.attempt]) }).directory,
-            invokeReviewedChild: child => openScheduledRepository(child, signal), signal });
+            invokeReviewedChild: child => openTriggeredRepository(child, signal), signal });
           if (!files.ok) return { ok: false, code: files.errorCode, message: files.error } as const;
           poolProject = { ...placeWorkflowPoolRunV1(poolTarget, { projectFiles: { kind: 'none' } }), directory: files.directory };
         }

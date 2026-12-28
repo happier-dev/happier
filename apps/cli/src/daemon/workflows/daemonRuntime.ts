@@ -571,7 +571,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             ...(savedSecretOperationContext ? { requesterOperationContext: savedSecretOperationContext } : {}),
           }) } : {}),
         ...(input.copyScheduledProjectFiles ? { copyScheduledProjectFiles: input.copyScheduledProjectFiles } : {}),
-        ...(input.invokeProjectFilesSource ? { openScheduledRepository: input.invokeProjectFilesSource } : {}),
+        ...(input.invokeProjectFilesSource ? { openTriggeredRepository: input.invokeProjectFilesSource } : {}),
         mayStrangersWriteEvent: async ({ pluginId, localId }) => {
           const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
           try {
