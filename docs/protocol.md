@@ -662,7 +662,7 @@ In 0.3 development source, ingress follows the authenticated connection type.
 Session metadata and legacy message writers use the User or Session transport.
 Publisher activity, transcript streaming, and publisher custody operations use
 the Session transport and still require the exact publisher admission. The
-released User `session-end` request retains its compatibility response.
+released User `session-end` request is still applied, without an answer.
 Machine publication and legacy Machine transfer use the Machine transport.
 Machine metadata also accepts User edits. Live Machine streams accept Machine
 publishers and User viewers. Registered operations still apply their existing
