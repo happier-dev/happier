@@ -18,7 +18,9 @@ const retentionRowSelect = {
     agentId: true, machineId: true, scope: true, isCumulative: true, metadata: true,
 } as const;
 
-function retentionBoundary(row: Parameters<typeof toScopedUsageEvidenceRow>[0] & { id: string; sessionId: string | null; machineId: string | null }) {
+function retentionBoundary(row: Parameters<typeof toScopedUsageEvidenceRow>[0] & {
+    id: string; sessionId: string | null; machineId: string | null; scope: string; isCumulative: boolean;
+}) {
     const admitted = toScopedUsageEvidenceRow(row);
     const { subject, accounting: storedAccounting } = admitted.accountingEvidence;
     // Older Session cumulative readings have the runtime counter even without accounting metadata.
