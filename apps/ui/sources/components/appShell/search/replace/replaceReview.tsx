@@ -141,9 +141,11 @@ function MatchLine({
 }>) {
   const { theme } = useUnistyles();
   const style = { ...Typography.variant('meta'), ...Typography.mono() };
-  const text = match.text.trimStart();
-  const shift = match.text.length - text.length;
-  const start = Math.max(0, match.column16 - 1 - shift);
+  const column = match.column16 - 1;
+  const prefix = match.text.slice(0, column);
+  const shift = prefix.length - prefix.trimStart().length;
+  const text = match.text.slice(shift);
+  const start = column - shift;
   const end = start + match.length16;
   const insert = included ? previewMatchInsertText(file, match, matcher) : '';
   const gutter = {
