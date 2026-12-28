@@ -398,19 +398,21 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         const addedOptions: SelectionListOption[] = added.map((selection, index) => {
             const { launch } = selection;
             const shown = resolveExecutableModelParticipantDisplay(launch, addedMachines ?? []);
+            const recipeSummary = formatRecipeSummary(launch, addedMachines ?? []);
             return {
                 id: `who:added:${index}`, testID: 'second-opinion.selected-model-row',
                 icon: <SessionAgentCatalogIdentityIcon agentId={shown.agentId ?? launch.agentTarget.identity.localId}
                     machineId={launch.executionTarget.machineId} serverId={launch.executionTarget.serverId} size={ICON_SIZE.md} />,
                 label: addedLabels[index] ?? t('session.collaboration.discussion.heldParticipant'),
                 // A list row says its recipe once, in the line that opens it.
-                subtitle: grid ? formatRecipeSummary(launch, addedMachines ?? []) : undefined,
+                subtitle: grid ? recipeSummary : undefined,
+                searchText: recipeSummary,
                 disabled: busy, onSelect: () => onChoose?.(selection),
                 // The tile's fact line is its recipe, and opens it (lab qa-1216: the line opens the setup).
                 rightAccessoryOutsidePressable: true,
                 rightAccessory: <View collapsable={false} ref={node => { factAnchors.current.set(`who:added:${index}`, node); }}>
                     <WhoFactButton optionId={`who:added:${index}`} testID="second-opinion.change-model"
-                        label={formatRecipeSummary(launch, addedMachines ?? []) || t('common.change')}
+                        label={recipeSummary || t('common.change')}
                         accessibilityLabel={t('common.change')}
                         disabled={busy || openRecipe !== null}
                         onPress={() => { openOptions(`who:added:${index}`); setRecipe('change');
@@ -429,13 +431,14 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         // name and that one fact line at its end.
         const decorate = (option: SelectionListOption): SelectionListOption => {
             const fact = option.subtitle;
-            if (!detailIds.has(option.id)) return grid || short || option.command || !fact ? option : { ...option, subtitle: undefined,
+            const compactFact = { subtitle: undefined, searchText: [option.searchText, fact].filter(Boolean).join(' ') };
+            if (!detailIds.has(option.id)) return grid || short || option.command || !fact ? option : { ...option, ...compactFact,
                 rightAccessory: <Text style={styles.rowFact} numberOfLines={1}>{fact}</Text> };
             const toggle = () => { openOptions(option.id); setDetailId(current => current === option.id ? null : option.id); };
             // A choice that cannot run yet (an Agent not ready on the Machine) is fixed from its line, in amber; the
             // tile itself opens the same fix. Otherwise the line opens its options (owner ruling F17).
             const fixes = !option.onSelect && !option.openStep;
-            const decoration = { ...(grid || short ? {} : { subtitle: undefined }), rightAccessoryOutsidePressable: true,
+            const decoration = { ...(grid || short ? {} : compactFact), rightAccessoryOutsidePressable: true,
                 rightAccessory: <View collapsable={false} ref={node => { factAnchors.current.set(option.id, node); }}>
                     <WhoFactButton optionId={option.id} testID={`contextual-start-change:${option.id}`}
                         label={fact || t('common.change')} accessibilityLabel={t('common.change')}
