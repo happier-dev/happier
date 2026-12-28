@@ -1175,10 +1175,17 @@ applicable preset audience.
 When you turn on encryption, a personal preset managed from another Account's
 computer has its **Managed from** selection cleared.
 
-In the 0.3 alpha, Happier Cloud requires a Plain preset to launch a Machine.
+In the 0.3 alpha, a launch that the Home manages by itself needs a Plain preset.
 Hosted admission returns `hosted_launch_requires_plain_preset` for an E2EE
-preset. A person's own Machine can launch the encrypted preset as its keyholding
-controller.
+preset. An E2EE preset launches in one of these ways:
+
+- **Happier-funded computer, started from the app.** The Home rents the computer.
+  The app opens the preset, confirms the computer's key and, when the Session
+  starts, seals the selected saved sign-in to that computer.
+- **Prepared Workflow.** A Workflow the person prepared and approved can start a
+  computer on schedule with their devices off, through a private Broker or a
+  prepared copy of that exact preset revision.
+- **The person's own Machine.** It opens the preset as its keyholding controller.
 
 An agent reads the E2EE presets its person can open in the UI, including Team
 presets. For `machines.presets.get` and `machines.presets.list`, Home admits the
