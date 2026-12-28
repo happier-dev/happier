@@ -2207,6 +2207,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const sessionRole = readSessionAccessProjectionRoleV1(transport.rawSession);
         const selectedTarget = context.externalActionTarget;
         const pinnedMachineId = params.machineId ?? (selectedTarget?.kind === 'machine' ? selectedTarget.machineId : undefined);
+        if (actionId === SESSION_OPEN_ACTION_ID_V1 && isHeadlessSessionOpenResumeInputV1(admittedInput)
+          && presentRequester && sessionRole === 'owner' && !requireDaemonIngress && !pinnedMachineId
+          && (!selectedTarget || selectedTarget.kind === 'session' && selectedTarget.sessionId === transport.sessionId)
+          && transport.rawSession.replacementContinuation) {
+          // Inactive Resume owns both the Home's replacement answer and the launch.
+          return { context: { ...context, authority: 'present_user' },
+            preparedSessionInput: { ...readRecord(admittedInput), sessionId: transport.sessionId } };
+        }
         if (actionId === SESSION_STOP_ACTION_ID_V1 && transport.rawSession.runtimePlacement?.kind === 'home'
           && !requireDaemonIngress && !pinnedMachineId
           && (!selectedTarget || selectedTarget.kind === 'session' && selectedTarget.sessionId === transport.sessionId)) {

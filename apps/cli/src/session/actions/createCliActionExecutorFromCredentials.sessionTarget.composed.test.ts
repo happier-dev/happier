@@ -25,6 +25,9 @@ import { SESSION_SEND_PRESENTATION } from '@/cli/commands/session/sendPresentati
 import { createSettledTranscriptHistoryFollow } from '@/api/session/createServerBackedSessionTranscriptStore';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client/rpc/socketRpcCodec';
+import { buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
 
 /** Home names the withdrawal to the Session's own person. */
 const accessRemoved = { phase: 'session.input.committed_machine_binding', errorClass: 'HttpStatusError', errorCode: 'access_removed', httpStatus: 403 };
@@ -39,6 +42,93 @@ vi.mock('socket.io-client', async importOriginal => {
 
 describe('original CLI Session Action delivery', () => {
     afterEach(() => { network.observe = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+    it.each([
+        ['plain', 'resume'], ['e2ee', 'resume'], ['plain', 'send'], ['e2ee', 'send'],
+    ] as const)('reports the replacement’s native refusal for a %s Account on %s', async (mode, action) => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-cli-replacement-resume-' }, async () => {
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,
+                provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+            const secret = new Uint8Array(32).fill(17);
+            const credentials = { token, credentialProvenance: 'stored_session' as const,
+                encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null };
+            const ctx = { encryptionKey: secret, encryptionVariant: 'legacy' as const };
+            const sessionId = 'c123456789012345678901234';
+            const predecessorMachineId = 'previous-machine';
+            const machineId = 'rebuilt-machine';
+            const installationId = 'rebuilt-installation';
+            const missingHistory = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+            const metadata = { machineId: predecessorMachineId, path: '/workspaces/rebuild', flavor: 'pi' };
+            const session = createSessionRecordFixture({ id: sessionId, active: false, encryptionMode: mode, share: null,
+                machineId: predecessorMachineId,
+                metadata: mode === 'e2ee' ? encryptSessionPayload({ ctx, payload: metadata }) : JSON.stringify(metadata),
+                replacementContinuation: { status: 'resume', predecessorMachineId, machineId, installationId } });
+            const refusal = { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable', effectAttempted: false,
+                failureCause: { phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: 'machine_unavailable', httpStatus: null },
+                details: { reason: 'machine_replaced', requiredFact: 'current_machine', remedy: 'select_current_machine' } };
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/encryption/currentness') return createAccountEncryptionCurrentnessRequestFixture(credentials)();
+                if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+                if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+                if (path === `/v2/sessions/${sessionId}/messages/reply-capability`) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+                if (path === `/v1/machines/${predecessorMachineId}` || path === `/v1/machines/${machineId}`) {
+                    const predecessor = path.endsWith(predecessorMachineId);
+                    return { status: 200, data: { machine: { id: predecessor ? predecessorMachineId : machineId,
+                        active: !predecessor, kind: 'persistent', storageMode: mode, revokedAt: null,
+                        replacedByMachineId: predecessor ? machineId : null,
+                        installationId: predecessor ? 'previous-installation' : installationId,
+                        dataEncryptionKey: mode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER : null,
+                        access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: mode, accessState: 'ready' },
+                    } } };
+                }
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                expect(new URL(url).pathname).toBe('/v1/actions/session.open');
+                const request = ExternalActionRequestEnvelopeSchema.parse(body);
+                return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1,
+                    actionId: 'session.open', requestId: request.requestId, execution: refusal }) };
+            });
+            vi.stubGlobal('fetch', async input => {
+                if (String(input).endsWith('/v1/features/authenticated')) {
+                    return Response.json({ features: { sessions: { enabled: true } }, capabilities: {} });
+                }
+                throw new Error(`Unexpected Home request: ${String(input)}`);
+            });
+            const reached: string[] = [];
+            const content: SocketRpcContent = mode === 'plain' ? { mode } : { mode, cipher: {
+                encryptRaw: async value => encryptSessionPayload({ ctx, payload: value }),
+                decryptRaw: async ciphertextBase64 => decryptSessionPayload({ ctx, ciphertextBase64 }),
+            } };
+            network.observe = () => createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
+                if (event !== 'rpc-call' || !payload || typeof payload !== 'object'
+                    || !('method' in payload) || typeof payload.method !== 'string' || !('params' in payload)) {
+                    throw new Error(`Unexpected socket request: ${event}`);
+                }
+                const { method, params } = payload;
+                if (method === `${predecessorMachineId}:${RPC_METHODS.SPAWN_HAPPY_SESSION}`) {
+                    return { ok: false, error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN,
+                        effectAttempted: false, failureCause: refusal.failureCause, machineAvailabilityDiagnostic: refusal.details };
+                }
+                reached.push(method);
+                const request = await socketRpcCodec.decodeRequestParams(content, params, method);
+                expect(request.params).toMatchObject({ type: 'resume-session', sessionId });
+                const failure = buildChildExitBeforeWebhookFailure({ pid: 123, code: 1, signal: null,
+                    failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', code: missingHistory } });
+                return { ok: true, result: await socketRpcCodec.encodeResponse(content, failure, request.callId) };
+            } });
+            const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
+                serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
+                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
+            const result = action === 'resume'
+                ? await executor.execute('session.open', { sessionId, intent: 'resume' }, { surface: 'cli' })
+                : await executor.execute('session.message.send', { sessionId, message: 'Next prompt', reply: 'wait' }, { surface: 'cli' });
+            expect(result, JSON.stringify(result)).toMatchObject(action === 'resume' ? { ok: false, errorCode: missingHistory }
+                : { ok: true, result: { status: 'rejected', code: 'session_input_target_unavailable', failureCause: { errorCode: missingHistory } } });
+            expect(reached).toEqual([`${machineId}:${RPC_METHODS.SPAWN_HAPPY_SESSION}`]);
+        });
+    });
+
     it('delivers session.stop to the Home that hosts a Session without a Machine', async () => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-cli-home-stop-' }, async () => {
             const sessionId = 'c123456789012345678901234';

@@ -177,7 +177,7 @@ import { ACTION_POLICY_GET_ACTION_ID } from '@happier-dev/protocol/actions/actio
 import { SETTINGS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, isPluginProvenanceOnlyActionId, isSessionTargetPreparationAction, isScmDiffSummaryRunAction, PublicActionIdSchema, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { ActionIdSchema, SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1,
+import { ActionIdSchema, SESSION_OPEN_ACTION_ID_V1, SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1,
     isMachineDeploymentEnvironmentAccessActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isReviewApplySessionMessageEffectV1,
     SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, getManagedBoundSetupReportActionIdsV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { MachineAccessActionIdSchema } from '@happier-dev/protocol/actions';
@@ -261,6 +261,7 @@ import { readExternalActionBindingAuthority } from '@happier-dev/protocol/action
 export { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { hasCurrentSessionActionRpcSourceBindingInTx,
     hasCurrentSessionScopedMachineAccessInTx, hasCurrentMachineAccessForSessionInTx } from '@/app/api/socket/sessionScopedBinding';
+import { readSessionReplacementContinuationsInTx } from '@/app/session/metadata/sessionComputerBinding';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema,
     ProjectAccountRowListRequestV1Schema, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { ProjectSourcesCreateInputV1Schema, ProjectSourcesUpdateInputV1Schema, ProjectSourcePublicationPatchV1Schema,
@@ -1426,8 +1427,22 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
         return (await reader.machine.findFirst({ where: { id: binding.machineId, accountId: binding.accountId,
             installationId: binding.installationId, revokedAt: null, replacedByMachineId: null }, select: { id: true } })) !== null;
     }
-    return hasCurrentSessionScopedMachineAccessInTx({ tx: reader, accountId: binding.accountId,
-        machineId: binding.machineId, sessionId: target.sessionId });
+    if (await hasCurrentSessionScopedMachineAccessInTx({ tx: reader, accountId: binding.accountId,
+        machineId: binding.machineId, sessionId: target.sessionId })) return true;
+    // The replacement cannot have a runner key before its first Resume. Only
+    // the owner's signed Resume on Home's exact replacement can cross that gap.
+    if (binding.actionId !== SESSION_OPEN_ACTION_ID_V1 || binding.authentication.kind !== 'account'
+        || readExternalActionBindingAuthority(binding) !== 'present_user'
+        || binding.accountId !== binding.custodianAccountId
+        || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return false;
+    const session = await reader.session.findUnique({
+        where: { id: target.sessionId, accountId: binding.accountId },
+        select: { id: true, accountId: true, active: true, archivedAt: true, runtimeMachineTarget: true },
+    });
+    if (!session) return false;
+    const replacement = (await readSessionReplacementContinuationsInTx(reader, binding.accountId, [session])).get(session.id);
+    return replacement?.status === 'resume' && replacement.machineId === binding.machineId
+        && replacement.installationId === binding.installationId;
 }
 
 /** A person who may steer somebody else's Session may let their own Agent write to it. Its other Actions stay with the owner. */
