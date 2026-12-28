@@ -99,7 +99,6 @@ export function InlineTextField(props: Readonly<{
         }
         if (singleLine && key === 'Enter' && event.nativeEvent.shiftKey !== true) {
             event.preventDefault?.();
-            latestRef.current.onCommit?.();
             inputRef.current?.blur?.();
         }
     }, [singleLine]);
@@ -122,7 +121,6 @@ export function InlineTextField(props: Readonly<{
             multiline={props.oneLine !== true}
             {...(Platform.OS === 'web' && !props.oneLine ? { numberOfLines: 1, onContentSizeChange: handleContentSizeChange, onLayout: handleLayout } : {})}
             submitBehavior={singleLine ? 'blurAndSubmit' : 'newline'}
-            onSubmitEditing={singleLine ? () => latestRef.current.onCommit?.() : undefined}
             onKeyPress={handleKeyPress as never}
             onFocus={() => {
                 typedRef.current = false;

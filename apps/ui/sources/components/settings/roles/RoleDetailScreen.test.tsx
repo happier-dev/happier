@@ -89,6 +89,7 @@ let roleId: string;
 let initialState = storage.getState();
 let disposeExecutor: (() => void) | undefined;
 let roleListReads = 0;
+let beforeRoleWrite: (() => Promise<void>) | undefined;
 let lockedRole: ReturnType<typeof createLockedArtifactHttpHandler> | null = null;
 const teamOwner = { kind: 'team', teamId: 'release-team' } as const;
 
@@ -160,6 +161,9 @@ async function restoreRoleHome(accountId = 'account-a') {
         }),
         handleRequest: async (path, init) => {
             const url = new URL(path, 'https://role-fixture.test');
+            if (init?.method === 'POST' && url.pathname === `/v1/artifacts/${roleId}`) {
+                await beforeRoleWrite?.();
+            }
             const waiting = lockedRole?.handle(url.pathname, init);
             if (waiting) return waiting;
             if (lockedRole && url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') return createArtifactListHttpResponse(url, []);
@@ -200,6 +204,7 @@ beforeEach(async () => {
     initialState = storage.getState();
     roleListReads = 0;
     lockedRole = null;
+    beforeRoleWrite = undefined;
     clearActiveUnsavedChangesGuard();
     await act(async () => {
         await restoreRoleHome();
@@ -525,12 +530,36 @@ describe('Settings › Roles detail', () => {
         await act(async () => { await Promise.resolve(); await Promise.resolve(); });
         expect(roleListReads).toBe(readsBeforeOverride);
     });
-    it('renames the reader role through its title, while built-ins retain their platform name', async () => {
+    it.each(['blur', 'Enter', 'Done'] as const)('renames the role once through its title on %s', async gesture => {
         const screen = await renderRole();
-        expect(screen.findByTestId('settings.roles.detail.name')).toBeNull();
-        await act(async () => { screen.findByTestId('settings.roles.detail.title')!.props.onChangeText('Interface builder'); });
-        await act(async () => { screen.findByTestId('settings.roles.detail.title')!.props.onBlur(); });
+        const field = () => screen.findByTestId('settings.roles.detail.title')!.props;
+        const held = createDeferred<void>();
+        const write = vi.fn(() => held.promise);
+        beforeRoleWrite = write;
+        try {
+            expect(screen.findByTestId('settings.roles.detail.name')).toBeNull();
+            await act(async () => { field().onFocus(); });
+            await act(async () => { field().onChangeText('Interface builder'); });
+            await act(async () => {
+                if (gesture === 'Enter') {
+                    const preventDefault = vi.fn();
+                    field().onKeyPress({ nativeEvent: { key: 'Enter' }, preventDefault });
+                    expect(preventDefault).toHaveBeenCalledOnce();
+                }
+                if (gesture === 'Done') {
+                    expect(field().submitBehavior).toBe('blurAndSubmit');
+                    field().onSubmitEditing?.();
+                }
+                // The input platform emits blur when editing ends.
+                field().onBlur();
+            });
+            await vi.waitFor(() => expect(write).toHaveBeenCalled());
+            expect(write).toHaveBeenCalledOnce();
+        } finally {
+            await act(async () => { held.resolve(); });
+        }
         await vi.waitFor(() => expect(storedRole().name).toBe('Interface builder'));
+        expect(write).toHaveBeenCalledOnce();
         expect((await renderRole('orchestrator')).findByTestId('settings.roles.detail.title')).toBeNull();
     });
     it('writes the own role against its read revision and preserves other fields', async () => {
