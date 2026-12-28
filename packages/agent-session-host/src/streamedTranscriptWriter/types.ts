@@ -20,6 +20,7 @@ export type StreamedTranscriptWriter = Readonly<{
     sidechainId: string | null;
     text: string;
     sourceMessageId: string;
+    holderReplay?: HolderReplayCommit;
     admission?: CommittedTranscriptAdmission;
     /** Keep the acknowledged segment until its existing foreground boundary consumes it. */
     retainForTurnEnd?: boolean;

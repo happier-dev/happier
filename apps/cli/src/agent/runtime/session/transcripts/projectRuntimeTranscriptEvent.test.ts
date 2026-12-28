@@ -10,6 +10,7 @@ import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
 import { buildDurableOutboundSessionMessagePayload } from '@/api/session/client/transport/outboundSessionMessagePayload';
 import { openSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { bindHolderReplayRecord, setHolderReplayCommit } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 import { getSessionCommittedTranscriptLocalIds, loadCommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { projectSessionUsageWorkEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { readAssistantTurnOutcomeAfterCurrentUserTurn, type AssistantTurnTranscriptReader } from '@happier-dev/session-core/transcript';
@@ -883,6 +884,68 @@ describe('projectRuntimeTranscriptEvent', () => {
     await project(final);
     expect([...stored.entries()]).toEqual([[checkpointLocalId, { type: 'message', message: 'Authoritative' }]]);
     bridge.clear();
+  });
+
+  it.each(['standalone', 'streamed'] as const)('credits a held child reply after durable custody and on replay (%s)', async (mode) => {
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const sessionId = `factory-held-${mode}`;
+    const childId = 'factory-child';
+    const writes = new Map<string, Parameters<EnqueueAgentMessageCommitted>[2]>();
+    const accepted: number[] = [];
+    let saveChild = false;
+    let savedChildWrites = 0;
+    const session = {
+      sessionId,
+      async enqueueAgentMessageCommitted(_provider, _body, options) {
+        if (options.localId === 'child-answer' && !saveChild) return { persisted: false, delivered: false };
+        if (options.localId === 'child-answer') savedChildWrites += 1;
+        writes.set(options.localId, options);
+        return { persisted: true, delivered: true, committedSequence: writes.size };
+      },
+    } satisfies RuntimeTranscriptProjectionSession;
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'droid', createSessionForStream: () => session,
+      initialCheckpointDelayMs: null, checkpointIntervalMs: null });
+    const bind = (event: AgentSessionRuntimeEventV1, holderSequence: number) => {
+      const record = bindHolderReplayRecord({
+        holderInstanceId: 'factory-holder',
+        start: { sequence: holderSequence, byteOffset: 0 },
+        end: { sequence: holderSequence, byteOffset: 80 },
+      }, { adopted: true, acceptRange: range => { accepted.push(range.start.sequence); } });
+      setHolderReplayCommit(event, record.beginEffect());
+      record.finishDispatch();
+      return event;
+    };
+    const project = (event: AgentSessionRuntimeEventV1) =>
+      projectRuntimeTranscriptEvent({ session, provider: 'droid', event, runtimeMessageDeltaBridge: bridge });
+    const childReply = bind(AgentSessionRuntimeEventV1Schema.parse({
+      sessionId, sequence: 2, emittedAtMs: 101, kind: 'transcript-message-committed',
+      sidechainId: childId, role: 'assistant', messageId: 'child-answer', text: 'Factory child result',
+    }), 41);
+    try {
+      if (mode === 'streamed') {
+        await project(AgentSessionRuntimeEventV1Schema.parse({ sessionId, sequence: 1, emittedAtMs: 100,
+          kind: 'message-delta', channel: 'assistant', sidechainId: childId, messageId: 'child-answer', text: 'Factory child result' }));
+      }
+      await expect(project(childReply)).rejects.toMatchObject({
+        reason: mode === 'streamed' ? 'streamed_final_not_durable' : 'durable_custody_rejected',
+      });
+      await project(bind(AgentSessionRuntimeEventV1Schema.parse({ sessionId, sequence: 3, emittedAtMs: 102,
+        kind: 'tool-call', toolCallId: 'later-tool', toolName: 'Read', input: { file_path: 'notes.md' } }), 42));
+      expect(accepted).toEqual([42]);
+      expect(writes.has('child-answer')).toBe(false);
+
+      saveChild = true;
+      await project(childReply);
+      expect(accepted).toEqual([42, 41]);
+      expect(writes.get('child-answer')?.meta).toMatchObject({
+        happierHolderReplayV1: { v: 1, ranges: [{ start: { sequence: 41 }, end: { sequence: 41 } }] },
+      });
+      await project(bind({ ...childReply }, 41));
+      expect(accepted).toEqual([42, 41, 41]);
+      expect(savedChildWrites).toBe(1);
+    } finally {
+      bridge.clear();
+    }
   });
 
   it.each([undefined, 'child'])('keeps a named commit separate from a simultaneous unnamed stream (sidechainId=%s)', async sidechainId => {

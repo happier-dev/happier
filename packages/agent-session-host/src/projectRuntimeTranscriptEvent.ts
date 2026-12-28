@@ -54,6 +54,7 @@ type RuntimeMessageDeltaBridge = Readonly<{
     channel: 'assistant' | 'reasoning';
     text: string;
     sourceMessageId: string;
+    holderReplay?: HolderReplayCommit;
     unnamedStreamKey?: string;
     admission?: CommittedTranscriptAdmission;
   }>) => Promise<StreamedTranscriptFlushSummary | null>;
@@ -1272,6 +1273,7 @@ async function projectRuntimeTranscriptEventContent(
     if (params.admission?.requireDelivery && !result.delivered) {
       throw new RuntimeTranscriptRequiredAdmissionError('delivery_not_confirmed', event.kind);
     }
+    holderReplay?.onCommitted(result.committedSequence);
     return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result, onTurnRowCommitted) };
   }
   if (committedLocalIds.has(event.messageId)) {
@@ -1338,6 +1340,7 @@ async function projectRuntimeTranscriptEventContent(
         channel: event.role,
         text: event.text,
         sourceMessageId: event.messageId,
+        ...(holderReplay ? { holderReplay } : {}),
         ...(isForegroundTurnRuntimeTranscriptEvent(event)
           ? { unnamedStreamKey: buildRuntimeMessageStreamArgs(event, event.role, null).streamKey }
           : {}),
@@ -1368,6 +1371,7 @@ async function projectRuntimeTranscriptEventContent(
       ...observation,
       eventKind: event.kind,
       ...(params.admission === undefined ? {} : { admission: params.admission }),
+      ...(holderReplay ? { holderReplay } : {}),
     });
     committedLocalIds.add(event.messageId);
     return result;

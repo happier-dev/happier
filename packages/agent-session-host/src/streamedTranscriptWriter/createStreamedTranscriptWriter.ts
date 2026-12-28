@@ -517,6 +517,11 @@ export function createStreamedTranscriptWriter(
     scheduleDurableCheckpoint(segment);
   };
 
+  const trackHolderReplayCommit = (segment: SegmentRuntime, holderReplay: HolderReplayCommit): void => {
+    appendHolderReplayRange(segment.holderReplayRanges ??= [], holderReplay.range);
+    (segment.pendingHolderReplayCommits ??= []).push(holderReplay);
+  };
+
   const appendDelta = (
     kind: SegmentKind,
     deltaText: string,
@@ -532,10 +537,7 @@ export function createStreamedTranscriptWriter(
     if (!deltaText) return;
 
     const segment = getOrCreateSegment(kind, sidechainId, meta);
-    if (holderReplay) {
-      appendHolderReplayRange(segment.holderReplayRanges ??= [], holderReplay.range);
-      (segment.pendingHolderReplayCommits ??= []).push(holderReplay);
-    }
+    if (holderReplay) trackHolderReplayCommit(segment, holderReplay);
     segment.accumulatedText += deltaText;
     segment.textVersion += 1;
     if (kind === 'assistant' && sidechainId === null) {
@@ -677,6 +679,10 @@ export function createStreamedTranscriptWriter(
       if (!segment) return null;
       if (segment.sourceMessageId !== opts.sourceMessageId) {
         segment.sourceMessageId = opts.sourceMessageId;
+        segment.textVersion += 1;
+      }
+      if (opts.holderReplay && !segment.pendingHolderReplayCommits?.includes(opts.holderReplay)) {
+        trackHolderReplayCommit(segment, opts.holderReplay);
         segment.textVersion += 1;
       }
       overrideSegmentText(opts.kind, opts.text, opts.sidechainId);

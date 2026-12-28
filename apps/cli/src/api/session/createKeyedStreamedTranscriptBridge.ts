@@ -102,6 +102,7 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
       channel: 'assistant' | 'reasoning';
       text: string;
       sourceMessageId: string;
+      holderReplay?: HolderReplayCommit;
       unnamedStreamKey?: string;
       admission?: CommittedTranscriptAdmission;
     }>) {
@@ -118,6 +119,7 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
         sidechainId: args.sidechainId,
         text: args.text,
         sourceMessageId: args.sourceMessageId,
+        holderReplay: args.holderReplay,
         admission: args.admission,
         // The final source fact can omit turn scope while naming an already
         // foreground-owned message. Its exact receipt still belongs to that turn.
