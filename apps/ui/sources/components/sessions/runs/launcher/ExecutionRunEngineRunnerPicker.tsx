@@ -7,6 +7,7 @@ import { t } from '@/text';
 import { ExecutionRunAgentModelPicker } from './ExecutionRunAgentModelPicker';
 import { selectReviewLauncherRunner } from './executionRunChildChoice';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
+import type { ExecutionRunProfileCapability } from '@/sync/domains/executionRuns/extractExecutionRunsBackendsFromMachineCapabilities';
 import { ReviewRunnerPickerPresentation } from './ReviewRunnerPickerPresentation';
 
 const MACHINE_LOGIN_OPTION_ID = 'machine-login';
@@ -19,6 +20,7 @@ export function ExecutionRunEngineRunnerPicker(props: Readonly<{
     machineId: string | null;
     cwd?: string | null;
     actionInput: Record<string, unknown>;
+    optionsInputHints?: ExecutionRunProfileCapability['optionsInputHints'];
     selected: React.ComponentProps<typeof ExecutionRunAgentModelPicker>['selected'];
     connectedServices?: React.ComponentProps<typeof ExecutionRunAgentModelPicker>['connectedServices'];
     inheritedTeamCredentialModel?: React.ComponentProps<typeof ExecutionRunAgentModelPicker>['inheritedTeamCredentialModel'];
@@ -40,12 +42,12 @@ export function ExecutionRunEngineRunnerPicker(props: Readonly<{
                     subtitle: choice.unavailableReason, testID: `review-runner:${choice.targetKey}` }))]}
             onSelect={key => {
                 if (key === MACHINE_LOGIN_OPTION_ID) {
-                    props.setActionInput(previous => selectReviewLauncherRunner(previous, null));
+                    props.setActionInput(previous => selectReviewLauncherRunner(previous, null, props.optionsInputHints));
                     return;
                 }
                 const runner = runners.find(candidate => candidate.choice.targetKey === key);
                 if (!runner) return;
-                props.setActionInput(previous => selectReviewLauncherRunner(previous, runner.agentTarget));
+                props.setActionInput(previous => selectReviewLauncherRunner(previous, runner.agentTarget, props.optionsInputHints));
             }} addMember={props.onAddMember ? { label: t('reviewWalkthrough.start.addPanelMember'), onPress: props.onAddMember } : undefined}>
         {selected ? <ExecutionRunAgentModelPicker choice={selected.choice} providerProtocols={selected.providerProtocols}
             connectedAccountPurposes={selected.connectedAccountPurposes} sessionId={props.sessionId}

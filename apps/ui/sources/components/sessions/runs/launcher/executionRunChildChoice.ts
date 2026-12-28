@@ -9,6 +9,11 @@ import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '@h
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { projectReviewRunnerOptionContextV1, readHiddenReviewRunnerOptionPathsV1, ReviewEngineInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import type { ExecutionRunProfileCapability } from '@/sync/domains/executionRuns/extractExecutionRunsBackendsFromMachineCapabilities';
+
 import { reviewLauncherEngineConfiguration, reviewLauncherMachineLogin, updateReviewLauncherEngineConfiguration } from './reviewLauncherSelection';
 
 /** The part of a refused start a chooser reads: an Action result, or one member of a fan-out. */
@@ -74,11 +79,21 @@ export function setExecutionRunOptionValue(input: Record<string, unknown>, optio
 }
 
 /** Switching runners drops the preceding Agent's model, account and native options. */
-export function selectReviewLauncherRunner(input: Record<string, unknown>, runnerAgentTarget: AgentExecutionTargetV1 | null): Record<string, unknown> {
+export function selectReviewLauncherRunner(input: Record<string, unknown>, runnerAgentTarget: AgentExecutionTargetV1 | null,
+    optionsInputHints?: ExecutionRunProfileCapability['optionsInputHints']): Record<string, unknown> {
     const current = AgentExecutionTargetV1Schema.safeParse(input.runnerAgentTarget);
     if (runnerAgentTarget && current.success && backendTargetKeysMatch(current.data, runnerAgentTarget)) return input;
     const { runnerAgentTarget: _runner, ...rest } = clearChildConfiguration(input);
-    return { ...rest, ...(runnerAgentTarget ? { runnerAgentTarget } : reviewLauncherMachineLogin) };
+    const selection = runnerAgentTarget ? { runnerAgentTarget } : reviewLauncherMachineLogin;
+    if (!optionsInputHints || rest.options === undefined) return { ...rest, ...selection };
+    const options = ReviewEngineInputSchema.safeParse(projectNativeJsonValueForTransport(rest.options));
+    if (!options.success) return { ...rest, ...selection };
+    const hidden = readHiddenReviewRunnerOptionPathsV1(optionsInputHints, options.data,
+        projectReviewRunnerOptionContextV1(runnerAgentTarget ? { runnerAgentTarget } : {}));
+    return { ...rest, ...selection, ...(hidden.length ? {
+        options: projectNativeJsonValueForTransport(hidden.reduce<Record<string, unknown>>(
+            (current, path) => writeInputPath(current, path, undefined), options.data)),
+    } : {}) };
 }
 
 /** A start input carrying exactly one child choice: the Agent's Account default or an exact model. */

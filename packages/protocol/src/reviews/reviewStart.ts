@@ -21,7 +21,12 @@ import { ReviewRequestedReviewerInputV1Schema } from './reviewHumanV1.js';
 import { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
 import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
-import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { isSessionModelRefSourceBound } from '../providers/selection/v2.js';
+import { resolveEffectiveInputFields } from '../inputs/inputFieldRuntime.js';
+import type { InputHintsDescriptor } from '../inputs/inputFields.js';
+import { readRecord } from '../inputs/inputRecords.js';
+import { readInputPath, readInputPredicatePaths } from '../inputs/inputPredicates.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
@@ -95,6 +100,30 @@ export const ReviewEngineReviewerSelectionV1Schema = lazyZodSchema(() => z.stric
   }
 })));
 export type ReviewEngineReviewerSelectionV1 = z.infer<typeof ReviewEngineReviewerSelectionV1Schema>;
+
+type ReviewRunnerSelection = Pick<ReviewEngineReviewerSelectionV1, 'runnerAgentTarget' | 'teamCredentialModel' | 'modelSelection'>;
+
+export function hasExplicitReviewRunnerBindingV1(selection: ReviewRunnerSelection): boolean {
+  return Boolean(selection.runnerAgentTarget || selection.teamCredentialModel
+    || (selection.modelSelection && isSessionModelRefSourceBound(selection.modelSelection)));
+}
+
+export function projectReviewRunnerOptionContextV1(selection: ReviewRunnerSelection,
+  fallbackIdentity?: PluginContributionIdentityV1 | null, explicitlySelected = hasExplicitReviewRunnerBindingV1(selection),
+): Readonly<{ reviewRunnerAgent: string | undefined; reviewRunnerSelected: boolean }> {
+  const identity = selection.runnerAgentTarget?.identity ?? fallbackIdentity;
+  return { reviewRunnerAgent: identity ? buildQualifiedPluginContributionKey(identity) : undefined,
+    reviewRunnerSelected: explicitlySelected };
+}
+
+export function readHiddenReviewRunnerOptionPathsV1<TText>(inputHints: InputHintsDescriptor<TText> | undefined,
+  options: unknown, context: ReturnType<typeof projectReviewRunnerOptionContextV1>,
+): readonly string[] {
+  return resolveEffectiveInputFields({ inputHints }, { ...readRecord(options), ...context }, { includeHidden: true })
+    .filter(field => !field.visible && readInputPath(options, field.path) !== undefined
+      && readInputPredicatePaths(field.visibleWhen).includes('reviewRunnerAgent'))
+    .map(field => field.path);
+}
 
 // Every reviewer crosses Action JSON transport, including additive native launch metadata.
 export const ReviewReviewerSelectionV1Schema = lazyZodSchema(() => asProtocolZod(projectZodProtocolSchema(z.discriminatedUnion('kind', [

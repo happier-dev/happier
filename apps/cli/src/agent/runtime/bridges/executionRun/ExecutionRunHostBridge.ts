@@ -15,6 +15,7 @@ import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/
 import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { findReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
+import { hasExplicitReviewRunnerBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
 import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, resolveExecutionRunLaunchAuthority, resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { runWithScmAccountScope } from '@/scm/accountScope';
@@ -4088,8 +4089,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         resolution.profileCatalog,
         {
           engineRegistry: resolution.engineRegistry,
-          hasExplicitReviewRunnerBinding: Boolean(request.runnerAgentTarget || request.teamCredentialModel
-            || (request.modelSelection && isSessionModelRefSourceBound(request.modelSelection))),
+          hasExplicitReviewRunnerBinding: hasExplicitReviewRunnerBindingV1(request),
           ...(params.intent === 'voice_agent'
             ? { replaySummaryExecution: this.prepareVoiceReplaySummaryExecution(params, accountSnapshotResolver) }
             : {}),

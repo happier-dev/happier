@@ -152,7 +152,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
 import { ReviewStartBranchBase, useReviewStartBranchFacts } from '@/components/reviews/start/ReviewStartBranchBase';
-import { reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { projectReviewRunnerOptionContextV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExecutionRunProfileEstimateSchema } from '@happier-dev/protocol/plugins/contributions/executionRunProfiles';
@@ -1393,7 +1393,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 style={styles.memberTitle} testID="review-runner-member-title">{member.label}</Text> : null}
                 {choice.reviewInventoryItem?.runnerAgents?.length ? <ExecutionRunEngineRunnerPicker engine={choice}
                 sessionId={props.sessionId} serverId={serverId} machineId={machineId} cwd={reviewDirectory}
-                actionInput={engineInput} {...pickerSelection} setActionInput={setEngineInput}
+                actionInput={engineInput} optionsInputHints={profileChoice?.optionsInputHints} {...pickerSelection} setActionInput={setEngineInput}
                 onAddMember={choice.reviewInventoryItem.runnerSelection === 'perMember'
                     ? () => setInput(previous => appendReviewLauncherEngineMember(previous, index)) : undefined} />
                 : <ExecutionRunAgentModelPicker choice={choice}
@@ -1410,8 +1410,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                             : { ...previous, profileId: picked.id, profileSourceCustody: picked.sourceCustody })} /></View> : null}
                 {profileChoice ? <ExecutionRunProfileOptionFields profile={profileChoice}
                     options={reviewer.options ?? EMPTY_REVIEW_ENGINE_OPTIONS} editable={editable}
-                    predicateContext={{ reviewRunnerSelected: Boolean(reviewer.runnerAgentTarget
-                        || (reviewer.modelSelection && readSessionModelRefProviderConnectionId(reviewer.modelSelection))) }}
+                    predicateContext={projectReviewRunnerOptionContextV1(reviewer,
+                        !item?.runnerAgents?.length && choice.backendTarget.kind === 'agent' && 'identity' in choice.backendTarget
+                            ? choice.backendTarget.identity : undefined)}
                     onPatch={patch => setEngineInput(previous => ({ ...previous, options: {
                         ...(previous.options && typeof previous.options === 'object' ? previous.options : {}),
                         ...patch,

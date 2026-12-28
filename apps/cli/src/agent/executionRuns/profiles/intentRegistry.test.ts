@@ -112,6 +112,31 @@ describe('executionRun intent profile registry', () => {
     await expect(prepare({ effort: 'unsupported' })).rejects.toMatchObject({ code: 'execution_run_profile_options_invalid' });
   });
 
+  it('rejects a supplied reviewer option when the actual runner hides it', async () => {
+    const promptRead = new Error('prompt asset boundary reached');
+    const catalog = buildExecutionRunProfileCatalog([{
+      pluginId: 'acme.review', sourceCustody: managedProfileCustody,
+      definition: {
+        id: 'review', intent: 'review', title: 'Review', promptAsset: 'review-prompt', compatibleAgents: ['reviewer'],
+        defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
+        optionsSchema: { type: 'object', additionalProperties: false, properties: { effort: { type: 'string' } } },
+        optionsInputHints: { fields: [{ path: 'effort', widget: 'text',
+          visibleWhen: { op: 'eq', path: 'reviewRunnerAgent', value: 'acme.runner/main' } }] },
+      },
+    }], { resolvePromptAssetBlocks: async () => { throw promptRead; } });
+    const profile = resolveExecutionRunIntentProfileFromCatalog(catalog, 'review', 'acme.review/review', managedProfileCustody);
+    const prepare = (localId: string) => profile.prepareStartParams!({ cwd: process.cwd(), request: {
+      intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'reviewer' },
+      runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'acme.runner', localId } },
+      instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
+      profileSourceCustody: managedProfileCustody, intentInput: {
+        reviewers: [{ kind: 'engine', engineId: 'agent:acme.review/reviewer', options: { effort: 'deep' } }],
+      },
+    } });
+    await expect(prepare('other')).rejects.toMatchObject({ code: 'execution_run_profile_options_invalid' });
+    await expect(prepare('main')).rejects.toBe(promptRead);
+  });
+
   it('keeps profile coverage aligned with the protocol intent surface', () => {
     expect(listExecutionRunSupportedIntents().slice().sort()).toEqual(ExecutionRunIntentSchema.options.slice().sort());
 

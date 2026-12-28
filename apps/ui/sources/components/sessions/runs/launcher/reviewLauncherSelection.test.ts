@@ -50,6 +50,16 @@ describe('review launcher submission', () => {
         expect(selectReviewLauncherRunner(reselected, null)).toEqual({ modelSelection: null, connectedServices: null });
     });
 
+    it('drops options that the new runner does not offer', () => {
+        const codex = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        const claude = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+        const input = { runnerAgentTarget: codex, options: { focus: 'storage', reasoning: 'high' } };
+        expect(selectReviewLauncherRunner(input, claude, { fields: [
+            { path: 'reasoning', title: 'Reasoning', widget: 'text',
+                visibleWhen: { op: 'eq', path: 'reviewRunnerAgent', value: 'happier.agent.codex/codex' } },
+        ] })).toEqual({ runnerAgentTarget: claude, options: { focus: 'storage' } });
+    });
+
     it('changes the runner without carrying the previous Agent account or model into the next invocation', () => {
         const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
         const changed = selectReviewLauncherRunner({ roleId: 'reviewer', modelId: 'sonnet',
