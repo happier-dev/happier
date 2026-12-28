@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -58,7 +58,7 @@ type Checkout = Readonly<{ root: string; tracked: string; base: string;
 async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>>, arrange: (checkout: Checkout) => Promise<void>,
   readPullRequestComparisonPage?: ReadPullRequestComparisonPage,
   vendor: Readonly<{ codeRabbitEvents?: readonly Readonly<Record<string, unknown>>[]; stderr?: (args: readonly string[]) => string | undefined;
-    signedInAgents?: readonly string[]; options?: Readonly<Record<string, unknown>>;
+    signedInAgents?: readonly string[]; options?: Readonly<Record<string, unknown>>; clawpatchSlices?: readonly string[];
     beforeNewRound?: (checkout: Checkout) => Promise<void> }> = {}) {
   return runWithScmAccountScope(`review-tool-${tool}`, () => runWithRealGitScmRuntime(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: `review-tool-${tool}-` });
@@ -88,10 +88,11 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
           return { runId: 'review-run', callId: 'call', sidechainId: 'sidechain' };
         },
       });
+      const reviewerOptions = vendor.options ?? (tool === 'deepsec' ? { confirmedCostWarning: true } : undefined);
       const started = await executor.execute('review.start', { sessionId: 'review-session', cwd: root,
         instructions: 'Review this change.', base: { kind: 'none' }, ...subject,
         reviewers: [{ kind: 'engine', engineId: tool,
-          ...(tool === 'deepsec' ? { options: vendor.options ?? { confirmedCostWarning: true } } : {}) }] }, { surface: 'ui' });
+          ...(reviewerOptions ? { options: reviewerOptions } : {}) }] }, { surface: 'ui' });
       if (!started.ok || !request) throw new Error(JSON.stringify(started));
       const { id } = TOOLS[tool].manifest;
       let runId = 'review-run';
@@ -131,6 +132,7 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
 
       const commands: string[][] = [];
       let deepsecFiles: string[] | undefined;
+      let clawpatchReviewedSlices: string[] = [];
       const encoder = new TextEncoder();
       const processResult = (stdout = '') => ({ stdout: encoder.encode(stdout), stderr: new Uint8Array(),
         stdoutTruncated: false, stderrTruncated: false,
@@ -141,6 +143,9 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
         const stderr = vendor.stderr?.(args);
         if (stderr !== undefined) return { ...processResult(), stderr: encoder.encode(stderr),
           termination: { observed: { kind: 'exit' as const, exitCode: 1 }, requestedBy: { kind: 'none' as const } } };
+        if (tool === 'clawpatch' && args[0] === 'map' && vendor.clawpatchSlices) {
+          return processResult(JSON.stringify({ features: vendor.clawpatchSlices.length }));
+        }
         // DeepSec puts this file of its project into every prompt.
         if (tool === 'deepsec' && args[0] === 'process') deepsecGuidance = await readFile(
           join(env!.DEEPSEC_DATA_ROOT!, args[args.indexOf('--project-id') + 1]!, 'INFO.md'), 'utf8').catch(() => undefined);
@@ -158,6 +163,20 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
         return { dispose: async () => {},
           onOutput(callback: typeof listener) { listener = callback; return { dispose() {} }; },
           async wait() {
+            if (tool === 'clawpatch' && args[0] === 'review' && vendor.clawpatchSlices) {
+              const selection = args.indexOf('--feature-list');
+              const limit = args.indexOf('--limit');
+              clawpatchReviewedSlices = selection >= 0
+                ? (await readFile(args[selection + 1]!, 'utf8')).trim().split('\n')
+                : vendor.clawpatchSlices.slice(0, limit >= 0 ? Number(args[limit + 1]) : 1);
+              const runs = join(args[args.indexOf('--state-dir') + 1]!, 'runs');
+              await mkdir(runs, { recursive: true });
+              await writeFile(join(runs, 'native-run.json'), JSON.stringify({
+                schemaVersion: 1, runId: 'native-run', command: 'review', status: 'completed',
+                startedAt: '2026-11-17T00:00:00Z', claimedFeatureIds: clawpatchReviewedSlices, findingIds: [], errors: [],
+              }));
+              return processResult(JSON.stringify({ run: 'native-run' }));
+            }
             listener?.({ sequence: 0, stream: 'stdout', data: encoder.encode(completion) });
             return processResult(completion);
           } };
@@ -193,7 +212,7 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
         start: { runId, callId: 'call', sidechainId: 'sidechain', intent: 'review', backendId: tool,
           backendTarget: { kind: 'agent', identity: { pluginId: id, localId: tool } }, startedAtMs: 1,
           intentInput: prepared?.intentInput } } as Parameters<typeof ReviewProfile.onBoundedComplete>[0]) : undefined;
-      return { root, terminal, failure, completion, deepsecFiles, deepsecGuidance, commands,
+      return { root, terminal, failure, completion, deepsecFiles, deepsecGuidance, clawpatchReviewedSlices, commands,
         // What an ordinary Agent is asked to review for the same start.
         prompt: ReviewProfile.buildPrompt({ instructions: request.instructions ?? '', intentInput: prepared?.intentInput }),
         reviewed: commands.find(args => args[0] === 'review' || args[0] === 'process') };
@@ -365,6 +384,20 @@ describe('review tools with the start sheet\'s subjects', () => {
 
   it('hands DeepSec the instructions of the review', async () => {
     expect((await startReview('deepsec', PENDING, editCheckout)).deepsecGuidance).toContain('Review this change.');
+  }, 60_000);
+
+  it.each([
+    { name: 'untouched', options: undefined, slices: ['slice-a', 'slice-b'], outcome: 'complete' },
+    { name: 'cleared', options: { featureIds: [] }, slices: ['slice-a', 'slice-b'], outcome: 'complete' },
+    { name: 'selected', options: { featureIds: ['slice-b'] }, slices: ['slice-b'], outcome: 'partial' },
+  ])('reviews the intended Hunt slices when the selection is $name', async ({ options, slices, outcome }) => {
+    const result = await startReview('clawpatch', { scope: 'repository' }, editCheckout, undefined, {
+      options, clawpatchSlices: ['slice-a', 'slice-b'],
+    });
+    expect(result.completion).toMatchObject({ status: 'succeeded', structuredMeta: { kind: 'review_findings.v2', payload: {
+      reviewOutcome: outcome,
+    } } });
+    expect(result.clawpatchReviewedSlices).toEqual(slices);
   }, 60_000);
 
   it('starts a whole-repository review with the tools that read a repository', async () => {

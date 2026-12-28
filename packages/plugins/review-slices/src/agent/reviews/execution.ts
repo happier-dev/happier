@@ -52,7 +52,7 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
             return { status: 'failed', diagnostic: { code: 'clawpatch_scope_unsupported', severity: 'error', message: 'clawpatch requires an admitted repository scope.' } };
           }
           // Options have already crossed the host profile-schema boundary.
-          const options = (readReviewEngineOptionsV1(review, context.agent.id) ?? {}) as ClawpatchReviewOptions;
+          const { featureIds, ...options } = (readReviewEngineOptionsV1(review, context.agent.id) ?? {}) as ClawpatchReviewOptions;
           const runnerKey = request.runnerAgentTarget ? buildAgentTargetKeyV2(request.runnerAgentTarget) : null;
           const provider = runnerKey === null ? options.provider : runnerNames.get(runnerKey);
           if (runnerKey !== null && !provider) return { status: 'failed', diagnostic: {
@@ -70,7 +70,8 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
             cwd: scope.worktreeRoot,
             // This plugin owns the native state identity; the SDK owns its storage root.
             stateRelativePath: `repositories/${computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v1', [scope.worktreeRoot])}`,
-            ...options, provider, model: request.providerBinding?.model.id ?? request.modelSelection?.modelId ?? options.model,
+            ...options, ...(featureIds?.length ? { featureIds } : {}),
+            provider, model: request.providerBinding?.model.id ?? request.modelSelection?.modelId ?? options.model,
             reasoningEffort: readProviderReasoningEffortSelection(request.configuration?.options),
             codexConfig,
             instructions: review.instructions, signal,
