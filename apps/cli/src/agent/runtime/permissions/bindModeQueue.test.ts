@@ -461,7 +461,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
   it.each([
     { kind: 'agent_team_member' as const, teamId: 'team-a', memberId: 'member-a' },
     { kind: 'agent_team_broadcast' as const, teamId: 'team-a' },
-  ])('refuses retained $kind input before config changes, steer or primary batching', async (recipient) => {
+  ])('refuses retained $kind input without a team message tool before config changes, steer or primary batching', async (recipient) => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
     const harness = createSessionHarness();
     let current: PermissionMode | undefined = 'default';
