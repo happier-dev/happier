@@ -429,6 +429,7 @@ export async function createConnectedServiceProfile(params: Readonly<{
       expiresAtMs: String(expiresAt),
     } : { token: params.apiKey },
   });
+  const contentRoot = params.fixture.contentRoot ?? deriveAccountContentRootV2(params.fixture.accountSecret);
   const content = sealQualifiedConnectedAccountContentEnvelope({
     writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: params.fixture.serverBaseUrl, token: params.fixture.auth.token }),
     kind: 'credential', accountMode: 'e2ee',
@@ -436,9 +437,9 @@ export async function createConnectedServiceProfile(params: Readonly<{
       ? {
         type: 'dataKey',
         machineKey: params.fixture.machineKey,
-        contentRoot: params.fixture.contentRoot ?? deriveAccountContentRootV2(params.fixture.accountSecret),
+        contentRoot,
       }
-      : { type: 'legacy', secret: params.fixture.accountSecret },
+      : { type: 'legacy', secret: params.fixture.accountSecret, contentRoot },
     payload,
     randomBytes: (length) => randomBytes(length),
   });

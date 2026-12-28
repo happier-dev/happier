@@ -211,6 +211,7 @@ export async function spawnConnectedCodexSession(
     groupId?: string;
     profileId?: string;
     refusedAccessTokens?: readonly string[];
+    chatgptTurnUrl?: string;
     environmentVariables?: NodeJS.ProcessEnv;
   }> = {},
 ) {
@@ -220,6 +221,7 @@ export async function spawnConnectedCodexSession(
     dir,
     requestLogPath: join(dir, 'requests.jsonl'),
     ...(opts.refusedAccessTokens ? { refusedAccessTokens: opts.refusedAccessTokens } : {}),
+    chatgptTurnUrl: opts.chatgptTurnUrl,
   });
   return await daemonControlPostJson<{ success?: boolean; sessionId?: string; error?: string; errorCode?: string }>({
     port: fixture.daemonPort,
@@ -264,6 +266,7 @@ export async function spawnConnectedCodexGroupSession(params: Readonly<{
   sessionId: string;
   groupId: string;
   profileId?: string;
+  chatgptTurnUrl?: string;
   /** Finishes one message first: only a running Codex can move to another account. */
   firstMessage?: boolean;
 }>): Promise<string> {

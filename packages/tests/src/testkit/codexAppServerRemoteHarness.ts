@@ -96,6 +96,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
    * host for new tokens, retries five times and then fails without an auth code.
    */
   refusedAccessTokens?: readonly string[];
+  /** Ask the stand-in ChatGPT inference endpoint with the installed access token. */
+  chatgptTurnUrl?: string;
   /** Send inference through the provider config supplied to the native thread. */
   answerFromConfiguredResponses?: boolean;
   distinctThreadStarts?: boolean;
@@ -145,6 +147,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '  await new Promise(() => {});',
     '}',
     `const requestLogPath = ${JSON.stringify(params.requestLogPath)};`,
+    `const chatgptTurnUrl = ${JSON.stringify(params.chatgptTurnUrl ?? null)};`,
     `const distinctThreadStarts = ${JSON.stringify(params.distinctThreadStarts === true)};`,
     `const persistThreadRollouts = ${JSON.stringify(params.persistThreadRollouts === true)};`,
     'const rollouts = new Map();',
@@ -487,6 +490,20 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '        if (activeTurnId === turnId) activeTurnId = null;',
     '      })();',
     '      return;',
+    '    }',
+    '    if (chatgptTurnUrl) {',
+    '      const response = await fetch(chatgptTurnUrl, { method: "POST", headers: { "content-type": "application/json" },',
+    '        body: JSON.stringify({ accessToken, prompt: promptText }) });',
+    '      if (response.status === 429) {',
+    '        const error = await response.json();',
+    '        write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
+    '        write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: false, error } }) + "\\n");',
+    '        write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { ...projectTurn(turnId, turnId, "failed", "summary"), error } } }) + "\\n");',
+    '        activeTurn = null;',
+    '        activeTurnId = null;',
+    '        return;',
+    '      }',
+    '      if (!response.ok) throw Error("ChatGPT inference fixture returned " + response.status);',
     '    }',
     '    await keepMessage(threadId, "user", promptText);',
     '    let responseText = assistantReply;',
