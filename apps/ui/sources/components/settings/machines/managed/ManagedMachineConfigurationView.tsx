@@ -1425,7 +1425,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 time: nativeExpiry.kind === 'deadline' ? formatAsOfTime(nativeExpiry.at) : formatRetentionDuration(nativeExpiry.afterMs) }) } : {}),
             effects: retentionCapabilities && offeredRetentionEffects(retentionCapabilities.supportedIntents, leftToItsPerson),
             leftToItsPerson,
-            ...(archiveEffects.length ? { archive: { effect: reviewedArchiveEffect, effects: archiveEffects, scope: props.creationScope ?? 'session', onChange: setArchiveEffect } } : {}),
+            ...(props.creationScope !== 'schedule' && archiveEffects.length ? { archive: { effect: reviewedArchiveEffect, effects: archiveEffects, scope: props.creationScope ?? 'session', onChange: setArchiveEffect } } : {}),
             canWake: retentionCapabilities !== undefined && isMachineRetainedWakeEligibleV1({ kind: 'until-delete' }, retentionCapabilities),
             costs: describeKeepCosts(receiptFacts?.prices),
             consequence: retention => describeRetentionConsequence(retention, {

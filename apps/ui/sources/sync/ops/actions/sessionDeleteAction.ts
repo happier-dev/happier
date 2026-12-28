@@ -1,4 +1,4 @@
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import type { ActionExecuteResult, ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { isActionMachineRevokedAtHome } from '@/sync/api/externalActionAccountTransport';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -49,7 +49,7 @@ export function createUiSessionDeleteAction(account: LazyActionAccountContext | 
                 return receiver.errorCode === 'machine_unreachable'
                     ? completeOfflineSessionDelete(await deleteFromHome(undefined, metadata), machineId, metadata) : receiver;
             }
-            const result = await execute(args);
+            const result = await execute(args) as ActionExecuteResult;
             if (!result.ok && result.effectAttempted === false
                 && (isActionRefusedWithoutRequesterSignInV1(result) || isActionMachineRevokedAtHome(result))) {
                 return completeOfflineSessionDelete(await deleteFromHome(undefined, metadata), machineId, metadata);

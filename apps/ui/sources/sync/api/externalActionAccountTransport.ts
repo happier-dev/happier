@@ -2469,7 +2469,10 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     }
     if (!custody && !telemetryRead && !deploymentCarrierDispatch) {
         const refusal = { ...failure('admission_unavailable'), effectAttempted: false };
-        if (homeRead?.row && homeRead.row.revokedAt !== null) return { ...refusal, [machineRevokedAtHome]: true };
+        if (homeRead?.row && homeRead.row.revokedAt !== null) {
+            const revoked = { ...refusal, [machineRevokedAtHome]: true };
+            return revoked;
+        }
         return refusal;
     }
     const foreignCustody = custody !== null && custody.custodian.accountId !== account.accountId;
