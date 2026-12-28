@@ -69,7 +69,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
     const { creation } = input;
     const { executionTarget } = admitSessionSpawnNewTargetedAuthoringInputV2(creation);
     if (!creation.creationKey || creation.environmentVariables !== undefined || creation.initialInput || creation.initialTriggers?.length || creation.sourceContext
-      || creation.discussionParticipant || creation.managedCreation || creation.attestedContext
+      || creation.discussionParticipant || creation.attestedContext
       || creation.agentSessionStartupInstructionsV1) return fail('invalid_request');
     const { content } = resolved.release;
     if (content.memoryRules.length && creation.promptStack?.some(entry => entry.id === 'session.memory')) return fail('invalid_request');

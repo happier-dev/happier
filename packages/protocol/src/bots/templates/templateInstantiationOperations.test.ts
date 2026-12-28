@@ -41,6 +41,7 @@ import { buildRoleArtifactHeaderV1, type RoleArtifactV1 } from '../../prompts/ro
 import { BUILT_IN_ROLES_V1 } from '../../prompts/roles/builtInRolesV1.js';
 import { projectSessionSpawnStartV1 } from '../../sessions/creation/projectSessionSpawnStartV1.js';
 import { buildManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
+import { projectManagedAgentStartActionInputV1 } from '../../machines/managed/agentStartV1.js';
 
 const releaseId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
 const baseId = '7e23f798-230a-42f3-931f-e38b20736333';
@@ -369,6 +370,21 @@ describe('template instantiation through ordinary creation', () => {
     expect(role?.ownerAccountId).toBe('recipient');
     expect(JSON.parse(String(role?.body))).toEqual(release.content.startsAs.role);
     expect(f.events).toEqual(['role-created', 'preset-created', 'birth', 'instance-written', 'launch']);
+  });
+
+  it('starts a Bot copy on the computer enrolled for the original Create', async () => {
+    const f = fixture();
+    const { creationKey } = f.input.creation;
+    const enrolled = { executionTarget: { serverId: 'home', machineId: 'enrolled-guest' },
+      managedCreation: { homeId: 'home', managedId: 'new-computer' } };
+    const creation = projectManagedAgentStartActionInputV1({
+      creationKey, directory: { kind: 'managed' }, permissionMode: 'default',
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    }, enrolled);
+
+    expect(await f.run(true, true, { ...f.input, creation })).toMatchObject({ ok: true });
+    expect(f.birthInput()).toMatchObject(enrolled);
+    expect(f.counts()).toEqual({ births: 1, launches: 1 });
   });
 
   it('reports the saved setup on birth refusal and reuses it on a new launch attempt', async () => {
