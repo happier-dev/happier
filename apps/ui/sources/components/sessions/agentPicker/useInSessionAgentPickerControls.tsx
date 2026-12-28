@@ -944,7 +944,6 @@ export function useInSessionAgentPickerControls(
         const admittedScopeKey = armScopeRef.current.key;
         const pending = { backendTargetKey: entry.backendTargetKey, sourceAgentId: currentAgentId, selection };
         pendingArmRef.current = pending;
-        setSelectionByTargetKey(current => new Map(current).set(entry.backendTargetKey, selection));
         // A changed exact choice stops being armed while its demanded inspection
         // settles. Run purpose-catalog refresh and target inspection in parallel
         // because buildTargetSelection does not depend on purpose defaults.
@@ -959,6 +958,7 @@ export function useInSessionAgentPickerControls(
         pendingArmRef.current = null;
         const applied = armOwnerRef.current(entry, currentAgentId, selection, inspection,
             armedTargetKey === entry.backendTargetKey ? armedBindings : undefined);
+        if (applied) setSelectionByTargetKey(current => new Map(current).set(entry.backendTargetKey, selection));
         return applied;
     }, [accountScope, accountScopeIsCurrent, armedBindings, armedTargetKey, currentAgentId, inspectableTargetSelections, inspections.request, persistArmedContinuation, purposeDefaultsReady]);
 
