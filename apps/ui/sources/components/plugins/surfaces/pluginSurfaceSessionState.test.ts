@@ -17,7 +17,7 @@ import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const { mockSessionRpcWithPreferredSessionScope, mockMachineRpcWithServerScope } = vi.hoisted(() => ({
@@ -53,7 +53,9 @@ const { createSessionAccessFixture, createSessionFixture, createSessionViewerFix
 const { storage } = await import('@/sync/domains/state/storage');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
-const { notifyExecutionRunActivityFromUpdate } = await import('@/sync/runtime/executionRuns/executionRunActivityBus');
+const { notifyExecutionRunActivityFromUpdate, readRunningExecutionRunRosterSnapshot, refreshRunningExecutionRunRoster } =
+    await import('@/sync/runtime/executionRuns/executionRunActivityBus');
+const { subscribeSessionRunningExecutionRunRoster } = await import('@/hooks/session/useSessionRunningExecutionRuns');
 import type { Session } from '@/sync/domains/state/storageTypes';
 const { buildSessionListRenderableFromSession, deriveSessionListRenderableHasUnreadMessagesFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
 import { UNSUPPORTED_AGENT_SESSION_CAPABILITIES } from '@happier-dev/agents';
@@ -582,6 +584,49 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
             expect(mockSessionRpcWithPreferredSessionScope).not.toHaveBeenCalled();
             await watch.dispose();
         } finally { mounted.dispose(); }
+    });
+
+    it('publishes the shared roster settlement to a linked Session watch and a reopened surface', async () => {
+        const accountId = 'account-a';
+        const serverId = await homes.addHome({ name: 'Run Home', serverUrl: 'https://run-home.test', accountId });
+        homes.answer(serverId, '/v1/auth/ping', { body: {} });
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(homes.request);
+        const session = installSessionActionFixture({ homes, storage, serverId, session: waitingSession({ agentState: null }) });
+        const sibling = installSessionActionFixture({ homes, storage, serverId, session: waitingSession({ id: 'other-session', agentState: null }) });
+        const address = { serverId, sessionId: session.id };
+        const run = {
+            runId: 'run-1', callId: 'call-1', sidechainId: 'call-1', intent: 'review',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: NOW,
+        };
+        let status = 'running';
+        installSessionActionRpcBoundary(request => {
+            expect(request.method).toBe(`${session.id}:execution.run.list`);
+            return { runs: [{ ...run, status }] };
+        });
+        const stopRoster = subscribeSessionRunningExecutionRunRoster(address, () => {});
+        const mounted = mountSurface({ serverId, accountId });
+        const reopened = mountSurface({ serverId, accountId });
+        const events: ResourceSubscriptionEvent[] = [];
+        try {
+            await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).runs).toHaveLength(1));
+            const watch = await mounted.api.watchSession(session.id, event => events.push(event), { includeActivity: false });
+            status = 'succeeded';
+            refreshRunningExecutionRunRoster(address);
+            await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).finishedRuns).toHaveLength(1));
+            await expect(reopened.api.readSession(session.id, { includeActivity: false })).resolves.toMatchObject({
+                taskClaimFacts: { terminalRunIds: ['run-1'] },
+            });
+            expect(events).toMatchObject([{ kind: 'invalidated' }]);
+            await expect(reopened.api.readSession(sibling.id, { includeActivity: false })).resolves.not.toHaveProperty('taskClaimFacts.terminalRunIds');
+            await watch.dispose();
+        } finally {
+            mounted.dispose();
+            reopened.dispose();
+            stopRoster();
+            installDisconnectedServerSocketBoundary();
+        }
     });
 
     it('projects the shared Work classification, including outstanding reports and offline settlement', async () => {

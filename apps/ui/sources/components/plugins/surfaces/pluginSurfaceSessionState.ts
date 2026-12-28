@@ -65,7 +65,7 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { deriveSessionListRenderableHasUnreadMessagesFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionLatestExternalShareableActivity } from '@/sync/api/session/sessionLatestExternalShareableActivity';
 import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
-import { subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { readRunningExecutionRunRosterSnapshot, subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 
 import {
     createPluginSurfaceHostApiError,
@@ -106,7 +106,7 @@ type ProjectedSession = Readonly<{
 }>;
 
 function projectSession(session: Session, accountScope: ServerAccountScope | null, includeActivity = true,
-    terminalRunIds?: ReadonlySet<string>, pendingMessages?: readonly PendingMessage[]): ProjectedSession {
+    terminalSocketRunIds?: ReadonlySet<string>, pendingMessages?: readonly PendingMessage[]): ProjectedSession {
     const status = getSessionStatus(session, Date.now(), { vibingIndex: 0 });
     const { awareness } = status;
     const agentId = readSessionPresentationAgentId(session);
@@ -138,6 +138,12 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
     const workStatus: PluginUiSessionStateV1['workStatus'] = { state: workState, bucket, tone, attentionType, word, ...(glyph ? { glyph } : {}) };
     const hostLostAt = session.lastRuntimeIssue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? session.lastRuntimeIssue.occurredAt : undefined;
     const questionPending = derivePendingRequestFlagsFromSession(session).hasPendingUserActionRequests;
+    const finishedRuns = accountScope
+        ? readRunningExecutionRunRosterSnapshot({ serverId: accountScope.serverId, sessionId: session.id }).finishedRuns
+        : undefined;
+    const terminalRunIds = finishedRuns?.length
+        ? new Set([...terminalSocketRunIds ?? [], ...finishedRuns.map(run => run.runId)])
+        : terminalSocketRunIds;
     const requests = new Map<string, ProjectedPendingPermission>();
     const pendingPermissions: PluginUiSessionStateV1['pendingPermissions'][number][] = [];
     for (const pending of listSessionPendingPermissions(session, accountScope)) {
@@ -431,11 +437,13 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             input.deliver({ version: 1, subscriptionId, kind: 'invalidated', digest });
         };
         const unsubscribeRuns = input.accountScope ? subscribeExecutionRunActivity({ serverId: input.accountScope.serverId, sessionId },
-            ({ runId, terminal }) => {
-                if (!terminal || runId === null || !input.isCurrent()) return;
-                const known = terminalRunsBySession.get(sessionId) ?? new Set<string>();
-                known.add(runId);
-                terminalRunsBySession.set(sessionId, known);
+            ({ runId, terminal, source }) => {
+                if ((!terminal && source !== 'roster') || runId === null || !input.isCurrent()) return;
+                if (terminal) {
+                    const known = terminalRunsBySession.get(sessionId) ?? new Set<string>();
+                    known.add(runId);
+                    terminalRunsBySession.set(sessionId, known);
+                }
                 const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer);
                 if (current) publishProjected(current.state);
             }) : () => {};
