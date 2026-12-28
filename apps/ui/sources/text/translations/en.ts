@@ -7691,6 +7691,7 @@ const enSettingsProviders = {
       'Discard this provider draft? Keys you saved stay in Secrets.',
   },
   errors: {
+    secretNotSharedDescription: "This Saved Secret is no longer shared with you. Ask its owner to share it again, or choose another Saved Secret.",
     secretMissingTitle: 'API key needed',
     machineOfflineTitle: 'This machine is offline',
     machineOfflineDescription: 'Providers are checked on a machine. Choose another machine or start it, then try again.',

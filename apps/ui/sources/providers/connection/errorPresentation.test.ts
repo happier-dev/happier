@@ -1,7 +1,7 @@
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describe, expect, it } from 'vitest';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createProviderErrorV1, providerErrorFromRpcFailure, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, createSavedSecretProviderErrorV1, providerErrorFromRpcFailure, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 
 import { presentProviderError, presentProviderRecoveryAction } from './errorPresentation';
 
@@ -164,6 +164,25 @@ describe('provider error presentation', () => {
             .toBe('settingsProviders.errors.notEnabledOnMachineDescription');
         expect(presentProviderError('provider_contribution_unavailable').titleKey)
             .toBe('settingsProviders.errors.sourceUnavailableTitle');
+    });
+
+    it('explains withdrawn Saved Secret access while keeping the missing secret recovery', () => {
+        const context = { connectionId: 'pc_work' };
+        const forbidden = createSavedSecretProviderErrorV1('reference_forbidden', context);
+        const missing = createSavedSecretProviderErrorV1('reference_missing', context);
+
+        expect(presentProviderError(forbidden)).toMatchObject({
+            descriptionKey: 'settingsProviders.errors.secretNotSharedDescription',
+            action: null,
+        });
+        expect(presentProviderRecoveryAction(forbidden, {})).toBeNull();
+        expect(presentProviderError(missing)).toMatchObject({
+            descriptionKey: 'settingsProviders.errors.secretMissingDescription',
+            action: 'add_secret',
+        });
+        expect(presentProviderRecoveryAction(missing, {})).toEqual({
+            titleKey: 'settingsProviders.errors.actions.addSecret',
+        });
     });
 
     it('distinguishes unsupported Agent runtimes while retaining connection review', () => {

@@ -19524,6 +19524,7 @@ const fr = {
         fetchModelsYes: 'Utiliser l’endpoint de liste de modèles du provider', fetchModelsNo: 'Ajouter les ids de modèle manuellement', verifyTitle: 'Connecter', verifyFooter: 'Teste d’abord si possible, puis enregistre le provider.', save: 'Enregistrer le provider', connect: 'Connecter le provider',
     },
     errors: {
+        secretNotSharedDescription: "Ce secret enregistré n’est plus partagé avec toi. Demande à la personne qui le possède de le partager à nouveau ou choisis un autre secret enregistré.",
         probeResponseInvalidTitle: "La réponse du provider est invalide",
         agentRuntimeUnsupportedTitle: "L’environnement de l’agent n’est pas pris en charge",
         runnerEntrypointUnavailableDescription: "Happier n’a pas pu vérifier l’exécutable de la session au premier plan. Vérifiez l’installation de Happier sur cette machine, puis rouvrez la session.",

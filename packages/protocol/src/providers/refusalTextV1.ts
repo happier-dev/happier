@@ -116,6 +116,12 @@ export function isProviderPreparationFaultV1({ code, failureCause }: ProviderErr
 
 /** What happened and what to do next, without the names of the connection or the computer. */
 export function summarizeProviderRefusalV1(error: ProviderErrorV1): readonly [summary: string, recovery: string] {
+  if (error.savedSecretReason === 'reference_forbidden') {
+    return [
+      `This Saved Secret is no longer shared with you. (${error.code})`,
+      'Ask its owner to share it again, or choose another Saved Secret.',
+    ];
+  }
   const notListed = error.failureCause?.phase === MODEL_NOT_IN_PROVIDER_LIST_CAUSE.phase;
   return [
     `${notListed ? 'The Provider’s model list does not include this model.' : ERROR_SUMMARIES[error.code]} (${error.code})`,

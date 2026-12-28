@@ -321,7 +321,8 @@ function severityFor(error: ProviderErrorV1): ProviderErrorPresentation['severit
 }
 
 /** A refusal no Provider setting can fix: the reason itself, without a repair. */
-function resolveRefusalDescriptionKey({ code, failureCause }: ProviderErrorV1): TranslationKeyNoParams | null {
+function resolveRefusalDescriptionKey({ code, failureCause, savedSecretReason }: ProviderErrorV1): TranslationKeyNoParams | null {
+    if (savedSecretReason === 'reference_forbidden') return 'settingsProviders.errors.secretNotSharedDescription';
     // Nothing about the connection helps here: the sentence says which computer to choose.
     if (code === 'provider_own_machine_required') return PRESENTATIONS[code].descriptionKey;
     return isMachineCustodyRefusal(undefined, failureCause) ? 'errors.custodianOnly'

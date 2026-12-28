@@ -7475,6 +7475,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             unsavedDescription: 'Diesen Provider-Entwurf verwerfen? Gespeicherte Schlüssel bleiben in Secrets.',
         },
         errors: {
+            secretNotSharedDescription: "Dieses gespeicherte Secret wird nicht mehr mit dir geteilt. Bitte die Person, der es gehört, es erneut zu teilen, oder wähle ein anderes gespeichertes Secret.",
             machineOfflineTitle: "Dieser Rechner ist offline",
             machineOfflineDescription: "Provider werden auf einem Rechner geprüft. Wähle einen anderen Rechner oder starte ihn und versuche es erneut.",
             machineTimeoutTitle: "Dieser Rechner hat nicht geantwortet",
