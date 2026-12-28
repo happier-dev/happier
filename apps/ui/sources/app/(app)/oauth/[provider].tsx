@@ -310,8 +310,12 @@ async function maybeActivateServerTarget(
         || normalizeComparableServerUrl(resolved.profile.canonicalServerUrl ?? resolved.profile.serverUrl)
             !== normalizeComparableServerUrl(serverUrl)
     ) return;
-    await setActiveServerAndSwitch({
-        serverId: resolveServerProfileScopeId(resolved.profile),
+    await activateOAuthReturnHome(resolveServerProfileScopeId(resolved.profile), refreshAuth);
+}
+
+function activateOAuthReturnHome(serverId: string, refreshAuth: () => Promise<void>) {
+    return setActiveServerAndSwitch({
+        serverId,
         scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
         refreshAuth,
     });
@@ -886,7 +890,40 @@ function OAuthProviderReturnBody() {
         return finalizeAuth({ mode });
     }, [finalizeAuth, router]);
 
+    const channelAppReturn = React.useMemo(() => resolvedFlow === 'connect' && resolvedProviderId
+        ? readHomeChannelAppReturnParams(resolvedProviderId, resolvedChannelInstallation, resolvedChannelAppError) : null,
+    [resolvedFlow, resolvedProviderId, resolvedChannelInstallation, resolvedChannelAppError]);
+    const refreshAuth = useEventCallback(auth.refreshFromActiveServer);
     React.useEffect(() => {
+        if (!channelAppReturn) return;
+        let disposed = false;
+        fireAndForget((async () => {
+            const pending = await TokenStorage.getPendingExternalConnect();
+            if (disposed) return;
+            const bound = pending?.provider === resolvedProviderId && pending.accountId ? pending : null;
+            const { accountId, serverId, serverUrl } = bound ?? {};
+            const home = serverId ? getServerProfileById(serverId) : null;
+            if (bound) await TokenStorage.clearPendingExternalConnect();
+            if (disposed) return;
+            if (home && serverId && serverUrl && accountId
+                && normalizeComparableServerUrl(home.serverUrl) === normalizeComparableServerUrl(serverUrl)) {
+                const arrival = await activateOAuthReturnHome(resolveServerProfileScopeId(home), refreshAuth).catch(() => 'blocked' as const);
+                if (disposed) return;
+                if (arrival !== 'blocked') {
+                    recordHomeChannelAppReturn({ ...channelAppReturn, requestedBy: { serverId, accountId } });
+                    router.replace(admitInternalRouteHref(admitOpaqueInternalReturnPath(bound?.returnTo) ?? '/settings/account'));
+                    return;
+                }
+            }
+            recordHomeChannelAppReturn('error' in channelAppReturn ? channelAppReturn
+                : { pluginId: channelAppReturn.pluginId, error: 'approval_not_started' });
+            router.replace(admitInternalRouteHref(homeChannelAppReturnHref(channelAppReturn.pluginId)));
+        })(), { tag: 'OAuthProviderReturn.handleChannelAppReturn' });
+        return () => { disposed = true; };
+    }, [channelAppReturn, refreshAuth, resolvedProviderId, router]);
+
+    React.useEffect(() => {
+        if (channelAppReturn) return;
         const providerId = resolvedProviderId;
         const flow = resolvedFlow;
         const status = resolvedStatus;
@@ -1348,16 +1385,6 @@ function OAuthProviderReturnBody() {
                 : await TokenStorage.getPendingExternalConnect();
             const boundConnect = pendingConnect?.provider === providerId ? pendingConnect : null;
             const connectReturnTo = admitOpaqueInternalReturnPath(boundConnect?.returnTo) ?? '/settings/account';
-            const channelAppReturn = flow === 'connect'
-                ? readHomeChannelAppReturnParams(providerId, resolvedChannelInstallation, resolvedChannelAppError) : null;
-            if (channelAppReturn) {
-                // The page that connects channels finishes it, as the Account that asked for it.
-                await TokenStorage.clearPendingExternalConnect();
-                recordHomeChannelAppReturn(boundConnect?.serverId && boundConnect.accountId ? { ...channelAppReturn,
-                    requestedBy: { serverId: boundConnect.serverId, accountId: boundConnect.accountId } } : channelAppReturn);
-                safeReplace(boundConnect ? connectReturnTo : homeChannelAppReturnHref(channelAppReturn.pluginId));
-                return;
-            }
             const startCustody = flow === 'auth'
                 ? pendingAuthStateForFlow?.serverMismatch ? null : pendingAuthStateForFlow?.value
                 : boundConnect;
@@ -1921,8 +1948,7 @@ function OAuthProviderReturnBody() {
         resolvedPurpose,
         resolvedResultHandle,
         resolvedCredentialTarget,
-        resolvedChannelInstallation,
-        resolvedChannelAppError,
+        channelAppReturn,
         resolvedEndpointUrl,
         resolvedEndpointIdentity,
         resolvedCanonicalServerUrl,
