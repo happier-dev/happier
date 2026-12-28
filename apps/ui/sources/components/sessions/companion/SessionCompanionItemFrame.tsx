@@ -1,20 +1,19 @@
 import * as React from 'react';
-import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { SessionSurfaceEntityDragHandle, SessionSurfaceEntityTargetFeedback, useSessionSurfaceEntityDrag, type SessionSurfaceEntityBinding } from '@/components/sessions/board/SessionSurfaceEntityDrag';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
-import { useAppShellPluginUiProjectionModel } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
 import { useWidgetFrameRename } from '@/components/widgets/frame/useWidgetFrameRename';
 import { buildWidgetDefinitionActions, buildWidgetInstanceActions, orderWidgetMenu } from '@/components/widgets/frame/widgetFrameMenu';
 import { useWidgetDefinitionFlows } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
+import { useSessionHostWidgetDescriptor } from '@/components/widgets/surface/useSessionHostWidgetDescriptor';
 import { useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { useWidgetInstanceDescriptor } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
 import { widgetProvidedContext, type WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
-import { readWidgetDescriptor, resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
+import { resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { useIsNearViewport, type NearViewportSpan, type NearViewportTracker } from '@/components/widgets/nearViewport';
 import type { WidgetInputBindingsV1, WidgetInstanceV1, WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { t } from '@/text';
@@ -110,10 +109,12 @@ export const SessionCompanionItemFrame = React.memo(function SessionCompanionIte
 
 function InstanceItemFrame(props: SessionCompanionItemFrameProps & Readonly<{ controls: SessionCompanionInstanceControls }>) {
     const { instance, scope, context, setInputs, rename } = props.controls;
-    const projection = useAppShellPluginUiProjectionModel();
-    const localize = usePluginLocalizedTextResolver({ projection });
-    const installed = React.useMemo(() => readWidgetDescriptor(projection, instance.definition, localize),
-        [instance.definition, projection, localize]);
+    const address = context.session?.ref;
+    const installed = useSessionHostWidgetDescriptor({
+        sessionId: address?.sessionId ?? null,
+        serverId: address?.serverId ?? null,
+        instance,
+    });
     const candidate = useWidgetInstanceDescriptor(scope, instance, installed);
     const inputs = useWidgetInputsEditor({ instance, candidate, scope, context, audience: 'personal', setInputs, testID: props.testID });
     const title = resolveWidgetInstanceTitle(instance, candidate, { fallbackTitle: props.label });

@@ -58,6 +58,8 @@ import { readPresentationNotice, retirePresentationNotice, subscribePresentation
 import { encodeBase64 } from '@/encryption/base64';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { SessionCompanionItemFrame } from '@/components/sessions/companion/SessionCompanionItemFrame';
+import { useSessionWidgetSurface } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { PluginGlance } from '@/components/sessions/companion/glances/PluginGlance';
 import { PaneHeaderSlotProvider, PaneHeaderSlotScope, usePaneHeaderSlotContent, usePublishedPaneHeaderContent } from '@/components/appShell/panes/paneHeaderSlot';
 
@@ -704,6 +706,39 @@ describe('SessionWidgetHost installed surface placements', () => {
         restoreExecutorLoader = undefined;
         await accountConnection?.dispose();
         accountConnection = undefined;
+    });
+
+    it('offers Edit inputs and repair for a Session-only widget in the Companion', async () => {
+        if (item.state.kind !== 'ready' || item.state.item.source.kind !== 'widget' || !state.session) {
+            throw new Error('Expected a Session widget instance');
+        }
+        const session = state.session;
+        const { instance } = item.state.item.source;
+        const address = { sessionId: session.id, serverId: state.serverId };
+        const namedProjection = projection();
+        state.projection = rawProjections.get(namedProjection) ?? null;
+        const { pluginUiProjection: _namedProjection, ...appRuntime } = runtime();
+        function CompanionCopy() {
+            const { scope, context } = useSessionWidgetSurface({ owner: 'companion', ...address, session });
+            const controls = { instance, scope, context,
+                setInputs: async () => ({ ok: true as const }), rename: () => {},
+            };
+            return <SessionCompanionItemFrame testID="session-widget-copy" label="Review status" actions={[]} instanceControls={controls}>
+                {(accessory, controls) => <>
+                    {accessory}
+                    {controls?.onRepairInputs ? 'Repair available' : null}
+                </>}
+            </SessionCompanionItemFrame>;
+        }
+        const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+            ...appRuntime, pluginUiProjection: null, clientExecutableActivation: { status: 'ready' },
+            reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
+        }}><CompanionCopy /></AppShellPluginUiProjectionValueProvider>);
+        state.screen = screen;
+        await vi.waitFor(() => {
+            expect(actionsOf(screen, 'session-widget-copy').map(action => action.id)).toContain('editInputs');
+            expect(screen.getTextContent()).toContain('Repair available');
+        });
     });
 
     it.each([
