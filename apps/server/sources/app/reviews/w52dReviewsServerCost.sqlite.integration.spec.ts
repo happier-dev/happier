@@ -240,7 +240,8 @@ describe("W52-D Server Reviews Cost Contracts (SQLite)", () => {
             );
             const reviewersMetadataSelects = countTableVerb(reviewersTelemetry.summary?.sqlFingerprints, "SELECT", "ReviewMetadata");
             console.info(`[W52-D:humanReviewers] reviewMetadataSelects=${reviewersMetadataSelects}`);
-            expect(reviewersMetadataSelects).toBe(1);
+            // Access reads the round before the lock, the list is replaced for the round read behind it.
+            expect(reviewersMetadataSelects).toBe(2);
         } finally {
             principalParseSpy.mockRestore();
             envelopeParseSpy.mockRestore();

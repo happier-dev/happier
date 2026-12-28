@@ -14,7 +14,7 @@ import { readAdmittedReviewCountsInTx } from './reviewListService';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import type { ReviewReviewersSetInputV1, ReviewVerdictSubmitInputV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { resolveArtifactAudienceInTx, resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, resolveArtifactAudienceInTx, resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
 import { admitReviewRequestedReviewersInTx, reviewRequestedReviewerAdmissionOrder, reviewReviewerPrincipalKey } from './reviewReviewerAdmission';
 import { publishReviewChangeInTx } from './comments/store';
 import { isPrismaUniqueConstraintError, prismaRuntime } from '@/storage/prisma';
@@ -291,9 +291,9 @@ export async function setAdmittedReviewersInTx(tx: Tx, input: Readonly<{
     request: ReviewReviewersSetInputV1;
 }>): Promise<ReviewHumanStateV1> {
     if (!hasResourceAccessLevelV1(input.access.level, 'edit')) throw Object.assign(new Error('review_access_forbidden'), { code: 'review_access_forbidden' });
-    const current = input.access.currentRoundOrdinal !== undefined
-        ? { currentRoundOrdinal: input.access.currentRoundOrdinal }
-        : await tx.reviewMetadata.findUnique({ where: { artifactId: input.access.reviewId }, select: { currentRoundOrdinal: true } });
+    // One list, or one new round, is written at a time: the round and the list to replace are read behind that lock.
+    await acquireArtifactPublicationLocksInTx(tx, input.access.reviewId);
+    const current = await tx.reviewMetadata.findUnique({ where: { artifactId: input.access.reviewId }, select: { currentRoundOrdinal: true } });
     const previous = await tx.reviewRequestedReviewer.findMany({
         where: { reviewId: input.access.reviewId, roundOrdinal: input.request.roundOrdinal },
         orderBy: reviewRequestedReviewerAdmissionOrder,
