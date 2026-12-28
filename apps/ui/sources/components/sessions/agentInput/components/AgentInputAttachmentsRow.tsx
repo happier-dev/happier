@@ -802,7 +802,7 @@ function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentR
                             )}
                             {item.onRemove ? (
                                 <HappierPressable
-                                    controlRef={onPress ? undefined : attachmentFocusRef(item.key)}
+                                    controlRef={attachmentFocusRef(item.key)}
                                     accessibilityLabel={item.removeAccessibilityLabel ?? t('common.remove')}
                                     accessibilityRole="button"
                                     onPress={() => requestAttachmentRemoval(item, onRemove)}
@@ -861,12 +861,9 @@ function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentR
                     {renderAttachmentErrorFeedback(badge)}
                 </>
             );
-            const renderRemoveButton = (
-                onRemove: (() => void) | undefined,
-                focusFallback: boolean,
-            ) => badge.onRemove ? (
+            const renderRemoveButton = (onRemove: (() => void) | undefined) => badge.onRemove ? (
                 <HappierPressable
-                    controlRef={focusFallback ? attachmentFocusRef(badge.key) : undefined}
+                    controlRef={attachmentFocusRef(badge.key)}
                     accessibilityLabel={badge.removeAccessibilityLabel ?? t('common.remove')}
                     accessibilityRole="button"
                     onPress={() => requestAttachmentRemoval(badge, onRemove)}
@@ -897,7 +894,7 @@ function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentR
                                 >
                                     {previewContent}
                                 </HappierPressable>
-                                {renderRemoveButton(onRemove, false)}
+                                {renderRemoveButton(onRemove)}
                             </View>
                         )}
                     </AttachmentRowPreviewTrigger>
@@ -907,7 +904,7 @@ function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentR
             return (
                 <View key={badge.key} style={chipStyle} testID={badge.testID}>
                     {previewContent}
-                    {renderRemoveButton(badge.onRemove, true)}
+                    {renderRemoveButton(badge.onRemove)}
                 </View>
             );
         }
@@ -930,7 +927,7 @@ function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentR
                         <TrayPictureTile
                             removeTestID={att.onRemove ? att.removeTestID ?? `agent-input-attachment-remove:${att.key}` : undefined}
                             removeAccessibilityLabel={att.removeAccessibilityLabel ?? t('common.remove')}
-                            removeRef={onPress ? undefined : attachmentFocusRef(att.key)}
+                            removeRef={attachmentFocusRef(att.key)}
                             onRemove={att.onRemove ? () => requestAttachmentRemoval(att, onRemove) : undefined}
                         >
                             {onPress ? (
@@ -993,6 +990,7 @@ function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentR
                         <TrayPictureTile
                             removeTestID={att.onRemove ? att.removeTestID ?? `agent-input-attachment-remove:${att.key}` : undefined}
                             removeAccessibilityLabel={att.removeAccessibilityLabel ?? t('common.remove')}
+                            removeRef={attachmentFocusRef(att.key)}
                             onRemove={att.onRemove ? () => requestAttachmentRemoval(att, onRemove) : undefined}
                             {...(att.hasImageMarks ? { onEditMarks: () => openImageStage(true) } : {})}
                         >
@@ -1035,12 +1033,9 @@ function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentR
                 {renderAttachmentErrorFeedback(att)}
             </>
         );
-        const renderFallbackRemoveButton = (
-            onRemove: (() => void) | undefined,
-            focusFallback: boolean,
-        ) => att.onRemove ? (
+        const renderFallbackRemoveButton = (onRemove: (() => void) | undefined) => att.onRemove ? (
             <HappierPressable
-                controlRef={focusFallback ? attachmentFocusRef(att.key) : undefined}
+                controlRef={attachmentFocusRef(att.key)}
                 testID={att.removeTestID ?? `agent-input-attachment-remove:${att.key}`}
                 accessibilityLabel={att.removeAccessibilityLabel ?? t('common.remove')}
                 accessibilityRole="button"
@@ -1077,7 +1072,7 @@ function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentR
                             >
                                 {fallbackContent}
                             </HappierPressable>
-                            {renderFallbackRemoveButton(onRemove, false)}
+                            {renderFallbackRemoveButton(onRemove)}
                         </View>
                     )}
                 </AttachmentRowPreviewTrigger>
@@ -1087,7 +1082,7 @@ function AttachmentRow(props: AttachmentRowProps & Readonly<{ focus: AttachmentR
         return (
             <View key={att.key} style={chipStyle} testID={att.testID}>
                 {fallbackContent}
-                {renderFallbackRemoveButton(att.onRemove, true)}
+                {renderFallbackRemoveButton(att.onRemove)}
             </View>
         );
     };

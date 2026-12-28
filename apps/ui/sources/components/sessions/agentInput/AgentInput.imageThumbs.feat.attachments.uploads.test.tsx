@@ -158,17 +158,17 @@ describe('AgentInput (image attachment thumbnails)', () => {
         expect(screen.findHostByTestId('agent-input-attachment-image:a1')?.props.role).toBe('button');
     });
 
-    it('moves focus from the remaining remove button back to the editor after the last removal', async () => {
+    it('moves focus between image Remove buttons and back to the editor after the last removal', async () => {
         const { AgentInput } = await import('./AgentInput');
         const focused: string[] = [];
         function Composer() {
             const [keys, setKeys] = React.useState(['first', 'second']);
             return <AgentInput value="" placeholder="Type" onChangeText={() => {}} onSend={() => {}}
                 autocompleteKinds={[]} autocompleteSuggestions={async () => []}
-                attachmentRowItems={keys.map(key => ({
-                    kind: 'badge', key, label: key, testID: key,
+                attachmentRowItems={projectAgentInputAttachmentRowItems({ transferAttachments: keys.map(key => ({
+                    key, label: `${key}.png`, status: 'pending', preview: { kind: 'image', uri: `blob:${key}` },
                     onRemove: () => setKeys(current => current.filter(candidate => candidate !== key)),
-                }))}
+                })) })}
             />;
         }
         const screen = await renderPanelScreen(<Composer />, {
@@ -178,11 +178,12 @@ describe('AgentInput (image attachment thumbnails)', () => {
             }),
         });
         focused.length = 0;
-        await screen.pressByTestIdAsync('first-remove');
-        expect(focused).toEqual(['second-remove']);
-        await screen.pressByTestIdAsync('second-remove');
-        expect(screen.findByTestId('second-remove')).toBeNull();
-        expect(focused).toEqual(['second-remove', 'new-session-composer-input']);
+        expect(screen.findByTestId('agent-input-attachment-image:second')).toBeTruthy();
+        await screen.pressByTestIdAsync('agent-input-attachment-remove:first');
+        expect(focused).toEqual(['agent-input-attachment-remove:second']);
+        await screen.pressByTestIdAsync('agent-input-attachment-remove:second');
+        expect(screen.findByTestId('agent-input-attachment-remove:second')).toBeNull();
+        expect(focused).toEqual(['agent-input-attachment-remove:second', 'new-session-composer-input']);
         expect(screen.findByTestId('agent-input-attachment-rail-viewport')).toBeNull();
     });
 

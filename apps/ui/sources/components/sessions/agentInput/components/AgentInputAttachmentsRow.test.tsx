@@ -329,7 +329,7 @@ describe('AgentInputAttachmentsRow', () => {
     expect(onPreview).toHaveBeenCalledTimes(1);
   });
 
-  it('moves focus to a surviving attachment and then the Composer after host removal', async () => {
+  it('moves focus to the surviving Remove button and then the Composer after host removal', async () => {
     const focusComposer = vi.fn();
 
     function Harness(): React.ReactElement {
@@ -372,7 +372,7 @@ describe('AgentInputAttachmentsRow', () => {
     const screen = await renderScreen(<Harness />);
 
     await screen.pressByTestIdAsync('focus-first-remove');
-    expect(attachmentRowFocus.focusedTestIDs).toEqual(['focus-second-preview']);
+    expect(attachmentRowFocus.focusedTestIDs).toEqual(['focus-second-remove']);
     expect(focusComposer).not.toHaveBeenCalled();
 
     await screen.pressByTestIdAsync('focus-second-remove');
