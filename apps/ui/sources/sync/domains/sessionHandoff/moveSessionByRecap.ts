@@ -3,6 +3,7 @@ import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { isSessionStartOutcomeUnknownV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import type { HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { resolveSessionHandoffSourceMachine } from '@happier-dev/protocol/sessions/control/handoff/resolveSourceMachine';
 import type { SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { projectCopiedSessionStart, projectSessionStartRecap } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
@@ -15,11 +16,13 @@ import type { CopiedSessionStart, MovedSessionStart } from '@/sync/api/externalA
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
+import { t } from '@/text';
+import { normalizeSessionHandoffMachineId } from './normalizeSessionHandoffMachineId';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { readSessionAuthoringAdmittedPreset } from '@/sync/domains/sessionAuthoring/deriveSessionAuthoringSnapshot';
 
 type AuthoredStart = ReturnType<typeof import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters').buildSessionSpawnNewInputV2FromAuthoringDraft>;
+type HandoffSource = ReturnType<typeof resolveSessionHandoffSourceMachine>;
 type MovableSession = Omit<Session, 'presence'> & { presence?: 'online' | number };
 /** A start as its first one was made, with what limits the Agent wherever it runs. The computer's own sandbox rule applies there. */
 type MovedStart = Readonly<{
@@ -29,16 +32,24 @@ type MovedStart = Readonly<{
 /** Up to where the copy goes, and the person's message they edit there. It starts empty when that was their first one. */
 export type CopiedConversation = Readonly<{ upToSeqInclusive: number; firstPrompt: boolean; draft?: Readonly<{ text: string; sourceMessageId: string }> }>;
 
+function usesMachineTranscript(
+    session: Pick<Session, 'currentStorageState'>,
+    source: Extract<HandoffSource, { ok: true }>,
+): boolean {
+    return source.transcriptStorage === 'direct' || session.currentStorageState === 'machine_only';
+}
+
 /** Recap uses the hosted transcript when the move cannot exchange the Agent's own conversation. */
 export function movesSessionByRecap(input: Readonly<{
-    session: NonNullable<Parameters<typeof getSessionStorageKind>[0]> & Pick<Session, 'encryptionMode'>;
+    session: Pick<Session, 'encryptionMode' | 'currentStorageState'>;
+    source: HandoffSource;
     sourceRole?: MachineAccessRoleV1;
     targetRole?: MachineAccessRoleV1;
     /** The source or the target is another person's Restricted computer. */
     restricted: boolean;
     copy?: boolean;
 }>): boolean {
-    if (getSessionStorageKind(input.session) === 'direct') return false;
+    if (!input.source.ok || !input.source.sourceMachineId || usesMachineTranscript(input.session, input.source)) return false;
     return input.session.encryptionMode === 'plain'
         ? !input.copy && (input.restricted || input.sourceRole === 'use' || input.targetRole === 'use'
             || Boolean(input.sourceRole && input.targetRole))
@@ -102,15 +113,28 @@ export async function moveSessionByRecap(input: Readonly<{
 }>): Promise<Readonly<{ ok: true; result: SessionHandoffActionResultV1; copySessionId?: string }> | ActionExecuteFailure | null> {
     const { targetMachineId, serverId, requestId, copy } = input;
     let { session } = input.opened;
-    const sourceMachineId = input.opened.machineId ?? readSessionOwnerMetadataView(session)?.machineId;
+    const metadata = readSessionOwnerMetadataView(session);
+    const source = resolveSessionHandoffSourceMachine(metadata, () =>
+        input.opened.machineId ?? normalizeSessionHandoffMachineId(metadata?.machineId));
+    if (!source.ok) {
+        return {
+            ok: false,
+            errorCode: source.error,
+            error: t('session.agentContinuation.handedOver.unavailableSource'),
+            details: { reason: source.reason },
+            effectAttempted: false,
+        };
+    }
+    const { sourceMachineId } = source;
     if (!sourceMachineId) return null;
     const sourceRole = input.readForeignMachineRole(sourceMachineId);
     const targetRole = input.readForeignMachineRole(targetMachineId);
     const restricted = input.isForeignMachineRestricted(sourceMachineId) || input.isForeignMachineRestricted(targetMachineId);
-    if (!copy && sourceMachineId !== targetMachineId && sourceRole && targetRole && getSessionStorageKind(session) === 'direct') {
+    if (!copy && sourceMachineId !== targetMachineId && sourceRole && targetRole
+        && usesMachineTranscript(session, source)) {
         return failure('handoff_guest_unsupported');
     }
-    if (!movesSessionByRecap({ session, sourceRole, targetRole, restricted, copy: copy !== undefined })) return null;
+    if (!movesSessionByRecap({ session, source, sourceRole, targetRole, restricted, copy: copy !== undefined })) return null;
     if (!copy && sourceMachineId === targetMachineId) return failure('invalid_parameters', 'The Session already runs on this computer.');
     if (input.workspaceAction && input.workspaceAction.kind !== 'none') {
         return failure('unsupported_action', 'Files are not copied to or from another person\u2019s computer. Choose to move the Session without files.');
@@ -126,7 +150,6 @@ export async function moveSessionByRecap(input: Readonly<{
         }
         return refused;
     };
-    const metadata = readSessionOwnerMetadataView(session);
     if (!metadata) return failure('content_unavailable');
     const withoutFolder = readSessionDirectoryKind(metadata) === 'managed';
     const retained = metadata.moveRecapV1;

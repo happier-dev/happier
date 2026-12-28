@@ -41,7 +41,7 @@ import {
     SESSION_HANDOFF_WORKSPACE_SYNC_MODE_OPTIONS,
     type SessionHandoffWorkspaceMode,
 } from '@/sync/domains/sessionHandoff/sessionHandoffDefaults';
-import { resolveSessionHandoffPickerSourceMachineId } from '@/sync/domains/sessionHandoff/resolveSessionHandoffPickerSourceMachineId';
+import { resolveSessionHandoffPickerSourceMachine } from '@/sync/domains/sessionHandoff/resolveSessionHandoffPickerSourceMachine';
 import { useSessionHandoffExistingStateAvailability } from '@/sync/domains/sessionHandoff/useSessionHandoffExistingStateAvailability';
 import {
     isWorkspaceSyncHandoffAgainstOneWayLink,
@@ -219,13 +219,14 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         if (readSessionMetadataLayoutVersion(sessionRenderable?.metadataLayoutVersion) !== 0) return null;
         return sessionRenderable?.metadata ?? null;
     }, [sessionRecord, sessionRenderable]);
-    const resolvedSourceMachineId = React.useMemo(
-        () => resolveSessionHandoffPickerSourceMachineId({
+    const handoffSource = React.useMemo(
+        () => resolveSessionHandoffPickerSourceMachine({
             sourceMachineId,
             sessionMetadata: currentSessionMetadata,
         }),
         [currentSessionMetadata, sourceMachineId],
     );
+    const resolvedSourceMachineId = handoffSource.ok ? handoffSource.sourceMachineId : null;
     const sourceMachine = React.useMemo(() => {
         if (!resolvedSourceMachineId) return null;
         return allServerMachines.find((machine: any) => normalizeId(machine?.id) === resolvedSourceMachineId) ?? null;
@@ -315,7 +316,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const sourceRole = readForeignMachineRole(sourceMachine, scope?.accountId);
     const foreignSource = sourceRole !== undefined;
     const movedSession = sessionRecord ?? sessionRenderable;
-    const movesByRecap = Boolean(movedSession && movesSessionByRecap({ session: movedSession, sourceRole,
+    const movesByRecap = Boolean(movedSession && movesSessionByRecap({ session: movedSession, source: handoffSource, sourceRole,
         targetRole: readForeignMachineRole(selectedMachine, scope?.accountId),
         restricted: isForeignMachineRestricted(sourceMachine, scope?.accountId) || isForeignMachineRestricted(selectedMachine, scope?.accountId) }));
     const canAttemptSelectedMachine = managedTarget !== null || canAttemptMachineSpawn({ machine: selectedMachine, selectedMachineId, scope });
@@ -518,7 +519,9 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         sourceEngineReadiness,
         targetEngineReadiness: managedTarget ? null : targetEngineReadiness,
     });
-    const blockedReasonKey = resolveSessionHandoffStartBlockedTranslationKey(startReadiness);
+    const blockedReasonKey = handoffSource.ok
+        ? resolveSessionHandoffStartBlockedTranslationKey(startReadiness)
+        : 'session.agentContinuation.handedOver.unavailableSource';
 
     const handleStart = React.useCallback(() => {
         if (awaitingAdmission) return;

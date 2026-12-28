@@ -45,6 +45,7 @@ import { executeSessionHandoffAction } from '@/sync/domains/sessionHandoff/execu
 import { presentWorkspaceSyncFailure } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { Encryption } from '@/sync/encryption/encryption';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
+import { t } from '@/text';
 
 const steps: string[] = [];
 let daemonAnswer: (request: SocketRpcRequestPayload) => unknown;
@@ -106,7 +107,7 @@ describe("an encrypted Session moves to another person's computer", () => {
 
   async function world(options: Readonly<{ onBens?: boolean; fromGraces?: boolean; withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean; readRefused?: boolean;
     sessionMode?: 'plain' | 'e2ee'; alreadyPlaced?: boolean; answerDuringStop?: boolean; guestCanOnlyUse?: boolean; restricted?: boolean; presetSource?: 'named' | 'crew';
-    launchRefusal?: Extract<SessionSpawnNewResultV1, { type: 'error' }> }> = {}) {
+    launchRefusal?: Extract<SessionSpawnNewResultV1, { type: 'error' }>; conflictingTranscriptLinks?: boolean }> = {}) {
     // Only the native dialog is replaced: it asks once before the first use of somebody else's computer.
     vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
       steps.push('question');
@@ -149,7 +150,19 @@ describe("an encrypted Session moves to another person's computer", () => {
     } : options.presetSource === 'named' ? { profileId: presetId } : {};
     const openedMetadata = { ...admittedPreset, path: '/home/ada/app', host: 'ada.local', homeDir: '/home/ada', machineId: runsOn,
       flavor: 'codex', permissionMode: 'default' as const, permissionModeUpdatedAt: 1, ...(options.withoutFolder ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } : {}) };
-    const [metadata] = await new AES256Encryption(dataKey).encrypt([openedMetadata]);
+    const linkedTranscript = {
+      v: 1, agentId: 'codex', machineId: runsOn, remoteSessionId: 'native-conversation',
+      source: { kind: 'codexHome', home: 'user' },
+    };
+    const storedMetadata = options.conflictingTranscriptLinks ? {
+      ...openedMetadata,
+      externalSessionV1: linkedTranscript,
+      directSessionV1: {
+        v: 1, providerId: 'codex', machineId: runsOn, remoteSessionId: 'different-conversation',
+        source: linkedTranscript.source,
+      },
+    } : openedMetadata;
+    const [metadata] = await new AES256Encryption(dataKey).encrypt([storedMetadata]);
     const plainSession = createPlainSessionCurrentProjectionRecordFixture({
       id: SESSION, active: true, metadata: openedMetadata,
     });
@@ -225,6 +238,14 @@ describe("an encrypted Session moves to another person's computer", () => {
       if (request.method === `${BENS}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
         steps.push('folder');
         return { ok: true, directory: '/home/ben/app', directoryKind: 'path', directoryCreationRequired: options.folderThere === false, checkout: null };
+      }
+      if (request.method === `${ownTarget}:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
+        steps.push('folder');
+        const transport = { mode: 'e2ee' as const, cipher: adasMachine };
+        const { callId } = await socketRpcCodec.decodeRequestParams(transport, request.params, request.method);
+        return socketRpcCodec.encodeResponse(transport, {
+          ok: true, directory: '/home/ben/app', directoryKind: 'path', directoryCreationRequired: false, checkout: null,
+        }, callId);
       }
       if (request.method === `machine-own:${RPC_METHODS.STOP_SESSION}`) {
         steps.push('stop');
@@ -304,6 +325,20 @@ describe("an encrypted Session moves to another person's computer", () => {
     expect(started[0]?.birth.sessionId).toBe(SESSION);
     expect(decodeBase64(started[0]!.birth.sessionDataKey)).toEqual(dataKey);
     expect(started[0]?.input).toMatchObject({ directory: withoutFolder ? { kind: 'managed' } : { kind: 'path', path: '/home/ben/app' } });
+  });
+
+  it('keeps a Session running on the shared computer when its transcript links disagree', async () => {
+    const { move, started } = await world({ conflictingTranscriptLinks: true, fromGraces: true });
+    const result = await move('machine-own-second');
+    expect.soft(result, JSON.stringify(result)).toMatchObject({
+      ok: false, errorCode: 'linked_session_reconciliation_required', effectAttempted: false,
+      details: { reason: 'identity_conflict' },
+    });
+    expect(presentWorkspaceSyncFailure(result, undefined, 'Generic fallback')).toMatchObject({
+      message: t('session.agentContinuation.handedOver.unavailableSource'),
+    });
+    expect(steps).toEqual([]);
+    expect(started).toHaveLength(0);
   });
 
   it('finishes publishing the destination after Home accepted the move and the App lost its response', async () => {

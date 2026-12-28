@@ -2085,7 +2085,10 @@ describe('SessionHandoffPickerModal', () => {
                 const button = findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start') as React.ReactElement<{ onPress: () => void }>;
                 await act(async () => { button.props.onPress(); });
             };
-            return { screen, onResolve, choose, start };
+            const blockedReason = () => findElementByTestId(
+                requireCardChrome(chrome).footer, 'session-handoff-start-blocked-reason',
+            ) as React.ReactElement<{ children: React.ReactNode }> | null;
+            return { screen, onResolve, choose, start, blockedReason };
         };
         beforeEach(() => {
             const metadata = { flavor: 'claude', machineId: 'machine_source', path: '~/projects/happier', homeDir: '/Users/tester' };
@@ -2115,6 +2118,28 @@ describe('SessionHandoffPickerModal', () => {
             expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeTruthy();
             await start();
             expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target', workspaceAction: { kind: 'none' } }));
+            await screen.unmount();
+        });
+
+        it('keeps a move unavailable when the Session’s transcript links disagree', async () => {
+            shareMachine('machine_target');
+            const link = {
+                v: 1, machineId: 'machine_source', remoteSessionId: 'conversation',
+                source: { kind: 'claudeConfig', configDir: '/Users/tester/.claude' },
+            };
+            // Use the layout-0 row before a modern owner projection has landed.
+            sessionsByIdState = {};
+            sessionsState[0].metadata = {
+                ...sessionsState[0].metadata,
+                externalSessionV1: { ...link, agentId: 'claude' },
+                directSessionV1: { ...link, providerId: 'claude', remoteSessionId: 'other-conversation' },
+            };
+            const { screen, onResolve, choose, start, blockedReason } = await open();
+            await choose('machine_target');
+            expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeNull();
+            expect(blockedReason()?.props.children).toBe('session.agentContinuation.handedOver.unavailableSource');
+            await start();
+            expect(onResolve).not.toHaveBeenCalled();
             await screen.unmount();
         });
 

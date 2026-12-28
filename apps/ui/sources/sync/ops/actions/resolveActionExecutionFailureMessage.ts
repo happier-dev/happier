@@ -387,6 +387,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     const code = (explicitCode == null || explicitCode === 'action_failed') && isHomeUnreachableFailureCode(adapterMessage)
         ? adapterMessage
         : explicitCode;
+    if (code === 'linked_session_reconciliation_required' || code === 'linked_session_invalid') {
+        return t('session.agentContinuation.handedOver.unavailableSource');
+    }
     // Surfaces that know the Agent and the Machine word this with their names before they ask here.
     if (isMachineAgentStartRefusalCode(code)) return t('machineAgents.agentNotReady');
     if (record.error === API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) return t('errors.apiTokenEncryptedContentRefusal');
