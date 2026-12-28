@@ -1462,7 +1462,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 && (directFacets.openedWithoutConnectedServices?.() ?? false),
             ...(rollbackControl
                 ? {
-                    async rollbackConversation(request: SessionRollbackRpcParams): Promise<SessionRollbackRpcResult> {
+                    rollbackConversation: (request: SessionRollbackRpcParams) => inputDispatch.inLock(async (): Promise<SessionRollbackRpcResult> => {
                         const snapshot = invariant.read();
                         if (disposeStarted || snapshot.runtimeEnded || snapshot.activeTurnId !== null) {
                             return {
@@ -1641,7 +1641,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             ...receipt,
                             rangePublicationFailure: { code: 'session_rollback_range_not_recorded' as const },
                         } : receipt;
-                    },
+                    }),
                 }
                 : {}),
             ...(liveGoals
