@@ -85,6 +85,23 @@ beforeEach(async () => {
 });
 
 describe('Team-managed provider editor observation', () => {
+    it('replaces only the secret on the Team-owned provider at its original revision', async () => {
+        harness.answer(serverId, '/v1/identity/providers/list', { body: { items: [provider()], unreadableCount: 0 } });
+        harness.answer(serverId, providerSecretPath, { body: { ...provider(5), securityRevision: 4 } });
+        const screen = await renderScreen(<TeamManagedIdentityProviderEditorScreen
+            serverId={serverId} teamId="team-1" connectionId="connection-1" providerId="provider-1"
+        />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-provider-client-secret')?.props.editable).toBe(true));
+        await act(async () => screen.changeTextByTestId('identity-provider-client-secret', 'replacement-secret'));
+        await screen.pressByTestIdAsync('identity-provider-save');
+
+        expect(harness.requestsFor(providerUpdatePath)).toHaveLength(0);
+        await waitForHomeGovernance(() => expect(harness.requestsFor(providerSecretPath), screen.getTextContent()).toHaveLength(1));
+        expect(harness.requestsFor(providerSecretPath).map((request) => request.input)).toEqual([
+            { owner: { kind: 'team', teamId: 'team-1' }, id: 'provider-1', expectedRevision: 4, clientSecret: 'replacement-secret' },
+        ]);
+    });
+
     it.each([
         { status: 400, code: 'identity_provider_invalid', message: 'homeGovernance.invalidRead', signIn: false },
         { status: 403, code: 'identity_provider_forbidden', message: 'teams.errors.forbidden', signIn: false },
