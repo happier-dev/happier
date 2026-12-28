@@ -1,8 +1,7 @@
 import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionOwnerMetadataEnvelopeV1Schema, SessionSharedMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
-import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
+import { convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { BackendTargetRefV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, AccountEncryptionCurrentnessResponse, SessionManagerV1, SessionAwarenessOriginV1 } from '@happier-dev/protocol';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
@@ -225,26 +224,8 @@ function buildAttachSnapshot(params: Readonly<{
 }
 
 function resolveExistingSessionBackendTarget(metadataRecord: Record<string, unknown> | null): BackendTargetRefV1 | null {
-  if (!metadataRecord) return null;
-
-  const configuredBackendId = readAcpConfiguredBackendV1FromMetadata(metadataRecord)?.backendId
-    ?? readLegacyConfiguredAcpBackendId(metadataRecord.flavor);
-  if (configuredBackendId) {
-    return {
-      kind: 'configuredAcpBackend',
-      backendId: configuredBackendId,
-    };
-  }
-
-  const agentId = resolveAgentIdFromSessionMetadata(metadataRecord);
-  if (!agentId) {
-    return null;
-  }
-
-  return {
-    kind: 'builtInAgent',
-    agentId,
-  };
+  const target = resolveBackendTargetFromSessionMetadata(metadataRecord);
+  return target ? convertBackendTargetRefV2ToV1(target) : null;
 }
 
 export async function buildExistingSessionAttachContext(params: Readonly<{

@@ -440,14 +440,14 @@ describe('buildInactiveSessionResumeSpawnOptions', () => {
       expect(result?.backendTarget?.backendId).toBe('codex');
     });
 
-    it('still resumes a configured ACP Session, whose flavor carries an acp: sentinel', () => {
+    it.each([false, true])('resumes the configured ACP flavor with structured metadata present: %s', (structured) => {
       const result = buildInactiveSessionResumeSpawnOptions({
         ...baseParams,
         metadata: {
           machineId: 'machine-1',
           path: '/home/coder/project',
           flavor: 'acp:custom-kiro',
-          acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'custom-kiro', title: 'Custom Kiro' },
+          ...(structured ? { acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'custom-kiro', title: 'Custom Kiro' } } : {}),
         },
       });
 

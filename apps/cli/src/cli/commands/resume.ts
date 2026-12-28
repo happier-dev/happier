@@ -36,8 +36,7 @@ import type {
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
-import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
-import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
+import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { serializeSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import {
   PersistedProviderResumeBindingError,
@@ -114,12 +113,8 @@ async function defaultResolveResumeContributionRegistry(): Promise<ResumeContrib
 }
 
 function resolveConfiguredAcpBackendIdFromMetadata(metadata: Record<string, unknown> | null): string | null {
-  if (!metadata) return null;
-  const configured = readAcpConfiguredBackendV1FromMetadata(metadata)?.backendId;
-  if (configured && configured.trim().length > 0) {
-    return configured.trim();
-  }
-  return readLegacyConfiguredAcpBackendId(metadata.flavor);
+  const target = resolveBackendTargetFromSessionMetadata(metadata);
+  return target?.sourceKind === 'configured' ? target.backendId : null;
 }
 
 function readConnectedServicesFromMetadata(metadata: Record<string, unknown> | null): ConnectedServiceBindingsV2 | null {

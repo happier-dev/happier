@@ -48,7 +48,7 @@ import { resolveSessionTransportContext } from '@/session/services/resolveSessio
 import { tryDecryptSessionOwnerMetadataView, readSessionOwnerLocality } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
-import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
+import { readBuiltInBackendId, resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { RpcHandler, RpcHandlerContext } from '../rpc/types';
 import type { IssueMcpTestRequestAuth, McpTestRequestAuthAttachment } from '@/daemon/connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
@@ -712,8 +712,9 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             }
             metadata = opened;
             directory = typeof opened.path === 'string' ? opened.path : null;
-            const target = resolveBackendTargetFromSessionMetadata(opened);
-            if (target?.kind === 'backend') agentId = target.backendId;
+            const sessionAgentId = readBuiltInBackendId(resolveBackendTargetFromSessionMetadata(opened));
+            if (!sessionAgentId) throw new Error('session_unavailable');
+            agentId = sessionAgentId;
             sessionRunning = session.rawSession.active === true;
             capabilitySelection = readSessionCapabilitySelectionFromMetadataV1(opened);
           }

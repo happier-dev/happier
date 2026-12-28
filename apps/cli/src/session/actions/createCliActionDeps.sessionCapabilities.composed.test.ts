@@ -284,6 +284,49 @@ describe('Session capabilities composed Account and Machine seam', () => {
           }, context);
           expect(authoredController, JSON.stringify(authoredController)).toMatchObject({ ok: true, result: { ok: true,
             mcp: { detected: [], items: [{ preview: { name: 'linear', selected: true } }] } } });
+
+          const configured = createTestMetadata({ path: home, machineId, flavor: 'acp:claude' });
+          const retainConfigured = (metadata: typeof configured) => {
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('Invalid configured ACP Session fixture');
+            db.prepare('UPDATE sessions SET metadata = ?, ownerMetadata = ?, revision = revision + 1 WHERE id = ?').run(
+              JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+              JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata)), sessionId);
+          };
+          retainConfigured(configured);
+          sessionActive = true;
+          const beforeConfiguredSet = persistedMetadata();
+          const configuredGet = await executor.execute('session.capabilities.get', { sessionId }, context);
+          const configuredPreview = await rpcPreview({ machineId, sessionId, agentId: 'claude' });
+          const setRequest = { sessionId, kind: 'mcp_server', id: 'mcp-linear', state: 'off' };
+          const configuredSet = await executor.execute('session.capabilities.set', setRequest, context);
+          expect({ configuredGet, configuredPreview, configuredSet }).toMatchObject({
+            configuredGet: { ok: false, errorCode: 'session_unavailable' },
+            configuredPreview: { ok: false, error: 'session_unavailable' },
+            configuredSet: { ok: false, errorCode: 'session_unavailable' },
+          });
+          expect(persistedMetadata()).toEqual(beforeConfiguredSet);
+
+          retainConfigured({ ...configured, agentRuntimeCapabilitiesV1: {
+            capabilitySelection: { vendorResume: 'unsupported', skillsLiveReload: 'unsupported' },
+          } });
+          const beforeExactSet = persistedMetadata();
+          expect(await executor.execute('session.capabilities.set', setRequest, context))
+            .toMatchObject({ ok: false, errorCode: 'applies_to_new_sessions_only' });
+          expect(persistedMetadata()).toEqual(beforeExactSet);
+
+          retainConfigured({ ...configured, acpConfiguredBackendV1: { v: 1, backendId: 'claude', title: 'Configured Claude', updatedAt: 1 } });
+          sessionActive = false;
+          machineOnline = false;
+          const beforeStoppedSet = machineRpcCalls;
+          const stoppedSet = await executor.execute('session.capabilities.set', {
+            sessionId, kind: 'native_skill', id: 'my-native-skill', state: 'off',
+          }, context);
+          expect(stoppedSet, JSON.stringify(stoppedSet)).toMatchObject({
+            ok: true, result: { ok: true, previous: 'inherit', applyTiming: { t: 'session_not_running' } },
+          });
+          expect(persistedMetadata()).toMatchObject({ skillSelectionV1: { excludeNativeSkillNames: ['my-native-skill'] } });
+          expect(machineRpcCalls).toBe(beforeStoppedSet);
           expect(failures, JSON.stringify(failures.map(error => error instanceof Error ? error.message : error))).toEqual([]);
           return;
         }

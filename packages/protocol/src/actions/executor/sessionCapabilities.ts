@@ -1,5 +1,5 @@
 import {
-  resolveCapabilityApplyTimingV1, type CapabilityApplyTimingInputV1,
+  resolveCapabilityApplyTimingV1, type CapabilityApplyTimingSessionInputV1,
 } from '../../reach/capabilityApplyTimingV1.js';
 import {
   readSessionCapabilitySelectionFromMetadataV1, writeSessionCapabilitySelectionToMetadataV1,
@@ -11,10 +11,7 @@ import { withActionFailureCauseDiagnostic } from './actionFailureDiagnostic.js';
 import { areSessionCapabilitySelectionsEquivalentV1, readSessionCapabilityOverrideV1, setSessionCapabilitySelectionItemV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { createActionRefusalDetailsV1 } from '../actionRefusalDiagnostic.js';
 
-export type SessionCapabilitiesActionSnapshotV1 = Readonly<{
-  metadata: object; sessionRunning: boolean;
-  agent: CapabilityApplyTimingInputV1['agent']; launchRestart: CapabilityApplyTimingInputV1['launchRestart'];
-}>;
+export type SessionCapabilitiesActionSnapshotV1 = Readonly<{ metadata: object }> & CapabilityApplyTimingSessionInputV1;
 export type SessionCapabilitiesActionPortV1 = Readonly<{
   readSession: (input: Readonly<{ sessionId: string; serverId?: string }>, context: ActionExecutorContext) => Promise<SessionCapabilitiesActionSnapshotV1 | null>;
   resolveItem: (input: Readonly<{ kind: SessionCapabilitiesSetInputV1['kind']; id: string; sessionId: string; serverId?: string }>, context: ActionExecutorContext) => Promise<string | null>;
@@ -49,8 +46,7 @@ export async function setSessionCapabilityV1(input: Readonly<{
     return withActionFailureCauseDiagnostic({ ok: false as const, code: 'session_unavailable' as const }, error, 'session.capabilities.read');
   }
   if (!snapshot) return { ok: false, ...createActionRefusalDetailsV1('not_found', 'session_absent') };
-  const applyTiming = resolveCapabilityApplyTimingV1({ kind: request.kind, sessionRunning: snapshot.sessionRunning,
-    agent: snapshot.agent, launchRestart: snapshot.launchRestart });
+  const applyTiming = resolveCapabilityApplyTimingV1({ ...snapshot, kind: request.kind });
   if (applyTiming.t === 'new_sessions_only') return { ok: false, code: 'applies_to_new_sessions_only' };
   let id: string | null;
   try { id = await port.resolveItem({ ...address, kind: request.kind, id: request.id }, context); }

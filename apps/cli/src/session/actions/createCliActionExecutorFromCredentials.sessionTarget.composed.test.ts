@@ -43,8 +43,9 @@ vi.mock('socket.io-client', async importOriginal => {
 describe('original CLI Session Action delivery', () => {
     afterEach(() => { network.observe = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
     it.each([
-        ['plain', 'resume'], ['e2ee', 'resume'], ['plain', 'send'], ['e2ee', 'send'],
-    ] as const)('reports the replacement’s native refusal for a %s Account on %s', async (mode, action) => {
+        ['plain', 'resume', 'pi'], ['e2ee', 'resume', 'pi'], ['plain', 'send', 'pi'], ['e2ee', 'send', 'pi'],
+        ['plain', 'resume', 'acp:review-bot'],
+    ] as const)('reports the replacement’s native refusal for a %s Account on %s with %s', async (mode, action, flavor) => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-cli-replacement-resume-' }, async () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,
                 provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
@@ -57,7 +58,7 @@ describe('original CLI Session Action delivery', () => {
             const machineId = 'rebuilt-machine';
             const installationId = 'rebuilt-installation';
             const missingHistory = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
-            const metadata = { machineId: predecessorMachineId, host: 'previous-host', path: '/workspaces/rebuild', flavor: 'pi' };
+            const metadata = { machineId: predecessorMachineId, host: 'previous-host', path: '/workspaces/rebuild', flavor };
             const session = createSessionRecordFixture({ id: sessionId, active: false, encryptionMode: mode, share: null,
                 machineId: predecessorMachineId,
                 metadata: mode === 'e2ee' ? encryptSessionPayload({ ctx, payload: metadata }) : JSON.stringify(metadata),
@@ -112,7 +113,10 @@ describe('original CLI Session Action delivery', () => {
                 }
                 reached.push(method);
                 const request = await socketRpcCodec.decodeRequestParams(content, params, method);
-                expect(request.params).toMatchObject({ type: 'resume-session', sessionId });
+                expect(request.params).toMatchObject({ type: 'resume-session', sessionId,
+                    ...(flavor === 'acp:review-bot'
+                        ? { backendTarget: { kind: 'backend', backendId: 'review-bot', configuredBackendId: 'review-bot', sourceKind: 'configured' } }
+                        : {}) });
                 const failure = buildChildExitBeforeWebhookFailure({ pid: 123, code: 1, signal: null,
                     failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', code: missingHistory } });
                 return { ok: true, result: await socketRpcCodec.encodeResponse(content, failure, request.callId) };

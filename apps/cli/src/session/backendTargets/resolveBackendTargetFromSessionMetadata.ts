@@ -1,8 +1,8 @@
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { resolveAgentIdFromSessionMetadata, resolveDeclaredAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
+import { isInvalidNestedLegacyCustomAcpPlaceholder, readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
-import type { BackendTargetRefV2 } from '@happier-dev/protocol';
+import type { BackendTargetRefV2, LinkedExternalSessionV1 } from '@happier-dev/protocol';
 
 import { isConcreteLegacyConfiguredBackendId } from '@/session/backendTargets/compat/legacyConfiguredBackend';
 
@@ -25,14 +25,26 @@ function readBuiltInBackendTarget(backendId: unknown): BackendTargetRefV2 | null
   }
 }
 
-function resolveBackendTargetFromSessionMetadataWithAgentId(
+/** Catalog lookups use bundled Agent ids. A configured backend owns its id separately. */
+export function readBuiltInBackendId(target: BackendTargetRefV2 | null): string | null {
+  return target?.sourceKind === 'built_in' ? target.backendId : null;
+}
+
+/** The backend target a Session declares, including configured targets from released flavors. */
+export function resolveBackendTargetFromSessionMetadata(
   metadata: Record<string, unknown> | null | undefined,
-  agentId: unknown,
+  admittedLinkedSession?: LinkedExternalSessionV1 | null,
 ): BackendTargetRefV2 | null {
-  const configuredBackendId = readNonEmptyString(
-    readAcpConfiguredBackendV1FromMetadata(metadata)?.backendId,
-  );
+  const legacyBackendId = readLegacyConfiguredAcpBackendId(metadata?.flavor);
+  const invalidFlavor = isInvalidNestedLegacyCustomAcpPlaceholder(metadata?.flavor);
+  const declaredAgentId = legacyBackendId || invalidFlavor
+    ? resolveDeclaredAgentIdFromSessionMetadata(metadata, admittedLinkedSession)
+    : null;
+  const configuredBackendId = readNonEmptyString(readAcpConfiguredBackendV1FromMetadata(metadata)?.backendId)
+    ?? (declaredAgentId ? null : legacyBackendId);
   if (configuredBackendId) {
+    if (!isConcreteLegacyConfiguredBackendId(configuredBackendId)
+      || isInvalidNestedLegacyCustomAcpPlaceholder(configuredBackendId)) return null;
     return {
       kind: 'backend',
       backendId: configuredBackendId,
@@ -41,26 +53,7 @@ function resolveBackendTargetFromSessionMetadataWithAgentId(
     };
   }
 
-  const runtimeDescriptorBackendTarget = readBuiltInBackendTarget(
-    readRuntimeDescriptorV1FromMetadata(metadata)?.agentId,
-  );
-  if (runtimeDescriptorBackendTarget) return runtimeDescriptorBackendTarget;
-
-  return readBuiltInBackendTarget(agentId);
-}
-
-/**
- * The one backend target a Session's metadata declares, or `null`.
- *
- * There is no separate "explicit" reading any more: Agent identity is read once
- * through `resolveAgentIdFromSessionMetadata`, which answers `null` for an
- * unknown or ambiguous Session instead of naming the default Agent.
- */
-export function resolveBackendTargetFromSessionMetadata(
-  metadata: Record<string, unknown> | null | undefined,
-): BackendTargetRefV2 | null {
-  return resolveBackendTargetFromSessionMetadataWithAgentId(
-    metadata,
-    resolveAgentIdFromSessionMetadata(metadata),
-  );
+  if (declaredAgentId) return readBuiltInBackendTarget(declaredAgentId);
+  if (invalidFlavor) return null;
+  return readBuiltInBackendTarget(resolveAgentIdFromSessionMetadata(metadata, admittedLinkedSession));
 }
