@@ -65,7 +65,7 @@ afterEach(async () => {
 afterAll(() => network.dispose());
 
 async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; preparation?: 'unreachable' | 'unsupported';
-    followDisabled?: boolean }> = {}) {
+    followDisabled?: boolean; existingSources?: boolean }> = {}) {
     const accountId = 'follow-picker-account';
     const serverUrl = 'https://follow-picker.test';
     const secret = new Uint8Array(32).fill(7);
@@ -115,7 +115,19 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: destinationBase.ownerMetadata.v,
             material: { type: 'legacy', secret }, randomBytes: length => new Uint8Array(length).fill(5) }),
     });
-    const page = createSessionListSourceFixture({ sessions: [source, destination].map(record => ({ ...record,
+    const additionalSessions = options.existingSources ? ['source-b', 'destination-b'].map(id => {
+        const base = createPlainSessionCurrentProjectionRecordFixture({ id, active: true,
+            metadata: { path: '/alternate', host: 'test', machineId: 'machine-1' } });
+        if (base.ownerMetadata?.t !== 'plain') throw new Error('Expected canonical owner fixture');
+        return SessionCurrentProjectionRecordV1Schema.parse({ ...base,
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                ownerMetadata: base.ownerMetadata.v, material: { type: 'legacy', secret },
+                randomBytes: length => new Uint8Array(length).fill(5),
+            }),
+        });
+    }) : [];
+    const page = createSessionListSourceFixture({ sessions: [source, destination, ...additionalSessions].map(record => ({ ...record,
         viewer: createSessionOwnerViewerFixture(createSessionFixture({ id: record.id })) })),
         nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
     const queryGate = createDeferred<void>();
@@ -138,6 +150,7 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
         if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
             features: { sessions: { enabled: true, filteredListing: { enabled: true }, following: { enabled: true } } },
         }));
+        if (path === '/v1/account/profile') return Response.json({ id: accountId });
         if (path === '/v1/machines') return Response.json([
             createPlainMachineRowFixture({ id: 'machine-1', accountId }),
             runner,
@@ -148,6 +161,23 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
             // A query rejection leaves the Home reachable; a 503 would instead
             // exercise the canonical Home-offline presentation and recovery.
             return failQuery ? Response.json({ errorCode: 'invalid_query' }, { status: 400 }) : Response.json(page);
+        }
+        const isContinuation = new URL(String(input)).searchParams.has('cursor');
+        const edge = (sourceSessionId: string, destinationSessionId: string) => ({
+            sourceSessionId, destinationSessionId, deliveryState: 'eligible', hasPendingUpdates: false,
+        });
+        if (path === '/v2/sessions/destination-a/follows/sessions') {
+            if (!options.existingSources) return Response.json({ sources: [] });
+            return Response.json(isContinuation ? { sources: [{ ...edge('source-b', 'destination-a'),
+                policy: { preset: 'quiet' } }] } : { sources: [], continuation: 'next-page' });
+        }
+        if (path === '/v2/sessions/source-a/follows/followers') {
+            return Response.json({ follows: [], rules: [], peopleCount: 0,
+                coverage: options.existingSources && !isContinuation ? 'partial' : 'complete',
+                ...(options.existingSources && !isContinuation ? { continuation: 'next-page' } : {}),
+                sources: options.existingSources && isContinuation ? [{ ...edge('source-a', 'destination-b'),
+                    relation: 'follower', policy: { preset: 'custom', events: { finished: { delivery: 'quiet' } } } }] : [],
+            });
         }
         if (path === '/v2/sessions/destination-a/follows/sessions/source-a' && init?.method === 'PUT') {
             writes.push({ path, body: JSON.parse(String(init.body)) });
@@ -183,11 +213,34 @@ async function waitForChoices(screen: Awaited<ReturnType<typeof renderScreen>>) 
         content: screen.getTextContent(), socket: storage.getState().socketStatus,
         profile: storage.getState().profileScope, applied: getAppliedActiveServerSnapshot(),
         runtime: isAppliedActiveServerRuntimeAvailable(), paths: network.httpRequests.map(request => new URL(request.url).pathname),
-        })).not.toHaveLength(0);
+        })).toEqual(expect.arrayContaining([expect.objectContaining({ disabled: false })]));
     });
 }
 
 describe('SessionFollowDestinationPickerModal', () => {
+    it.each(['source', 'destination'] as const)('leaves existing policies out of the %s picker', async direction => {
+        const fixture = await pickerHome({ existingSources: true });
+        const onClose = vi.fn();
+        const props = direction === 'source'
+            ? { source: { serverId: fixture.home.id, sessionId: 'source-a' } }
+            : { destination: { serverId: fixture.home.id, sessionId: 'destination-a' } };
+        const screen = await renderScreen(<SessionFollowDestinationPickerModal {...props} onClose={onClose} />);
+        const existing = direction === 'source' ? 'destination-b' : 'source-b';
+        const newChoice = direction === 'source' ? 'destination-a' : 'source-a';
+        await vi.waitFor(() => expect(
+            screen.findByType(SelectionList).props.rootStep.sections[0].options
+                .find((option: { id: string }) => option.id === newChoice)?.disabled,
+            JSON.stringify({ content: screen.getTextContent(), paths: network.httpRequests
+                .map(request => new URL(request.url).pathname).filter(path => path.includes('/follows/')) }),
+        ).toBe(false));
+        expect(screen.findByType(SelectionList).props.rootStep.sections[0].options)
+            .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: existing })]));
+        await screen.pressByTestIdAsync(`session-follow-destination-option-${newChoice}`);
+        await vi.waitFor(() => expect(fixture.writes).toEqual([{
+            path: '/v2/sessions/destination-a/follows/sessions/source-a', body: { policy: { preset: 'important' } },
+        }]));
+    });
+
     it('removes a private destination from the loaded query without altering the source', async () => {
         const { home } = await pickerHome();
         const screen = await renderScreen(<SessionFollowDestinationPickerModal

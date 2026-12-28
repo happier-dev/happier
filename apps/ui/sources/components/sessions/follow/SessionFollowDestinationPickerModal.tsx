@@ -11,10 +11,11 @@ import { Text } from '@/components/ui/text/Text';
 import { Item } from '@/components/ui/lists/Item';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import { setSessionFollowSource } from '@/sync/api/session/sessionFollowSourcesApi';
+import { listExistingSessionFollowTargets, setSessionFollowSource } from '@/sync/api/session/sessionFollowSourcesApi';
 import { resolveSessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 import { useSessionListQuerySourceState } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { useServerScopedMachine, useSessionListRowRenderablesForItems } from '@/sync/domains/state/storage';
@@ -70,7 +71,8 @@ function readSessionItems(
 export const SessionFollowDestinationPickerModal = React.memo(function SessionFollowDestinationPickerModal(
     props: SessionFollowDestinationPickerModalProps,
 ) {
-    const fixedAddress: SessionAddress = props.source ?? props.destination;
+    const { serverId, sessionId } = props.source ?? props.destination;
+    const fixedAddress = React.useMemo(() => ({ serverId, sessionId }), [serverId, sessionId]);
     const isSessionVisible = useSessionRecordingVisibility();
     const choosingDestination = props.source !== undefined;
     const title = choosingDestination
@@ -100,6 +102,28 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
         isServerReachabilityNetworkAllowed,
         isServerReachabilityNetworkAllowed,
     );
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
+    const edgeReadKey = JSON.stringify([serverId, sessionId, choosingDestination, binding?.accountId, binding?.revision]);
+    const [existingEdges, setExistingEdges] = React.useState<{
+        key: string;
+        ids: ReadonlySet<string> | null;
+    } | null>(null);
+    const [edgeReadAttempt, retryEdgeRead] = React.useReducer(attempt => attempt + 1, 0);
+    React.useEffect(() => {
+        if (!online || !binding?.isCurrent()) return;
+        const controller = new AbortController();
+        const retirement = binding.onRetire(() => controller.abort());
+        void listExistingSessionFollowTargets(fixedAddress, choosingDestination, controller.signal, binding.accountId)
+            .catch(() => ({ kind: 'failed' } as const)).then(result => {
+                if (!controller.signal.aborted) {
+                    setExistingEdges({ key: edgeReadKey, ids: result.kind === 'ok' ? result.value : null });
+                }
+            });
+        return () => { controller.abort(); retirement.dispose(); };
+    }, [binding, choosingDestination, edgeReadAttempt, edgeReadKey, fixedAddress, online]);
+    const edgeRead = binding?.isCurrent() && existingEdges?.key === edgeReadKey ? existingEdges : null;
+    const edgeReadFailed = edgeRead?.ids === null || (resolution.kind !== 'resolving' && !binding);
+    const existingIds = edgeRead?.ids;
     const candidates = React.useMemo(() => items.flatMap((item) => {
         const session = renderables.get(sessionAddressKey({
             serverId: fixedAddress.serverId,
@@ -112,9 +136,9 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
             ? resolveSessionFollowDestinationTargets({ source: fixedAddress, sessions: candidates })
             : resolveSessionFollowSourceTargets({ destination: fixedAddress, sessions: candidates });
         const eligibleIds = new Set(eligible.map((candidate) => candidate.id));
-        return candidates.filter((candidate) => eligibleIds.has(candidate.id)
+        return candidates.filter((candidate) => eligibleIds.has(candidate.id) && !existingIds?.has(candidate.id)
             && isSessionVisible({ serverId: fixedAddress.serverId, sessionId: candidate.id }));
-    }, [candidates, choosingDestination, fixedAddress, isSessionVisible]);
+    }, [candidates, choosingDestination, existingIds, fixedAddress, isSessionVisible]);
     const fixedSession = candidates.find((candidate) => candidate.id === fixedAddress.sessionId) ?? null;
     const homeProfile = getServerProfileById(fixedAddress.serverId);
     const contextTitle = buildSessionFollowPickerContextTitle({
@@ -169,7 +193,11 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
     const pickerPresentation = resolveSessionFollowPickerPresentation(queryPresentation, destinations.length, online);
     // The first page is still loading: reserve the rows instead of an empty list plus a status line.
     const firstPageLoading = queryPresentation.kind === 'initial_loading' && destinations.length === 0 && online;
-    const statusKey = firstPageLoading ? null : pickerPresentation.statusKey;
+    const statusKey = firstPageLoading ? null
+        : online && edgeReadFailed ? 'sessionsList.queryRefreshFailedTitle'
+        : pickerPresentation.statusKey ?? (online && !existingIds ? 'sessionsList.queryUpdatingTitle' : null);
+    const canSelect = pickerPresentation.canSelect && Boolean(existingIds);
+    const canRetry = pickerPresentation.canRetryQuery || online && edgeReadFailed;
 
     const loadNext = querySource.loadNext;
     React.useEffect(() => {
@@ -249,17 +277,20 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
             emptyStateLabel={t('transcript.selection.sendTo.noResults')}
             rows={rows}
             layout="content"
-            disabled={saving || committedRelation !== null || !pickerPresentation.canSelect}
+            disabled={saving || committedRelation !== null || !canSelect}
             queryStatus={statusKey ? {
                 testID: 'session-follow-picker-currentness',
                 label: t(statusKey),
                 retryDisabled: saving,
-                onRetry: pickerPresentation.canRetryQuery ? () => { void querySource.retry(); } : undefined,
+                onRetry: canRetry ? () => {
+                    if (edgeReadFailed) retryEdgeRead();
+                    if (pickerPresentation.canRetryQuery) void querySource.retry();
+                } : undefined,
             } : undefined}
             error={failed ? { testID: 'session-follow-destination-error', label: t('errors.unknownError') } : undefined}
             onSelectSession={({ sessionId: destinationSessionId }) => {
                 if (!isServerReachabilityNetworkAllowed() || saving || committedRelation !== null
-                    || !pickerPresentation.canSelect || !destinations.some((candidate) => candidate.id === destinationSessionId)) return;
+                    || !canSelect || !destinations.some((candidate) => candidate.id === destinationSessionId)) return;
                 setSaving(true);
                 setFailed(false);
                 const relation = {

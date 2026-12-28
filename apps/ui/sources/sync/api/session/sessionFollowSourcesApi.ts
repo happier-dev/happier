@@ -36,6 +36,30 @@ export async function listSessionFollowSources(destination: SessionAddress, sign
         : result;
 }
 
+/** Ordinary Session edges only; rule and manager relations are separate choices. */
+export async function listExistingSessionFollowTargets(
+    address: SessionAddress, choosingDestination: boolean, signal: AbortSignal, accountId: string,
+): Promise<SessionFollowSourcesResult<ReadonlySet<string>>> {
+    const ids = new Set<string>();
+    let cursor: string | undefined;
+    do {
+        const page = cursor === undefined ? {} : { cursor };
+        const result = await executeSessionFollowAction({ actionId: 'follow.list', input: choosingDestination
+            ? { direction: 'followers', source: { kind: 'session', sessionId: address.sessionId }, ...page }
+            : { direction: 'following', receiver: { kind: 'session', sessionId: address.sessionId }, sourceKinds: ['session'], ...page },
+            serverId: address.serverId, signal, expectedAccountId: accountId });
+        if (result.kind === 'failed') return result;
+        for (const edge of result.value.sources) {
+            if ('sourceSessionId' in edge && edge.relation !== 'manager') {
+                ids.add(choosingDestination ? edge.destinationSessionId : edge.sourceSessionId);
+            }
+        }
+        cursor = result.value.continuation;
+    } while (cursor && !signal.aborted);
+    if (signal.aborted) return { kind: 'failed', error: 'unavailable' };
+    return { kind: 'ok', value: ids };
+}
+
 /** A Session source by its id, or any other source kind (Discussion, Execution Run, Workflow Run) by its exact ref. */
 type SessionFollowSourcePair = Readonly<{
     serverId: string;
