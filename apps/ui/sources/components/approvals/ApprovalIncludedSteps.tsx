@@ -2,6 +2,7 @@ import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedP
 import * as React from 'react';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { DeploymentDomainDnsRecordInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
 import { presentManagedAcquireStep } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -39,6 +40,12 @@ function readKeepsOn(action: string | PluginContributionIdentityV1, input: unkno
 
 const readObject = (value: unknown): Readonly<Record<string, unknown>> | null =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+
+/** One Action writes every DNS record of a Domain, so each record is named by its own reviewed input. */
+function readDnsRecord(input: unknown): string | undefined {
+  const record = DeploymentDomainDnsRecordInputV1Schema.safeParse(input);
+  return record.success ? `${record.data.type} ${record.data.name.replace(/\.$/u, '')} → ${record.data.values.join(', ')}` : undefined;
+}
 
 /**
  * The Machines a step's own normalized input names, by the approval reader's rule that a `machineId` names a
@@ -141,6 +148,7 @@ const IncludedStepFields = React.memo(function IncludedStepFields(props: Readonl
       return plugin ? t('approvals.includedStepFromPlugin', { plugin }) : t('approvals.includedStepUnnamed');
     });
   }, [props.steps, props.managedAcquire, projection, localize]);
+  const dnsRecords = React.useMemo(() => props.steps.map((step) => readDnsRecord(step.input)), [props.steps]);
   const stepMachineIds = React.useMemo(() => props.steps.map((step) => (
     step.machineIds?.length ? step.machineIds : props.reviewedMachineIds)), [props.steps, props.reviewedMachineIds]);
   const ids = React.useMemo(() => [...new Set(stepMachineIds.flat())], [stepMachineIds]);
@@ -165,10 +173,11 @@ const IncludedStepFields = React.memo(function IncludedStepFields(props: Readonl
             {titles.map((title, index) => {
               const keepsOn = props.steps[index]!.keepsOn;
               // The same step in the same place reads once (a delete stops its Session in two ways).
-              if (!keepsOn && titles.indexOf(title) < index) return null;
+              const dnsRecord = dnsRecords[index];
+              if (!keepsOn && titles.findIndex((other, at) => other === title && dnsRecords[at] === dnsRecord) < index) return null;
               const testID = `${props.testID}.rows.row:step.${index}`;
               return keepsOn ? <KeepsOnStep key={`step.${index}`} title={title} serverId={props.serverId} {...keepsOn} testID={testID} />
-                : <Item key={`step.${index}`} title={title} mode="info" showChevron={false} testID={testID} />;
+                : <Item key={`step.${index}`} title={title} subtitle={dnsRecord} subtitleLines={0} mode="info" showChevron={false} testID={testID} />;
             })}
           </ItemGroup>
         );

@@ -174,3 +174,20 @@ describe('included retention step (P41-R31)', () => {
     expect(text).not.toContain('managed-api');
   });
 });
+
+it('names each DNS record an approval writes, although one Action writes them all', async () => {
+  standardCleanup();
+  await harness.reset();
+  const step = (index: number, name: string, type: string, values: string[]) => ({
+    action: { pluginId: 'happier.deployments.cloudflare', localId: 'dns/upsert' }, role: `domain-dns:${index}`,
+    input: { credentialRef: { service: { pluginId: 'happier.deployments.cloudflare', localId: 'account' }, accountId: 'work' },
+      zoneId: 'zone', name, type, values, ttl: 300 },
+  });
+  const screen = await renderScreen(<ApprovalIncludedSteps serverId={null} testID="steps" preview={{ hostReviewedChildren: { children: [
+    step(0, 'app.example.test.', 'CNAME', ['cname.platform.test']),
+    step(1, '_verify.example.test.', 'TXT', ['token=one', 'token=two']),
+  ] } }} />);
+  const text = screen.getTextContent();
+  expect(text).toContain('CNAME app.example.test → cname.platform.test');
+  expect(text).toContain('TXT _verify.example.test → token=one, token=two');
+});
