@@ -243,9 +243,11 @@ export type FilesPaneTranslations = Readonly<{
         alsoRunsCommand: string;
         renamed: (params: Readonly<{ files: number }>) => string;
         fixApplied: string;
+        partiallyApplied: string;
         nothingChanged: string;
         undone: (params: Readonly<{ files: number }>) => string;
         resultChanged: string;
+        resultMovedWithoutText: string;
         resultSkipped: string;
         resultFailed: (params: Readonly<{ reason: string }>) => string;
         undoChanged: (params: Readonly<{ files: number }>) => string;
@@ -471,9 +473,11 @@ export const filesPaneTranslationsEnglish = { en: {
             alsoRunsCommand: "Then the language server runs a command, which may change more.",
             renamed: ({ files }) => "Renamed in " + String(files) + " " + (files === 1 ? "file" : "files"),
             fixApplied: "Fix applied",
+            partiallyApplied: "Partly applied",
             nothingChanged: "Nothing was changed",
             undone: ({ files }) => "Undone in " + String(files) + " " + (files === 1 ? "file" : "files"),
             resultChanged: "Changed since the preview, left alone",
+            resultMovedWithoutText: "File moved, but its text wasn’t changed",
             resultSkipped: "Skipped",
             resultFailed: ({ reason }) => reason ? "Couldn’t write: " + reason : "Couldn’t write",
             undoChanged: ({ files }) => String(files) + " " + (files === 1 ? "file has" : "files have") + " changed since, left alone",
