@@ -6,7 +6,7 @@ import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackage
 import { exportDesignCode } from '../artifacts/designExport.js';
 import { createDesignMediaSourceAsset } from '../artifacts/designMediaImport.js';
 import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
-import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, editLayers } from '../artifacts/designWorkV1.js';
 import { compileDesignRenderDocument, compileDesignRenderSvg } from './compileDesignRenderDocument.js';
 import designPreviewBrowser from './designPreviewBrowser.js';
 
@@ -335,6 +335,36 @@ describe('attachDesignFrameRenderer', () => {
       [...root.children].map((child) => child.getAttribute('data-sc-layer')),
     ).toEqual(['hero', 'tiers']);
     expect(renderer.layerElement('team')).toBe(layer(host, 'team'));
+  });
+
+  it.each([
+    [{ padding: '8px', 'padding-left': '24px' }, ['24px', '24px', '24px', '24px']],
+    [{ 'padding-left': '24px', padding: '8px' }, ['8px', '16px', '8px', '16px']],
+  ] as const)('keeps declaration order on a live frame and layer across edit, undo and redo', (styles, expected) => {
+    const host = mountHost();
+    const live = attachDesignFrameRenderer(host);
+    const design = frame(DesignLayerTreeV1Schema.parse({ roots: ['box'], nodes: { box: el('div', [], { attributes: { class: 'box' }, styles }) } }),
+      { styles, stylesheet: '.box { padding-left: 32px }' });
+    const updated = editLayers(design, [
+      { op: 'set_frame_styles', styles: { padding: '16px' } },
+      { op: 'set_styles', nodeId: 'box', styles: { padding: '16px' } },
+    ], 2);
+    const undone = editLayers(updated.frame, updated.inverse, 3);
+    const redone = editLayers(undone.frame, undone.inverse, 4);
+    try {
+      [design, updated.frame, undone.frame, redone.frame].forEach((current, index) => {
+        live.render(input(current));
+        // Recreate the CSSOM from the saved scene at each step.
+        const reopened = attachDesignFrameRenderer(mountHost());
+        try {
+          reopened.render(input(current));
+          expect.soft(live.frameRoot().style.paddingLeft).toBe(reopened.frameRoot().style.paddingLeft);
+          expect.soft(layer(host, 'box').style.paddingLeft).toBe(reopened.layerElement('box')?.style.paddingLeft);
+          expect.soft(live.frameRoot().style.paddingLeft).toBe(expected[index]);
+          expect.soft(layer(host, 'box').style.paddingLeft).toBe(expected[index]);
+        } finally { reopened.dispose(); }
+      });
+    } finally { live.dispose(); }
   });
 
   it('patches only the layers whose content changed, even when the reducer returns every node as a fresh object', () => {

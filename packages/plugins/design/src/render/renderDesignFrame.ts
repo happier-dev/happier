@@ -21,7 +21,7 @@ import {
   DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaAttributionChanged, designMediaCreditParts, readDesignUnsplashPhoto,
 } from '../artifacts/designUnsplashPhoto.js';
 import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
-import { projectDesignFrameReferences } from '../artifacts/designCode.js';
+import { projectDesignFrameReferences, serializeDesignInlineStyles } from '../artifacts/designCode.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 export const DESIGN_LAYER_ATTRIBUTE = 'data-sc-layer';
@@ -131,6 +131,19 @@ function patchRecord(
     if (Object.hasOwn(after, key) && before[key] !== after[key]) set(key, after[key]!);
 }
 
+function patchInlineStyles(node: HTMLElement | SVGElement, before: Readonly<Record<string, string>>,
+  after: Readonly<Record<string, string>>) {
+  if (before === after) return;
+  const keys = Object.keys(after);
+  const previous = Object.keys(before);
+  if (previous.length === keys.length
+    && previous.every((key, index) => keys[index] === key && before[key] === after[key])) return;
+  // Replay the declaration list in authored order so a shorthand cannot overwrite a later longhand.
+  // Written through cssText: the hosted page's policy refuses a style attribute set from a string.
+  if (keys.length) node.style.cssText = serializeDesignInlineStyles(after);
+  else node.removeAttribute('style');
+}
+
 const fontDigests = new WeakMap<Uint8Array, string>();
 
 function fontKey(face: DesignFontFace): string {
@@ -237,8 +250,7 @@ export function attachDesignFrameRenderer(
       if (name !== DESIGN_BLOCK_BASE_ATTRIBUTE && name !== DESIGN_UNSPLASH_PHOTO_ATTRIBUTE) node.setAttribute(name, value);
     }
     node.setAttribute(DESIGN_LAYER_ATTRIBUTE, id);
-    for (const [property, value] of Object.entries(layer.styles))
-      node.style.setProperty(property, value);
+    if (Object.keys(layer.styles).length) node.style.cssText = serializeDesignInlineStyles(layer.styles);
     const photo = readDesignUnsplashPhoto(layer);
     let figure: HTMLElement | undefined;
     // Keep editable SVG layers inside their SVG tree. The surrounding HTML can caption an entire image or SVG.
@@ -300,12 +312,7 @@ export function attachDesignFrameRenderer(
       (name) => { if (name !== DESIGN_LAYER_ATTRIBUTE && name !== DESIGN_BLOCK_BASE_ATTRIBUTE) node.removeAttribute(name); },
       (name, value) => { if (name !== DESIGN_LAYER_ATTRIBUTE && name !== DESIGN_BLOCK_BASE_ATTRIBUTE) node.setAttribute(name, value); },
     );
-    patchRecord(
-      before.styles,
-      next.styles,
-      (property) => node.style.removeProperty(property),
-      (property, value) => node.style.setProperty(property, value),
-    );
+    patchInlineStyles(node, before.styles, next.styles);
     if (before.assetId !== next.assetId) setAssetSource(node, next.assetId);
     entry.layer = next;
     return true;
@@ -416,7 +423,7 @@ export function attachDesignFrameRenderer(
       if (before?.width !== input.width || before.height !== input.height
         || before.tokens !== input.tokens || before.frame.styles !== input.frame.styles) {
         const next = designFrameRootStyles(input);
-        patchRecord(rootStyles, next, name => root.style.removeProperty(name), (name, value) => root.style.setProperty(name, value));
+        patchInlineStyles(root, rootStyles, next);
         rootStyles = next;
       }
       if (before?.fonts !== input.fonts) updateFonts(input.fonts);
