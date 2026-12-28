@@ -1086,7 +1086,13 @@ describe('Machine sharing through the canonical controller and sheet', () => {
         } finally { await home.dispose(); }
     });
 
-    it.each(['reduction', 'widening', 'new'] as const)('confirms named sharing exposure but applies a reduction directly (%s)', async scenario => {
+    it.each([
+        { scenario: 'reduction', accountId: 'alice', isolated: true },
+        { scenario: 'widening', accountId: 'alice', isolated: true },
+        { scenario: 'new', accountId: 'alice', isolated: true },
+        { scenario: 'widening', accountId: 'alice', isolated: false },
+        { scenario: 'widening', accountId: 'cara', isolated: false },
+    ] as const)('confirms sharing exposure for $scenario by $accountId (isolation $isolated)', async ({ scenario, accountId, isolated }) => {
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.confirm).mockClear();
         vi.mocked(Modal.show).mockClear();
@@ -1097,7 +1103,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
         }]
             : initial.grants.map(row => ({ ...row, level: scenario === 'reduction' ? 'admin' : 'view' })) };
         const level = scenario === 'reduction' || scenario === 'new' ? 'view' : 'admin';
-        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-confirm.test', accountId: 'alice', settings: {
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-confirm.test', accountId, settings: {
             actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {} },
         } }],
             route: (request) => {
@@ -1115,10 +1121,10 @@ describe('Machine sharing through the canonical controller and sheet', () => {
                 return Response.json({ kind: 'saved', grant: { machineId: 'machine', principal: bob, level }, readiness: 'ready', canPrepareKeys: false });
             } });
         try {
-            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            const scope = { serverId: home.homes.machine!.id, accountId };
             const base = createMachineFixture({ id: 'machine' });
             getStorage().getState().applyMachines([{ ...base, metadata: { ...base.metadata!, platform: 'linux', displayName: 'Devbox',
-                agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } }], true, {
+                agentIsolation: isolated ? { enabled: true, memberProvisioning: 'linuxUsersV1' } : { enabled: false } } }], true, {
                 sourceServerId: scope.serverId, sourceAccountId: scope.accountId,
             });
             function Surface() {
@@ -1157,8 +1163,12 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             await reviewScreen.unmount();
             expect(message).toContain('Bob');
             expect(message).toContain(t(level === 'admin' ? 'machines.sharing.manage' : 'machines.sharing.use'));
-            expect(message).toContain(t('machines.sharing.memberUsersLead', { machine: 'Devbox' }));
-            expect(message).toContain(t('machines.sharing.memberUsersDetail', { machine: 'Devbox' }));
+            const trustLead = isolated ? 'machines.sharing.memberUsersLead'
+                : accountId === 'alice' ? 'machines.sharing.fallback.ownerLead' : 'machines.sharing.recipientTrustLead';
+            const trustDetail = isolated ? 'machines.sharing.memberUsersDetail'
+                : accountId === 'alice' ? 'machines.sharing.fallback.detail' : 'machines.sharing.fallback.lead';
+            expect(message).toContain(t(trustLead, { machine: 'Devbox' }));
+            expect(message).toContain(t(trustDetail, { machine: 'Devbox' }));
             expect(message).not.toContain(t('machines.sharing.trustedOsLead', { machine: 'Devbox' }));
         } finally {
             getStorage().getState().applyMachines([], true, { sourceServerId: home.homes.machine!.id });
