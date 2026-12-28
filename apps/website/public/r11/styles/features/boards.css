@@ -95,7 +95,7 @@
 .ed--boards :is(.pg__k p, .pr__t, .mi__t) span { grid-area: 1 / 1; align-self: center; opacity: 0; visibility: hidden; transition: opacity .25s; } .ed--boards :is(.pg__k p, .pr__t, .mi__t) [data-on] { opacity: 1; visibility: visible; }
 
 /* 3 · The sunflowers */
-.ed--boards #filters { background: #4d9fdb; } :root[data-theme="dark"] .ed--boards #filters { background: #1f3f73; }
+.ed--boards #filters { background: #2a72ad; } :root[data-theme="dark"] .ed--boards #filters { background: #1f3f73; }
 .ed--boards .sn { position: relative; height: 530px; margin-top: -14px; }
 .ed--boards .sn__o { position: absolute; z-index: 1; left: calc(var(--x) * 100%); top: calc(58px - var(--up, 1) * 40px); width: 88px; height: 88px; margin-left: -44px; border-radius: 50%; background: #ffd23f; box-shadow: 0 0 0 13px rgba(255, 222, 110, .34), 0 0 0 28px rgba(255, 222, 110, .16); cursor: grab; touch-action: none; }
 .ed--boards .sn__k { position: absolute; z-index: 2; inset: 150px 0 auto; height: 44px; } .ed--boards .sn__k button { position: absolute; left: calc(var(--x) * 100%); translate: -50% 0; min-height: 44px; padding: 0 18px; border-radius: 13px; font-size: 16px; font-weight: 500; color: #fff; white-space: nowrap; transition: background .2s; }
@@ -108,7 +108,7 @@
 .ed--boards .sn__h svg { position: absolute; inset: 0; width: 100%; height: 100%; } .ed--boards .sn__h :is(b, small) { position: relative; color: #ffe9b0; } .ed--boards .sn__h b { font-size: 27px; line-height: 1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; } .ed--boards .sn__h small { margin-top: 3px; font-size: 13px; }
 .ed--boards .sn li > p { position: absolute; bottom: 14px; padding: 9px 16px 10px !important; border-radius: 9px; background: #fff7df; color: #3a2a12; text-align: center; line-height: 1.25; box-shadow: 0 8px 16px -8px rgba(10, 40, 20, .6); white-space: nowrap; } .ed--boards .sn li > p b { display: block; font-size: 16px; } .ed--boards .sn li > p span { font-size: 13.5px; opacity: .75; }
 .ed--boards .sn [data-own] > p { background: #3a2a12; color: #ffe9b0; }
-.ed--boards .sn__f { position: relative; background: #4b9147; } :root[data-theme="dark"] .ed--boards .sn__f { background: #1c4a32; } .ed--boards .sn__f .sc-facts { margin-top: 0; border-top: 0; padding-top: 52px; }
+.ed--boards .sn__f { position: relative; background: #37783a; } :root[data-theme="dark"] .ed--boards .sn__f { background: #1c4a32; } .ed--boards .sn__f .sc-facts { margin-top: 0; border-top: 0; padding-top: 52px; }
 
 /* 4 · The pond */
 .ed--boards #board-studio { background: #124d52; } :root[data-theme="dark"] .ed--boards #board-studio { background: #0b3338; }

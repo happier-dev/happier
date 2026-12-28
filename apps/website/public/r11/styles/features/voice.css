@@ -124,8 +124,8 @@
 }
 
 /* ── All pages of the app on one floor, and a flight over them ── */
-.ed--voice #finds-it { --floor: #1d2c4d; --page-ink: #6f6b66; --page-soft: #35332f; margin-top: clamp(104px, 11vw, 168px); padding-block: clamp(84px, 6.6vw, 116px) clamp(56px, 5vw, 84px); background: var(--floor); color: #f3f5fb; --fg: #f3f5fb; --fg-2: rgba(243, 245, 251, .78); --fg-3: rgba(243, 245, 251, .66); --line: rgba(255, 255, 255, .18); --fill: rgba(255, 255, 255, .08); --fill-2: rgba(255, 255, 255, .17); }
-:root[data-theme="light"] .ed--voice #finds-it { --floor: #2f4f93; --page-ink: #b9b4ab; --page-soft: #e7e3dc; }
+.ed--voice #finds-it { --floor: #1d2c4d; --page-ink: #6f6b66; --page-soft: #35332f; margin-top: clamp(104px, 11vw, 168px); padding-block: clamp(84px, 6.6vw, 116px) clamp(56px, 5vw, 84px); background: var(--floor); color: #f3f5fb; --fg: #f3f5fb; --fg-2: rgba(243, 245, 251, .88); --fg-3: rgba(243, 245, 251, .86); --line: rgba(255, 255, 255, .18); --fill: rgba(255, 255, 255, .08); --fill-2: rgba(255, 255, 255, .17); }
+:root[data-theme="light"] .ed--voice #finds-it { --floor: #27427c; --page-ink: #b9b4ab; --page-soft: #e7e3dc; }
 .ed--voice .vfi { position: relative; height: clamp(480px, 55svh, 560px); overflow: hidden; }
 .ed--voice .vfi > canvas { display: block; width: 100%; height: 100%; -webkit-mask: linear-gradient(transparent, #000 60px); mask: linear-gradient(transparent, #000 60px); }
 .ed--voice .vfi__w { position: absolute; left: 0; top: 0; visibility: hidden; }

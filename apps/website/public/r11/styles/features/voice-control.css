@@ -68,7 +68,7 @@
 .ed--voice-control #show-me { --stage: #3b1d57; margin-top: clamp(104px, 11vw, 168px); padding-block: clamp(84px, 6.6vw, 116px) clamp(56px, 5vw, 84px); background: var(--stage); color: #fff; --fg: #fff; --fg-2: rgba(255, 255, 255, .82); --fg-3: rgba(255, 255, 255, .7); --line: rgba(255, 255, 255, .2); --line-2: rgba(255, 255, 255, .5); --fill: rgba(255, 255, 255, .1); --fill-2: rgba(255, 255, 255, .2); }
 :root[data-theme="light"] .ed--voice-control #show-me { --stage: #6a3a96; }
 .ed--voice-control .vka { position: relative; }
-.ed--voice-control .vka__l { padding: 44px var(--gutter) 26px; text-align: center; font-size: var(--t2); font-weight: 500; line-height: 1.2; letter-spacing: -.035em; color: rgba(255, 255, 255, .34); }
+.ed--voice-control .vka__l { padding: 44px var(--gutter) 26px; text-align: center; font-size: var(--t2); font-weight: 500; line-height: 1.2; letter-spacing: -.035em; color: rgba(255, 255, 255, .6); }
 .ed--voice-control .vka__l span { transition: color .12s; }
 .ed--voice-control .vka__l span[data-on] { color: #ffd45c; }
 .ed--voice-control .vka__b { position: absolute; z-index: 7; left: -16px; top: -16px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; pointer-events: none; color: #10141f; background: #8fb0ff; box-shadow: 0 0 0 3px #fff, 0 10px 18px -6px rgba(0, 0, 0, .6); }
@@ -103,7 +103,7 @@
 
 /* ── A blueprint and two pens ── */
 .ed--voice-control #draw { --blue: #173f78; margin-top: clamp(104px, 11vw, 168px); padding-block: clamp(84px, 6.6vw, 116px) clamp(56px, 5vw, 84px); background: var(--blue); color: #fff; --fg: #fff; --fg-2: rgba(255, 255, 255, .84); --fg-3: rgba(255, 255, 255, .7); --line: rgba(255, 255, 255, .22); --line-2: rgba(255, 255, 255, .5); --fill: rgba(255, 255, 255, .1); --fill-2: rgba(255, 255, 255, .22); }
-:root[data-theme="light"] .ed--voice-control #draw { --blue: #2361b3; }
+:root[data-theme="light"] .ed--voice-control #draw { --blue: #1d5296; --fg-3: rgba(255, 255, 255, .9); --fill-2: rgba(6, 18, 40, .4); }
 .ed--voice-control .vpn { --pen: #ff8d80; --pen-2: #ffd45c; position: relative; height: clamp(500px, 60svh, 590px); }
 .ed--voice-control .vpn > canvas { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: pan-y; }
 .ed--voice-control .vpn .vx-bar { position: absolute; left: 50%; bottom: 8px; width: min(520px, 100% - 2 * var(--gutter)); transform: translateX(-50%); }
@@ -178,7 +178,7 @@
 /* ── The long arm ── */
 .ed--voice-control .ed-sec + #away { margin-top: clamp(104px, 11vw, 168px); }
 .ed--voice-control #away { --air: #4a2434; --sand: #a98a5c; --sea: #1f5a66; --late: #f08a4b; --wall: #f4e6d2; --room: #cfe0dc; padding-block: clamp(84px, 6.6vw, 116px) clamp(56px, 5vw, 84px); background: var(--air); color: #fff; --fg: #fff; --fg-2: rgba(255, 255, 255, .86); --fg-3: rgba(255, 255, 255, .74); --line: rgba(255, 255, 255, .24); --line-2: rgba(255, 255, 255, .5); --fill: rgba(255, 255, 255, .12); --fill-2: rgba(255, 255, 255, .24); }
-:root[data-theme="light"] .ed--voice-control #away { --air: #9c4057; --fg-2: rgba(255, 255, 255, .92); --fg-3: rgba(255, 255, 255, .84); --sand: #e9cf9f; --sea: #2f8f9d; --late: transparent; }
+:root[data-theme="light"] .ed--voice-control #away { --fill-2: rgba(30, 6, 14, .36); --fill: rgba(30, 6, 14, .2); --air: #9c4057; --fg-2: rgba(255, 255, 255, .92); --fg-3: rgba(255, 255, 255, .84); --sand: #e9cf9f; --sea: #2f8f9d; --late: transparent; }
 .ed--voice-control .var { position: relative; height: clamp(440px, 52svh, 510px); overflow: hidden; }
 .ed--voice-control .var > canvas { position: absolute; z-index: 3; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .ed--voice-control :is(.var__beach, .var__home) { position: absolute; bottom: 0; width: 520px; height: 420px; }
@@ -217,7 +217,7 @@
 .ed--voice-control .var + .v-keys { margin-top: 26px; }
 
 /* ── Fishing ── */
-.ed--voice-control #tell-me-when { --lake: clamp(440px, 53svh, 520px); margin-top: clamp(104px, 11vw, 168px); --sky: #274b63; --dawn: #f2a65a; --hill: #1c3a4e; --hill-2: #22455b; --water: #1a5a6e; --water-2: #134a5c; --glint: #d8f0f2; --bank: #1f3a2c; padding-block: clamp(84px, 6.6vw, 116px) 0; background: var(--sky); color: #fff; --fg: #fff; --fg-2: rgba(255, 255, 255, .86); --fg-3: rgba(255, 255, 255, .74); --line: rgba(255, 255, 255, .22); --line-2: rgba(255, 255, 255, .5); --fill: rgba(255, 255, 255, .13); --fill-2: rgba(255, 255, 255, .27); }
+.ed--voice-control #tell-me-when { --lake: clamp(440px, 53svh, 520px); margin-top: clamp(104px, 11vw, 168px); --sky: #274b63; --dawn: #f2a65a; --hill: #1c3a4e; --hill-2: #22455b; --water: #1a5a6e; --water-2: #134a5c; --glint: #d8f0f2; --bank: #1f3a2c; padding-block: clamp(84px, 6.6vw, 116px) 0; background: var(--sky); color: #fff; --fg: #fff; --fg-2: rgba(255, 255, 255, .86); --fg-3: rgba(255, 255, 255, .92); --line: rgba(255, 255, 255, .22); --line-2: rgba(255, 255, 255, .5); --fill: rgba(255, 255, 255, .13); --fill-2: rgba(255, 255, 255, .27); }
 :root[data-theme="light"] .ed--voice-control #tell-me-when { margin-top: clamp(104px, 11vw, 168px); --sky: #f3cfa6; --dawn: #ee7f45; --hill: #a9826b; --hill-2: #d0a586; --water: #3f8b9d; --water-2: #2f7587; --bank: #55713f; }
 :root[data-theme="light"] .ed--voice-control #tell-me-when .ed-head { color: #2b1c12; --fg: #2b1c12; --fg-2: rgba(43, 28, 18, .86); }
 .ed--voice-control #tell-me-when :is(.v-keys, .sc-facts) { position: relative; z-index: 2; }

@@ -37,7 +37,7 @@ export function mount(host) {
       for (const f of field) { const turn = clamp((x * W - f.x) / (W * 0.36), -1, 1), sx = Math.cos(turn * 0.95), r = 52 * f.s, sway = STILL ? 0 : Math.sin(t * 1.2 + f.x * 0.02 + f.late * 3) * 2;
         c.strokeStyle = dark ? '#1f4d33' : '#3f7f3c'; c.lineWidth = 6 * f.s; c.beginPath(); c.moveTo(f.x, f.y + 220); c.quadraticCurveTo(f.x, f.y + 60, f.x + sway, f.y); c.stroke(); c.fillStyle = c.strokeStyle; c.beginPath(); c.ellipse(f.x + 16 * f.s, f.y + 88 * f.s, 24 * f.s, 9 * f.s, -0.5, 0, TAU); c.ellipse(f.x - 16 * f.s, f.y + 116 * f.s, 24 * f.s, 9 * f.s, 0.5, 0, TAU); c.fill();
         c.save(); c.translate(f.x + sway, f.y); c.rotate(turn * 0.16); c.scale(sx, 1); c.drawImage(head[0], -r, -r, 2 * r, 2 * r); c.restore(); c.save(); c.translate(f.x + sway + turn * r * 0.2, f.y); c.scale(lerp(1, sx, 0.7), 1); c.drawImage(head[1], -r, -r, 2 * r, 2 * r); c.restore(); }
-      c.fillStyle = dark ? '#1c4a32' : '#4b9147'; c.fillRect(0, H - (phone ? 30 : 26), W, 40);
+      c.fillStyle = dark ? '#1c4a32' : '#37783a'; c.fillRect(0, H - (phone ? 30 : 26), W, 40);
     } };
   return run(scene);
 }

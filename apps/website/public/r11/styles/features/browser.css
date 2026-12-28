@@ -410,7 +410,6 @@
 /* ── The till: nobody looks ── */
 .ed--browser #password { background: #9fd8bd; color: #123227; --fg: #123227; --fg-2: rgba(18, 50, 39, .82); --fg-3: rgba(18, 50, 39, .66); --line: rgba(18, 50, 39, .2); --line-2: rgba(18, 50, 39, .5); padding-bottom: 0; }
 :root[data-theme="dark"] .ed--browser #password { --leg: #93a8a4; --hood: #6a55c0; --wood: #4b2d18; --wood-2: #74492a; background: #15382c; color: #dff5ea; --fg: #dff5ea; --fg-2: rgba(223, 245, 234, .84); --fg-3: rgba(223, 245, 234, .66); --line: rgba(223, 245, 234, .2); --line-2: rgba(223, 245, 234, .48); }
-:root[data-theme="dark"] .ed--browser .pn__k .is-ok { color: #06230f; }
 :root[data-theme="dark"] .ed--browser .pn__m { box-shadow: 0 0 0 1.5px rgba(223, 245, 234, .3), 0 9px 0 #171e24, 0 34px 40px -18px #000; }
 .ed--browser .pn { position: relative; display: grid; grid-template-columns: 1fr 262px 1fr; align-items: end; max-width: 1500px; margin: 0 auto; }
 .ed--browser .pn ul { display: flex; justify-content: space-evenly; padding-bottom: 14px; }
@@ -438,7 +437,7 @@
 .ed--browser .pn__k { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0 8px; }
 .ed--browser .pn__k button, .ed--browser .pn__s { min-height: 40px; border-radius: 11px; background: #f3efe6; color: #1d1b18; font-size: 17px; font-weight: 600; box-shadow: 0 3px 0 #b8b2a4; transition: transform .08s, box-shadow .08s; }
 .ed--browser .pn__m button:is(:active, [data-down]) { transform: translateY(3px); box-shadow: 0 0 0 #b8b2a4; }
-.ed--browser .pn__k .is-ok { background: #3fae6b; color: #fff; box-shadow: 0 3px 0 #27794a; }
+.ed--browser .pn__k .is-ok { background: #24804b; color: #fff; box-shadow: 0 3px 0 #175c34; }
 .ed--browser .pn__s { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; font-size: 14px; }
 .ed--browser #password .sc-facts { position: relative; width: auto; margin-top: 0; padding: 40px max(var(--gutter), (100vw - 1040px) / 2) 64px; border: 0; background: var(--wood, #7d4a26); color: rgba(255, 244, 228, .84); }
 .ed--browser #password .sc-facts :is(b, a) { color: #fff4e4; }
