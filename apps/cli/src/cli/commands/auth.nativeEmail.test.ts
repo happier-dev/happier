@@ -1194,6 +1194,25 @@ describe('native email and recovery CLI commands', () => {
     }
   });
 
+  it.each([['--mode', 'plain'], []])('names what to check when the Home refuses to create the Account (%s)', async (...mode) => {
+    const app = fastify();
+    app.post('/v1/auth/email/provision', async (_request, reply) => reply.code(401).send({ error: 'authentication_failed' }));
+    const restore = installNativeAuthTransport(app);
+    const output = captureConsoleJsonOutput<{ error: { code: string; message: string } }>();
+    try {
+      await handleAuthCommand(['email', 'provision', '--email', 'person@example.test', ...mode,
+        '--password', 'private-password', '--verification-token', 'V'.repeat(43), '--json']);
+      const { error } = output.json();
+      expect(error.code).toBe('authentication_failed');
+      expect(error.message).toContain('email address');
+      expect(error.message.includes('--mode')).toBe(mode.length > 0);
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
   it('requests invitation-scoped mailbox proof before transferable invitation provisioning', async () => {
     const app = fastify();
     const invitationToken = 'I'.repeat(43);

@@ -23,7 +23,7 @@ export type AuthServiceCommandDeps = Readonly<{
 function describeUnfinishedSignIn(outcome: Exclude<CliAccountServiceSetupEntryOutcome, { kind: 'signed_in' }>): string {
   switch (outcome.kind) {
     case 'account_service_unavailable':
-      return 'That address did not answer as a sign-in service. Check the address and try again.';
+      return 'The sign-in service did not answer as expected. Check its address and your connection, then try again.';
     case 'identity_mismatch':
       return 'That sign-in service answered with a different identity than the one saved here. Check the address before signing in again.';
     case 'destination_mismatch':

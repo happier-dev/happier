@@ -917,6 +917,13 @@ async function chooseNewAccountMode(input: Readonly<{
   });
 }
 
+/** Nobody signs in here, so the shared sign-in sentence doesn't help. The Home names no reason on purpose. */
+function projectRefusedProvision(failure: Readonly<{ code: string; message: string }>, error: unknown, requestedMode: string | null) {
+  if (!(error instanceof NativeEmailCommandError) || failure.code !== 'authentication_failed') return failure;
+  return { ...failure, message: `The Home did not create the Account. Check the link and the email address it was sent to${
+    requestedMode ? ', or run the command without --mode to use the kind of Account this Home creates' : ''}.` };
+}
+
 async function handleNativeProvision(args: string[], signal?: AbortSignal): Promise<void> {
   const kind = 'auth_email_provision';
   const jsonRequested = wantsJson(args);
@@ -1111,7 +1118,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
   } catch (error) {
     const failure = provisioned
       ? projectFailureAfterProvision(error, provisioned.phase, provisioned.mode)
-      : projectNativeCommandFailure(error, 'authentication_failed');
+      : projectRefusedProvision(projectNativeCommandFailure(error, 'authentication_failed'), error, readFlagValue(args, '--mode'));
     if (jsonRequested || wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: failure });
     else {
       console.error(failure.message);
