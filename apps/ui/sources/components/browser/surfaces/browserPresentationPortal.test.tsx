@@ -334,8 +334,8 @@ describe('browser presentation portal (UX-6 webview-above-router)', () => {
         }
         function Harness(props: Readonly<{ visible: boolean }>) {
             return <BrowserPresentationRetentionProvider>
-                {props.visible ? <DestinationInstanceHost tabId="session-a" ref={{ kind: 'session', params: { id: 'A' } }}
-                    pathname="/session/A" focused visible navigation={{ push: () => { opened.push('A'); }, replace: () => {}, back: () => {} }}>
+                {props.visible ? <DestinationInstanceHost tabId="project-a" ref={{ kind: 'project', params: { id: 'A' } }}
+                    pathname="/project/A" focused visible navigation={{ push: () => { opened.push('A'); }, replace: () => {}, back: () => {} }}>
                     <RetainedPresentationSlotBinder slotId="destination-a" enabled
                         windowGeometry={{ x: 0, y: 0, width: 320, height: 400 }}><DestinationProbe /></RetainedPresentationSlotBinder>
                 </DestinationInstanceHost> : null}
