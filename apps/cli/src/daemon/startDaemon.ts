@@ -341,6 +341,7 @@ import {
   reconcileConnectedServiceDirectCredentialRevisions,
   reconcileConnectedServiceAuthGroupGenerations,
   listSessionGenerationRuntimeTargets,
+  runtimeTargetUsesAuthGroupScope,
 } from './connectedServices/accountGroups/generation/reconcileConnectedServiceAuthGroupGenerations';
 import { mapCommittedGenerationApplyResult } from './connectedServices/accountGroups/generation/mapCommittedGenerationApplyResult';
 import { createRuntimeGenerationApplicationProofResolver } from './connectedServices/accountGroups/generation/createRuntimeGenerationApplicationProofResolver';
@@ -9095,24 +9096,31 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     lastReconciledCredentialEpochByRuntimeTarget,
                     connectedServiceCredentialBaselineEpoch,
                   );
-                  if (changedGroupScopes.length > 0) {
+                  // A stuck pool keeps this change open and brings the same projection back. Targets that
+                  // already applied it are skipped then, so healthy pools are not re-applied on every retry.
+                  const pendingGroupRegistrations = projectionRegistrations.filter((registration) => (
+                    lastReconciledGroupEpochByRuntimeTarget.get(registration.target) !== connectedServiceGroupProjectionEpoch
+                  ));
+                  const failedGroupScopes: typeof changedGroupScopes[number][] = [];
+                  for (const groupScope of changedGroupScopes) {
                     try {
                       await reconcileConnectedServiceAuthGroupGenerations({
                         consumer: connectedServiceAuthGroupGenerationConsumer,
                         listCurrentGroups: async (serviceId) => projectionSnapshot.groups.filter((group) => group.serviceId === serviceId),
                         resolveCredentialRevision: projectionSnapshot.resolveCredentialRevision,
-                        listRuntimeTargets: () => listSessionGenerationRuntimeTargets(projectionRegistrations),
+                        listRuntimeTargets: () => listSessionGenerationRuntimeTargets(pendingGroupRegistrations),
                         isCurrentRuntimeTarget: (target) => projectionRegistrations.some((registration) => (
                           registration.target === target
                           && connectedServiceRuntimeRegistry.isCurrentTargetRegistration(registration)
                         )),
                         executionAuthority: notification.executionAuthority,
-                        groupScopes: changedGroupScopes,
+                        groupScopes: [groupScope],
                         signal: notification.signal,
                       });
                     } catch (error) {
                       notification.signal.throwIfAborted();
                       failures.group.push(error);
+                      failedGroupScopes.push(groupScope);
                     }
                   }
                   notification.signal.throwIfAborted();
@@ -9143,11 +9151,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     }
                   }
                   notification.signal.throwIfAborted();
-                  // Stamp the exact current objects only after their domain succeeded, so an identical
+                  // Stamp the exact current objects only after their pools or credentials succeeded, so an identical
                   // replay is a no-op while a rejection leaves its epoch and baseline eligible for retry.
                   const appliedChanges = changedGroupScopes.length > 0 || changedCredentialBoundaries.length > 0;
-                  if (appliedChanges && !groupsNeverReconciled && failures.group.length === 0) {
+                  if (appliedChanges && !groupsNeverReconciled) {
                     for (const registration of groupReconciledRegistrations) {
+                      if (runtimeTargetUsesAuthGroupScope(registration.target, failedGroupScopes)) continue;
                       stampConnectedServiceRuntimeTargetReconciliationEpoch(
                         registration,
                         lastReconciledGroupEpochByRuntimeTarget,

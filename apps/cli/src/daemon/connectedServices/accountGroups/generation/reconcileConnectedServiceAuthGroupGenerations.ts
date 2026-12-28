@@ -491,6 +491,41 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
   return { acknowledgeable: true, reconciledGroupCount, sessionDispositionCount };
 }
 
+/** Reconciles every pool before reporting the first failure, so a stuck pool does not hold back the others. */
+async function reconcileEachConnectedServiceAuthGroup(
+  params: Parameters<typeof reconcileKnownConnectedServiceAuthGroupScopes>[0],
+): ReturnType<typeof reconcileKnownConnectedServiceAuthGroupScopes> {
+  const scopesByGroup = new Map<string, ConnectedServiceAuthGroupRuntimeScope[]>();
+  for (const scope of params.scopes) {
+    const key = groupScopeKey(scope);
+    scopesByGroup.set(key, [...(scopesByGroup.get(key) ?? []), scope]);
+  }
+  const failures: unknown[] = [];
+  let reconciledGroupCount = 0;
+  let sessionDispositionCount = 0;
+  for (const scopes of scopesByGroup.values()) {
+    try {
+      const result = await reconcileKnownConnectedServiceAuthGroupScopes({ ...params, scopes });
+      reconciledGroupCount += result.reconciledGroupCount;
+      sessionDispositionCount += result.sessionDispositionCount;
+    } catch (error) {
+      params.signal?.throwIfAborted();
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) throw failures[0];
+  return { acknowledgeable: true, reconciledGroupCount, sessionDispositionCount };
+}
+
+/** Whether the target runs a session on one of these pools, including pools it has not reported as active yet. */
+export function runtimeTargetUsesAuthGroupScope(
+  target: ConnectedServiceGenerationRuntimeTarget,
+  groupScopes: readonly Readonly<{ serviceId: ConnectedServiceId; groupId: string }>[],
+): boolean {
+  const keys = new Set(groupScopes.map(groupScopeKey));
+  return listRuntimeSessionScopes([target]).some((scope) => keys.has(groupScopeKey(scope)));
+}
+
 export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget(params: Readonly<{
   target: ConnectedServiceGenerationRuntimeTarget;
   providerAdoptedTargets?: readonly ConnectedServiceProviderAdoptedGenerationTarget[];
@@ -527,7 +562,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
       });
     }
   }
-  return await reconcileKnownConnectedServiceAuthGroupScopes({
+  return await reconcileEachConnectedServiceAuthGroup({
     scopes: listRuntimeSessionScopes([params.target], () => params.isCurrent?.() !== false).map((scope) => {
       // Provider-owned verification is stronger evidence, but an exact target that already came
       // through the successful materialization/spawn owner is sufficient application settlement.
@@ -580,7 +615,7 @@ export async function reconcileConnectedServiceAuthGroupGenerations(params: Read
     ? allScopes.filter((scope) => allowedGroupScopes.has(groupScopeKey(scope)))
     : allScopes;
   params.signal?.throwIfAborted();
-  return await reconcileKnownConnectedServiceAuthGroupScopes({
+  return await reconcileEachConnectedServiceAuthGroup({
     scopes,
     consumer: params.consumer,
     listCurrentGroups: params.listCurrentGroups,

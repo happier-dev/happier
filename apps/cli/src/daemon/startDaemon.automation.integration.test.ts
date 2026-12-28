@@ -3304,6 +3304,86 @@ describe('startDaemon automation wiring (integration)', () => {
     }
   });
 
+  it('reconciles a changed pool although another changed pool cannot acknowledge', async () => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    harness.setAutoShutdownAfterAutomationStart(false);
+    try {
+      const { ConnectedServiceRuntimeRegistry } = await import('./connectedServices/runtimeRegistry/registry');
+      const originalSubscribe = ConnectedServiceRuntimeRegistry.prototype.onTargetRegistration;
+      vi.spyOn(ConnectedServiceRuntimeRegistry.prototype, 'onTargetRegistration').mockImplementation(function (
+        this: InstanceType<typeof ConnectedServiceRuntimeRegistry>,
+        listener,
+      ) {
+        const cleanup = originalSubscribe.call(this, listener);
+        for (const [pid, sessionId, groupId] of [[7412, 'a-stuck', 'pool-a'], [7413, 'b-healthy', 'pool-b']] as const) {
+          this.registerTarget({
+            pid,
+            agentId: 'codex',
+            sessionId,
+            connectedServicesBindingsRaw: {
+              v: 1,
+              bindingsByServiceId: {
+                'openai-codex': { source: 'connected', selection: 'group', groupId, profileId: 'member' },
+              },
+            },
+          });
+        }
+        return cleanup;
+      });
+      const { startDaemon } = await import('./startDaemon');
+      const run = startDaemon();
+      await waitForCondition(
+        () => harness.connectedServicesProjectionChangeListeners.length === 2,
+        'Expected connected-services projection composition',
+      );
+      const { callSessionRpc } = await import('@/session/transport/rpc/sessionRpc');
+      let stuck = false;
+      const notified: string[] = [];
+      vi.mocked(callSessionRpc).mockReset().mockImplementation(async ({ sessionId }) => {
+        notified.push(sessionId);
+        if (stuck && sessionId === 'a-stuck') throw new Error('runner unreachable');
+        return { ok: true, appliedVia: 'current_truth_fence' };
+      });
+      const signal = new AbortController().signal;
+      const project = async (generation: number) => {
+        notified.length = 0;
+        await harness.connectedServicesProjectionChangeListeners[0]?.({
+          source: 'startup',
+          executionAuthority: 'passive_projection' as const,
+          signal,
+          connectedServicesV2: [{
+            serviceId: 'openai-codex',
+            profiles: [],
+            groups: ['pool-a', 'pool-b'].map((groupId) => ({
+              groupId, activeProfileId: null, generation, memberProfileIds: [],
+            })),
+          }],
+          connectedServiceCredentialRevisionsV1: [],
+        });
+      };
+      const poolStillUnacknowledged = 'connected_service_generation_reconciliation_not_acknowledgeable';
+      await project(1);
+
+      stuck = true;
+      await expect(project(2)).rejects.toThrow(poolStillUnacknowledged);
+      expect(notified).toContain('b-healthy');
+
+      // Only the stuck pool is retried. The healthy one is not applied again.
+      await expect(project(2)).rejects.toThrow(poolStillUnacknowledged);
+      expect(new Set(notified)).toEqual(new Set(['a-stuck']));
+
+      stuck = false;
+      await project(2);
+      expect(new Set(notified)).toEqual(new Set(['a-stuck']));
+      await project(2);
+      expect(notified).toEqual([]);
+      harness.requestShutdown('happier-cli');
+      await run;
+    } finally {
+      exitSpy.mockRestore();
+    }
+  });
+
   it('retries a failed live projection application before advancing its reconciliation baseline', async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     harness.setAutoShutdownAfterAutomationStart(false);
