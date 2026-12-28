@@ -46,7 +46,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import { createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { createHttpStatusError, isAuthenticationError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import type { ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -368,13 +368,17 @@ async function submitOpenedRows(input: ReadInput & Readonly<{ request: OpenedPro
   const admittedHeaders = await requestHeaders(input, path, request);
   const response = await axios.post<unknown>(`${baseUrl(input)}${path}`, request, {
     headers: admittedHeaders, validateStatus: () => true, ...(input.signal ? { signal: input.signal } : {}),
-  }).catch(() => { throw rowError('project_account_row_outcome_unknown'); });
+  }).catch((error: unknown) => {
+    if (isAuthenticationError(error)) throw error;
+    throw rowError('project_account_row_outcome_unknown');
+  });
   if (response.status !== 200) {
-    // The strictly decoded 400 response is issued before the server enters the write transaction.
-    if (response.status === 400) {
+    // The Home authenticates, and strictly decodes for a 400, before it enters the write transaction.
+    if (response.status === 400 || isAuthenticationStatus(response.status)) {
       const { typedCode, error } = projectRowsHttpRefusal(response, 'project_rows.write');
-      if (typedCode) throw createActionExecuteFailureError({
-        ok: false, errorCode: typedCode, error: error.message, failureCause: error.failureCause, effectAttempted: false,
+      if (typedCode || response.status !== 400) throw createActionExecuteFailureError({
+        ok: false, errorCode: typedCode ?? 'project_account_rows_unavailable', error: error.message,
+        failureCause: error.failureCause, effectAttempted: false,
       });
     }
     throw rowError('project_account_row_outcome_unknown');

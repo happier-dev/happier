@@ -18,6 +18,7 @@ import { readStorageWorktreeItems } from '@/storage/categories/worktrees';
 import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { ManagedWorkspaceRefV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary as boundary } from './projectAccountRows.testkit';
+import { readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readWorkspaceSyncWorkerTargetSnapshot } from './sync/workspaceSyncPreparation';
@@ -1117,6 +1118,25 @@ describe('Project Account row transport', () => {
     });
     expect(await createProjectAccountSnapshotMutation(credentials)(snapshot => ({ ...snapshot, workspaceRefs: [ref] })))
       .toEqual({ status: 'outcomeUnknown', lastKnownVersion: -1 });
+  });
+  it.each(['returned 401', 'signed 403'] as const)('keeps a %s of a Project save as a refusal without a write', async kind => {
+    const rows: unknown[] = [];
+    const post = boundary(rows);
+    const send = post.getMockImplementation()!;
+    // The credential transport throws the Home's answer to a signed request and returns every other 401 or 403.
+    const signed = readSignedHomeAuthorizationHttpError(403,
+      { error: 'credential_scope_denied', authorizationRefusal: 'verification_purpose' })!;
+    post.mockImplementation(async (...args) => {
+      if (!args[0].endsWith('/mutate')) return send(...args);
+      if (kind === 'signed 403') throw signed;
+      return { status: 401, data: { error: 'Invalid authentication token' } };
+    });
+    const refusal = await createProjectAccountSnapshotMutation(credentials)(snapshot => ({ ...snapshot, workspaceRefs: [ref] }))
+      .then(result => result, (error: unknown) => error);
+    if (kind === 'signed 403') expect(refusal).toBe(signed);
+    else expect(refusal).toMatchObject({ code: 'project_account_rows_unavailable', effectAttempted: false,
+      failureCause: { phase: 'project_rows.write', httpStatus: 401 } });
+    expect(rows).toEqual([]);
   });
   it.each(['organization', 'visibility', 'context'] as const)('carries a pre-write refusal through %s and keeps a lost acknowledgement unknown', async kind => {
     const target = { serverId: 'home-a', projectKey: 'project-a' };
