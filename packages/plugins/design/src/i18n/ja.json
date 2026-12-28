@@ -1660,6 +1660,7 @@
   "plugins.design.ui.aFinishedDesignPanelResult": "完了したデザインパネルの結果の 1 つを利用できません。",
   "plugins.design.ui.theDesignReviewCouldNot": "デザインレビューを読み取れませんでした。",
   "plugins.design.ui.theDesignReviewCouldNotRun": "デザインレビューを実行できませんでした。",
+  "plugins.design.ui.designsNotReviewed": "レビュー対象外：{designs}。",
   "plugins.design.ui.theRoundsCouldNotBe": "ラウンドを読み取れませんでした。",
   "plugins.design.ui.theSavedDesignVariantsCould": "保存したデザインのバリエーションを読み取れませんでした。",
   "plugins.design.ui.drawingStopped": "描画を停止しました。",

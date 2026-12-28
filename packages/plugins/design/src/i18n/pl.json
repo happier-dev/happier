@@ -1660,6 +1660,7 @@
   "plugins.design.ui.aFinishedDesignPanelResult": "Gotowy wynik panelu projektowego jest niedostępny.",
   "plugins.design.ui.theDesignReviewCouldNot": "Nie udało się odczytać oceny projektu.",
   "plugins.design.ui.theDesignReviewCouldNotRun": "Nie udało się przeprowadzić oceny projektu.",
+  "plugins.design.ui.designsNotReviewed": "Bez oceny: {designs}.",
   "plugins.design.ui.theRoundsCouldNotBe": "Nie udało się odczytać rund.",
   "plugins.design.ui.theSavedDesignVariantsCould": "Nie udało się odczytać zapisanych wariantów projektu.",
   "plugins.design.ui.drawingStopped": "Zatrzymano rysowanie.",

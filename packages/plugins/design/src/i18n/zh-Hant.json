@@ -1660,6 +1660,7 @@
   "plugins.design.ui.aFinishedDesignPanelResult": "某個已完成的設計面板結果無法使用。",
   "plugins.design.ui.theDesignReviewCouldNot": "無法讀取設計評審。",
   "plugins.design.ui.theDesignReviewCouldNotRun": "無法執行設計評審。",
+  "plugins.design.ui.designsNotReviewed": "未審查：{designs}。",
   "plugins.design.ui.theRoundsCouldNotBe": "無法讀取輪次。",
   "plugins.design.ui.theSavedDesignVariantsCould": "無法讀取已儲存的設計變體。",
   "plugins.design.ui.drawingStopped": "繪製已停止。",

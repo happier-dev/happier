@@ -1660,6 +1660,7 @@
   "plugins.design.ui.aFinishedDesignPanelResult": "Готовый результат панели дизайна недоступен.",
   "plugins.design.ui.theDesignReviewCouldNot": "Не удалось прочитать оценку дизайна.",
   "plugins.design.ui.theDesignReviewCouldNotRun": "Не удалось провести оценку дизайна.",
+  "plugins.design.ui.designsNotReviewed": "Без проверки: {designs}.",
   "plugins.design.ui.theRoundsCouldNotBe": "Не удалось прочитать раунды.",
   "plugins.design.ui.theSavedDesignVariantsCould": "Не удалось прочитать сохранённые варианты дизайна.",
   "plugins.design.ui.drawingStopped": "Рисование остановлено.",

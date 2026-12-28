@@ -113,6 +113,9 @@ it.each([
     { judge: 'parts_oversize', allFailed: true },
     { judge: 'parts_near_limit', allFailed: false },
     { judge: 'large_seed', allFailed: false },
+    { judge: 'large_candidates', allFailed: false },
+    { judge: 'one_unreadable', allFailed: false },
+    { judge: 'invalid_with_unreadable', allFailed: false },
     { judge: 'failed', allFailed: false },
     { judge: 'rendered', allFailed: false },
     { judge: 'signed', allFailed: false },
@@ -184,6 +187,8 @@ it.each([
     const refOnly = judge === 'hallucinated_reference' || judge === 'seed_reference';
     const saveFails = judge === 'save_failed';
     const largeSeed = judge === 'large_seed';
+    const oneUnreadable = judge === 'one_unreadable' || judge === 'invalid_with_unreadable';
+    const twoStructuralCandidates = judge === 'large_candidates' || oneUnreadable;
     const savedRevision = { headerVersion: signedHome || largeSeed ? 1 : 2, bodyVersion: 1 };
     const sandboxUnavailable = judge === 'improve_sandbox_unavailable';
     const structureReview = judge === 'improve_structure' || sandboxUnavailable;
@@ -350,7 +355,7 @@ it.each([
                     async render(frames) {
                         expect(frames).toMatchObject([{ viewport: { width: 390, height: 844 }, operation: { kind: 'screenshot' } }]);
                         if (sandboxUnavailable) return { ok: false, errorCode: 'sandbox_unavailable' };
-                        if (structureReview || judge === 'retained') {
+                        if (structureReview || judge === 'retained' || twoStructuralCandidates) {
                             return { ok: false, errorCode: 'design_renderer_unavailable' };
                         }
                         if (judge === 'rendered') await observeBatch(captureBatch);
@@ -440,7 +445,7 @@ it.each([
                                 ...(changingWidths ? { projectSourceId: 'project-source' } : {}) }, body: JSON.stringify(work) } : null };
                     }
                     candidateReads.push({ id, input: value });
-                    if (judge === 'unreadable') throw new PluginError({ code: 'artifact_encryption_material_unavailable', message: 'Artifact unavailable' });
+                    if (judge === 'unreadable' || (oneUnreadable && read.artifactId === [...saved.keys()][0])) throw new PluginError({ code: 'artifact_encryption_material_unavailable', message: 'Artifact unavailable' });
                     const artifact = saved.get(read.artifactId);
                     if (!artifact) throw new PluginError({ code: 'artifact_not_found', message: 'Artifact unavailable' });
                     expect(read.revision).toEqual(savedRevision);
@@ -817,6 +822,16 @@ it.each([
                 expect(params.input.values).toContainEqual(expect.objectContaining({ note: 'Calmer' }));
                 critiques.push({ target: params.execution.agentTarget, placement: params.executionTarget.kind });
                 if (judge === 'failed') return { kind: 'failed', code: 'provider_unavailable' };
+                if (twoStructuralCandidates) {
+                    const visible = [...saved.keys()].filter(artifactId => params.input.text.includes(artifactId));
+                    if (judge === 'large_candidates') expect(params.input.text).toContain('incomplete');
+                    expect(visible).toEqual(oneUnreadable ? [...saved.keys()].slice(1) : [...saved.keys()]);
+                    judgeResult = { reviews: visible.map(artifactId => {
+                        const { variant } = candidate(artifactId);
+                        return { variant: judge === 'invalid_with_unreadable' ? { ...variant, artifactId: 'unadmitted' } : variant, notes: [] };
+                    }) };
+                    return detachedJudge(params);
+                }
                 judgeResult = {
                     reviews: [...saved].map(([artifactId, { body }]) => {
                         const { variant, frameIds: [frameId] } = candidate(artifactId);
@@ -844,13 +859,14 @@ it.each([
             await parallel;
             if (arriving && params.item!.index > 0) await remaining;
             if (changingWidths && params.item!.index > 0) await firstSaved.promise;
-            if (allFailed || (!rendered && !changingWidths && params.item!.index > 0)) return { kind: 'failed', code: 'provider_unavailable' };
+            if (allFailed || (!rendered && !changingWidths && !twoStructuralCandidates && params.item!.index > 0)) return { kind: 'failed', code: 'provider_unavailable' };
             // The provider returns a draft or an old-style reference without invoking any tools.
             const reply = refOnly ? {
                 variant: { serverId: 'home', artifactId: judge === 'seed_reference' ? target.ref.artifactId : 'missing',
                     revision: target.revision },
                 frameIds: ['hero'],
-            } : { title: `Clearer hero ${params.item!.index}`, hypothesis: 'Lead with the comparison.', html: `<h1>Clearer hero ${params.item!.index}</h1>` };
+            } : { title: `Clearer hero ${params.item!.index}`, hypothesis: 'Lead with the comparison.', html: `<h1>Clearer hero ${params.item!.index}</h1>`
+                    + (judge === 'large_candidates' ? Array.from({ length: 330 }, (_, index) => `<button>Choose ${index}</button>`).join('') : '') };
             const decoded = decodeExecutionRunProfileResult(JSON.stringify(reply), params.step.result);
             return decoded.ok ? { kind: 'completed', result: decoded.value, resultEncoding: 'typed' }
                 : { kind: 'failed', code: 'invalid_output' };
@@ -1549,7 +1565,7 @@ it.each([
     expect(launches).toEqual(expect.arrayContaining(engines.map(({ agentTarget, modelSelection }) =>
         ({ target: agentTarget, modelSelection, placement: 'detached_run', tools: [], unlisted: 'deny' }))));
     const candidates = [...saved.keys()].map(candidate);
-    const expectedCount = allFailed || refOnly || saveFails ? 0 : rendered ? 2 : 1;
+    const expectedCount = allFailed || refOnly || saveFails ? 0 : rendered || twoStructuralCandidates ? 2 : 1;
     const summary = DesignPanelSummarySchema.parse(outcome && typeof outcome === 'object' && 'finalOutput' in outcome
         ? outcome.finalOutput : undefined);
     expect(summary.variants.filter(row => row.status === 'completed').map(row => row.results.variant))
@@ -1583,7 +1599,18 @@ it.each([
     const shouldCritique = !keepParts && !largeSeed && judge !== 'unreadable' && expectedCount > 0;
     expect(critiques).toEqual(shouldCritique ? [{ target: judgeAgent, placement: 'detached_run' }] : []);
     if (shouldCritique) {
-        if (rendered || retained || arriving) {
+        if (judge === 'invalid_with_unreadable') {
+            expect(summary.critique).toEqual({ status: 'failed', reason: 'invalid_candidate_reference' });
+        } else if (twoStructuralCandidates) {
+            const reviews = candidates.flatMap(({ variant }) => {
+                if (judge === 'one_unreadable' && variant.artifactId === [...saved.keys()][0]) return [];
+                const row = summary.variants.find(row => row.status === 'completed' && row.results.variant.variant.artifactId === variant.artifactId);
+                return [{ variant, variantIndex: row?.index, basis: 'structure', notes: [] }];
+            });
+            expect(summary.critique).toMatchObject(judge === 'one_unreadable'
+                ? { status: 'failed', reviews, unreviewed: [summary.variants.find(row => row.status === 'completed' && row.results.variant.variant.artifactId === candidates[0]!.variant.artifactId)?.index] }
+                : { status: 'completed', reviews });
+        } else if (rendered || retained || arriving) {
             expect(summary.critique).toEqual({ status: 'completed', reviews: candidates.map(({ variant, frameIds: [frameId] }) => {
                 const { serverId, artifactId, revision } = variant;
                 const canvas = { ref: { serverId, artifactId }, revision };
@@ -1616,6 +1643,8 @@ it.each([
         } else {
             expect(summary.critique).toEqual({ status: 'failed', reason: judge === 'failed' ? 'provider_unavailable' : 'invalid_candidate_reference' });
         }
+    } else if (judge === 'unreadable') {
+        expect(summary.critique).toMatchObject({ status: 'failed', reviews: [], unreviewed: [0] });
     } else expect(summary.critique).toBeUndefined();
     if (rendered || retained) {
         expect(noteThreads).toHaveLength(rendered ? 4 : 2);

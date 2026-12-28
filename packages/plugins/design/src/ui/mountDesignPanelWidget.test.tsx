@@ -211,8 +211,11 @@ it.each([
     const context = {
         plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
         sessionTargetsV1: { targets: [session] }, accountScope: { serverId: session.serverId, accountId: 'account-a' },
-        services: { actions: { async execute(id: string, value: { inputs?: Record<string, unknown> }) {
-            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: accepted });
+        services: { actions: { async execute(id: string, value: { runId?: string; inputs?: Record<string, unknown> }) {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                const prior = get({ finished: true, inputs: accepted });
+                return { ...prior, run: { ...prior.run, id: value.runId ?? runId } };
+            }
             if (id === 'session.board.get') return { layout: null };
             if (id === 'artifact.get') return { artifact: { artifactId: centered.artifactId, revision: improved,
                 header: { kind: work.kind, title: 'Improved' }, body: JSON.stringify(work) } };
@@ -224,12 +227,27 @@ it.each([
     const start = (input: Record<string, unknown>) => designPanelStartAction.run({ runId: globalThis.crypto.randomUUID(), sessionId: session.sessionId, ...input }, context);
     const previous = { runId, round: 1 };
     await start({ ...(brief === undefined ? {} : { brief }), improve, engines: [engine], judgeEngine: judge });
-    await start({ previous, mode: 'approaches', note });
+    const exploreRunId = globalThis.crypto.randomUUID();
+    await start({ runId: exploreRunId, previous, mode: 'approaches', note, ...(note === '' ? { designs: 6 } : {}) });
     // The design as it is saved now, with the note separate from the goal.
     expect(accepted).toMatchObject({ request: { brief: expectedBrief, ...(note ? { note } : {}) }, previous,
         target: { ref: improve.ref, revision: improved, frames: [{ frameId: 'f1', frameRevision: work.frames.f1!.frameRevision }] },
-        engines: [engine, engine, engine], judgeSelection: [judge] });
-    if (!note) expect(accepted?.request).not.toHaveProperty('note');
+        engines: Array.from({ length: note === '' ? 6 : 3 }, () => engine), judgeSelection: [judge] });
+    if (note === '') {
+        const { designPanelDirection } = await import('../workflows/designPanel.js');
+        const directions = (accepted?.request as { directions?: string[] } | undefined)?.directions;
+        expect(directions).toHaveLength(6);
+        expect(new Set(directions).size).toBe(6);
+        expect(directions).not.toContain(designPanelDirection('approaches', 0));
+        expect(designPanelDirection('approaches', 5)).not.toBe(designPanelDirection('approaches', 0));
+        expect(designPanelDirection('styles', 5)).not.toBe(designPanelDirection('styles', 0));
+        expect(accepted?.request).not.toHaveProperty('note');
+        const firstExplore = accepted;
+        await start({ previous: { runId: exploreRunId, round: 2 }, note: '', designs: 6 });
+        expect(accepted?.request).not.toHaveProperty('directions');
+        expect(directions).not.toEqual(Array.from({ length: 6 }, (_, index) => designPanelDirection('approaches', index)));
+        accepted = firstExplore;
+    }
     // Keep improving a design of that round still follows its note.
     await start({ previous, improve, engines: [engine], judgeEngine: judge });
     expect(accepted).toMatchObject({ brief: [expectedBrief, note].filter(Boolean).join('\n\n') });
@@ -517,6 +535,15 @@ describe('mounted Design panel result', () => {
 
         await vi.waitFor(() => expect(panel.element.querySelector('[role=alert]')?.textContent)
             .toBe('No browser could draw these designs for the review.'));
+    });
+
+    it('names the saved design that the Judge could not open', async () => {
+        const panel = await fixture(async () => get({ finished: true, output: {
+            variants: [candidate(0, centered), candidate(1, split)],
+            critique: { status: 'failed', reason: 'design_content_unavailable', reviews: [], unreviewed: [1] },
+        } }), launchInput);
+        await vi.waitFor(() => expect([...panel.element.querySelectorAll('[role=alert]')].map(node => node.textContent).join(' '))
+            .toMatch(/Not reviewed: .*Pricing comparison/u));
     });
 
     it('says why a variant failed in the host’s words for its typed cause, never as a bare code', async () => {

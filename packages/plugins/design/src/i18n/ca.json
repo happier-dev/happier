@@ -1660,6 +1660,7 @@
   "plugins.design.ui.aFinishedDesignPanelResult": "Un resultat acabat del panell de disseny no està disponible.",
   "plugins.design.ui.theDesignReviewCouldNot": "No s’ha pogut llegir la revisió del disseny.",
   "plugins.design.ui.theDesignReviewCouldNotRun": "No s’ha pogut fer la revisió del disseny.",
+  "plugins.design.ui.designsNotReviewed": "Sense revisió: {designs}.",
   "plugins.design.ui.theRoundsCouldNotBe": "No s’han pogut llegir les rondes.",
   "plugins.design.ui.theSavedDesignVariantsCould": "No s’han pogut llegir les variants de disseny desades.",
   "plugins.design.ui.drawingStopped": "S’ha aturat el dibuix.",

@@ -267,7 +267,8 @@ export const DesignPanelSummarySchema = z.strictObject({
     variants: DesignPanelVariantOutcomesSchema,
     critique: z.union([
         z.strictObject({ status: z.literal('completed'), reviews: designPanelAcceptedReviews }),
-        z.strictObject({ status: z.literal('failed'), reason: z.string(), reviews: designPanelAcceptedReviews.optional() }),
+        z.strictObject({ status: z.literal('failed'), reason: z.string(), reviews: designPanelAcceptedReviews.optional(),
+            unreviewed: z.array(z.number().int().nonnegative()).optional() }),
     ]).optional(),
 });
 

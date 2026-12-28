@@ -13,7 +13,7 @@ import {
 import { DesignPanelTargetSchema } from './designPanelResultActions.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { DEFAULT_DESIGN_EXPLORATION_MODE, DesignExplorationModeSchema, DesignPanelImproveEngineLabelsSchema, DesignPanelImproveInputSchema, DesignPanelPreviousSchema } from '../workflows/designPanelResults.js';
-import { designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW } from '../workflows/designPanel.js';
+import { designPanelExploreDirections, designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW } from '../workflows/designPanel.js';
 import { createDesignWork, defineDesignAccountAction, openWork } from './designActions.js';
 import { starterWork } from '../artifacts/designWorkCreation.js';
 import { DesignViewportV1Schema } from '../artifacts/designWorkV1.js';
@@ -177,12 +177,14 @@ export const designPanelStartAction = {
             }
             const openingKeptParts = previous && keep.length ? Promise.allSettled([resolveDesignPanelKeep(context, keep)]) : undefined;
             let fields: unknown = explicit;
+            let previousInputs: Record<string, unknown> | undefined;
             let previousBoardItemId: string | undefined;
             if (previous && session) {
                 const prior = await context.services.actions.execute(WORKFLOW_RUN_GET_ACTION_ID_V1,
                     { runId: previous.runId, includeUsage: false }, { signal: context.signal });
                 const observation = readDesignPanelRunResult(prior, previous.runId, session.sessionId, context.plugin.id);
-                const improved = DesignPanelImproveInputSchema.safeParse(observation.acceptedContext.inputs.improve).data;
+                previousInputs = observation.acceptedContext.inputs;
+                const improved = DesignPanelImproveInputSchema.safeParse(previousInputs.improve).data;
                 const { previous: _priorRound, keep: _keptParts, note: _priorNote, ...defaults } = improved
                     ? await readImprovedDesignInput(context, observation.acceptedContext.inputs, improved, designs ?? 3)
                     : readDesignPanelAcceptedInput(observation.acceptedContext.inputs);
@@ -212,6 +214,8 @@ export const designPanelStartAction = {
                 throw new PluginError({ code: session ? 'session_target_unavailable' : 'design_content_unavailable',
                     message: 'Select Design references on this Home.' });
             }
+            const previousRequest = previousInputs?.request;
+            const usedExploreDirections = previousInputs?.mode === mode && isRecord(previousRequest) && Array.isArray(previousRequest.directions);
             const drawing = engines.map(selectEngine);
             const judging = judgeEngine == null ? [] : [selectEngine(judgeEngine)];
             const [openedKeptParts] = openingKeptParts ? await openingKeptParts : [];
@@ -222,7 +226,9 @@ export const designPanelStartAction = {
             return context.services.actions.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
                 runId,
                 source: { kind: 'catalog', workflow: designPanelWorkflowReference(context.plugin.id), pluginVersion: context.plugin.version },
-                inputs: { request: { brief, ...(note?.trim() ? { note } : {}), references: keep, ...kept }, mode, target: drawnOn, system: system ?? null, evidence: evidence ?? [], engines: drawing,
+                inputs: { request: { brief, ...(note?.trim() ? { note } : {}),
+                    ...(previous && note !== undefined && drawing.length > 1 && !usedExploreDirections ? { directions: designPanelExploreDirections(mode) } : {}),
+                    references: keep, ...kept }, mode, target: drawnOn, system: system ?? null, evidence: evidence ?? [], engines: drawing,
                     judgeSelection: judging,
                     ...(note === undefined ? {} : { note }), ...(previous ? { previous } : {}), ...(previousBoardItemId ? { previousBoardItemId } : {}),
                     ...(publication ? { publication } : {}) },

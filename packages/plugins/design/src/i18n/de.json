@@ -1660,6 +1660,7 @@
   "plugins.design.ui.aFinishedDesignPanelResult": "Ein fertiges Ergebnis des Design-Panels ist nicht verfügbar.",
   "plugins.design.ui.theDesignReviewCouldNot": "Die Design-Prüfung konnte nicht gelesen werden.",
   "plugins.design.ui.theDesignReviewCouldNotRun": "Die Design-Prüfung konnte nicht ausgeführt werden.",
+  "plugins.design.ui.designsNotReviewed": "Nicht geprüft: {designs}.",
   "plugins.design.ui.theRoundsCouldNotBe": "Die Runden konnten nicht gelesen werden.",
   "plugins.design.ui.theSavedDesignVariantsCould": "Die gespeicherten Design-Varianten konnten nicht gelesen werden.",
   "plugins.design.ui.drawingStopped": "Zeichnen gestoppt.",

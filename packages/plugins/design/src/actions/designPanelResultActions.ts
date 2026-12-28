@@ -259,7 +259,7 @@ export const designPanelResultActions = {
                     });
                 });
                 return projectNativeJsonValueForTransport({ renderTargets, ...(candidates.length ? {
-                    judgeCandidates: candidates.map(({ candidate }) => candidate),
+                    judgeCandidates: candidates.map(({ candidate: { variant, frameIds } }) => ({ variant, frameIds })),
                     reviewFrames: candidates.map(({ candidate, frames }) => ({ candidate,
                         frames: frames.map(({ frameId, frameRevision, layerTree }) => ({ frameId, frameRevision, layerTree })),
                     })),
@@ -275,8 +275,12 @@ export const designPanelResultActions = {
             if (!judgeOutcome) return { variants };
             if (judgeOutcome.status === 'failed') return { variants, critique: { status: 'failed', reason: judgeOutcome.reason } };
             const { critique, renderJudge, prepareJudge: { judgeCandidates, reviewFrames } } = judgeOutcome.results;
-            if (!judgeCandidates || !critique) return { variants };
-            const remaining = new Set(judgeCandidates.map(candidate => designPanelVariantRevisionKey(candidate.variant)));
+            const remaining = new Set(judgeCandidates?.map(candidate => designPanelVariantRevisionKey(candidate.variant)));
+            const unreviewed = variants.flatMap(row => row.status === 'completed'
+                && !remaining.has(designPanelVariantRevisionKey(row.results.variant.variant)) ? [row.index] : []);
+            if (!critique) return unreviewed.length
+                ? { variants, critique: { status: 'failed', reason: 'design_content_unavailable', reviews: [], unreviewed } }
+                : { variants };
             const rendered = new Set(critique.consumedImageCount > 0
                 ? renderJudge.flatMap(({ results: { captureJudge } }) => 'artifactRef' in captureJudge
                     ? [designPanelVariantRevisionKey({ ...captureJudge.ref, revision: captureJudge.revision })] : [])
@@ -295,6 +299,7 @@ export const designPanelResultActions = {
                 reviews.push({ variant, variantIndex, basis: rendered.has(key) ? 'rendered' : 'structure',
                     notes: projectNotePublications(variant, frames, notes).map(note => ({ note, variantIndex })) });
             }
+            if (unreviewed.length) return { variants, critique: { status: 'failed', reason: 'design_content_unavailable', reviews, unreviewed } };
             return { variants, critique: remaining.size === 0
                 ? { status: 'completed', reviews }
                 : { status: 'failed', reason: 'invalid_output', reviews } };

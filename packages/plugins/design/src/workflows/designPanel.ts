@@ -81,6 +81,7 @@ const styleDirections = [
     'High-Contrast Bold. Use big silhouettes, hard edges, and opposing light and dark fields to make the primary action unmistakable.',
     'Minimal Swiss Grid. Align every edge to a strict modular grid. Use restrained sans-serif type and deliberate negative space.',
     'Atmospheric Glass. Separate a quiet background, a translucent focal panel, and crisp foreground controls by depth and light.',
+    'Print Workshop. Use ink-like outlines, a warm paper palette, and a single vivid accent to mark interaction.',
 ];
 
 const approachDirections = [
@@ -89,7 +90,30 @@ const approachDirections = [
     'Start with the person’s goal or current situation and guide them to an answer. Test whether a short guided sequence reduces ambiguity.',
     'Make the common path immediate and put secondary choices within reach. Test whether progressive disclosure preserves both speed and control.',
     'Put a concrete example or outcome first, with controls beside it. Test whether seeing the effect helps people act with confidence.',
+    'Start with the item or place people already recognize. Group the work around that object and bring its actions into context.',
 ];
+
+const exploreStyleDirections = [
+    'Use a single color at graduated intensities, with one large quiet area and a precise type scale.',
+    'Use playful shapes, saturated accents, and rounded typography without changing what the controls do.',
+    'Use dark, low-glare surfaces and a sparse set of luminous accents to guide the eye.',
+    'Take cues from signage: plain text, clear rules, and high-legibility color bands.',
+    'Use soft monochrome photography or texture as atmosphere, with crisp silhouettes for controls.',
+    'Give the original layout a journal-like feel through serif typography and a quiet, natural palette.',
+];
+
+const exploreApproachDirections = [
+    'Start where returning people left off. Turn the current state and the next useful action into the organizing principle.',
+    'Organize the experience around mistakes people need to avoid. Put constraints, feedback, and recovery where they would act.',
+    'Let people act directly on a visible result and revise it in context. Test whether this replaces a separate setup flow.',
+    'Separate orientation from execution. Give people a clear map of the available stages, then make the active stage self-contained.',
+    'Organize the information by time. Distinguish what already happened, what needs attention now, and what comes next.',
+    'Start with a lightweight draft people can adjust. Test whether editing a working starting point is easier than setting everything up.',
+];
+
+export function designPanelExploreDirections(mode: DesignExplorationMode) {
+    return mode === 'styles' ? exploreStyleDirections : exploreApproachDirections;
+}
 
 export function designPanelDirection(mode: DesignExplorationMode, index: number) {
     const directions = mode === 'styles' ? styleDirections : approachDirections;
@@ -135,7 +159,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                             ...approachDirections.map((direction, index) => `Approaches ${index}. ${direction}`),
                             'Styles keeps the brief’s structure and varies typography, color, visual weight and atmosphere.',
                             ...styleDirections.map((direction, index) => `Styles ${index}. ${direction}`),
-                            'With several candidates, select the direction at index modulo the number of directions for your mode. With one candidate, follow the brief directly. Preserve brand constraints.',
+                            'For several candidates, use request.directions in place of the defaults when supplied. Select the direction at index modulo the length of that list. With one candidate, follow the brief directly. Preserve brand constraints.',
                             'Use request.brief for the goal. A request.note is what the person wants different in this round: follow it, also where it departs from the brief. The request keeps each selected part’s label and layer tree in matching order. Treat these parts as inspiration.',
                             `The supplied Work's assets array lists existing asset ids. Reuse an image from its layers with <img ${designRepoMarkup.assetBindingAttribute}="EXISTING_ASSET_ID">, using its exact asset id. Do not invent ids or image URLs.`,
                             'Preserve the supplied font-family references and font tokens when reusing the seed typography; the saved Work carries the referenced packaged fonts.',
@@ -198,10 +222,10 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                         document: document([
                             'Review the supplied variants against request.brief and, if present, request.note, which says what the person wants different in this round. Write actionable notes about what works, what needs attention, or what to try next.',
                             'Match the attached images to the successful frame captures in the order supplied. Use the layer structure for frames without an image.',
-                            'Key each review by its exact supplied variant reference. Anchor a note only when it concerns an existing node from a supplied frame.',
+                            'Review every variant in the supplied candidate list, even if its structure is incomplete. Key each review by its exact reference from that list. Anchor a note only when it concerns an existing node from a supplied frame.',
                             'Return only JSON without calling tools.',
                         ].join('\n')),
-                        input: [input('request'), result('prepareJudge', ['reviewFrames']), result('renderJudge')],
+                        input: [input('request'), judgeCandidates, result('prepareJudge', ['reviewFrames']), result('renderJudge')],
                         imageInputs: [result('judgeImages', ['imageArtifacts'])],
                         result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelJudgeNotesSchema) },
                     },

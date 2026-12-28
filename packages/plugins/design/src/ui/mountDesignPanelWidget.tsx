@@ -700,7 +700,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         let observationFailure: { message: string; reload?: () => void } | undefined;
         // Only a focused, ready row reads. Failed targets stay with that variant until retried.
         const reviewTargets = new Map<number, VariantReviewTarget>();
-        let reviewFailure: string | undefined;
+        let reviewFailure: { text: string; unreviewed: readonly number[] } | undefined;
         // Live notes come from successful publications. At settlement the Work's active threads replace that view.
         let improvePublished = new Map<string, JudgeNote[]>();
         // A Keep improving run (Plan G U10): its rounds come from the retained Workflow rows through the Panel owner's projection.
@@ -775,7 +775,9 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 if (outcome?.status !== 'completed') continue;
                 titles.push(row.selection ? row.variant.title : outcome.results.variant.hypothesis || row.variant.title);
             }
-            const idea = engines.length > 1 ? designPanelDirection(mode, index) : undefined;
+            const directions = isRecord(accepted.request) ? accepted.request.directions : undefined;
+            const direction = Array.isArray(directions) ? directions[index % directions.length] : undefined;
+            const idea = engines.length > 1 ? (typeof direction === 'string' ? direction : designPanelDirection(mode, index)) : undefined;
             const brief = [source.brief, ...(idea ? [`Try this direction: ${idea}`] : []),
                 ...(titles.length ? [`Designs already drawn: ${titles.join(', ')}.`] : [])].join('\n\n');
             await start({ runId: globalThis.crypto.randomUUID(), sessionId: session.sessionId, brief, engines: [engine], previous: current,
@@ -914,8 +916,13 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             if (lifetime.signal.aborted) return;
             if (improvement && improveRounds) return renderImprovement(improvement, improveRounds);
             if (rows.size === 0) return;
+            const missed = reviewFailure?.unreviewed.map(index => rows.get(index)?.variant.title
+                || say('plugins.design.ui.variant3', 'Variant {value}', { value: index + 1 }));
+            const reviewNotice = missed?.length
+                ? say('plugins.design.ui.designsNotReviewed', 'Not reviewed: {designs}.', { designs: missed.join(', ') })
+                : reviewFailure?.text;
             root.render(<PanelResults input={input} signal={lifetime.signal} rows={[...rows.values()].sort((a, b) => a.index - b.index)}
-                readFocusedReview={readFocusedReview} reviewTargets={reviewTargets} reviewFailure={reviewFailure}
+                readFocusedReview={readFocusedReview} reviewTargets={reviewTargets} reviewFailure={reviewNotice}
                 current={current} mode={mode}
                 previousBoardItemId={typeof accepted.previousBoardItemId === 'string' ? accepted.previousBoardItemId : undefined}
                 tooLarge={tooLarge} refreshSelected={refreshSelected} readPinned={readPinned}
@@ -1149,7 +1156,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 void failureText(new PluginError({ code: critique.reason }), say('plugins.design.ui.theDesignReviewCouldNotRun', 'The design review could not run.'), input.presentFailure, lifetime.signal)
                     .then(text => {
                         if (lifetime.signal.aborted) return;
-                        reviewFailure = text;
+                        reviewFailure = { text, unreviewed: critique.unreviewed ?? [] };
                         render();
                     });
             }

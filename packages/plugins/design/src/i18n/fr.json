@@ -1660,6 +1660,7 @@
   "plugins.design.ui.aFinishedDesignPanelResult": "Un résultat terminé du panel de design est indisponible.",
   "plugins.design.ui.theDesignReviewCouldNot": "Impossible de lire l’évaluation du design.",
   "plugins.design.ui.theDesignReviewCouldNotRun": "Impossible d’exécuter l’évaluation du design.",
+  "plugins.design.ui.designsNotReviewed": "Non évalués : {designs}.",
   "plugins.design.ui.theRoundsCouldNotBe": "Impossible de lire les tours.",
   "plugins.design.ui.theSavedDesignVariantsCould": "Impossible de lire les variantes de design enregistrées.",
   "plugins.design.ui.drawingStopped": "Dessin arrêté.",

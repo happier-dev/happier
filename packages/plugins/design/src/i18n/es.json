@@ -1660,6 +1660,7 @@
   "plugins.design.ui.aFinishedDesignPanelResult": "Un resultado terminado del panel de diseño no está disponible.",
   "plugins.design.ui.theDesignReviewCouldNot": "No se pudo leer la revisión de diseño.",
   "plugins.design.ui.theDesignReviewCouldNotRun": "No se pudo ejecutar la revisión de diseño.",
+  "plugins.design.ui.designsNotReviewed": "Sin revisar: {designs}.",
   "plugins.design.ui.theRoundsCouldNotBe": "No se pudieron leer las rondas.",
   "plugins.design.ui.theSavedDesignVariantsCould": "No se pudieron leer las variantes de diseño guardadas.",
   "plugins.design.ui.drawingStopped": "Dibujo detenido.",

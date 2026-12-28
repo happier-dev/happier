@@ -1660,6 +1660,7 @@
   "plugins.design.ui.aFinishedDesignPanelResult": "A finished Design panel result is unavailable.",
   "plugins.design.ui.theDesignReviewCouldNot": "The design review could not be read.",
   "plugins.design.ui.theDesignReviewCouldNotRun": "The design review could not run.",
+  "plugins.design.ui.designsNotReviewed": "Not reviewed: {designs}.",
   "plugins.design.ui.theRoundsCouldNotBe": "The rounds could not be read.",
   "plugins.design.ui.theSavedDesignVariantsCould": "The saved Design variants could not be read.",
   "plugins.design.ui.drawingStopped": "Drawing stopped.",

@@ -1660,6 +1660,7 @@
   "plugins.design.ui.aFinishedDesignPanelResult": "某个已完成的设计面板结果不可用。",
   "plugins.design.ui.theDesignReviewCouldNot": "无法读取设计评审。",
   "plugins.design.ui.theDesignReviewCouldNotRun": "无法运行设计评审。",
+  "plugins.design.ui.designsNotReviewed": "未评审：{designs}。",
   "plugins.design.ui.theRoundsCouldNotBe": "无法读取轮次。",
   "plugins.design.ui.theSavedDesignVariantsCould": "无法读取已保存的设计变体。",
   "plugins.design.ui.drawingStopped": "绘制已停止。",
