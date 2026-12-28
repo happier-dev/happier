@@ -1,3 +1,5 @@
+import { HUNK_HEADER } from './hunks.js';
+
 function normalizeNewlines(value: string): string {
   return value.replace(/\r\n/g, '\n');
 }
@@ -19,20 +21,31 @@ function collectBoundaryOffsets(normalized: string): number[] {
 
   // Fallback: unified diff without `diff --git` lines (e.g. some patch formats).
   // Boundary starts at a `--- ` line that is immediately followed by a `+++ ` line.
-  let prevLineStart = 0;
-  let prevLine = '';
+  let previousHeader = -1;
+  let oldRemaining = 0;
+  let newRemaining = 0;
   cursor = 0;
   while (cursor <= normalized.length) {
     const nextNewline = normalized.indexOf('\n', cursor);
     const lineEnd = nextNewline === -1 ? normalized.length : nextNewline;
-    const line = normalized.slice(cursor, lineEnd);
-
-    if (prevLine.startsWith('--- ') && line.startsWith('+++ ')) {
-      boundaries.push(prevLineStart);
+    const marker = normalized[cursor];
+    const hunk = marker === '@' ? HUNK_HEADER.exec(normalized.slice(cursor, lineEnd)) : null;
+    if (hunk) {
+      oldRemaining = Number(hunk[2] ?? 1);
+      newRemaining = Number(hunk[4] ?? 1);
+      previousHeader = -1;
+    } else if (oldRemaining > 0 || newRemaining > 0) {
+      // Some tools drop the space marker of a blank context line.
+      const context = marker === ' ' || marker === '\n' || marker === '\r';
+      if (context || marker === '-') oldRemaining--;
+      if (context || marker === '+') newRemaining--;
+    } else {
+      if (previousHeader !== -1 && normalized.startsWith('+++ ', cursor)) {
+        boundaries.push(previousHeader);
+      }
+      previousHeader = normalized.startsWith('--- ', cursor) ? cursor : -1;
     }
 
-    prevLineStart = cursor;
-    prevLine = line;
     if (nextNewline === -1) break;
     cursor = lineEnd + 1;
   }
