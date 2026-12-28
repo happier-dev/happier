@@ -612,7 +612,8 @@ function OAuthProviderReturnBody() {
                         const supportsSharing = await isSessionSharingSupported({ ...(ctx.serverId ? { serverId: ctx.serverId } : {}) });
                         const binding = supportsSharing ? await buildContentKeyBinding(secretBytes) : {};
                         const signup = !reset && (ctx.intent === 'signup' || !ctx.secret);
-                        const signupEndpoint = { endpointUrl: address, ...acquired?.transport, serverId: ctx.serverId, serverIdentityId };
+                        const signupEndpoint = { endpointUrl: address, ...acquired?.transport,
+                            runtimeOrigin: acquired?.transport.runtimeOrigin ?? undefined, serverId: ctx.serverId, serverIdentityId };
                         const finalize = (resetConfirmation?: ProviderResetConfirmation) => finalizeKeyedExternalOAuth({
                             providerId: ctx.providerId,
                             pending: { ...pending, ...binding, ...(reset ? { reset: true, resetConfirmation } : {}) },

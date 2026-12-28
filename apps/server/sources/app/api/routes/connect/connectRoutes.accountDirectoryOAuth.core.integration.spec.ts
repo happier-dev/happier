@@ -1010,7 +1010,7 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
             expect(outcome.kind).toBe("signup-disabled");
             expect(await db.account.count()).toBe(0);
         } else {
-            if (outcome.kind !== "authenticated") throw new Error(`CLI sign-up ended as ${outcome.kind}`);
+            if (!("credential" in outcome)) throw new Error(`CLI sign-up ended as ${outcome.kind}`);
             expect(Boolean(outcome.recoveryKey)).toBe(true);
             expect(await db.account.count({ where: { encryptionMode: "e2ee" } })).toBe(1);
             await expect(readHomeModeAfterDirectoryLogin(request, serverIdentityId, outcome.credential.token))
@@ -1053,7 +1053,7 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
             },
             method: { kind: "key", action: "provision", mode: "keyed" },
         }, { request: serviceRequest });
-        if (signedIn.kind !== "authenticated") throw new Error(`CLI sign-up ended as ${signedIn.kind}`);
+        if (!("credential" in signedIn)) throw new Error(`CLI sign-up ended as ${signedIn.kind}`);
         const accounts = await db.account.findMany({ select: { id: true, encryptionMode: true } });
         expect(accounts).toEqual([{ id: expect.any(String), encryptionMode: "e2ee" }]);
         const [serviceAccount] = accounts;
