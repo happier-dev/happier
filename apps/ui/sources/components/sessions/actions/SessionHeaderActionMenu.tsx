@@ -48,7 +48,6 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { readAgentSessionCompactionAvailability, readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
-import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { resolveAgentIdFromFlavor } from '@/agents/registry/registryCore';
@@ -57,7 +56,6 @@ import { DropdownMenu, type DropdownMenuItem, type DropdownMenuSelection } from 
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
-import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
 import { t } from '@/text';
 import { resolveActionTitle } from '@/text/actionTitles';
@@ -77,10 +75,6 @@ import { useAccountSessionFollowEditorHost } from '@/components/sessions/follow/
 import { SessionFollowHeaderChip } from '@/components/sessions/follow/SessionFollowHeaderChip';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import {
-  resolveSessionActionDefaultBackend,
-  resolveSessionActionDefaultTarget,
-} from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { resolveSessionTargetServerId } from '@/components/sessions/model/resolveSessionTargetServerId';
 import { getVoiceAgentSessionTeleportAvailability } from '@/voice/agent/getVoiceAgentSessionTeleportAvailability';
@@ -498,7 +492,6 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const findSurfaceRuntime = useFindSurfaceRuntime();
   const cockpitNavigation = useSessionCockpitSurfaceNavigation();
   const router = useRouter();
-  const enabledAgentIds = useEnabledAgentIds();
   const settings = useSettingsValues(['actionsSettingsV1', 'experiments', 'featureToggles', 'backendEnabledByTargetKey']);
   const profileId = useProfile(profile => profile?.id ?? null);
   const actionDraftAccountScope = props.actionAccountLifetime?.isCurrent() === true
@@ -1365,17 +1358,6 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
         if (!res?.ok) return;
       })().catch(handleActionError);
     }
-    const defaultBackend = resolveSessionActionDefaultBackend({
-      session,
-      enabledAgentIds,
-    });
-    const input = buildExecutionRunActionDraftInputForUi({
-      actionId: actionId as ActionId,
-      sessionId: props.sessionId,
-      defaultBackendTarget: resolveSessionActionDefaultTarget(defaultBackend),
-      defaultBackendId: defaultBackend?.defaultBackendId ?? null,
-      instructions: '',
-    });
     const actionDraftServerId = typeof sessionServerId === 'string' ? sessionServerId.trim() : '';
     if (
       !actionDraftServerId
@@ -1383,7 +1365,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       || props.actionAccountLifetime?.isCurrent() !== true
       || !areServerProfileIdentifiersEquivalent(actionDraftAccountScope.serverId, actionDraftServerId)
     ) return;
-    openExecutionRunDraft({ scope: actionDraftAccountScope, sessionId: props.sessionId, actionId: actionId as ActionId, input });
+    openExecutionRunDraft({ scope: actionDraftAccountScope, sessionId: props.sessionId, actionId: actionId as ActionId });
   };
   const latestSelect = React.useRef(select);
   latestSelect.current = select;

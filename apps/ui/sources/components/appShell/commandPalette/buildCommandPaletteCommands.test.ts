@@ -1297,45 +1297,7 @@ describe('buildCommandPaletteCommands', () => {
     expect(optionIds('Native or Replay')).not.toContain('command:action:session.fork');
   });
 
-  it('keeps review engine selection explicit and does not inject coderabbit-specific config into review.start drafts', async () => {
-    createSessionActionDraftSpy.mockClear();
-    mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: buildSettingsWithExecutionRunsEnabled() };
-
-    const cmds = buildCommandPaletteCommands({
-      sessionsById: {
-        'session-1': { id: 'session-1', serverId: 'server-a', metadata: { agent: 'coderabbit', name: 'x' } },
-      },
-      isDev: false,
-      activeSessionId: 'session-1',
-      features: { executionRunsEnabled: true, voiceEnabled: false },
-      nav: {
-      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
-        push: () => {},
-        openNewSession: () => {},
-        navigateToSession: () => {},
-      },
-      actions: { execute: async () => ({ ok: true, result: {} }) },
-      alert: async () => {},
-    });
-
-    const startReview = cmds.find((c) => c.title === 'Start a review');
-    expect(startReview).toBeTruthy();
-
-    await startReview!.action();
-    expect(createSessionActionDraftSpy).toHaveBeenCalledTimes(1);
-
-    const call = createSessionActionDraftSpy.mock.calls[0] ?? [];
-    expect(call.slice(0, 2)).toEqual([
-      { serverId: 'server-a', accountId: 'account-a' },
-      { serverId: 'server-a', sessionId: 'session-1' },
-    ]);
-    const created = call[2] as any;
-    expect(created?.actionId).toBe('review.start');
-    expect(created?.input?.engineIds).toBeUndefined();
-    expect(created?.input?.engines ?? {}).not.toHaveProperty('coderabbit');
-  });
-
-  it('uses execution-run permission defaults for execution-run drafts', async () => {
+  it('opens each Run form without prefilling it, so an unsent form keeps its text and options', async () => {
     createSessionActionDraftSpy.mockClear();
     mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: buildSettingsWithExecutionRunsEnabled() };
 
@@ -1356,10 +1318,10 @@ describe('buildCommandPaletteCommands', () => {
       alert: async () => {},
     });
 
-    const expectations: Array<Readonly<{ title: string; actionId: string; permissionMode: string }>> = [
-      { title: 'Start a review', actionId: 'review.start', permissionMode: 'read_only' },
-      { title: 'Start plan run', actionId: 'subagents.plan.start', permissionMode: 'read_only' },
-      { title: 'Start delegation run', actionId: 'subagents.delegate.start', permissionMode: 'workspace_write' },
+    const expectations: Array<Readonly<{ title: string; actionId: string }>> = [
+      { title: 'Start a review', actionId: 'review.start' },
+      { title: 'Start plan run', actionId: 'subagents.plan.start' },
+      { title: 'Start delegation run', actionId: 'subagents.delegate.start' },
     ];
 
     for (const expected of expectations) {
@@ -1369,62 +1331,12 @@ describe('buildCommandPaletteCommands', () => {
       await command!.action();
 
       expect(createSessionActionDraftSpy).toHaveBeenCalledTimes(1);
-      const call = createSessionActionDraftSpy.mock.calls[0] ?? [];
-      const created = call[2] as any;
-      expect(created?.actionId).toBe(expected.actionId);
-      expect(created?.input?.permissionMode).toBe(expected.permissionMode);
+      expect(createSessionActionDraftSpy).toHaveBeenCalledWith(
+        { serverId: 'server-a', accountId: 'account-a' },
+        { serverId: 'server-a', sessionId: 'session-1' },
+        { actionId: expected.actionId, input: undefined },
+      );
     }
-  });
-
-  it('preserves configured ACP backend targets for plan run drafts', async () => {
-    createSessionActionDraftSpy.mockClear();
-    mockedState = {
-      createSessionActionDraft: createSessionActionDraftSpy,
-      settings: {
-        ...buildSettingsWithExecutionRunsEnabled(),
-        backendEnabledByTargetKey: {
-          'agent:claude': true,
-        },
-      },
-    };
-
-    const cmds = buildCommandPaletteCommands({
-      sessionsById: {
-        'session-1': {
-          id: 'session-1',
-          serverId: 'server-a',
-          metadata: {
-            flavor: 'customAcp',
-            acpConfiguredBackendV1: {
-              v: 1,
-              updatedAt: 1,
-              backendId: 'review-bot',
-              title: 'Review Bot',
-            },
-          },
-        },
-      },
-      isDev: false,
-      activeSessionId: 'session-1',
-      features: { executionRunsEnabled: true, voiceEnabled: false },
-      nav: {
-      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
-        push: () => {},
-        openNewSession: () => {},
-        navigateToSession: () => {},
-      },
-      actions: { execute: async () => ({ ok: true, result: {} }) },
-      alert: async () => {},
-    });
-
-    const startPlan = cmds.find((c) => c.title === 'Start plan run');
-    expect(startPlan).toBeTruthy();
-
-    await startPlan!.action();
-    const call = createSessionActionDraftSpy.mock.calls[0] ?? [];
-    const created = call[2] as any;
-    expect(created?.actionId).toBe('subagents.plan.start');
-    expect(created?.input?.backendTargetKeys).toEqual(['agent:happier.agent.custom-acp/custom-acp:definition:review-bot']);
   });
 
   it('omits command_palette actions when disabled for that placement', async () => {

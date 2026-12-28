@@ -316,16 +316,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
     if (instructions.length === 0) {
       if (!accountScope || !isAccountCurrent() || !args.openExecutionRunDraft) return false;
       clearAcceptedComposer(args);
-      args.openExecutionRunDraft?.({ scope: accountScope, sessionId: args.sessionId,
-        actionId: 'review.start',
-        input: buildExecutionRunActionDraftInputForUi({
-          actionId: 'review.start' as any,
-          sessionId: args.sessionId,
-          defaultBackendTarget: args.backendTarget ?? null,
-          defaultBackendId: args.agentId,
-          instructions: '',
-        }),
-      });
+      args.openExecutionRunDraft?.({ scope: accountScope, sessionId: args.sessionId, actionId: 'review.start' });
       return true;
     }
 
@@ -368,16 +359,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
     if (instructions.length === 0 && actionId !== 'voice_agent.start') {
       if (!accountScope || !isAccountCurrent() || !args.openExecutionRunDraft) return false;
       clearAcceptedComposer(args);
-      args.openExecutionRunDraft?.({ scope: accountScope, sessionId: args.sessionId,
-        actionId,
-        input: buildExecutionRunActionDraftInputForUi({
-          actionId: actionId as any,
-          sessionId: args.sessionId,
-          defaultBackendTarget: args.backendTarget ?? null,
-          defaultBackendId: args.agentId,
-          instructions: '',
-        }),
-      });
+      args.openExecutionRunDraft?.({ scope: accountScope, sessionId: args.sessionId, actionId });
       return true;
     }
 

@@ -120,6 +120,31 @@ describe('buildSessionAgentInputActionChips', () => {
         }
     });
 
+    it('prefills nothing when the composer is empty, so an unsent form keeps its text and options', () => {
+        actionIdsState.value = ['subagents.plan.start'];
+        const openExecutionRunDraft = vi.fn();
+        const chips = buildSessionAgentInputActionChips({
+            accountScope: { serverId: 'server-a', accountId: 'account-a' },
+            openExecutionRunDraft,
+            address: { serverId: 'server-a', sessionId: 'session-1' },
+            defaultBackendId: 'claude',
+            readInstructionsText: () => '  ',
+        });
+        const rendered = chips[0]?.render({
+            chipStyle: () => null,
+            showLabel: true,
+            iconColor: '#000',
+            textStyle: {},
+            countTextStyle: {},
+            popoverAnchorRef: { current: null },
+        }) as React.ReactElement<{ onPress?: () => void }>;
+        rendered.props.onPress?.();
+
+        expect(openExecutionRunDraft).toHaveBeenCalledWith({
+            scope: { serverId: 'server-a', accountId: 'account-a' }, sessionId: 'session-1', actionId: 'subagents.plan.start',
+        });
+    });
+
     it('does not let a retired exact Account owner create an action draft', () => {
         actionIdsState.value = ['review.start'];
         let current = true;

@@ -42,14 +42,15 @@ export function buildSessionAgentInputActionChips(params: Readonly<{
             layout: 'row',
             onPress: () => {
                 if (params.accountScopeIsCurrent?.() === false) return;
-                const input = buildExecutionRunActionDraftInputForUi({
+                const instructions = params.readInstructionsText();
+                const input = instructions.trim() ? buildExecutionRunActionDraftInputForUi({
                     actionId: actionId as any,
                     sessionId: params.address.sessionId,
                     defaultBackendTarget: params.defaultBackendTarget ?? null,
                     defaultBackendId: backendId,
-                    instructions: params.readInstructionsText(),
-                });
-                params.openExecutionRunDraft({ scope: accountScope, sessionId: params.address.sessionId, actionId, input });
+                    instructions,
+                }) : undefined;
+                params.openExecutionRunDraft({ scope: accountScope, sessionId: params.address.sessionId, actionId, ...(input ? { input } : {}) });
             },
         });
     });

@@ -9,13 +9,10 @@ import { readKnownRoleCatalogEntry } from '@/components/roles/catalog/useRoleCat
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { createExecutionRunLauncherDetailsTab, type ExecutionRunIntent } from './executionRunLauncherModel';
 
-type ExecutionRunLauncherDraftInput = Readonly<{
-    scope: ServerAccountScope;
-    input: Record<string, unknown>;
-}>;
-export type ExecutionRunLauncherDraftSeed = ExecutionRunLauncherDraftInput & (
-    | Readonly<{ sessionId: string; actionId: ActionId }>
-    | Readonly<{ sessionId: null; actionId: 'review.start' }>
+export type ExecutionRunLauncherDraftSeed = Readonly<{ scope: ServerAccountScope }> & (
+    /** `input` prefills the form and replaces its unsent draft. Without it the form opens as the person left it. */
+    | Readonly<{ sessionId: string; actionId: ActionId; input?: Record<string, unknown> }>
+    | Readonly<{ sessionId: null; actionId: 'review.start'; input: Record<string, unknown> }>
 );
 
 /** The Review start sheet with no Session: what every global "Start a review" entry opens. */
@@ -27,6 +24,7 @@ export function detachedReviewStartSeed(scope: ServerAccountScope): ExecutionRun
 export function prepareExecutionRunLauncherDraft(seed: ExecutionRunLauncherDraftSeed & Readonly<{ sessionId: string }>) {
     const intent: ExecutionRunIntent = seed.actionId === 'subagents.plan.start' ? 'plan'
         : seed.actionId === 'subagents.delegate.start' ? 'delegate' : 'review';
+    if (!seed.input) return createExecutionRunLauncherDetailsTab(intent);
     const roleId = typeof seed.input.roleId === 'string' ? seed.input.roleId : null;
     writeExistingSessionDraft({ scope: seed.scope, sessionId: seed.sessionId, patch: {
         executionRunLauncher: { key: executionRunLauncherDraftKey({ intent, roleId }), patch: {

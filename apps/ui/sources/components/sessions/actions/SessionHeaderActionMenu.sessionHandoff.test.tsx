@@ -48,9 +48,7 @@ const preferredServerIdState = vi.hoisted(() => ({
 }));
 const fireAndForgetMock = vi.hoisted(() => vi.fn());
 const createSessionActionDraftMock = vi.hoisted(() => vi.fn());
-const buildActionDraftInputMock = vi.hoisted(() => vi.fn());
 const teleportVoiceAgentToSessionRootMock = vi.hoisted(() => vi.fn());
-const resolveSessionActionDefaultBackendMock = vi.hoisted(() => vi.fn());
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
 const sessionSetManualReadStateWithServerScopeMock = vi.hoisted(() => vi.fn(async (
   _sessionId: string,
@@ -305,10 +303,6 @@ vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
   },
 }));
 
-vi.mock('@/sync/domains/actions/buildActionDraftInput', () => ({
-  buildActionDraftInput: buildActionDraftInputMock,
-}));
-
 vi.mock('@/utils/system/fireAndForget', () => ({
   fireAndForget: (promise: Promise<unknown>, _opts?: unknown) => {
     fireAndForgetMock(promise, _opts);
@@ -412,17 +406,6 @@ vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) 
   }),
 }));
 
-vi.mock('@/sync/domains/session/resolveSessionActionDefaultBackend', async (importOriginal) => {
-  // Only the resolver itself is a test-controlled boundary; the target
-  // projection over its result stays real so callers keep the canonical
-  // agentTarget-before-backendTarget precedence.
-  const original = await importOriginal<typeof import('@/sync/domains/session/resolveSessionActionDefaultBackend')>();
-  return {
-    ...original,
-    resolveSessionActionDefaultBackend: (...args: unknown[]) => resolveSessionActionDefaultBackendMock(...args),
-  };
-});
-
 vi.mock('@/voice/session/voiceSession', () => ({
   useVoiceSessionSnapshot: () => voiceSessionSnapshotState.current,
 }));
@@ -459,9 +442,7 @@ describe('SessionHeaderActionMenu handoff', () => {
     preferredServerIdState.current = 'server_a';
     fireAndForgetMock.mockReset();
     createSessionActionDraftMock.mockReset();
-    buildActionDraftInputMock.mockReset();
     teleportVoiceAgentToSessionRootMock.mockReset();
-    resolveSessionActionDefaultBackendMock.mockReset();
     machineRpcWithServerScopeMock.mockReset();
     sessionSetManualReadStateWithServerScopeMock.mockReset();
     emitSessionResumeRequestMock.mockReset();
@@ -482,13 +463,8 @@ describe('SessionHeaderActionMenu handoff', () => {
     createDefaultActionExecutorMock.mockReturnValue({
       execute: vi.fn(),
     });
-    buildActionDraftInputMock.mockReturnValue({ draft: true });
     preferredServerIdState.current = 'server_a';
     runSessionHandoffPickerFlowMock.mockResolvedValue({ ok: true, handoffId: 'handoff_1' });
-    resolveSessionActionDefaultBackendMock.mockReturnValue({
-      backendTarget: { kind: 'agent', agentId: 'claude' },
-      defaultBackendId: 'claude',
-    });
     voiceSettingState.current = null;
     reachableMachineTargetState.current = null;
     daemonMergedProjectionState.current = { phase: 'ready', inputs: null };
@@ -2245,57 +2221,43 @@ describe('SessionHeaderActionMenu handoff', () => {
     expect(handoff.disabled).not.toBe(true);
   });
 
-  it('seeds configured ACP backend targets into non-handoff action drafts', async () => {
+  it.each([
+    ['subagents.plan.start', 'plan'],
+    ['subagents.delegate.start', 'delegate'],
+    ['review.start', 'review'],
+  ] as const)('keeps the unsent text and options when %s opens from the menu', async (actionId, draftKey) => {
     const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
     await prepareSessionDraftPersistenceStorage();
-    resolveSessionActionDefaultBackendMock.mockReturnValue({
-      backendTarget: { kind: 'configuredAcpBackend', backendId: 'acp-backend' },
-      defaultBackendId: 'claude',
-    });
+    const { getSessionDraftSnapshot, readSessionLauncherDraftPreviewFromDraft, executionRunLauncherDraftFieldPath, writeExistingSessionDraft } =
+      await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { getSessionDraftDocumentField } = await import('@/sync/ops/sessionDrafts/sessionDraftDocumentFields');
+    const scope = { serverId: 'server_a', accountId: 'account_a' };
+    const selection = {
+      identity: { correlationId: `kept-${draftKey}`, inputLocalId: `kept-input-${draftKey}` },
+      actionInput: { modelId: 'chosen-model' },
+    };
+    writeExistingSessionDraft({ scope, sessionId: 'sess_1', patch: {
+      executionRunLauncher: { key: draftKey, patch: { text: 'Keep what I typed', selection } },
+    } });
 
     const { SessionHeaderActionMenu } = await import('./SessionHeaderActionMenu');
-
     const screen = await renderOpenMenu(<SessionHeaderActionMenu
           sessionId="sess_1"
-          session={{
-            id: 'sess_1',
-            metadata: {
-              flavor: 'customAcp',
-              acpConfiguredBackendV1: {
-                v: 1,
-                updatedAt: 1,
-                backendId: 'acp-backend',
-                title: 'Review Bot',
-              },
-            },
-          } as any}
-          // Draft-producing Session actions require the exact route Account
+          session={{ id: 'sess_1', metadata: { flavor: 'claude' } } as any}
+          // Opening an authoring form requires the exact route Account
           // authority the real header receives from `SessionView`.
-          actionAccountLifetime={{
-            scope: { serverId: 'server_a', accountId: 'account_a' },
-            isCurrent: () => true,
-            onRetire: () => ({ dispose() {} }),
-          }}
+          actionAccountLifetime={{ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }}
         />);
 
     const dropdown = screen.findByType('DropdownMenu' as any);
     await act(async () => {
-      dropdown.props.onSelect('subagents.plan.start');
+      dropdown.props.onSelect(actionId);
     });
     await flushHookEffects({ cycles: 1 });
 
-    expect(buildActionDraftInputMock).toHaveBeenCalledWith(expect.objectContaining({
-      actionId: 'subagents.plan.start',
-      sessionId: 'sess_1',
-      defaultBackendTarget: { kind: 'configuredAcpBackend', backendId: 'acp-backend' },
-      defaultBackendId: 'claude',
-      instructions: '',
-    }));
-    const { getSessionDraftSnapshot, executionRunLauncherDraftFieldPath } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-    const { getSessionDraftDocumentField } = await import('@/sync/ops/sessionDrafts/sessionDraftDocumentFields');
-    const document = getSessionDraftSnapshot({ serverId: 'server_a', accountId: 'account_a' }, { kind: 'session', sessionId: 'sess_1' })?.document ?? null;
-    expect(getSessionDraftDocumentField(document, executionRunLauncherDraftFieldPath('plan', 'selection'))?.value)
-      .toEqual(expect.objectContaining({ actionInput: { draft: true } }));
+    const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'sess_1' })?.document ?? null;
+    expect(readSessionLauncherDraftPreviewFromDraft(document ?? undefined, draftKey)).toBe('Keep what I typed');
+    expect(getSessionDraftDocumentField(document, executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value).toEqual(selection);
   });
 
   it('adds teleport only for the exact retained global binding, not a shared carrier alone', async () => {

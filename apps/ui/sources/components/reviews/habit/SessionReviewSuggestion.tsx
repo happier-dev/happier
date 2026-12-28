@@ -12,7 +12,6 @@ import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
-import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { useDerivedSessionChangeSet } from '@/sync/domains/session/changes/hooks/useDerivedSessionChangeSet';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import {
@@ -149,16 +148,7 @@ function ChangedSessionSuggestion(
   const router = useRouter();
   const reviewThem = React.useCallback(() => {
     if (!lifetime?.isCurrent()) return;
-    void openRunDraft({
-      scope: lifetime.scope,
-      sessionId,
-      actionId: 'review.start',
-      input: buildExecutionRunActionDraftInputForUi({
-        actionId: 'review.start',
-        sessionId,
-        instructions: '',
-      }),
-    });
+    void openRunDraft({ scope: lifetime.scope, sessionId, actionId: 'review.start' });
   }, [lifetime, openRunDraft, sessionId]);
   // Session Info › Automations opens the reviewer choice before saving.
   const reviewEachTurn = React.useCallback(() => {

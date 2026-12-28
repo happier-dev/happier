@@ -33,14 +33,8 @@ import {
   isCompactAppDestinationInvokable,
   type CompactAppDestination,
 } from '@/components/appShell/destinations/compactAppDestinationCatalog';
-import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { storage } from '@/sync/domains/state/storage';
 import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
-import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
-import {
-  resolveSessionActionDefaultBackend,
-  resolveSessionActionDefaultTarget,
-} from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -614,25 +608,10 @@ export function buildCommandPaletteCommands(
           const sessionId = await requireSession(activeSessionId, alert);
           if (!sessionId) return;
           const session = sessionsById?.[sessionId] ?? null;
-          const defaultBackend = resolveSessionActionDefaultBackend({
-            session,
-            enabledAgentIds: getEnabledAgentIds({
-              backendEnabledByTargetKey: storage.getState().settings?.backendEnabledByTargetKey,
-            }),
-          });
-
           const serverId = typeof session?.serverId === 'string' ? session.serverId.trim() : '';
           if (!actionDraftAccountScope || !serverId || actionDraftAccountScope.serverId !== serverId) return;
           await nav.openExecutionRunDraft?.({ scope: actionDraftAccountScope, sessionId,
-            actionId: entry.spec.id as ActionId,
-            input: buildExecutionRunActionDraftInputForUi({
-              actionId: entry.spec.id as ActionId,
-              sessionId,
-              defaultBackendTarget: resolveSessionActionDefaultTarget(defaultBackend),
-              defaultBackendId: defaultBackend?.defaultBackendId ?? null,
-              instructions: '',
-            }),
-          });
+            actionId: entry.spec.id as ActionId });
         },
       });
     }

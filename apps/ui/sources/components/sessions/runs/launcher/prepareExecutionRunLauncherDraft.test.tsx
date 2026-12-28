@@ -49,6 +49,16 @@ it('retains the scoped Run Start in the shared Details owner before its renderer
     expect(getSessionDraftSnapshot({ ...scope, accountId: 'other' }, { kind: 'session', sessionId: 's1' })).toBeNull();
 });
 
+it('opens the form without touching a kept draft when nothing was prefilled', async () => {
+    const input = buildExecutionRunActionDraftInputForUi({ actionId: 'review.start', sessionId: 's1',
+        instructions: 'Keep what I typed', extra: { modelId: 'chosen-model' } });
+    prepareExecutionRunLauncherDraft({ scope, sessionId: 's1', actionId: 'review.start', input });
+    const kept = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 's1' })?.document;
+    const tab = prepareExecutionRunLauncherDraft({ scope, sessionId: 's1', actionId: 'review.start' });
+    expect(tab.resource).toEqual({ kind: 'executionRunLauncher', intent: 'review' });
+    expect(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 's1' })?.document).toEqual(kept);
+});
+
 it('opens global Review authoring in the existing modal and closes it when its Account retires', async () => {
     const previousScope = storage.getState().profileScope;
     const previousRuntime = getAppliedActiveServerSnapshot();
