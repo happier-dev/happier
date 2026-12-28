@@ -1401,7 +1401,9 @@ export async function hasCurrentOriginalSessionActionTargetInTx(
             select: { id: true },
         })) !== null;
     }
-    if (isSessionShellTargetV1(binding.actionId, binding.target)) {
+    // Other Actions keep their Session target below, so only the answer is used, not its narrowing.
+    const opensSessionShell: boolean = isSessionShellTargetV1(binding.actionId, binding.target);
+    if (opensSessionShell) {
         const admitted = readRestrictedSessionShellTargetV1(binding);
         if (!admitted || target.kind !== 'session' || target.sessionId !== admitted.sessionId) return false;
         const placed = await readCurrentCommittedSessionInputMachineTargetInTx(reader, admitted.sessionId, { admittedWork: true });
