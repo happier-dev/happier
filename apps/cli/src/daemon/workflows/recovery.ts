@@ -14,6 +14,7 @@ import type { WorkflowRunStorageOperation } from './workflowRunStorageClient';
 import { isWorkflowJsonObject } from './input';
 import { DurableWorkflowCoordinatorStore, projectWorkflowRuntimeIssueFact } from './production';
 import { logger } from '@/ui/logger';
+import { readWorkflowStepResult, storeWorkflowStepResult, workflowBlockResultValuePath } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { decodeWorkflowStepResultObservation, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode } from './stepExecution';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -70,7 +71,7 @@ export type WorkflowInvocationRecoveryObservation = (
   | Readonly<{ kind: 'unresolved'; code?: string; failureCause?: ActionFailureCauseV1; waitForCompletion?: () => Promise<void>;
     setupConsentOutput?: Readonly<{ operation: ActionOperationSnapshotV1 }> }>
   /** `resultHeld`: the approved Action ran and its private result stayed with the person. */
-  | Readonly<{ kind: 'completed'; result: JsonValue; resultHeld?: true; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'completed'; result: JsonValue; resultHeld?: true; consumedWorkflowImageCount?: number; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'skipped'; code?: string; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'failed'; code: string; result?: JsonValue; message?: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details']; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
@@ -380,7 +381,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const published = step.pauseForReview && invocation.progress.review?.resultSource?.kind === 'published'
       ? invocation.progress.result : undefined;
     let value = published !== undefined
-      ? { encoding: 'typed' as const, value: published }
+      ? { encoding: 'typed' as const, value: readWorkflowStepResult(step, published).value }
       : execution?.kind === 'session' || execution?.kind === 'session_ready'
       ? typeof observation.result === 'string' ? { encoding: 'raw_text' as const, value: observation.result } : null
       : execution?.kind === 'detached_run' ? { encoding: 'typed' as const, value: observation.result } : null;
@@ -419,7 +420,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       value = receipt.result === undefined ? null : { encoding: 'typed', value: receipt.result };
     }
     const decoded = value ? decodeWorkflowStepResultObservation(step, value) : null;
-    return decoded?.ok ? { ...observation, result: decoded.value }
+    return decoded?.ok ? { ...observation, result: storeWorkflowStepResult(step, decoded.value, observation.consumedWorkflowImageCount) }
       : { kind: 'failed', code: value?.encoding === 'raw_text'
           ? readWorkflowSessionReplyFailureCode(value.value, 'invalid_result_contract') : 'invalid_result_contract', ...(decoded && !decoded.ok ? { message: decoded.reason } : {}),
         ...(observation.usage ? { usage: observation.usage } : {}) };
@@ -554,6 +555,9 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         ...(observed.replyOutcome ? { replyOutcome: observed.replyOutcome } : {}),
         ...(observation.kind === 'completed' || observation.kind === 'failed' && observation.result !== undefined
           ? { result: observation.result } : {}),
+        ...(observation.kind === 'completed' && step && workflowBlockResultValuePath(step).length > 0
+          && observation.consumedWorkflowImageCount !== undefined
+          ? { observedStepImageCount: observation.consumedWorkflowImageCount } : {}),
         ...(observation.kind !== 'unresolved' && observation.usage ? { usage: observation.usage } : {}),
         ...(observation.kind !== 'completed' && observation.code ? { reason: observation.code,
           ...(observation.kind === 'failed' && observation.reasonDetails ? { reasonDetails: observation.reasonDetails } : {}),

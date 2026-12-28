@@ -33,6 +33,7 @@ import {
   projectWorkflowRetainedRuntimeSelectionV1,
   prepareWorkflowRunStartV1,
   WorkflowDefinitionV1Schema,
+  validateWorkflowDefinition,
   WorkflowProgressEnvelopeV1Schema,
   type WorkflowStepExecutionSelection,
   type WorkflowDefinitionV1,
@@ -873,6 +874,45 @@ describe('workflow detached Execution Run step executor', () => {
     const result = await execute(params);
     expect(requests).toMatchObject([{ ok: true }]);
     expect(result).toMatchObject({ kind: 'completed', result: { done: true } });
+  });
+
+  it('reports the named result of a detached Agent when its optional image was omitted', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'fresh' } } });
+    let localInputId = '';
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async (_sessionId, request) => {
+        localInputId = String(request.localInputId);
+        return { runId: 'describe', callId: 'call', sidechainId: 'sidechain' };
+      },
+      executionRunGet: async () => completedRun('describe', localInputId, { summary: 'Ready to review' }),
+    });
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext, resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null });
+    const coordinator = createWorkflowCoordinator({ store, executeStep,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+    const validation = validateWorkflowDefinition({
+      version: 1, inputs: [], defaults: params.execution,
+      blocks: [
+        { kind: 'wait', id: 'picture', document: { text: 'Attach a picture', references: [], attachments: [] },
+          onlyWhen: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: false } } },
+        { ...params.step, imageInputs: [{ kind: 'result', producer: { blockId: 'picture', scope: { kind: 'current' } },
+          path: [], optional: true }], result: { kind: 'json', schema: { type: 'object', additionalProperties: false,
+          required: ['summary'], properties: { summary: { type: 'string' } } } } },
+      ],
+      finalOutput: { kind: 'result', producer: { blockId: params.step.id, scope: { kind: 'current' } },
+        path: ['value', 'summary'] },
+    });
+    expect(validation.issues).toEqual([]);
+    if (!validation.normalizedDefinition) throw new Error('Expected the workflow definition');
+    await expect(coordinator.run({ runId: params.runId, definition: validation.normalizedDefinition,
+      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
+    })).resolves.toMatchObject({ state: 'succeeded', finalOutput: 'Ready to review' });
+    expect(store.list().find(row => row.blockId === params.step.id)?.result)
+      .toEqual({ value: { summary: 'Ready to review' }, consumedImageCount: 0 });
   });
 
   it('settles a detached requester refusal as a visible typed failed step without re-polling', async () => {

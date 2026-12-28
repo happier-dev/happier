@@ -12,7 +12,7 @@ import {
 } from './workflowV1.js';
 import type { WorkflowCondition, WorkflowAuthoredProducerRef, WorkflowValueReference } from './workflowReferenceV1.js';
 import type { WorkflowActionLeafV1 } from './workflowLeafV1.js';
-import { buildWorkflowResultFieldsContract, findInvalidWorkflowResultFieldName, isWorkflowResultFieldNameValid, projectWorkflowResultFields } from './workflowResultFieldsV1.js';
+import { buildWorkflowResultFieldsContract, findInvalidWorkflowResultFieldName, isWorkflowResultFieldNameValid, projectWorkflowResultFields, workflowBlockResultValuePath, WORKFLOW_IMAGE_RESULT_COUNT_FIELD } from './workflowResultFieldsV1.js';
 import type {
   WorkflowBlock,
   WorkflowDefinitionV1,
@@ -668,6 +668,15 @@ function createWorkflowResultPathWalker(blocks: Iterable<WorkflowBlock>) {
           producer = selectChild(workflowGroupInvocationBlocksV1(producer));
           break;
         default: {
+          const valuePath = workflowBlockResultValuePath(producer);
+          for (const segment of valuePath) {
+            const actual = ref.path[pathIndex];
+            if (actual === WORKFLOW_IMAGE_RESULT_COUNT_FIELD && pathIndex === ref.path.length - 1) return null;
+            if (actual !== segment) {
+              return { producerBlockId: producer.id, field: String(actual), pathIndex, outsideAnswer: true as const };
+            }
+            pathIndex++;
+          }
           const field = ref.path[pathIndex];
           return typeof field === 'string' ? { producerBlockId: producer.id, field, pathIndex } : null;
         }
@@ -680,7 +689,7 @@ function createWorkflowResultPathWalker(blocks: Iterable<WorkflowBlock>) {
 /** Resolve an authored result path through container outputs to its leaf field. */
 export function createWorkflowResultFieldLocator(
   blocks: readonly WorkflowBlock[],
-): (reference: WorkflowValueReference) => Readonly<{ producerBlockId: string; field: string; pathIndex: number }> | null {
+): (reference: WorkflowValueReference) => Readonly<{ producerBlockId: string; field: string; pathIndex: number; outsideAnswer?: true }> | null {
   const walkResultPath = createWorkflowResultPathWalker(walkWorkflowBlocks(blocks));
   return (ref) => ref.kind === 'result' || ref.kind === 'loop_trailing_count' ? walkResultPath(ref) : null;
 }
@@ -688,7 +697,7 @@ export function createWorkflowResultFieldLocator(
 function readsResultField(locate: ReturnType<typeof createWorkflowResultFieldLocator>, producerBlockId: string, field: string) {
   return (ref: WorkflowValueReference): number | null => {
     const location = locate(ref);
-    return location?.producerBlockId === producerBlockId && location.field === field ? location.pathIndex : null;
+    return location?.producerBlockId === producerBlockId && !location.outsideAnswer && location.field === field ? location.pathIndex : null;
   };
 }
 

@@ -249,7 +249,7 @@ function projectObservation(
 ): WorkflowStepExecutionResult {
   switch (observation.kind) {
     case 'completed': {
-      if (params.step.imageInputs === undefined) {
+      if (!params.step.imageInputs?.length) {
         return { kind: 'completed', result: observation.result, resultEncoding: 'typed' };
       }
       const consumedImageCount = observation.consumedWorkflowImageCount ?? 0;

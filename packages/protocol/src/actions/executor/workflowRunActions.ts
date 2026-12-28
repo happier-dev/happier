@@ -76,6 +76,7 @@ import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCens
 import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunOwnerKeyOpenerV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
+import { readWorkflowStepResult, storeWorkflowCodeResult, storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import type { WorkflowTriggerActionsDependencies } from './workflowTriggerActions.js';
@@ -4015,6 +4016,20 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       : { kind: 'human', accountId: callerAccountId } as const;
     const structure = await reviewStructure(opened, prior, signal);
     const contract = reviewResultContract(opened, structure);
+    const agent = structure.leaf.kind === 'step' ? structure.leaf : undefined;
+    const normalizeCodeResult = (value: WorkflowProgressEnvelopeV1['result']) =>
+      storeWorkflowCodeResult(structure.leaf, value);
+    const readReviewAnswer = (stored: WorkflowProgressEnvelopeV1['result']) => {
+      const value = normalizeCodeResult(stored);
+      return agent === undefined || value === undefined ? value : readWorkflowStepResult(agent, value).value;
+    };
+    const recordReviewAnswer = (value: WorkflowProgressEnvelopeV1['result']) => {
+      if (agent === undefined || value === undefined) return value;
+      const priorResult = prior.progress.result;
+      const count = priorResult === undefined ? undefined : readWorkflowStepResult(agent, priorResult).consumedImageCount;
+      return storeWorkflowStepResult(agent, value, count);
+    };
+    const submittedValue = normalizeCodeResult('value' in args.input ? args.input.value : undefined);
     const wait = structure.leaf.kind === 'wait' ? structure.leaf : undefined;
     const fieldless = wait !== undefined && contract === undefined;
     const note = args.actionId === 'workflow.run.invocations.complete_review' && args.input.mode === 'use_result'
@@ -4042,7 +4057,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       return decision.kind === 'use_result' && decision.note === note
         && sameStrictJsonValue(decision.followUp ?? null, args.input.followUp ?? null)
         && (!compareSource || sameStrictJsonValue(source, suppliedResultSource))
-        && (args.input.value === undefined || sameStrictJsonValue(row.progress.result, args.input.value));
+        && (submittedValue === undefined || sameStrictJsonValue(readReviewAnswer(row.progress.result), submittedValue));
     };
     const rejoin = async (fresh: OpenedRun, row: OpenedRow) => {
       if (!exactDecision(row) || args.actionId !== 'workflow.run.invocations.complete_review') return undefined;
@@ -4080,11 +4095,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     let progress: WorkflowProgressEnvelopeV1;
     if (args.actionId === 'workflow.run.invocations.publish_draft') {
-      requireValidValue(args.input.value);
-      progress = WorkflowProgressEnvelopeV1Schema.parse({ ...prior.progress, result: args.input.value,
+      requireValidValue(submittedValue);
+      progress = WorkflowProgressEnvelopeV1Schema.parse({ ...prior.progress, result: recordReviewAnswer(submittedValue),
         review: { ...prior.progress.review, resultSource: { kind: 'published', by: suppliedResultSource.kind === 'human' ? 'user' : 'agent' } } });
     } else if (args.input.mode === 'use_result') {
-      const value = args.input.value === undefined ? prior.progress.result : args.input.value;
+      const value = submittedValue === undefined ? readReviewAnswer(prior.progress.result) : submittedValue;
       if (wait?.choices) {
         const choice = wait.choices.find(choice => choice.id === value);
         if (!choice || (choice.requireNote && note === undefined)) throw workflowError('invalid_input');
@@ -4099,7 +4114,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!matchesWorkflowAcceptedDefinitionV1(child.accepted.authoredDefinition, plan.proposal,
             ingressContext ? { context: ingressContext } : {})) throw workflowError('invalid_input');
       }
-      progress = WorkflowProgressEnvelopeV1Schema.parse({ ...prior.progress, ...(value === undefined ? {} : { result: value }),
+      progress = WorkflowProgressEnvelopeV1Schema.parse({ ...prior.progress, ...(value === undefined ? {} : { result: recordReviewAnswer(value) }),
         review: { ...prior.progress.review, ...(wait || args.input.value !== undefined ? { resultSource: suppliedResultSource } : {}),
           decision: { kind: 'use_result', requestedFromContentRevision: input.expectedContentRevision,
             ...(note === undefined ? {} : { note }), ...(args.input.followUp ? { followUp: args.input.followUp } : {}) } } });

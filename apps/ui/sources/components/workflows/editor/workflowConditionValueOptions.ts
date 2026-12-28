@@ -140,8 +140,13 @@ function factsForWholeResult(
   blockKind: WorkflowBlock['kind'] | undefined,
 ): WorkflowConditionValueFacts {
   if (blockKind === 'loop' || blockKind === 'parallel') return { type: 'list' };
-  if (result?.kind === 'text') return TEXT;
-  if (result?.kind === 'decision') return { type: 'choice', choices: result.decisions };
+  if (result === null || result.valuePath.length > 0) return UNKNOWN;
+  return factsForResultAnswer(result);
+}
+
+function factsForResultAnswer(result: NonNullable<ReturnType<typeof projectWorkflowBlockResultFields>>): WorkflowConditionValueFacts {
+  if (result.kind === 'text') return TEXT;
+  if (result.kind === 'decision') return { type: 'choice', choices: result.decisions };
   return UNKNOWN;
 }
 
@@ -184,12 +189,10 @@ export function resolveWorkflowConditionValueFacts(
       const projection = block === null ? null : projectWorkflowBlockResultFields(block);
       if (reference.path.length === 0) return factsForWholeResult(projection, block?.kind);
       if (projection === null) return UNKNOWN;
-      const field =
-        reference.path.length === 1 && projection.kind === 'fields'
-          ? projection.fields.find(
-              (candidate) => candidate.name === reference.path[0],
-            )
-          : undefined;
+      if (sameStrictJsonValue(reference.path, projection.valuePath)) return factsForResultAnswer(projection);
+      const field = projection.kind === 'fields'
+        ? projection.fields.find((candidate) => sameStrictJsonValue(candidate.path, reference.path))
+        : undefined;
       return field === undefined ? UNKNOWN : factsForField(field);
     }
     case 'step_failure':
@@ -365,12 +368,18 @@ export function listWorkflowConditionValueOptions(
           stepResults,
           category,
           field.title ?? formatWorkflowFieldLabel(field.name),
-          { kind: 'result', producer: source, path: [field.name] },
+          { kind: 'result', producer: source, path: [...field.path] },
           factsForField(field),
           formatWorkflowResultFieldType(field),
           producer.mayNotHaveRun,
         );
       }
+    }
+    if (projection && projection.valuePath.length > 0 && (projection.kind === 'text' || projection.kind === 'decision')) {
+      const field = projection.valuePath.at(-1)!;
+      pushWithFacts(results, stepResults, category, formatWorkflowFieldLabel(field),
+        { kind: 'result', producer: source, path: [...projection.valuePath] },
+        factsForResultAnswer(projection), projection.kind === 'text' ? workflowResultFieldText('typeText') : undefined, producer.mayNotHaveRun);
     }
     const whole: WorkflowValueReference = { kind: 'result', producer: source, path: [] };
     const wholeFacts = factsForWholeResult(projection, block?.kind);
@@ -378,7 +387,7 @@ export function listWorkflowConditionValueOptions(
     pushWithFacts(results, stepResults, category, t('workflows.condition.wholeResult'), whole, wholeFacts,
       projection?.kind === 'fields' ? workflowResultFieldText('named') : undefined, producer.mayNotHaveRun);
     // A step's text has no inside; anything structured or untyped can be read into.
-    if (projection?.kind !== 'text' && projection?.kind !== 'decision') {
+    if ((projection?.valuePath.length ?? 0) > 0 || (projection?.kind !== 'text' && projection?.kind !== 'decision')) {
       results.push({ id: `${JSON.stringify(whole)}#path`, title: workflowResultFieldText('otherPath'), category, group: stepResults,
         reference: whole, facts: wholeFacts, typeLabel: null, opensPath: true,
         ...(producer.mayNotHaveRun === true ? { mayNotHaveRun: true } : {}) });
@@ -498,7 +507,7 @@ export function formatWorkflowValueOptionLabel(option: WorkflowConditionValueOpt
 
 /** Whether this reference is a field its producer declares, so no path entry is needed to reach it. */
 export function workflowValueIsDeclaredField(draft: WorkflowEditorDraft, reference: Extract<WorkflowValueReference, { kind: 'result' | 'input' }>): boolean {
-  if (reference.kind !== 'result' || reference.path.length !== 1) return false;
+  if (reference.kind !== 'result') return false;
   const projection = resultFieldsOf(draft, reference.producer.blockId);
-  return projection?.kind === 'fields' && projection.fields.some((field) => field.name === reference.path[0]);
+  return projection?.kind === 'fields' && projection.fields.some((field) => sameStrictJsonValue(field.path, reference.path));
 }

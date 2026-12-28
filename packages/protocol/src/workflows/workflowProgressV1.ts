@@ -10,6 +10,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
 import { WorkflowPaidWorkObservationV1Schema } from './workflowRunStorageV1.js';
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
+import { settlePublishedWorkflowStepImageReceipt } from './workflowResultFieldsV1.js';
 import { WorkflowSkippedReasonV1Schema } from './workflowSkippedReasonV1.js';
 import { HealthCheckAlertChannelV1Schema } from '../deployments/healthCheckSourceV1.js';
 export { WORKFLOW_SKIPPED_REASONS_V1, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from './workflowSkippedReasonV1.js';
@@ -992,7 +993,7 @@ export function classifyWorkflowReviewEntryV1(params: Readonly<{
   return 'not_required';
 }
 
-/** Observation-owned fields only. Review transitions exclusively replace existing result/reason. */
+/** Observation-owned fields only. Review transitions own edits to the answer. */
 export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject({
   discussionReplyTo: z.optional(WorkflowDiscussionOriginV1Schema),
   wait: z.optional(WorkflowWaitMetadataV1Schema),
@@ -1000,6 +1001,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
   alertConditionStates: z.optional(WorkflowAlertConditionStatesV1Schema),
   validationIssues: z.optional(WorkflowResultValidationIssuesV1Schema),
   result: zMini.optional(StrictJsonValueSchema),
+  observedStepImageCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   replyOutcome: z.optional(SessionMessageReplyOutcomeV1Schema),
   resultContract: zMini.optional(StrictJsonValueSchema),
   usage: z.optional(WorkflowUsageV1Schema),
@@ -1033,7 +1035,7 @@ export function applyWorkflowInvocationFactV1(
   }>,
 ): WorkflowProgressEnvelopeV1 {
   const owned = WorkflowInvocationFactV1Schema.parse(fact);
-  const { result, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, ...fields } = owned;
+  const { result, observedStepImageCount, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, ...fields } = owned;
   // An approval hold is provisional: it ends when the approved work goes on (a Code step runs again before it
   // settles) or settles, so that work's own outcome is what stays recorded. Other retained reasons stay immutable.
   const retiresApprovalHold = observation?.previousLifecycle === 'waiting_for_approval'
@@ -1058,6 +1060,11 @@ export function applyWorkflowInvocationFactV1(
   const hostLostDuringDetachedInput = observation?.lifecycle === 'failed'
     && currentProgress.blockKind === 'step' && reason === 'execution_run_host_lost'
     && (owned.execution ?? currentProgress.execution)?.kind === 'detached_run';
+  const committedResult = currentProgress.result === undefined ? result
+    : result !== undefined && observedStepImageCount !== undefined && currentProgress.blockKind === 'step'
+      && currentProgress.review?.resultSource?.kind === 'published'
+      ? settlePublishedWorkflowStepImageReceipt(currentProgress.result, observedStepImageCount)
+      : currentProgress.result;
   const { reason: _retiredReason, ...withoutReason } = currentProgress;
   return WorkflowProgressEnvelopeV1Schema.parse({
     ...(retiresApprovalHold ? withoutReason : currentProgress), ...definedFields,
@@ -1068,7 +1075,7 @@ export function applyWorkflowInvocationFactV1(
       ? { finishedAt: observedAt } : {}) } } : {}),
     ...(resultProvenance !== undefined ? { resultProvenance: mergeWorkflowResultProvenanceV1(currentProgress.resultProvenance, resultProvenance) } : {}),
     ...(alertConditionStates !== undefined ? { alertConditionStates: { ...currentProgress.alertConditionStates, ...alertConditionStates } } : {}),
-    ...(currentProgress.result === undefined && result !== undefined ? { result } : {}),
+    ...(committedResult !== undefined ? { result: committedResult } : {}),
     ...(failureReason ? { reason: { ...failureReason,
       ...(failureReason.failureCause === undefined && failureCause !== undefined ? { failureCause } : {}),
       ...(currentProgress.reason?.runtimeIssueV1 === undefined && runtimeIssueV1 !== undefined ? { runtimeIssueV1 } : {}) } } : {}),

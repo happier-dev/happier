@@ -309,7 +309,9 @@ describe('WorkflowResultFieldsEditor', () => {
     ).toMatchObject({ path: ['passed'] });
   });
 
-  it('selects exact authored field names without colliding with whole-result or raw-path controls', async () => {
+  const pictureInput = { kind: 'result' as const, producer: { blockId: 'picture', scope: { kind: 'current' as const } }, path: [], optional: true };
+  it.each([{ imageInputs: undefined }, { imageInputs: [] }, { imageInputs: [pictureInput] }])('selects exact authored field names for image inputs $imageInputs', async ({ imageInputs }) => {
+    const prefix = imageInputs?.length ? ['value'] : [];
     const result = buildWorkflowResultFieldsContract([
       { name: 'fixed', type: 'boolean', required: true },
       { name: 'whole', type: 'boolean', required: true },
@@ -318,12 +320,12 @@ describe('WorkflowResultFieldsEditor', () => {
     const draft = createWorkflowEditorDraft({
       draftId: 'd',
       name: 'Release',
-      blocks: [step('check', { result })],
+      blocks: [step('check', { result, imageInputs })],
     });
     let reference: WorkflowAuthoredResultReference = {
       kind: 'result' as const,
       producer: { blockId: 'check', scope: { kind: 'current' as const } },
-      path: ['whole'],
+      path: [...prefix, 'whole'],
     };
     function Host() {
       const [current, setCurrent] = React.useState(reference);
@@ -347,7 +349,7 @@ describe('WorkflowResultFieldsEditor', () => {
     expect(select().props.selectedId).toBe(field('whole').id);
     for (const name of ['fixed', 'whole', 'other']) {
       await act(async () => { select().props.onSelect(field(name).id); });
-      expect(reference.path).toEqual([name]);
+      expect(reference.path).toEqual([...prefix, name]);
       expect(select().props.selectedId).toBe(field(name).id);
       expect(screen.root.findAll(node => node.props.testID === 'ref' && typeof node.props.onChangeText === 'function')).toHaveLength(0);
     }

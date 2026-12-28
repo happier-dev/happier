@@ -327,6 +327,11 @@ describe('workflow progress v1', () => {
     expect(next.review).toEqual(current.review);
     expect(next.usage).toEqual({ outputTokens: 9 });
     expect(current.usage).toBeUndefined();
+    expect(applyWorkflowInvocationFactV1({
+      ...current, result: { value: null, consumedImageCount: 0 },
+    }, {
+      result: { value: 'late prose', consumedImageCount: 2 }, observedStepImageCount: 2,
+    }).result).toEqual({ value: null, consumedImageCount: 2 });
     expect(applyWorkflowInvocationFactV1({ ...current, result: undefined, reason: undefined }, {
       result: null, reason: 'input_failed', reasonMessage: 'visible',
     })).toMatchObject({ result: null, reason: { code: 'input_failed', message: 'visible' } });

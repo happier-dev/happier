@@ -18,6 +18,7 @@ import { readWorkflowStartReviewedProfiles, type WorkflowStartReviewedProfile } 
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { logger } from '@/ui/logger';
 import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
+import { readWorkflowStepResult, storeWorkflowStepResult, workflowBlockResultValuePath } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
@@ -206,6 +207,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
     alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
     result?: WorkflowJsonValue;
+    observedStepImageCount?: number;
     replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'];
     usage?: WorkflowUsageV1;
     /** Private invocation-scoped request state; never a selected step result. */
@@ -4909,13 +4911,14 @@ async function executeStepBlock(
       for (const { release } of heldForApproval) release();
     }
     if (execution.kind === 'completed') {
+      const observedStepImageCount = workflowBlockResultValuePath(step).length > 0 ? execution.consumedImageCount : undefined;
       let result: WorkflowJsonValue;
       try {
         const published = !isReviewGeneration && step.pauseForReview ? await context.deps.store.read(key) : undefined;
         result = published?.review?.resultSource?.kind === 'published' && published.result !== undefined
-          ? validateStepResult(step, published.result, 'typed')
+          ? validateStepResult(step, readWorkflowStepResult(step, published.result).value, 'typed')
           : validateStepResult(step, execution.result, execution.resultEncoding ?? 'raw_text');
-        if (execution.consumedImageCount !== undefined) result = { value: result, consumedImageCount: execution.consumedImageCount };
+        result = storeWorkflowStepResult(step, result, observedStepImageCount);
       } catch (error) {
         if (error instanceof WorkflowLeafFailure) {
           if (classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: step.pauseForReview === true,
@@ -4950,6 +4953,7 @@ async function executeStepBlock(
       if (classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: step.pauseForReview === true,
         isGeneration: isReviewGeneration, inputCompleted: true, observation: { kind: 'completed' } }) === 'waiting_for_review') {
         const row = await enterReview({ key, lifecycle: 'waiting_for_review', result,
+          ...(observedStepImageCount !== undefined ? { observedStepImageCount } : {}),
           review: { resultSource: { kind: 'execution_input' } },
           ...(execution.usage ? { usage: execution.usage } : {}),
           ...(execution.replyOutcome ? { replyOutcome: execution.replyOutcome } : {}) }, context, () => {
@@ -4964,6 +4968,7 @@ async function executeStepBlock(
         key,
         lifecycle: 'completed',
         result,
+        ...(observedStepImageCount !== undefined ? { observedStepImageCount } : {}),
         ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
         ...(isReviewGeneration ? { review: { resultSource: { kind: 'execution_input' as const } } } : {}),
         ...(execution.usage ? { usage: execution.usage } : {}),

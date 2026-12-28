@@ -533,6 +533,37 @@ describe('result field consumers and rename-with-consumers', () => {
     ).toEqual({ ok: false, issue: { opIndex: 0, code: 'invalid_target' } });
   });
 
+  it('keeps a saved Report path for a Session Agent with no image inputs', () => {
+    const draft = { ...releaseDraft(), defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } };
+    const [agent] = draft.blocks;
+    if (agent?.kind !== 'step') throw new Error('Expected an Agent');
+    expect(validateDraft({ ...draft, blocks: [{ ...agent, imageInputs: [] }] }).issues).toEqual([]);
+  });
+
+  it('validates and renames a Report field inside an Agent image result', () => {
+    const draft = { ...releaseDraft(), defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } };
+    const [agent, gate] = draft.blocks;
+    if (agent?.kind !== 'step' || gate?.kind !== 'if' || !draft.finalOutput) throw new Error('Expected an Agent and branch');
+    const report = { ...draft.finalOutput, path: ['value', 'fixed'] };
+    const optionalPicture = { kind: 'result' as const, producer: { blockId: 'picture', scope: { kind: 'current' as const } }, path: [], optional: true };
+    const testDraft = {
+      ...draft,
+      blocks: [{ kind: 'wait' as const, id: 'picture', document: { text: 'Picture', references: [], attachments: [] } },
+        { ...agent, imageInputs: [optionalPicture] }, { ...gate, then: [{ ...agent, id: 'follow-up' }], when: {
+        kind: 'compare' as const, operator: 'eq' as const, left: report, right: { kind: 'literal' as const, value: true },
+      } }],
+      finalOutput: report,
+    };
+    expect(validateDraft(testDraft).issues).toEqual([]);
+    expect(validateDraft({ ...testDraft, finalOutput: { ...report, path: ['fixed'] } }).valid).toBe(false);
+    expect(validateDraft({ ...testDraft, finalOutput: { ...report, path: ['value', 'missing'] } }).valid).toBe(false);
+    expect(validateDraft({ ...testDraft, finalOutput: { ...report, path: ['consumedImageCount'] } }).valid).toBe(true);
+    const renamed = renameWorkflowResultField(testDraft, agent.id, 'fixed', 'passed');
+    expect(renamed.finalOutput.path).toEqual(['value', 'passed']);
+    expect(renamed.blocks[2]).toMatchObject({ when: { left: { path: ['value', 'passed'] } } });
+    expect(validateDraft(renamed).issues).toEqual([]);
+  });
+
   it('rejects a stale Report field on Agent text and still accepts the whole answer', () => {
     const draft = { ...releaseDraft(), defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } };
     const [agent] = draft.blocks;
@@ -559,11 +590,14 @@ describe('result field consumers and rename-with-consumers', () => {
       { block: { ...agent, result: { kind: 'text' as const }, decisionMode: { kind: 'yesno' as const } }, path: ['value'], value: { value: true } },
       { block: { kind: 'code' as const, id: agent.id, input: [], code: 'return { fixed: true };' }, path: ['fixed'], value: { fixed: true } },
       // A step that takes images records its text beside the number it used.
-      { block: { ...agent, result: { kind: 'text' as const }, imageInputs: [] }, path: ['value'], value: { value: 'text', consumedImageCount: 0 } },
+      { block: { ...agent, result: { kind: 'text' as const }, imageInputs: [{ kind: 'result' as const,
+        producer: { blockId: 'picture', scope: { kind: 'current' as const } }, path: [], optional: true }] },
+        path: ['value'], value: { value: 'text', consumedImageCount: 0 } },
     ];
     for (const { block, path, value } of cases) {
       expect(readWorkflowValuePathV1(value, path)).toBeDefined();
-      expect(validateDraft({ ...draft, blocks: [block], finalOutput: { ...draft.finalOutput, path } }).valid).toBe(true);
+      const picture = { kind: 'wait' as const, id: 'picture', document: { text: 'Picture', references: [], attachments: [] } };
+      expect(validateDraft({ ...draft, blocks: [picture, block], finalOutput: { ...draft.finalOutput, path } }).valid).toBe(true);
     }
   });
 

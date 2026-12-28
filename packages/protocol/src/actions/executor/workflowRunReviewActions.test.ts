@@ -743,14 +743,14 @@ describe('Account review Actions', () => {
       blocks: [{
         kind: 'code',
         id: 'draft',
-        code: 'return "continue";',
+        code: 'return { decision: "continue" };',
         output: { kind: 'decision', decisions: ['continue', 'stop'] },
         pauseForReview: true,
       }],
     });
-    const codeHarness = harness({
+    const codeReview = (result: NonNullable<WorkflowProgressEnvelopeV1['result']>) => harness({
       definition: codeDef,
-      progress: { blockKind: 'code', result: 'continue' },
+      progress: { blockKind: 'code', result },
       materializedLeaves: [{
         sourceKey: '$root',
         blockId: 'draft',
@@ -760,15 +760,41 @@ describe('Account review Actions', () => {
         executionTarget: { kind: 'session' },
       }],
     });
+    const codeHarness = codeReview({ decision: 'continue' });
     await expect(codeHarness.owner.execute({
       actionId: 'workflow.run.invocations.publish_draft',
       input: { ...target, value: 'invalid-choice' },
       context: actor,
     })).rejects.toMatchObject({ code: 'invalid_input' });
-    await expect(codeHarness.owner.execute({
+    const complete = () => codeHarness.owner.execute({
       actionId: 'workflow.run.invocations.complete_review',
       input: { ...target, mode: 'use_result', value: 'stop' },
       context: actor,
-    })).resolves.toMatchObject({ disposition: 'completed', invocation: { lifecycle: 'completed' } });
+    });
+    await expect(complete()).resolves.toMatchObject({ disposition: 'completed', invocation: { lifecycle: 'completed' } });
+    expect(codeHarness.progress().result).toEqual({ decision: 'stop' });
+    await expect(complete()).resolves.toMatchObject({ disposition: 'completed' });
+
+    const publication = codeReview({ decision: 'continue' });
+    await publication.owner.execute({
+      actionId: 'workflow.run.invocations.publish_draft',
+      input: { ...target, value: 'stop' },
+      context: actor,
+    });
+    expect(publication.progress().result).toEqual({ decision: 'stop' });
+    await expect(publication.owner.execute({
+      actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, expectedContentRevision: publication.rows.get(heldId)!.index.contentRevision, mode: 'use_result' },
+      context: actor,
+    })).resolves.toMatchObject({ disposition: 'completed' });
+    expect(publication.progress().result).toEqual({ decision: 'stop' });
+
+    const legacy = codeReview('stop');
+    await expect(legacy.owner.execute({
+      actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode: 'use_result' },
+      context: actor,
+    })).resolves.toMatchObject({ disposition: 'completed' });
+    expect(legacy.progress().result).toEqual({ decision: 'stop' });
   });
 });

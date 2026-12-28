@@ -12,6 +12,8 @@ import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/bu
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
+import { projectWorkflowBlockResultFields } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -633,6 +635,62 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
   });
 
   const decisionOutput = { kind: 'decision', decisions: ['continue', 'stop'] } satisfies WorkflowResultContract;
+
+  it.each([
+    { decision: 'continue', state: 'succeeded' },
+    { decision: 'stop', state: 'skipped' },
+  ] as const)('branches on the declared Code decision $decision', async ({ decision, state }) => {
+    const code = { kind: 'code', id: 'check', code: 'return ' + JSON.stringify({ decision, reason: 'checked' }),
+      timeoutMs: 10_000, input: [], output: decisionOutput } satisfies WorkflowDefinitionV1['blocks'][number];
+    const projection = projectWorkflowBlockResultFields(code);
+    const decisionPath = projection?.kind === 'fields' ? projection.fields.find(field => field.name === 'decision')?.path ?? [] : [];
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, inputs: [], defaults: {},
+      blocks: [code, { kind: 'if', id: 'route', when: { kind: 'compare', operator: 'eq',
+        left: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: decisionPath },
+        right: { kind: 'literal', value: 'stop' },
+      }, then: [{ kind: 'finish', id: 'finish', outcome: 'no_work' }], otherwise: [] }],
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() } }),
+      executeStep: async () => { throw new Error('No Agent step in this workflow'); },
+    });
+
+    const outcome = await coordinator.run({ runId: 'declared-code-decision', definition, inputs: {},
+      executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } } });
+
+    expect(outcome).toMatchObject({ state, ...(state === 'skipped' ? { skippedReason: 'no_work' } : {}) });
+    expect(store.list().find(row => row.blockId === 'check')?.result).toEqual({ decision, reason: 'checked' });
+  });
+
+  it('warns about a whole Code decision compared to a word and still runs saved definitions', async () => {
+    const definitionWithComparison = (value: JsonValue) => WorkflowDefinitionV1Schema.parse({
+      version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'code', id: 'check', code: 'return { decision: "stop" };', input: [], output: decisionOutput },
+        { kind: 'if', id: 'route', when: { kind: 'compare', operator: 'eq',
+          left: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] },
+          right: { kind: 'literal', value },
+        }, then: [{ kind: 'finish', id: 'finish', outcome: 'no_work' }], otherwise: [] }],
+    });
+
+    const saved = definitionWithComparison('stop');
+    expect(validateWorkflowDefinition(saved)).toMatchObject({ valid: true, issues: [
+      expect.objectContaining({ code: 'invalid_condition', severity: 'warning', blockId: 'route' }),
+    ] });
+    expect(validateWorkflowDefinition(definitionWithComparison({ decision: 'stop' })).issues).toEqual([]);
+
+    const coordinator = createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() } }),
+      executeStep: async () => { throw new Error('No Agent step in this workflow'); },
+    });
+    await expect(coordinator.run({ runId: 'saved-code-comparison', definition: saved, inputs: {},
+      executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } } }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+  });
+
   const jsonOutput = {
     kind: 'json',
     schema: {

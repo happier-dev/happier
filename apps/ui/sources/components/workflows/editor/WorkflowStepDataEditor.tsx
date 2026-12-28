@@ -62,7 +62,7 @@ export function WorkflowResultFieldPathInput(props: Readonly<{
     const fields = projection?.kind === 'fields' ? projection.fields : [];
     const [otherPath, setOtherPath] = React.useState(false);
     const path = props.reference.path;
-    const namedField = path.length === 1 && typeof path[0] === 'string' && fields.some((field) => field.name === path[0]) ? path[0] : null;
+    const namedField = fields.find((field) => sameStrictJsonValue(field.path, path))?.name ?? null;
     const selectedId = otherPath ? OTHER_PATH : path.length === 0 ? WHOLE_RESULT : namedField === null ? OTHER_PATH : `${RESULT_FIELD_PREFIX}${namedField}`;
     const raw = <WorkflowReferenceRawPathInput {...props} />;
     if (fields.length === 0) return raw;
@@ -79,7 +79,10 @@ export function WorkflowResultFieldPathInput(props: Readonly<{
             onSelect={(id) => {
                 setOtherPath(id === OTHER_PATH);
                 if (id === OTHER_PATH) return;
-                props.onChange({ ...props.reference, path: id === WHOLE_RESULT ? [] : [id.slice(RESULT_FIELD_PREFIX.length)] });
+                const field = fields.find((candidate) => `${RESULT_FIELD_PREFIX}${candidate.name}` === id);
+                if (id === WHOLE_RESULT || field !== undefined) {
+                    props.onChange({ ...props.reference, path: field === undefined ? [] : [...field.path] });
+                }
             }}
         />
         {selectedId === OTHER_PATH ? raw : null}

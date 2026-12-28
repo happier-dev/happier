@@ -4,6 +4,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import * as React from 'react';
 import { View } from 'react-native';
+import { readWorkflowStepResult } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { WorkflowResultContractSchema, workflowWaitAsksForAnswerV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowReviewDraftSetInputV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
@@ -83,7 +84,16 @@ export function WorkflowInvocationReview(props: Readonly<{
     const canAnswerActionApproval = approvalFacts !== undefined
         && props.viewerAccountId === props.run.ownerAccountId && !isTerminalWorkflowRunState(props.run.state);
     // The question's value to read is what the Action would do; the ids around it are bookkeeping.
-    const progress = React.useMemo(() => approvalFacts ? { ...props.progress, result: approvalFacts.input } : props.progress, [approvalFacts, props.progress]);
+    const block = React.useMemo(() => props.definition && props.acceptedContext
+        ? resolveWorkflowInvocationBlock({ definition: props.definition, frozenChildren: props.acceptedContext.frozenChildren,
+            invocationPath: props.progress.invocationPath })
+        : undefined, [props.definition, props.acceptedContext, props.progress.invocationPath]);
+    const progress = React.useMemo(() => {
+        if (approvalFacts) return { ...props.progress, result: approvalFacts.input };
+        if (block?.kind !== 'step' || props.progress.result === undefined) return props.progress;
+        const { value } = readWorkflowStepResult(block, props.progress.result);
+        return value === props.progress.result ? props.progress : { ...props.progress, result: value };
+    }, [approvalFacts, block, props.progress]);
     const waitIdentity = React.useMemo<WorkflowReviewCardProps['waitIdentity']>(() => {
         if (progress.blockKind !== 'wait') return undefined;
         const approvalActionId = ActionIdSchema.safeParse(approvalFacts?.actionId).data;
@@ -106,14 +116,10 @@ export function WorkflowInvocationReview(props: Readonly<{
                 consequence: t('workflows.review.prAdmissionConsequence'),
             };
         }
-        if (!props.definition || !props.acceptedContext) return undefined;
-        const block = resolveWorkflowInvocationBlock({ definition: props.definition,
-            frozenChildren: props.acceptedContext.frozenChildren, invocationPath: progress.invocationPath });
         return block?.kind === 'wait' ? { allowWithdraw: workflowWaitAsksForAnswerV1(block), title: props.stepTitle === undefined ? workflowBlockReferenceLabel(block) : undefined,
             subtitle: props.stepTitle === undefined ? props.stepSubtitle : undefined, prompt: block.document.text,
             ...props.waitPresentation } : undefined;
-    }, [props.definition, props.acceptedContext, props.stepSubtitle, props.stepTitle,
-        props.waitPresentation, invocation, progress.blockKind, progress.input, progress.invocationPath, approvalFacts]);
+    }, [block, props.stepSubtitle, props.stepTitle, props.waitPresentation, invocation, progress.blockKind, progress.input, approvalFacts]);
     const mounted = useMountedRef();
     const [draft, setDraft] = React.useState(() => buffers.drafts.get(invocation.id));
     const visibleDraft = allowAuthoring || progress.blockKind === 'wait' ? draft : undefined;
@@ -188,8 +194,8 @@ export function WorkflowInvocationReview(props: Readonly<{
         buffers.readings.set(invocation.id, next);
         setReading(next);
     }, [buffers, invocation.id]);
-    const draftOwner = React.useRef({ props, contract, contractResult, changeDraft, changeReading });
-    draftOwner.current = { props, contract, contractResult, changeDraft, changeReading };
+    const draftOwner = React.useRef({ props, progress, contract, contractResult, changeDraft, changeReading });
+    draftOwner.current = { props, progress, contract, contractResult, changeDraft, changeReading };
     React.useLayoutEffect(() => {
         const lifetime = accountLifetime;
         if (!lifetime || actionApproval || !allowAuthoring) return;
@@ -223,7 +229,7 @@ export function WorkflowInvocationReview(props: Readonly<{
                         if (!hasDraft && latest.props.buffers.readings.get(id)?.revision === latest.props.contentRevision) {
                             return { status: 'unchanged' };
                         }
-                        latest.changeReading({ value: latest.props.progress.result, revision: latest.props.contentRevision });
+                        latest.changeReading({ value: latest.progress.result, revision: latest.props.contentRevision });
                     }
                     latest.changeDraft(undefined);
                     return { status: 'applied' };
@@ -343,7 +349,8 @@ export function WorkflowInvocationReview(props: Readonly<{
                 stopLabel: actionApproval ? t('workflows.review.actionApprovalDeny') : undefined,
                 onStop: actionApproval ? () => complete({ mode: 'use_result', value: 'deny', expectedContentRevision: reading.revision })
                     : waitIdentity.onStop ? () => perform(async () => { await waitIdentity.onStop?.(); }) : undefined } : undefined}
-            previousAttemptResult={props.previousAttemptResult}
+            previousAttemptResult={block?.kind === 'step' && props.previousAttemptResult !== undefined
+                ? readWorkflowStepResult(block, props.previousAttemptResult).value : props.previousAttemptResult}
             generation={props.generation ? { ...props.generation,
                 onStop: props.generation.onStop ? () => perform(async () => { await props.generation?.onStop?.(); }) : undefined } : undefined}
             contentRevision={props.contentRevision} lifecycle={invocation.lifecycle} isCurrent={invocation.lifecycle !== 'superseded'}

@@ -27,6 +27,18 @@ describe('workflow prompt reference scope', () => {
         }
     });
 
+    it('offers the answer and receipt as distinct references for an Agent with images', () => {
+        const picture = { kind: 'result' as const, producer: { blockId: 'picture', scope: { kind: 'current' as const } }, path: [], optional: true };
+        const draft = createWorkflowEditorDraft({ draftId: 'picture-answer', blocks: [
+            step('picture'), { ...step('read'), imageInputs: [picture] }, step('consumer'),
+        ] });
+        const receipt = { kind: 'result', producer: { blockId: 'read', scope: { kind: 'current' } }, path: [] } satisfies WorkflowValueReference;
+        const answer = { ...receipt, path: ['value'] };
+        const options = listWorkflowConditionValueOptions(draft, 'consumer');
+        expect(options.find(option => option.id === JSON.stringify(receipt))?.facts.type).toBe('unknown');
+        expect(options.find(option => option.id === JSON.stringify(answer))?.facts.type).toBe('text');
+    });
+
     it('types the whole completed Repeat result as a list', () => {
         const draft = createWorkflowEditorDraft({ draftId: 'repeat-values', name: 'Report', blocks: [
             { kind: 'loop', id: 'repeat', name: 'Repeat', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
@@ -199,6 +211,20 @@ describe('workflow prompt reference scope', () => {
         expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['value'] })).toEqual({
             type: 'choice', choices: ['summarize', 'ignore'],
         });
+    });
+
+    it('offers the Code decision field as a choice and the whole object as a separate result', () => {
+        const choices = ['continue', 'stop'];
+        const code: WorkflowCodeLeafV1 = { kind: 'code', id: 'check', code: 'return { decision: "continue" };',
+            input: [], output: { kind: 'decision', decisions: choices } };
+        const draft = createWorkflowEditorDraft({ draftId: 'decision-route', blocks: [code, step('next')] });
+        const producer = { blockId: code.id, scope: { kind: 'current' } } as const;
+        const field = { kind: 'result', producer, path: ['decision'] } as const;
+        const whole = { kind: 'result', producer, path: [] } as const;
+        const options = listWorkflowConditionValueOptions(draft, 'next');
+        expect(options).toContainEqual(expect.objectContaining({ reference: field, facts: { type: 'choice', choices } }));
+        expect(resolveWorkflowConditionValueFacts(draft, { ...field, path: [...field.path] })).toEqual({ type: 'choice', choices });
+        expect(resolveWorkflowConditionValueFacts(draft, { ...whole, path: [] })).toEqual({ type: 'unknown' });
     });
 
     it('exposes declared JSON output fields from upstream code blocks in value options and facts', () => {
