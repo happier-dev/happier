@@ -19,7 +19,7 @@ const input = { operationId: operation.operationId, input: {
 const response = (status: number, value: unknown) => ({ status, body: new TextEncoder().encode(JSON.stringify(value)) });
 const absent = () => response(404, { error: { code: 'not_found' } });
 
-function fixture(options: { lostCreate?: boolean; failCreateAction?: boolean; setupPending?: boolean; foreign?: boolean; foreignImage?: boolean; deletePending?: boolean; asyncServerDelete?: boolean; failSnapshot?: boolean; failSnapshotAction?: boolean; lostSnapshot?: boolean; error?: PluginError } = {}) {
+function fixture(options: { lostCreate?: boolean; refuseCreate?: boolean; failCreateAction?: boolean; setupPending?: boolean; foreign?: boolean; foreignImage?: boolean; deletePending?: boolean; asyncServerDelete?: boolean; failSnapshot?: boolean; failSnapshotAction?: boolean; lostSnapshot?: boolean; error?: PluginError } = {}) {
   let server = false, image = false, ip = false, snapshotting = false;
   let serverDeleteSettled = !options.asyncServerDelete;
   const calls: { path: string; method: string; body?: Record<string, unknown> }[] = [];
@@ -37,6 +37,8 @@ function fixture(options: { lostCreate?: boolean; failCreateAction?: boolean; se
       calls.push({ path, method: request.method, ...(body ? { body } : {}) });
       let reply;
       if (path === '/v1/servers' && request.method === 'POST') {
+        if (options.refuseCreate) return { finalUrl: request.url, headers: {},
+          ...response(422, { error: { code: 'placement_error', message: 'No capacity in this location' } }) };
         server = ip = true;
         if (options.lostCreate) throw new TypeError('response lost');
         reply = response(201, { server: serverValue(), action: { id: 1, status: options.failCreateAction ? 'error' : 'success' } });
@@ -76,6 +78,17 @@ async function kitFor(native: ReturnType<typeof fixture>) {
 }
 
 describe('Hetzner credential-free preparation through public Actions', () => {
+  it('returns the native capacity refusal when the build server creation is rejected', async () => {
+    const native = fixture({ refuseCreate: true });
+    const kit = await kitFor(native);
+    try {
+      expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' })).toEqual({
+        kind: 'refused', code: 'native_request_failed', nativeCause: { httpStatusClass: '4xx', code: 'placement_error' },
+      });
+      expect(native.calls.filter(call => call.method === 'POST').map(call => call.path)).toEqual(['/v1/servers']);
+      expect(native.resources()).toEqual({ server: false, image: false, ip: false });
+    } finally { await kit.dispose(); }
+  });
   it('produces a ready snapshot when the deleted builder disappears before its primary IP detaches', async () => {
     const native = fixture({ asyncServerDelete: true }), kit = await kitFor(native);
     try {

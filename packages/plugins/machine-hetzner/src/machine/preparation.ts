@@ -1,7 +1,7 @@
 import * as mini from 'zod/mini';
 import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { buildMachineProvisionerPreparationInstallScript, createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas, projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { createHetznerNativeTransport, type HetznerNativeClientOptions } from './nativeClient.js';
+import { createHetznerNativeTransport, readHetznerCreateRefusal, type HetznerNativeClientOptions } from './nativeClient.js';
 import { HetznerCorrelationSchema, HetznerLaunchV1Schema, HetznerNativeError, type HetznerLaunchV1 } from './schemas.js';
 
 const closed = { policy: 'closed' } as const;
@@ -130,11 +130,20 @@ export function createHetznerPreparationClient(options: HetznerNativeClientOptio
       if (existing.kind === 'failed') return { ...existing, kind: 'unknown' };
       if (existing.kind !== 'absent') return existing;
       const launch = operation.launch;
-      const creation = decode(mini.object({ server: serverSchema, action: actionSchema }), await request('/servers', 'POST', {
-        name: 'happier-prepare-' + operation.operationId, server_type: launch.serverTypeId, image: launch.imageId, location: launch.locationId,
-        public_net: { enable_ipv4: launch.publicNetworking.ipv4, enable_ipv6: launch.publicNetworking.ipv6 },
-        start_after_create: true, labels: { [labelKey]: operation.operationId }, user_data: userData,
-      }));
+      let reply: Awaited<ReturnType<typeof request>>;
+      try {
+        reply = await request('/servers', 'POST', {
+          name: 'happier-prepare-' + operation.operationId, server_type: launch.serverTypeId, image: launch.imageId, location: launch.locationId,
+          public_net: { enable_ipv4: launch.publicNetworking.ipv4, enable_ipv6: launch.publicNetworking.ipv6 },
+          start_after_create: true, labels: { [labelKey]: operation.operationId }, user_data: userData,
+        });
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        const refusal = readHetznerCreateRefusal(error);
+        if (!refusal) throw error;
+        return { ...refusal, kind: 'refused' };
+      }
+      const creation = decode(mini.object({ server: serverSchema, action: actionSchema }), reply);
       const created = creation.server;
       operation = retained(created, operation);
       if ((await waitForAction(created.id, creation.action, waitForObservation)).status === 'error') {
