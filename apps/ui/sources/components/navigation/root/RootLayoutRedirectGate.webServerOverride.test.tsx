@@ -292,6 +292,7 @@ describe('supplied Home admission before shell mount', () => {
         const { ArtifactActionOutputSchemasV1 } = await import('@happier-dev/protocol/artifacts/artifactActionsV1');
         const { encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
         const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { getActiveServerUrl } = await import('@/sync/domains/server/serverProfiles');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -358,7 +359,8 @@ describe('supplied Home admission before shell mount', () => {
                 // The admitted entry must still own its one-use fragment then.
                 window.history.replaceState(window.history.state, '', '/share');
                 await screen.update(app(true));
-                expect(screen.findByTestId('artifact-signed-in-link-open')).not.toBeNull();
+                // Open is offered at once and can be pressed as soon as the sign-in of this Home is read.
+                await waitForHomeGovernance(() => expect(screen.findByTestId('artifact-signed-in-link-open')?.props.disabled).toBe(false));
                 await screen.pressByTestIdAsync('artifact-signed-in-link-open');
                 await vi.waitFor(() => expect(fixture.requests.filter(request => request.path === joinPath).map(request => request.method))
                     .toEqual(['GET', 'POST']));
