@@ -66,7 +66,9 @@ function DetailSection({ input, section }: { input: TriageDetailSurfaceInputV1; 
     if (active) load();
     return () => { token.current += 1; };
   }, [active, load]);
-  if (readAuthority.current !== request || state.kind === 'idle' || state.kind === 'loading') return <LoadingState title={text('plugins.linear.detail.loading')} />;
+  if (readAuthority.current !== request || (section !== 'comments' && (state.kind === 'idle' || state.kind === 'loading'))) {
+    return <LoadingState title={text('plugins.linear.detail.loading')} />;
+  }
   const webUrl = input.observation.locator.webUrl;
   const composer = section !== 'comments' ? null : <TriageSourceCommentComposer action={commentAction}
     buildInput={(body) => { const parsed = LinearCommentInputSchema.safeParse({ v: 1, ...request, body }); return parsed.success ? parsed.data : null; }}
@@ -106,22 +108,24 @@ function LinearActivity({ state, load, composer }: Readonly<{
     ...(entry.body === undefined ? {} : { quote: entry.body }),
   })), [state.rows, commented]);
   const readFailed = text('plugins.linear.detail.unavailable', 'Linear issue details are unavailable on this surface.');
-  if (state.kind === 'unavailable' && state.failure !== null) {
-    return <ErrorState title={describeTriageSourceFailureV1(state.failure, readFailed, text)}
-      action={<Button variant="secondary" title={text('plugins.linear.detail.retry', 'Try again')} onPress={() => load()} />} />;
-  }
+  const firstFailure = state.kind === 'unavailable' && state.failure !== null
+    ? <ErrorState title={describeTriageSourceFailureV1(state.failure, readFailed, text)}
+        action={<Button variant="secondary" title={text('plugins.linear.detail.retry', 'Try again')} onPress={() => load()} />} />
+    : undefined;
   return <TriageActivityTimeline
     events={events}
     locale={locale}
     nowMs={nowMs}
     accessibilityLabel="Comments on this Linear issue"
     accessibilityLabelKey="plugins.linear.activity.label"
-    header={state.failure === null && !state.projectionTruncated ? undefined : <>
+    header={firstFailure ?? (state.failure === null && !state.projectionTruncated ? undefined : <>
       <TriageSourcePartialReadBanner failure={state.failure} readFailed={readFailed} />
       {state.projectionTruncated ? <Banner tone="attention" title={text('plugins.linear.detail.truncated')} /> : null}
-    </>}
-    empty={<EmptyState title="No comments yet" titleKey="plugins.linear.activity.empty"
-      description="Comments on this issue in Linear appear here." descriptionKey="plugins.linear.activity.empty.description" />}
+    </>)}
+    empty={firstFailure !== undefined ? undefined : state.kind === 'ready'
+      ? <EmptyState title="No comments yet" titleKey="plugins.linear.activity.empty"
+          description="Comments on this issue in Linear appear here." descriptionKey="plugins.linear.activity.empty.description" />
+      : <LoadingState title={text('plugins.linear.detail.loading')} />}
     continuations={state.canLoadMore ? [{
       key: 'comments', title: 'Show more comments', titleKey: 'plugins.linear.activity.more', pending: state.pending,
       onLoadMore: () => load(state.continuation ?? undefined),

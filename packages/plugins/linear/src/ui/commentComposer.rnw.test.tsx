@@ -235,11 +235,11 @@ async function mountComments(answer: Parameters<typeof host>[0]) {
 }
 
 async function typeComment(value: string): Promise<void> {
-  const field = document.querySelector<HTMLTextAreaElement>('textarea');
+  const field = document.querySelector<HTMLInputElement | HTMLTextAreaElement>('textarea, input');
   expect(field).not.toBeNull();
   await act(async () => {
     Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
+      field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,
       'value',
     )!.set!.call(field, value);
     field!.dispatchEvent(new Event('input', { bubbles: true }));
@@ -257,6 +257,57 @@ async function press(
 }
 
 describe('the Linear Activity', () => {
+  it('keeps the Internal discussion usable across a first Linear failure and retry', async () => {
+    let firstReadFails = true;
+    const provider = host(({ operationName, variables }) => {
+      expect(operationName).toBe('LinearDetail');
+      if (firstReadFails || variables.after === 'next') throw new Error('Provider unavailable');
+      return { issue: { ...issue, comments: connectionPage([
+        { id: 'comment-1', body: 'Earlier note', createdAt: '2026-10-02T09:30:00.000Z', user: { name: 'Mara' } },
+      ], true, 'next') } };
+    });
+    const backend = await createPluginTestkit({ manifest: LINEAR_PLUGIN.manifest,
+      module: { activate: LINEAR_PLUGIN.activate, activateAccount }, services: provider.context.services });
+    backends.push(backend);
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'linear-discussion-retry', mountNonce: 'linear-discussion-retry' },
+        authorPlugin: { id: LINEAR_PLUGIN_ID, version: '0.0.0' },
+        surface: renderSurface,
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ hostWork: true }),
+        launchInput: INPUT as unknown as JsonValue,
+        handlers: { executeAction: ({ action, input, signal }) => {
+          expect(action).toEqual({ pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_ACTIONS.detail });
+          return backend.invokeAction(LINEAR_ACTIONS.detail, input!, { surface: 'ui', signal });
+        } },
+      });
+    });
+    mounted.push(fixture);
+
+    const retry = await fixture.getByRole('button', { name: 'Try again' });
+    expect(document.body.textContent).not.toContain('No comments yet');
+    await act(async () => fixture.press(await fixture.getByRole('radio', { name: 'Internal' })));
+    await expect(fixture.getByRole('group', { name: 'Comments on issue-1, internal' })).resolves.toBeTruthy();
+    await typeComment('Internal note');
+    await act(async () => fixture.press(await fixture.getByRole('button', { name: 'Send' })));
+    expect(document.querySelector<HTMLInputElement | HTMLTextAreaElement>('textarea, input')?.value).toBe('');
+    await typeComment('Keep this draft');
+    const editor = document.querySelector<HTMLInputElement | HTMLTextAreaElement>('textarea, input');
+
+    firstReadFails = false;
+    await act(async () => fixture.press(retry));
+    expect(document.body.textContent).toContain('Mara');
+    expect((await fixture.getByRole('radio', { name: 'Internal' })).state?.checked).toBe(true);
+    expect(document.querySelector<HTMLInputElement | HTMLTextAreaElement>('textarea, input')).toBe(editor);
+    expect(editor?.value).toBe('Keep this draft');
+
+    await act(async () => fixture.press(await fixture.getByRole('button', { name: 'Show more comments' })));
+    expect(document.body.textContent).toContain('Mara');
+    expect(document.querySelector<HTMLInputElement | HTMLTextAreaElement>('textarea, input')).toBe(editor);
+  });
+
   it('draws comments on the shared Activity timeline: the author, what they did and their words, oldest first', async () => {
     let fixture!: PluginUiTestkit;
     await act(async () => {
