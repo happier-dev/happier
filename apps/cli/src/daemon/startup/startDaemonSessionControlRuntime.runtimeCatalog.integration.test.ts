@@ -3579,6 +3579,7 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             throw new Error(`Unexpected policy read ${path}`);
         });
+        onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
         const unavailable = async (): Promise<never> => { throw new Error('Unexpected Provider credential boundary'); };
         const authority = createManagedProviderOperationAuthority({ materializationBaseDir: taskDir,
             purposeBindingOwner: createConnectedAccountPurposeBindingOwner({
@@ -3616,6 +3617,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 token, serverUrl, ...(signal ? { signal } : {}) })).machines.find(row => row.id === managedId) ?? null,
             beforeShutdown: vi.fn(), onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
+        onTestFinished(() => runtime.stopControlServer());
         apiMachine.setRPCHandlers({ spawnSession: runtime.spawnSession, stopSession: runtime.stopSession, requestShutdown: () => {} },
             { ...(runtime.externalActionIngressOwner ? { externalActionIngressOwner: runtime.externalActionIngressOwner } : {}) });
         const policyCancellation = new AbortController();
@@ -3751,7 +3753,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (policy === 'event-driven-policy') {
                 let deliveredAccountEdges = 0;
                 let onlineTransitions = 0;
-                let settledPolicies = 0;
+                const executions = new Map<string, ReturnType<typeof runtime.managedMachinePolicyAdapter.executePolicy>>();
                 const unavailable: unknown[] = [];
                 const unobserveUpdates = apiMachine.onUpdate(update => {
                     if (update.body.t === 'account-change') deliveredAccountEdges += 1;
@@ -3768,8 +3770,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     readCensus: (signal: AbortSignal) => readManagedMachinePolicyCensus({ homeId,
                         controller: policyController, custodianAccountId: machine.custodianAccountId,
                         privateKey: installation.privateKey, token, serverUrl, signal }),
-                    executePolicy: runtime.managedMachinePolicyAdapter.executePolicy,
-                    onSettled: () => { settledPolicies += 1; },
+                    executePolicy: (input: Parameters<typeof runtime.managedMachinePolicyAdapter.executePolicy>[0]) => {
+                        const execution = runtime.managedMachinePolicyAdapter.executePolicy(input);
+                        executions.set(input.machine.id, execution);
+                        return execution;
+                    },
                     onUnavailable: (error: unknown) => { unavailable.push(error); },
                 };
                 const policyRuntime = createDaemonManagedMachinePolicyRuntime(policyRuntimeParams);
@@ -3786,10 +3791,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     const ingress = runtime.externalActionIngressOwner;
                     if (!ingress) throw new Error('Expected the actual current Actions ingress');
                     const firstArtifactId = [...artifacts.keys()][0]!;
+                    await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(firstArtifactId)).toBe(1));
                     expect(await ingress.executor.execute('approval.request.decide', { artifactId: firstArtifactId, decision: 'approve' },
                         { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'human-event-policy-answer' }))
                         .toMatchObject({ ok: true });
-                    await vi.waitFor(() => expect(settledPolicies).toBe(1));
+                    expect(await executions.get(machine.id)).toMatchObject({ ok: true });
                     expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(1);
 
                     const { submittedNativeEffect: _submitted, ...currentMachine } = machine;
@@ -3801,10 +3807,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     await vi.waitFor(() => expect(approvals).toHaveLength(2));
                     expect(ApprovalRequestV2Schema.parse(approvals[1]).actionArgs).toMatchObject({ managedId: machine.id, expectedRevision: 2 });
                     const secondArtifactId = [...artifacts.keys()][1]!;
+                    await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(secondArtifactId)).toBe(1));
                     expect(await ingress.executor.execute('approval.request.decide', { artifactId: secondArtifactId, decision: 'approve' },
                         { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'human-reconnected-policy-answer' }))
                         .toMatchObject({ ok: true });
-                    await vi.waitFor(() => expect(settledPolicies).toBe(2));
+                    expect(await executions.get(machine.id)).toMatchObject({ ok: true });
                     expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(2);
                     expect(unavailable).toEqual([]);
 
@@ -3947,14 +3954,6 @@ describe('startDaemonSessionControlRuntime', () => {
             }
         } finally {
             policyCancellation.abort();
-            await runtime.stopControlServer();
-            post.mockRestore(); get.mockRestore();
-            accountRequestBoundary.mockRestore();
-            fetchBoundary.mockRestore();
-            if (socketIoBoundary.actualIo) socketIoBoundary.io.mockImplementation(socketIoBoundary.actualIo);
-            Object.assign(configuration, originalConfiguration);
-            resetInMemoryAccountSettingsContextForTests();
-            await rm(taskDir, { recursive: true, force: true });
         }
     }
 
@@ -14646,6 +14645,18 @@ describe('startDaemonSessionControlRuntime', () => {
         const materializationBaseDir = await mkdtemp(
             join(tmpdir(), 'happier-run-startup-port-'),
         );
+        const originalConfiguration = {
+            happyHomeDir: configuration.happyHomeDir,
+            deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile,
+        };
+        onTestFinished(async () => {
+            Object.assign(configuration, originalConfiguration);
+            await rm(materializationBaseDir, { recursive: true, force: true });
+        });
+        Object.assign(configuration, {
+            happyHomeDir: materializationBaseDir,
+            deviceLocalSecretKeyFile: join(materializationBaseDir, 'local.key'),
+        });
         const runId = 'run_startup_request_auth_port';
         const activationId = '11111111-1111-4111-8111-111111111111';
         const sessionId = 'session-startup-request-auth-port';
@@ -14903,10 +14914,6 @@ describe('startDaemonSessionControlRuntime', () => {
             await runtime?.stopControlServer();
             await oldRegistry.retire(oldDescriptor)
                 .catch(() => undefined);
-            await rm(materializationBaseDir, {
-                recursive: true,
-                force: true,
-            });
         }
     });
 
@@ -22301,6 +22308,8 @@ describe('startDaemonSessionControlRuntime', () => {
         answerPlainAccountCurrentness();
         const sessionId = 'sess-late-current-truth';
         const pid = 7799;
+        const runParentSessionId = 'sess-run-parent-current-truth';
+        const runPid = 7801;
         const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon',
@@ -22318,6 +22327,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 directory: '/tmp/workspace-late-current-truth',
                 backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
             },
+        };
+        const runParent: TrackedSession = {
+            ...tracked, trackingKey: legacyPidSessionTrackingKey(runPid), happySessionId: runParentSessionId, pid: runPid,
         };
         const ownerMetadata = SessionOwnerMetadataV1Schema.parse({
             v: 1,
@@ -22345,8 +22357,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             },
         });
-        fetchSessionByIdCompatMock.mockResolvedValue({
-            id: sessionId,
+        fetchSessionByIdCompatMock.mockImplementation(async ({ sessionId: readSessionId }) => ({
+            id: readSessionId,
             encryptionMode: 'plain',
             metadataLayoutVersion: 1,
             metadata: JSON.stringify({ v: 1 }),
@@ -22354,7 +22366,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 ownerMetadata,
             ),
             metadataVersion: 7,
-        });
+        }));
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-late-current-truth',
             credentials: {
@@ -22370,7 +22382,7 @@ describe('startDaemonSessionControlRuntime', () => {
             getConnectedServiceRefreshCoordinator: () => null,
             getConnectedServiceQuotasCoordinator: () => null,
             connectedServiceRuntimeRegistry,
-            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked], [runParent.trackingKey, runParent]]),
             spawnAwaiterByKey: new Map(),
             spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(),
@@ -22383,6 +22395,7 @@ describe('startDaemonSessionControlRuntime', () => {
             requestShutdown: vi.fn(),
             processEnv: {},
         });
+        onTestFinished(() => runtime.stopControlServer());
 
         await runtime.reconcileConnectedServicesProjection({
             source: 'changes',
@@ -22450,30 +22463,12 @@ describe('startDaemonSessionControlRuntime', () => {
                 credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb',
             }),
         ]);
-        applyCommittedGeneration.mockClear();
-        fetchSessionByIdCompatMock.mockClear();
-        registerLateRuntime();
-        await new Promise((resolve) => setImmediate(resolve));
-        expect(applyCommittedGeneration).not.toHaveBeenCalled();
-        // The Session's own runtime reads its Session right away and ends with the current credential; the Run below must not read.
-        expect(fetchSessionByIdCompatMock).toHaveBeenCalled();
-        await vi.waitFor(() => {
-            expect(connectedServiceRuntimeRegistry.getBySessionId(sessionId)?.activeBindings[0]?.credentialRevision).toBe('csr_bbbbbbbbbbbbbbbbbbbbbb');
-        });
-        expect(applyCommittedGeneration).not.toHaveBeenCalled();
-
-        // Input is only released, never held: this daemon can't know of a hold an earlier one left behind.
-        expect(vi.mocked(callSessionRpc).mock.calls
-            .filter(([request]) => request.method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION))
-            .every(([request]) => (request.request as { action?: unknown }).action === 'clear')).toBe(true);
-
-        applyCommittedGeneration.mockClear();
         fetchSessionByIdCompatMock.mockClear();
         connectedServiceRuntimeRegistry.registerRunTarget({
             runKey: 'run-late-current-truth',
-            pid,
+            pid: runPid,
             agentId: 'codex',
-            sessionId,
+            sessionId: runParentSessionId,
             materializationKey: 'run-late-current-truth',
             connectedServicesBindingsRaw: {
                 v: 1,
@@ -22496,15 +22491,20 @@ describe('startDaemonSessionControlRuntime', () => {
                 credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             }]),
         });
-        await new Promise((resolve) => setImmediate(resolve));
-
-        // A run may retain its parent sessionId for lifecycle display, but that does not grant the
-        // run permission to read or consume the parent's provider-adoption metadata. Its only live
-        // current-generation authority is the exact run-key pre-effect admission fence.
-        expect(fetchSessionByIdCompatMock).not.toHaveBeenCalled();
+        // This Session reconciles after the Run registration on the same queue.
+        // It adopts its own metadata while the Run must leave its parent's unread.
+        registerLateRuntime();
+        await vi.waitFor(() => {
+            expect(connectedServiceRuntimeRegistry.getBySessionId(sessionId)?.activeBindings[0]?.credentialRevision).toBe('csr_bbbbbbbbbbbbbbbbbbbbbb');
+        });
+        expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId }));
+        expect(fetchSessionByIdCompatMock).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: runParentSessionId }));
         expect(applyCommittedGeneration).not.toHaveBeenCalled();
 
-        await runtime.stopControlServer();
+        // Input is only released, never held: this daemon can't know of a hold an earlier one left behind.
+        expect(vi.mocked(callSessionRpc).mock.calls
+            .filter(([request]) => request.method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION))
+            .every(([request]) => (request.request as { action?: unknown }).action === 'clear')).toBe(true);
     });
 
     it('uses fresh authoritative truth for startup readiness without applying a stale projection', async () => {
