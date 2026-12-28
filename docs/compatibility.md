@@ -14269,6 +14269,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, `SessionHandle.watch` takes an optional in-process
+`includeMessages` option. Omission retains message replay and live message
+events. Setting it to false opts into activity and invalidation events.
+Earlier development hosts ignore the extra argument, so the bundled Channels
+observer still receives its wakes and the read reduction requires the updated
+host. Event shapes, persisted state and the wire epoch stay the same.
+
 In unreleased 0.3, a Session start refusal for a missing Saved Secret reference
 can carry the selected Preset's display name and the required environment
 variable name in `providerError.missingPresetSecret`. The two fields contain

@@ -14633,8 +14633,11 @@ source-list and admission path under the original requester.
 Exact `SessionHandle.watch` observations also wake on AgentState revision changes
 (including permission-only updates). A failed retained read keeps its frontier
 and retries at the Session observation owner's recovery cadence; successful
-reads return to event-only waiting. These source contracts do not establish
-loaded-runtime or performance validation.
+reads return to event-only waiting. Channels' outward binding observation
+shares one watch per bound Session and sets `includeMessages: false`. It
+receives activity and a `changed` event at attachment and on source wakes,
+including output and reconnect, while the outward projection owns transcript
+reads from its durable frontier.
 
 In 0.3 development source, plugin `sessions.watch` inventory subscriptions share
 a demanded projection per authenticated Home, credential and optional exact

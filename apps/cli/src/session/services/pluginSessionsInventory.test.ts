@@ -34,6 +34,7 @@ import type { PluginSubagentsHostService } from '@/session/subagents/pluginSubag
 import type { HostExternalSessionsAuthorService } from '@/session/external/privateContract';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import type { SessionWatchEvent } from '@happier-dev/plugin-sdk/sessions';
+import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import type { Disposable, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -42,6 +43,8 @@ import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accou
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createPluginInvocationServiceBinding, createPluginInvocationServicesFactory } from '@/plugins/runtime/invocation/services/factory';
 import { composeSeoProjectContext } from '../../../../../packages/plugins/seo/src/projectContext';
+import { createOutwardBindingObservation } from '../../../../../packages/plugins/channels/src/outwardBindingObservation';
+import { MemoryCollection } from '../../../../../packages/plugins/channels/src/testkit/memoryCollection';
 
 const socketBoundary = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('@/api/session/sockets', async (importOriginal) => ({
@@ -1755,6 +1758,82 @@ describe('plugin sessions inventory public service boundary', () => {
     await settleLazyImports();
     expect(ordinarySocket.eventNames()).toEqual([]);
     expect(agentSocket.eventNames()).toEqual([]);
+  });
+
+  it.each([2, 20])('wakes %i Channels bindings without reading transcript pages in the shared watch', async (bindingCount) => {
+    vi.useFakeTimers();
+    const socket = createWatchSocket();
+    socketBoundary.create.mockClear().mockReturnValue(socket);
+    const sessionId = 'c' + 'b'.repeat(24);
+    let row = rawSession({ id: sessionId, active: true, latestTurnStatus: 'in_progress' });
+    const output = (seq: number) => ({
+      id: `message-${seq}`, seq, localId: null, createdAt: seq, updatedAt: seq, messageRole: 'agent',
+      content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: `Output ${seq}` } } },
+    });
+    let transcriptReads = 0;
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const request = new URL(String(url));
+      if (request.pathname === '/v1/account/encryption/currentness') {
+        return { status: 200, data: plainAccountEncryptionCurrentness };
+      }
+      if (request.pathname === `/v2/sessions/${sessionId}`) {
+        return { status: 200, data: { session: row } };
+      }
+      if (request.pathname === `/v1/sessions/${sessionId}/messages`) {
+        transcriptReads += 1;
+        const after = Number(request.searchParams.get('afterSeq') ?? 0);
+        const messages = Array.from({ length: row.seq }, (_, index) => output(index + 1))
+          .filter((message) => message.seq > after);
+        return { status: 200, data: { messages, nextAfterSeq: row.seq, hasMore: false } };
+      }
+      throw new Error(`unexpected Session watch request: ${request.pathname}`);
+    });
+    const sessions = createTestPluginSessionsInventory({
+      credentials, currentSessionId: sessionId, isCurrent: () => true,
+      fetchById: async () => row, readStoragePolicy: async () => 'optional',
+    });
+    // The test supplies only the host context services this observer uses.
+    const context = {
+      signal: new AbortController().signal,
+      services: { sessions, storage: { account: { collection: () => new MemoryCollection() } } },
+    } as unknown as BackgroundServiceContext;
+    const changed = vi.fn<(ids: readonly string[]) => void>();
+    const observation = createOutwardBindingObservation(context, changed);
+    const bindingIds = Array.from({ length: bindingCount }, (_, index) => `binding-${index}`);
+    try {
+      await Promise.all(bindingIds.map((id) => observation.observe(sessionId, id, true)));
+      await settleLazyImports();
+      expect(observation.activity(sessionId)).toBe('active');
+      const watchCount = socketBoundary.create.mock.calls.length;
+      expect(socket.listenerCount('update')).toBe(1);
+
+      changed.mockClear();
+      row = { ...row, seq: 2 };
+      socket.emit('update', { id: 'output', seq: 2, createdAt: 12,
+        body: { t: 'new-message', delivery: 'full', sid: sessionId, message: output(2) } });
+      await settleLazyImports();
+      expect(changed).toHaveBeenCalledWith(bindingIds);
+
+      changed.mockClear();
+      row = { ...row, agentStateVersion: 2 };
+      socket.emit('update', { id: 'permission', seq: 3, createdAt: 13,
+        body: { t: 'update-session', id: sessionId, agentState: { value: 'permission-request', version: 2 } } });
+      await settleLazyImports();
+      expect(changed).toHaveBeenCalledWith(bindingIds);
+
+      changed.mockClear();
+      socket.emit('disconnect', 'transport close');
+      row = { ...row, seq: 3 };
+      await vi.advanceTimersByTimeAsync(500);
+      await settleLazyImports();
+      expect(socket.connect.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(changed).toHaveBeenCalledWith(bindingIds);
+      expect({ watchCount, transcriptReads }).toEqual({ watchCount: 1, transcriptReads: 0 });
+    } finally {
+      observation.dispose();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(socket.eventNames()).toEqual([]);
   });
 
   it('catches an invalidation during a retained read and aborts a parked watch with its invocation', async () => {

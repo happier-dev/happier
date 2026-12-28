@@ -782,9 +782,10 @@ export function createPluginSessionsInventory(
       upsertSystemRecord: guardedUpsertSystemRecord,
       readSystemRecord: guardedReadSystemRecord,
       deleteSystemRecord: guardedDeleteSystemRecord,
-      watch(listener: (event: SessionEvent) => void): Disposable {
+      watch(listener: (event: SessionEvent) => void, options?: Parameters<SessionHandle['watch']>[1]): Disposable {
         assertDeclaredSessionAccess('read');
         assertGenerationCurrent();
+        const includeMessages = options?.includeMessages !== false;
         const lifetime = new AbortController();
         const signal = combineAbortSignals(params.signal, lifetime.signal);
         let source: ReturnType<typeof openSessionEventSource> | null = null;
@@ -817,13 +818,13 @@ export function createPluginSessionsInventory(
                 const session = await readAuthorizedSession(sessionId, 'read', signal);
                 if (!isWatching()) return;
                 if (session.credentials.token !== credentials.token) return;
-                const snapshot = JSON.stringify([
+                const snapshot = includeMessages ? JSON.stringify([
                   session.summary, session.raw.latestTurnId, session.raw.latestTurnStatus,
                   session.raw.latestTurnStatusObservedAt, session.raw.latestReadyEventSeq,
                   session.raw.agentStateVersion,
-                ]);
-                // Turn settlement and permission changes need not append transcript rows.
-                if (previousSnapshot !== undefined && previousSnapshot !== snapshot) {
+                ]) : undefined;
+                // A cursor-owning consumer also needs to recheck on message and reconnect wakes.
+                if (!includeMessages || (previousSnapshot !== undefined && previousSnapshot !== snapshot)) {
                   emit({ kind: 'changed', sequence: session.raw.seq, summary: session.summary });
                 }
                 previousSnapshot = snapshot;
@@ -839,8 +840,8 @@ export function createPluginSessionsInventory(
                   } });
                   previousActivity = activity;
                 }
-                let hasMore: boolean;
-                do {
+                let hasMore = includeMessages;
+                while (hasMore && isWatching()) {
                   const page = await getSessionTranscript({
                     credentials: session.credentials,
                     idOrPrefix: sessionId,
@@ -879,7 +880,7 @@ export function createPluginSessionsInventory(
                   const previousCursor = cursor;
                   if (page.nextCursor !== null) cursor = page.nextCursor;
                   hasMore = page.hasMore && cursor !== previousCursor;
-                } while (hasMore && isWatching());
+                }
               } catch (error) {
                 if (isPluginError(error) && !error.retryable) return;
                 if (readAuthenticationStatus(error) !== null) return;

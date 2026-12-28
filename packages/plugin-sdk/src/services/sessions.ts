@@ -657,7 +657,12 @@ export interface SessionHandle {
         request: SessionSystemRecordDeleteRequest,
         options?: PluginCancellationOptions,
     ): Promise<void>;
-    watch(listener: (event: SessionEvent) => void): Disposable;
+    /**
+     * By default this also follows retained message events. Set `includeMessages`
+     * to false to receive activity and a `changed` event on baseline and source
+     * wakes (including reconnect), even when the Session sequence is unchanged.
+     */
+    watch(listener: (event: SessionEvent) => void, options?: { includeMessages?: boolean }): Disposable;
     readonly auth: SessionAuthService;
     readonly permissions: SessionPermissionsService;
     readonly mcp: SessionMcpService;

@@ -40,6 +40,12 @@ if (sent.status === 'rejected') {
 (including structured message parts), and activity events. Those observed
 event shapes are not additional `send(...)` variants.
 
+In 0.3 development, consumers that read the transcript with their own cursor
+can pass `{ includeMessages: false }` as the second argument. The watch emits
+activity and a `changed` event on attachment and source wakes, including
+reconnects, without reading transcript pages. A wake can keep the same Session
+sequence.
+
 The published handle also exposes `listSystemRecords`, `upsertSystemRecord`,
 `readSystemRecord`, and `deleteSystemRecord`. Publication does not make plugin
 system records active: these operations fail closed with typed unavailable

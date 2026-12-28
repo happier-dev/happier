@@ -4589,6 +4589,11 @@ Updated Source daemons also accept earlier bare refusal replies.
 
 `SessionHandle.watch` follows committed retained transcript rows through the shared socket source and delivers complete text before advancing its reconnect frontier. Provisional stream deltas do not become retained message events. Cancellation ends the watcher; credential and plugin-occurrence checks prevent further delivery after retirement.
 
+In 0.3 development, a Session watch with `includeMessages: false` uses that
+same source and authorization. It emits activity and a `changed` event after
+the baseline and each successful wake read, even when the sequence is
+unchanged. Its consumer owns any transcript reads.
+
 In 0.3 development, bounded server transcript pages, exact-message/action-reference
 lookups and reply projections use the existing `captureReadSnapshot` owner: admit
 the request once, capture publication and content facts in that snapshot, then

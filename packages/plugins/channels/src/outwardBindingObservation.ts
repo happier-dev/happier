@@ -41,7 +41,7 @@ export function createOutwardBindingObservation(
           return;
         }
         invalidate();
-      });
+      }, { includeMessages: false });
       // Input publication can settle after the Session's transcript arrival.
       // Its producer-set Session selector wakes only the same bound consumers.
       const inputs = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION).watch({
