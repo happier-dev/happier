@@ -133,7 +133,7 @@ describe('DeploymentDefinitionDraftPage', () => {
         await act(async () => {});
         expect(screen.findAllByType(DeploymentEnvironmentDraft)).toHaveLength(1);
       });
-      return { screen, connection, targetServerId, targetUrl, accountId };
+      return { screen, connection, targetHomeId, targetServerId, targetUrl, accountId };
     }
 
     it('keeps the unsent draft mounted while the same Account is rechecked, not a loading page', async () => {
@@ -158,15 +158,36 @@ describe('DeploymentDefinitionDraftPage', () => {
       } finally { release.resolve(); reader.mockRestore(); await screen.unmount(); await connection.dispose(); }
     });
 
-    it('drops the draft when the Account signs out', async () => {
+    it('offers recovery for the explicit Home when its Account signs out and signs back in', async () => {
       const { TokenStorage } = await import('@/auth/storage/tokenStorage');
       const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
-      const { screen, connection, targetServerId, targetUrl } = await openExplicitHome('signed-out');
+      const { screen, connection, targetHomeId, targetServerId, targetUrl, accountId } = await openExplicitHome('signed-out');
       try {
         await act(async () => { await TokenStorage.removeCredentialsForServerUrl(targetUrl, { serverId: resolveServerProfileScopeIdForIdentifier(targetServerId) }); });
         await waitForHomeGovernance(async () => {
           await act(async () => {});
           expect(screen.findAllByType(DeploymentEnvironmentDraft)).toHaveLength(0);
+        });
+        expect(screen.findByTestId('project-deployments.definition-signed-out-action')).not.toBeNull();
+        expect(screen.findByTestId('project-deployments.definition.loading')).toBeNull();
+        const { Modal } = await import('@/modal');
+        await screen.pressByTestIdAsync('project-deployments.definition-signed-out-action');
+        if (router.spies.push.mock.calls.length > 0) {
+          expect(router.spies.push).toHaveBeenLastCalledWith(`/?${new URLSearchParams({ step: 'home', server: targetUrl })}`);
+        } else {
+          expect(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({
+            props: expect.objectContaining({ initialAddress: targetUrl, returnToOpener: true }),
+          }));
+        }
+        await act(async () => homes.switchAccount(targetServerId, accountId));
+        await waitForHomeGovernance(() => {
+          expect(screen.findByTestId('project-deployments.definition-signed-out-action')).toBeNull();
+          const drafts = screen.findAllByType(DeploymentEnvironmentDraft);
+          expect(drafts).toHaveLength(1);
+          expect(drafts[0]?.props.lifetime.scope).toMatchObject({
+            serverId: targetHomeId,
+            accountId,
+          });
         });
       } finally { await screen.unmount(); await connection.dispose(); }
     });

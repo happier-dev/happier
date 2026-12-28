@@ -67,7 +67,8 @@ function NativeListing(props: Props & CustomModalInjectedProps & Readonly<{
   if (listing.kind === 'loading') return <SurfaceStateCard testID={`${id}.loading`} size="line" kind="loading" title={t('common.loading')} />;
   if (listing.kind === 'unavailable') return <SurfaceStateCard testID={`${id}.failed`} size="line" kind="error"
     title={t('projects.deployments.addRefused')} diagnosticCode={listing.error}
-    action={{ label: t('common.retry'), onPress: listing.refresh }} />;
+    action={{ label: t('common.retry'), onPress: listing.refresh }}
+    secondaryAction={{ label: t('common.change'), onPress: props.onChooseTemplate, testID: `${id}.template.change` }} />;
   if (listing.kind === 'needs_review') return listing.reviewSource
     ? <DeploymentTemplateMappingCorrection source={listing.reviewSource} onReview={listing.correctMappings} testID={`${id}.mapping`} />
     : <SurfaceStateCard testID={`${id}.mapping`} size="line" kind="error" title={t('projects.deployments.addRefused')} />;

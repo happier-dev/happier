@@ -150,6 +150,9 @@ function MoveRepositoryFields(props: Props & Readonly<{ lifetime: ServerAccountS
     const continuation = result && 'continuation' in result ? result.continuation : null;
     const pullRequest = result?.kind === 'pullRequestStatus' || result?.kind === 'reviewMerged'
         ? result.pullRequest ?? continuation?.pullRequest : continuation?.pullRequest;
+    const closedPullRequest = pullRequest?.state === 'closed';
+    const back = <Item testID={`${ID}.back`} title={t('common.back')} showChevron={false} disabled={running}
+        onPress={() => props.onProgress({ result: null, captured: null })} />;
     const issue = result?.kind === 'refused' || result?.kind === 'conflict' ? result.reason
         : result?.kind === 'partial' ? result.errorCode : null;
     const retryInput = captured && result?.kind === 'partial' ? { ...captured,
@@ -232,16 +235,18 @@ function MoveRepositoryFields(props: Props & Readonly<{ lifetime: ServerAccountS
                             baseCommit: review.baseCommit, baseBranch: review.baseBranch, selectors: review.selectors });
                     }
                 }} />} />
-            <Item title={t('common.back')} showChevron={false} onPress={() => { if (!running) props.onProgress({ result: null, captured: null }); }} />
+            {back}
         </> : null}
         {pullRequest ? <Item testID={`${ID}.pullRequest`} title={pullRequest.title}
             subtitle={`${pullRequest.url}\n${t(`${COPY}.pullRequestBody`)}`}
+            detail={closedPullRequest ? t('files.sourceControlOperations.update.pullRequests.states.closed') : undefined}
             onPress={() => { void requestOpenExternalUrl(pullRequest.url); }} /> : null}
         {pullRequest && result?.kind !== 'reviewMerged' ? <>
             <Item title={t(`${COPY}.finishMove`)} showChevron={false} rightElement={<SectionActionButton
                 testID={`${ID}.continue`} title={t(`${COPY}.continue`)} icon="arrow-right" disabled={running}
                 onPress={() => { if (captured) void run({ ...captured,
                     mode: captured.pullRequestReference ? 'preview' : 'apply', ...(continuation ? { continuation } : {}) }); }} />} />
+            {closedPullRequest ? back : null}
         </> : null}
         {result?.kind === 'reviewMerged' && captured ? <>
             <SurfaceStateCard size="line" kind="warning" title={t(`${COPY}.mergedTitle`)} reason={t(`${COPY}.mergedBody`)} />

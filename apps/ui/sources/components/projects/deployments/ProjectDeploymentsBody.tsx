@@ -34,6 +34,7 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { DeploymentEnvironmentRows, SERVICES_APPS_COLUMNS_BINDING } from './DeploymentEnvironmentRows';
+import { ServicesPaging } from './ServicesViews';
 import { useCollectionRailWidth } from '@/components/ui/lists/collection/useCollectionRailWidth';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { usePageSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
@@ -737,7 +738,9 @@ const ProjectDeploymentsPage = React.memo(
               alwaysShowTitle
               description={t('projects.deployments.services.projectPurpose')}
               meta={[
-                { key: 'environments', text: t('projects.deployments.services.countEnvironmentsTotal', { count: projectEnvironments.length }) },
+                ...(collection.hasPreviousPage || collection.hasNextPage ? [] : [
+                  { key: 'environments', text: t('projects.deployments.services.countEnvironmentsTotal', { count: projectEnvironments.length }) },
+                ]),
                 ...(repository ? [{ key: 'repository', text: repository, mono: true }] : []),
               ]}
               {...(canCreate ? { primaryAction: { title: t('projects.deployments.newEnvironment'), icon: 'plus' as const,
@@ -757,6 +760,8 @@ const ProjectDeploymentsPage = React.memo(
                 columns={SERVICES_APPS_COLUMNS_BINDING}
                 testID="project-deployments.project.previewRows" accessibilityLabel={t('projects.deployments.previewsTitle')} />
             </> : null}
+            <ServicesPaging testID="project-deployments.project.paging" page={collection}
+              onNewer={collection.previousPage} onOlder={collection.nextPage} />
             {/* The agent ways are one row of the page (R12-D8), as the draft's "Ask an agent" row: Prepare its action,
                 Import a quiet second, beneath the words on a phone. */}
             {newWorkEnabled && sourceAvailable && props.lifetime ? (

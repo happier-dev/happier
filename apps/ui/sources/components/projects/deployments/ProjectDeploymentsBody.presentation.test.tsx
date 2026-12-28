@@ -267,6 +267,66 @@ describe('Environment detail in a split pane', () => {
         }
     });
 
+    it('pages the standalone Project across Previews and Environments and opens a later row', async () => {
+        const scope = { serverId: 'home', accountId: 'account-owner', projectSourceId: 'source-app' };
+        const detail = createDeploymentEnvironmentDetailV1();
+        const environment = { ...detail.environment, id: 'later-environment', projectSourceId: scope.projectSourceId };
+        const preview = { ...environment, id: 'preview-142', purpose: 'preview' as const,
+            previewTemplateEnvironmentId: environment.id, previewRepositoryId: 'repo-app',
+            previewPullRequestId: 'pr-142', previewTargetLinkId: 'link-preview' };
+        const cursors: (string | undefined)[] = [];
+        const transport: DeploymentReadTransportV1 = {
+            listEnvironments: async (_scope, query) => {
+                cursors.push(query.cursor);
+                return { ok: true, value: query.cursor === 'older' ? {
+                    items: [{ environment, title: 'Staging' }], nextCursor: null,
+                } : {
+                    items: [{ environment: preview, title: 'pr-142' }], nextCursor: 'older',
+                } };
+            },
+            readEnvironment: async () => ({ ok: true, value: detail }),
+            readReceipt: async () => ({ ok: true, value: createDeploymentReceiptDetailV1() }),
+            listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+        };
+        const controller = createDeploymentReadControllerV1({ scope, transport });
+        const screen = await renderScreen(<AccountNoticeInvestigationBoundary><ProjectDeploymentsView controller={controller}
+            demand={{ mounted: true, visible: true, focused: true }} lifetime={null} serverId={scope.serverId}
+            accountId={scope.accountId} sourceId={scope.projectSourceId} /></AccountNoticeInvestigationBoundary>);
+        const project = 'project-deployments.project';
+        const firstRow = `${project}.previewRows.row.${preview.id}`;
+        const laterRow = `${project}.environments.row.${environment.id}`;
+        const older = `${project}.paging.older`;
+        const newer = `${project}.paging.newer`;
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(firstRow)).not.toBeNull());
+            expect(screen.findByTestId(older)).not.toBeNull();
+            expect(screen.findByTestId(newer)).toBeNull();
+            expect(screen.findByTestId(laterRow)).toBeNull();
+            expect(screen.findByTestId(`${project}.header-meta`)).toBeNull();
+            expect(cursors).toEqual([undefined]);
+
+            await screen.pressByTestIdAsync(older);
+            await vi.waitFor(() => expect(screen.findByTestId(laterRow)).not.toBeNull());
+            expect(screen.findByTestId(firstRow)).toBeNull();
+            expect(screen.findByTestId(older)).toBeNull();
+            expect(screen.findByTestId(newer)).not.toBeNull();
+            expect(screen.findByTestId(`${project}.header-meta`)).toBeNull();
+            expect(cursors.at(-1)).toBe('older');
+            await screen.pressByTestIdAsync(laterRow);
+            expect(router.spies.push).toHaveBeenLastCalledWith({
+                pathname: '/deployments/[projectSourceId]',
+                params: { projectSourceId: scope.projectSourceId, serverId: scope.serverId, deploymentEnvironment: environment.id },
+            });
+
+            await screen.pressByTestIdAsync(newer);
+            await vi.waitFor(() => expect(screen.findByTestId(firstRow)).not.toBeNull());
+            expect(screen.findByTestId(laterRow)).toBeNull();
+        } finally {
+            await screen.unmount();
+            controller.retire();
+        }
+    });
+
     it.each([true, false])('excludes removed Environments from the Project list and does not request includeDeleted (live sibling %s)', async live => {
         const detail = createDeploymentEnvironmentDetailV1();
         const removed = { ...detail.environment, id: 'env-removed', deletedAtMs: 1_700_000_000_000 };

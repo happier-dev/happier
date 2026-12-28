@@ -2430,7 +2430,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
     } finally { await screen.unmount(); controller.retire(); account.dispose(); await homes.reset(); }
   });
 
-  it.each(['empty', 'capture'] as const)('authors an unseeded native preview with %s data and a localized template title through the existing intent writer', async mode => {
+  it.each(['empty', 'capture', 'replace'] as const)('saves native preview data through the existing intent writer (%s)', async mode => {
     await homes.reset();
     // The app entry initializes sync before a Saved Secret catalog consumer mounts.
     await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
@@ -2474,9 +2474,13 @@ describe('Environment → Settings: checks, backups, previews', () => {
       title: { key: 'preview.databaseTitle', fallback: 'Localized PostgreSQL template' } };
     homes.answer(serverId, '/apps.json', { body: { schemaVersion: 1, apps: [{ itemId: 'postgresql', app }] } });
     const base = createDeploymentEnvironmentDetailV1();
+    const missingVersion = '0.0.1';
     const detail = createDeploymentEnvironmentDetailV1({ environment: { ...base.environment, serverId: serverIdentityId }, content: { ...base.content,
       previewTemplate: { v: 1, enabled: true, forkPreviews: 'off', repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/shop' },
-        runtimeTargetLinkId: base.environment.runtimeTargetLinkId!, domain: null, bindingBlueprints: [], data: [] } } });
+        runtimeTargetLinkId: base.environment.runtimeTargetLinkId!, domain: null, bindingBlueprints: [], data: mode === 'replace' ? [{
+          kind: 'template', templateRef: { sourceId, itemId: 'postgresql', version: missingVersion, ref: { kind: 'version', version: missingVersion } },
+          dataExportNames: Object.keys(app.exports ?? {}),
+        }] : [] } } });
     const destination = PLUGIN_MANIFEST.contributes.backupDestinations!.find(row => row.id === 'local')!;
     const backup = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
       destinationRef: { pluginId: PLUGIN_MANIFEST.id, localId: destination.id }, occurrenceId: destination.id,
@@ -2553,20 +2557,46 @@ describe('Environment → Settings: checks, backups, previews', () => {
     try {
       expect(await settle(`${id}.data`)).not.toBeNull();
       expect(inventoryReads).toBe(0);
-      await screen.pressByTestIdAsync(`${id}.data:own`);
+      if (mode === 'replace') {
+        await screen.pressByTestIdAsync(`${id}.native.configure`);
+        expect(await settle(`${id}.native.failed-action`)).not.toBeNull();
+        const catalogReads = homes.requestsFor('/apps.json').length;
+        await screen.pressByTestIdAsync(`${id}.native.failed-action`);
+        await waitForHomeGovernance(() => {
+          expect(homes.requestsFor('/apps.json').length).toBeGreaterThan(catalogReads);
+          expect(screen.findByTestId(`${id}.native.failed-action`)).not.toBeNull();
+        });
+        expect(saved).toEqual([]);
+
+        const change = `${id}.native.template.change`;
+        expect(screen.findByTestId(change)).not.toBeNull();
+        await screen.pressByTestIdAsync(change);
+        expect(await settle(`${id}.native.picker`)).not.toBeNull();
+        const { Modal } = await import('@/modal');
+        await act(async () => Modal.hideAll());
+        expect(saved).toEqual([]);
+
+        await screen.pressByTestIdAsync(`${id}.native.configure`);
+        expect(await settle(`${id}.native.failed-action`)).not.toBeNull();
+        await screen.pressByTestIdAsync(change);
+      } else {
+        await screen.pressByTestIdAsync(`${id}.data:own`);
+      }
       expect(await settle(`${id}.native.picker`)).not.toBeNull();
       const rowId = `store.kind.app.row.app|${sourceId}|postgresql`;
       expect(await settle(rowId)).not.toBeNull();
       await screen.pressByTestIdAsync(rowId);
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(screen.getTextContent()).toContain('Localized PostgreSQL template'); });
-      if (mode === 'empty') {
+      if (mode !== 'capture') {
+        expect(saved).toEqual([]);
         expect(await settle(`${id}.native.empty.save`)).not.toBeNull();
         expect(inventoryReads).toBe(0);
         await screen.pressByTestIdAsync(`${id}.native.empty.save`);
         await vi.waitFor(() => expect(saved).toHaveLength(1));
         expect(saved[0]!.data).toEqual([{ kind: 'template', templateRef: expect.objectContaining({
           sourceId, itemId: 'postgresql', version: expect.any(String) }), dataExportNames: Object.keys(app.exports ?? {}) }]);
+        if (mode === 'replace') expect(saved[0]!.data).not.toEqual(detail.content.previewTemplate?.data);
         expect(inventoryReads).toBe(0);
         expect(homes.requests.filter(request => /\/v1\/actions\/deployments\.(templates\.instantiate|backups\.(configure|run|restore))($|\/)/.test(request.path))).toEqual([]);
         return;

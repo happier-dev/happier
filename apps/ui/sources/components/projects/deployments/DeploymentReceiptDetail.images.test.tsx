@@ -618,11 +618,16 @@ describe('Receipt → waiting for a rollback response', () => {
 });
 
 describe('Environment Build Logs', () => {
-  it('opens and retries the exact Receipt with no Environment or history reads', async () => {
+  it.each(['available after Retry', 'retained header', 'retained header after Retry'] as const)(
+    'reads the exact Receipt for Build Logs (%s)', async (scenario) => {
     const detail = createDeploymentEnvironmentDetailV1();
-    const receipt = createDeploymentReceiptDetailV1();
+    const retained = scenario !== 'available after Retry';
+    const fullReceipt = createDeploymentReceiptDetailV1();
+    const receipt = retained
+      ? { deployment: { ...fullReceipt.deployment, contentArtifactId: null }, content: null }
+      : fullReceipt;
     const reads = { environments: 0, environment: 0, history: 0, receipt: 0 };
-    let available = false;
+    let available = scenario === 'retained header';
     const controller = createDeploymentReadControllerV1({ scope, transport: {
       listEnvironments: async () => { reads.environments++; return { ok: true, value: { items: [], nextCursor: null } }; },
       readEnvironment: async () => { reads.environment++; return { ok: true, value: detail }; },
@@ -639,15 +644,21 @@ describe('Environment Build Logs', () => {
       machineNames={{}} controller={controller} deploymentId={receipt.deployment.id}
       demand={{ mounted: true, visible: true, focused: true }} readLogs={null} />);
     try {
-      await waitForTestEvent(screen.subscribe, () => screen.findByTestId('environment-logs.error-action'), node => node !== null);
-      const coldReads = { ...reads };
-      available = true;
-      await screen.pressByTestIdAsync('environment-logs.error-action');
-      await waitForTestEvent(screen.subscribe, () => screen.findByTestId('environment-logs.build'), node => node !== null);
-      expect({ coldReads, afterRetry: reads }).toEqual({
-        coldReads: { environments: 0, environment: 0, history: 0, receipt: 1 },
-        afterRetry: { environments: 0, environment: 0, history: 0, receipt: 2 },
-      });
+      const retry = !available;
+      if (retry) {
+        await waitForTestEvent(screen.subscribe, () => screen.findByTestId('environment-logs.error-action'), node => node !== null);
+        expect(reads.receipt).toBe(1);
+        available = true;
+        await screen.pressByTestIdAsync('environment-logs.error-action');
+      }
+      if (retained) {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.deployments.receipt.detailsRemoved')));
+      } else {
+        await waitForTestEvent(screen.subscribe, () => screen.findByTestId('environment-logs.build'), node => node !== null);
+      }
+      expect(screen.findByTestId('environment-logs.loading')).toBeNull();
+      expect(screen.findByTestId('environment-logs.error-action')).toBeNull();
+      expect(reads).toEqual({ environments: 0, environment: 0, history: 0, receipt: retry ? 2 : 1 });
     } finally { await screen.unmount(); controller.retire(); }
   });
 });
