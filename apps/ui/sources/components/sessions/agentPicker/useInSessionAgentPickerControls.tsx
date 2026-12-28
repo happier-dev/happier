@@ -1114,6 +1114,7 @@ export function useInSessionAgentPickerControls(
                         selectedMachineId={params.detail.machineId}
                         capabilityServerId={params.detail.capabilityServerId}
                         cwd={params.detail.cwd}
+                        includeProviderConnectedAccounts
                         // The same disclosure, told truthfully for this Session:
                         // an empty transcript has no conversation to carry, so the
                         // line keeps only the half that still holds.
