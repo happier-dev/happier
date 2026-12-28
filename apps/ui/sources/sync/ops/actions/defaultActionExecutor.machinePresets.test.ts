@@ -84,7 +84,7 @@ describe('preset Actions through the captured Home', () => {
         expect(await execute('machines.managed.list', { homeId: target.id }, context))
             .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
         expect(await execute('machines.managed.inspect', { homeId: 'srv_managed', managedId: 'retained' }, context))
-            .toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+            .toMatchObject({ ok: false, errorCode: 'account_availability_not_loaded' });
         expect(requested.filter(path => path.startsWith('/v1/machines/managed/')))
             .toEqual(['/v1/machines/managed/actions/list', '/v1/machines/managed/actions/get', '/v1/machines/managed/actions/get', '/v1/machines/managed/actions/get']);
     });

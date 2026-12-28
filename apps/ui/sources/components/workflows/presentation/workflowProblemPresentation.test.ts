@@ -172,7 +172,7 @@ describe('workflowProblemPresentation', () => {
         ['machine_isolation_sandbox_unavailable', 'machineDetailPage.isolation.outcome.unavailable'],
         ['session_holder_unavailable', 'session.startFailure.cause.session_holder_unavailable'],
         ['machine_setup_operation_unavailable', 'workflows.problem.machineSetupFailed'],
-        ['machine_setup_app_preparation_unavailable', 'workflows.problem.machineSetupFailed'],
+        ['machine_setup_app_preparation_unavailable', 'cloudComputers.appSetupUnavailable'],
         ['intent_changed', 'session.startFailure.cause.intent_changed'],
         ['committed_revision_unavailable', 'workflows.problem.committedRevisionUnavailable'],
         ['workspace_conflict', 'workflows.problem.workspaceConflict'],
