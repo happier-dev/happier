@@ -315,7 +315,9 @@ async function prepareHostRelay({ repoDir, env, signal, recoverOnly = false }) {
       // retaining the configured TLS certificate and UDP listener for QAD.
       // Tailscale Serve supplies browser-trusted TLS for forwarding.
       child = spawnProc('iroh-relay', binary, ['--dev', '--config-path', configPath], relayProcessEnvironment(env),
-        { releaseFromLauncher: true, silent: true, persistOutput: false, stdio: ['ignore', log.fd, log.fd] });
+        { releaseFromLauncher: true, silent: true, persistOutput: false, stdio: ['ignore', log.fd, log.fd],
+          // The host relay outlives the stack that starts it; it must not hold that stack's checkout.
+          cwd: paths.directory });
       await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
     } finally { await log.close(); }
     child.unref();

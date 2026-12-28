@@ -1,7 +1,7 @@
 // @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { allocateAvailableLocalhostPort } from './testkit/core/ephemeral_port.mjs';
@@ -99,6 +99,7 @@ const config=fs.readFileSync(path,'utf8');
 const port=Number(config.match(/^http_bind_addr = "127\\.0\\.0\\.1:(\\d+)"$/m)[1]);
 fs.appendFileSync(path+'.launches','started\\n');
 fs.writeFileSync(path+'.env-keys',JSON.stringify(Object.keys(process.env)));
+fs.writeFileSync(path+'.cwd',process.cwd());
 if(!args.includes('--dev') || !config.includes('enable_quic_addr_discovery = true')) process.exit(1);
 require('node:http').createServer((req,res)=> {res.setHeader('content-type','application/json');res.end(JSON.stringify({status:'ok',version:'1.1.0'}));}).listen(port,'127.0.0.1');
 ` }).binPath;
@@ -369,6 +370,19 @@ test('an owned listener and its persisted port are reused across route recovery 
   assert.equal(restarted.relay.status, 'ready', restarted.relay.reason);
   assert.equal(restarted.relay.httpsUrl, first.relay.httpsUrl);
   assert.equal((await readFile(fixture.path('home', 'iroh-relay', 'relay.toml.launches'), 'utf8')).trim(), 'started\nstarted');
+});
+
+test('the shared host relay runs in its own folder, not in the folder of the stack that started it', async t => {
+  const { fixture, env } = await hostRelayFixture(t);
+  const starter = fixture.path('starter-checkout');
+  await mkdir(starter, { recursive: true });
+  const previous = process.cwd();
+  process.chdir(starter);
+  t.after(() => process.chdir(previous));
+  const result = await prepareStackRelay({ repoDir, env });
+  assert.equal(result.relay.status, 'ready', result.relay.reason);
+  assert.equal(await realpath(await readFile(fixture.path('home', 'iroh-relay', 'relay.toml.cwd'), 'utf8')),
+    await realpath(fixture.path('home', 'iroh-relay')));
 });
 
 test('host tools status re-ensures an unexpectedly exited relay once and respects explicit stop', async t => {
