@@ -24,6 +24,11 @@ function projectDefinedPlugin(defined: ReturnType<typeof definePlugin>) {
 }
 
 describe('plugin author source module owner', () => {
+  it('resolves the installed React Native example as a manifest-only directory', async () => {
+    const directory = fileURLToPath(new URL('../../../../../packages/plugin-sdk/examples/react-native-installed/', import.meta.url));
+    await expect(resolvePluginAuthoringSource(directory)).resolves.toMatchObject({ ok: true, kind: 'manifest' });
+  });
+
   it('keeps canonical workspace candidates on source exports across edits without loading stale dist', async () => {
     const repo = await mkdtemp(join(tmpdir(), 'happier-devplug-source-workspace-'));
     const root = join(repo, 'packages/plugins/devplug');

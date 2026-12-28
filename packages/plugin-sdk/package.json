@@ -518,7 +518,7 @@
     "examples/react-native-installed/.happier-plugin/plugin.json",
     "examples/react-native-installed/package.json",
     "examples/react-native-installed/README.md",
-    "examples/react-native-installed/src/index.ts",
+    "examples/react-native-installed/src/descriptor.ts",
     "examples/react-native-installed/test/index.test.mjs",
     "examples/react-native-installed/tsconfig.json",
     "examples/react-native-installed/ui/panel.tsx",

@@ -163,7 +163,7 @@ const copyableExamples = [
     { name: 'background-indexer', sourceEntry: 'src/index.ts', ui: 'none', coldManifest: false },
     { name: 'descriptor-only', sourceEntry: 'src/descriptor.ts', ui: 'none', coldManifest: true },
     { name: 'hosted-web', sourceEntry: 'src/index.ts', ui: 'hostedWeb', coldManifest: true },
-    { name: 'react-native-installed', sourceEntry: 'src/index.ts', ui: 'reactNative', coldManifest: true },
+    { name: 'react-native-installed', sourceEntry: 'src/descriptor.ts', ui: 'reactNative', coldManifest: true },
     { name: 'projects-tasks', sourceEntry: 'src/index.ts', ui: 'reactNative', coldManifest: true },
     { name: 'react-native-dev-hot-reload', sourceEntry: 'src/index.ts', ui: 'reactNative', coldManifest: true },
     { name: 'multi-mode-fallback', sourceEntry: 'src/index.ts', ui: 'both', coldManifest: true },
