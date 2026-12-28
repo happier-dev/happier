@@ -117,6 +117,7 @@ import {
     classifyAccountServiceOAuthCallbackFailure,
     classifyOAuthProviderRejection,
     describeHomeOAuthFinalizeFailure,
+    describeHomeNotAnswering,
     describeOAuthSignInFailure,
     type AccountServiceFailureCode,
 } from '@/components/account/auth/accountServiceFailurePresentation';
@@ -138,6 +139,11 @@ type ExternalSignInFailure = Readonly<{
     restart: Href;
     retry?: HomeOAuthRetry;
 }>;
+
+/** The Home gave no answer; the sign-in can be started again from its card. */
+const describeHomeSilence = (homeUrl: string): ReturnType<typeof describeOAuthSignInFailure> => ({
+    ...describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' }), ...describeHomeNotAnswering(homeUrl),
+});
 
 const ACCOUNT_ENCRYPTION_FIRST_KEY_PURPOSE =
     'account_encryption_first_key';
@@ -569,7 +575,7 @@ function OAuthProviderReturnBody() {
                             title: describeOAuthSignInFailure({ source: 'oauth_callback', code: 'token_exchange_failed' }).title,
                             body: t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(base) }),
                             action: { kind: 'leave', label: t('common.done') },
-                        } : describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' }));
+                        } : describeHomeSilence(base));
                         return;
                     }
                 }
@@ -788,7 +794,9 @@ function OAuthProviderReturnBody() {
             } catch (error) {
                 if (signal.aborted) return;
                 if (!readHomeTransportFailure(error) && !(error instanceof ServerFetchWriteTimeoutError)) throw error;
-                await showFinalizeFailure(describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' }));
+                await showFinalizeFailure(ctx.accountContinuation
+                    ? describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' })
+                    : describeHomeSilence(ctx.serverUrl ?? getActiveServerSnapshot().serverUrl));
             } finally {
                 await closeHomeAuthenticationTransport(closeTransport);
                 setBusy(false);

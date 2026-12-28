@@ -784,7 +784,7 @@ it('offers exact Home recovery when the provider callback POST loses its connect
         serverUrl, '/v1/auth/external/github/finalize-keyless', expect.objectContaining({ method: 'POST' }),
     ));
     await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
-    expect(screen.getTextContent()).toContain(t('settingsAccount.accountServiceOAuth.errors.unavailable.title'));
+    expect(screen.getTextContent()).toContain(t('welcome.serverUnavailableTitle'));
     await screen.pressByTestIdAsync('unauth-shell-back-chevron');
     expect(router.replace).toHaveBeenCalledWith({
         pathname: '/server', params: { recoveryProfile: home.id, recoveryReturnTo: '/restore' },
@@ -819,7 +819,7 @@ it.each([
     await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
     const wrongHome = t('errors.homeIdentityMismatch', { home: 'kept-home.localhost:3033' });
     if (answers === 'nobody') {
-        expect(screen.getTextContent()).toContain(t('settingsAccount.accountServiceOAuth.errors.unavailable.title'));
+        expect(screen.getTextContent()).toContain(t('welcome.serverUnavailableTitle'));
         expect(screen.getTextContent()).not.toContain(wrongHome);
     } else {
         expect(screen.getTextContent()).toContain(wrongHome);
