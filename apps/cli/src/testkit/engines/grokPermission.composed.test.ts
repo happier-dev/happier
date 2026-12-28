@@ -234,3 +234,43 @@ it.each([
     expect(question!.allowCustom).toBe(expectedCustom);
   } finally { await session.dispose(); }
 }));
+
+it.each(['Session', 'Run'] as const)('names the tagged Grok MCP tool in a %s approval', surface => withGrokEngine(async engine => {
+  const prompt = 'Run the MCP tool named ok from the good server.';
+  const conversation = surface === 'Session'
+    ? await openSession(engine, prompt)
+    : await startRun(engine, prompt, { attached: createRunParentSession(engine) });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    // Grok 2 reports the MCP tool through a tagged wrapper in both updates and permission offers.
+    const toolCall = {
+      toolCallId: 'call_1bf9s0kpcf', kind: 'other', title: 'good__ok',
+      rawInput: { variant: 'MCPTool', tool_name: 'good__ok', tool_input: {} },
+      _meta: { 'x.ai/tool': {
+        version: 1, name: 'use_tool', kind: 'use_tool', namespace: 'grok_build', label: 'Use Tool', read_only: false,
+      } },
+    };
+    await engine.vendor.replay!([{
+      method: 'session/update', params: { sessionId: '$conversation',
+        update: { sessionUpdate: 'tool_call_update', ...toolCall, locations: [] } },
+    }]);
+    const reply = engine.vendor.requestAcpExtension!('session/request_permission', {
+      toolCall, options: options.slice(0, 3),
+    });
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1), { timeout: 15_000 });
+    const [request] = Object.values(conversation.pendingAsks);
+    expect.soft(request?.tool).toBe('mcp__good__ok');
+    expect.soft(request?.arguments).not.toHaveProperty('tool_input');
+    await conversation.answer('approved');
+    expect(await reply).toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow-once' } });
+    await engine.vendor.replay!([{
+      method: 'session/update', params: { sessionId: '$conversation',
+        update: { sessionUpdate: 'tool_call_update', ...toolCall, status: 'completed',
+          rawOutput: { type: 'MCP', tool_name: 'ok', server_name: 'good', output: { OkayOutput: 'OKTEXT' } } } },
+    }]);
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(conversation.readAppTranscriptSources().rows.flatMap(row => row.role === 'agent' ? row.content : [])
+      .find(content => content.type === 'tool-call')).toMatchObject({ name: 'mcp__good__ok' });
+  } finally { await conversation.dispose(); }
+}));
