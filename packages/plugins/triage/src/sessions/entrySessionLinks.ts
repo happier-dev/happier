@@ -98,14 +98,22 @@ export type TriageLinkEntryToSessionInputV1 = Readonly<{
     signal?: AbortSignal;
 }>;
 
-async function readLiveLink(
-    collections: LinkCollections,
-    linkTag: string,
+async function resolveLiveLink(
+    collection: LinkCollections['sessionLinks'],
+    entryRef: TriageEntryRefV1,
+    sessionId: SessionId,
     options?: PluginCancellationOptions,
-): Promise<Readonly<{ revision: number; value: CorpusSessionLinkRowV1 }> | null> {
-    const row = await collections.sessionLinks.get(linkTag, options);
-    // A deleted link reads as `null`: a plugin cannot see its own tombstone.
-    return row ? fromCorpusStoredRow<CorpusSessionLinkRowV1>(row) : null;
+) {
+    const linkTag = await deriveSessionLinkTag(collection, entryRef, sessionId, options);
+    const row = await collection.get(linkTag, options);
+    if (row !== null) return { linkTag, existing: fromCorpusStoredRow<CorpusSessionLinkRowV1>(row) } as const;
+
+    // With no exact link, the current entry may still have the original link of a merged predecessor.
+    const entryTag = await deriveSessionLinkEntryTag(collection, entryRef, options);
+    const retained = await findTriageEntrySessionLinkRecordByTagV1(collection, { entryTag, sessionId }, options);
+    return retained === null
+        ? { linkTag, entryTag, existing: null } as const
+        : { linkTag: retained.value.linkTag, existing: retained } as const;
 }
 
 export async function linkEntryToSession(
@@ -126,20 +134,10 @@ async function writeEntrySessionLink(
 ): Promise<TriageLinkEntryToSessionResultV1> {
     const { collections, entryRef, sessionId, nowMs } = input;
     const options = input.signal ? { signal: input.signal } : undefined;
-    const [linkTag, entryTag] = await Promise.all([
-        deriveSessionLinkTag(collections.sessionLinks, entryRef, sessionId, options),
-        deriveSessionLinkEntryTag(collections.sessionLinks, entryRef, options),
-    ]);
-
-    // An existing link is the same committed relationship. It keeps its
-    // original `linkedAtMs` and any retargeted current `entryRef` a merge
-    // reconciliation already wrote.
-    const [existing, retained] = await Promise.all([
-        readLiveLink(collections, linkTag, options),
-        findTriageEntrySessionLinkRecordByTagV1(collections.sessionLinks, { entryTag, sessionId }, options),
-    ]);
-    if (existing !== null) return { status: 'linked', linkTag };
-    if (retained !== null) return { status: 'linked', linkTag: retained.value.linkTag };
+    const resolved = await resolveLiveLink(collections.sessionLinks, entryRef, sessionId, options);
+    const { linkTag } = resolved;
+    if (resolved.existing !== null) return { status: 'linked', linkTag };
+    const { entryTag } = resolved;
 
     const row: CorpusSessionLinkRowV1 = {
         linkTag,
@@ -211,25 +209,7 @@ export async function unlinkEntryFromSession(
     const { collections, entryRef, sessionId } = input;
     const options = input.signal ? { signal: input.signal } : undefined;
     try {
-        let linkTag = await deriveSessionLinkTag(
-            collections.sessionLinks,
-            entryRef,
-            sessionId,
-            options,
-        );
-        let existing = await readLiveLink(collections, linkTag, options);
-        if (existing === null) {
-            const entryTag = await deriveSessionLinkEntryTag(collections.sessionLinks, entryRef, options);
-            const retained = await findTriageEntrySessionLinkRecordByTagV1(
-                collections.sessionLinks,
-                { entryTag, sessionId },
-                options,
-            );
-            if (retained !== null) {
-                linkTag = retained.value.linkTag;
-                existing = { revision: retained.revision, value: retained.value };
-            }
-        }
+        const { linkTag, existing } = await resolveLiveLink(collections.sessionLinks, entryRef, sessionId, options);
         // An already absent link is an idempotent success: a second press, or a
         // link another device removed first, leaves nothing different to say.
         if (!existing) return { status: 'unlinked', linkTag };
