@@ -61,8 +61,8 @@ function parseGitWorktreeRecords(input: {
     }
 
     const lines = input.worktreesOutput.split('\n');
-    const currentPath = input.currentWorktreePath?.trim() || null;
-    const mainPath = input.mainWorktreePath?.trim() || null;
+    const currentPath = normalizeGitPathToken(input.currentWorktreePath);
+    const mainPath = normalizeGitPathToken(input.mainWorktreePath);
     const worktrees: GitWorktreeRecord[] = [];
 
     let activePath: string | null = null;
@@ -72,7 +72,7 @@ function parseGitWorktreeRecords(input: {
     let activeHead: string | null = null;
 
     const flush = () => {
-        const path = activePath?.trim() || null;
+        const path = normalizeGitPathToken(activePath);
         if (!path) return;
         worktrees.push({
             bare: activeBare,
@@ -92,7 +92,8 @@ function parseGitWorktreeRecords(input: {
     };
 
     for (const rawLine of lines) {
-        const line = rawLine.trim();
+        // A folder name may end in a space; only a line ending is not part of it.
+        const line = rawLine.replace(/\r$/u, '');
         if (!line) {
             flush();
             continue;
