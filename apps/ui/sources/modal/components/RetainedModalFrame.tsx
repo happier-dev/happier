@@ -194,7 +194,7 @@ function RetainedPlacementSlot<TArgs>(props: Readonly<{
     const isBottomSheet = useIsBottomSheet();
     const shellDismiss = useSheetDismiss();
     const shellDismissRef = React.useRef(shellDismiss);
-    const [stableDismiss] = React.useState(() => () => { shellDismissRef.current?.(); });
+    const [stableDismiss] = React.useState(() => () => shellDismissRef.current?.());
     const dismiss = shellDismiss === null ? null : stableDismiss;
     const drag = useSheetDragHandlers();
     const scroll = usePopoverScrollSourceRef();

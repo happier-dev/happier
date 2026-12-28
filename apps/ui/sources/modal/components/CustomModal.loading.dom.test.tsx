@@ -23,6 +23,7 @@ vi.mock('react-native-keyboard-controller', async () => ({
 }));
 
 const { CustomModal } = await import('./CustomModal');
+const { useSheetDismiss } = await import('./card/sheetDragDismiss');
 const { motionTokens } = await import('@/components/ui/motion/motionTokens');
 const { setReducedMotionPreferenceOverride } = await import('@/hooks/ui/useReducedMotionPreference');
 
@@ -149,6 +150,30 @@ it.each([
         await act(async () => root.unmount());
         if (originalAnimate) Object.defineProperty(HTMLElement.prototype, 'animate', originalAnimate);
         else delete (HTMLElement.prototype as Partial<HTMLElement>).animate;
+        host.remove();
+    }
+});
+
+it('tells a phone sheet drawn by a retained body whether closing was refused, so a dragged sheet can return', async () => {
+    viewport.width = 390;
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    const close = vi.fn();
+    const guard = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    let dismiss: ReturnType<typeof useSheetDismiss> = null;
+    function Draft() { dismiss = useSheetDismiss(); return null; }
+    try {
+        await act(async () => root.render(<CustomModal visible onClose={close}
+            config={{ ...config(true), component: Draft, onDismissRequest: guard }} />));
+        let answer: unknown;
+        await act(async () => { answer = await dismiss!(); });
+        expect(answer).toBe(false);
+        expect(close).not.toHaveBeenCalled();
+        await act(async () => { answer = await dismiss!(); });
+        expect(answer).toBe(true);
+        expect(close).toHaveBeenCalledOnce();
+    } finally {
+        await act(async () => root.unmount());
         host.remove();
     }
 });
