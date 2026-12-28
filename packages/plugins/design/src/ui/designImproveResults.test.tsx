@@ -2,11 +2,13 @@
 import { act } from 'react';
 import { afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { formatWorkflowDefinitionRefV1, parseWorkflowLiteralEngineSelectionV1 } from '@happier-dev/plugin-sdk/automations';
-import { WORKFLOW_RUN_GET_ACTION_ID_V1, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditDecisionInputV1Schema, WORKFLOW_RUN_GET_ACTION_ID_V1, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 
 import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import { DesignProposalCreateResultSchema } from '../actions/designProposalContracts.js';
+import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
@@ -522,4 +524,122 @@ it('reads the Session’s models only on the first opening of the Keep improving
         await act(async () => dialog()!.querySelector<HTMLButtonElement>('button[aria-label=Close]')!.click());
     }
     expect(element.textContent).toContain('up to 3 rounds with Codex at start, reviewed by Claude Code at start');
+});
+
+it.each(['transcript', 'card'] as const)('keeps the saved drawing of a rejected round after accepting from the %s', async entry => {
+    const home = await createDesignMixFixture();
+    onTestFinished(home.dispose);
+    const { ref } = pinned('destination');
+    const sibling = { headerVersion: 2, bodyVersion: 2 };
+    const scene = home.rows.get(ref.artifactId)!;
+    home.rows.set(ref.artifactId, work('Other round drawing', pinned('destination')));
+    home.revisions.set(ref.artifactId, sibling);
+    home.advance(ref.artifactId, scene);
+    const basis = home.revisions.get(ref.artifactId)!;
+    const run = finishedRun({ ref, revision: basis, frameId, rounds: 2 });
+    const invocations = WorkflowInvocationListResultV1Schema.parse({
+        invocations: [], parentRevision: 1, invocationDetails: [
+            ...rejectedRound(1, 'Round drawing', scene, basis, false),
+            ...rejectedRound(2, 'Other round draft', scene, basis, true),
+        ],
+    });
+    const values = new Map<string, JsonValue>();
+    const deviceState: NonNullable<PluginUiHostApi['deviceState']> = async request => {
+        if (request.operation === 'update') {
+            values.set(request.key, { ...(values.get(request.key) as Record<string, JsonValue> ?? request.initial), ...request.set });
+        }
+        if (request.operation === 'write') values.set(request.key, request.value);
+        return { status: 'ready', value: values.get(request.key) ?? null };
+    };
+    await designDisplayedRevision({ deviceState }).write(ref, sibling, {
+        signal: new AbortController().signal, round: { runId, round: 2 },
+    }, 'drawn', sibling);
+    const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
+    type Listener = Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
+    let notify: Listener | undefined;
+    const executeAction = async (id: string, value: unknown) => {
+        if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return run;
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        if (id === 'ui.side_chat.list') return { status: 'ready', sessions: [], nextCursor: null };
+        if (id === DESIGN_ACTION_IDS.proposalsDecide) return home.decideProposal(CanvasEditDecisionInputV1Schema.parse(value));
+        if (id === DESIGN_ACTION_IDS.frame || id === DESIGN_ACTION_IDS.mixHandoff) return home.invoke(id, value as Parameters<typeof home.invoke>[1]);
+        return home.executeNative(id, value);
+    };
+    async function mount(proposal?: { proposal: unknown; round: unknown }) {
+        const element = document.createElement('main');
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        document.body.append(element);
+        const lifetime = new AbortController();
+        const close = () => act(async () => { lifetime.abort(); element.remove(); });
+        onTestFinished(close);
+        await act(() => mountDesignPageFixture({
+            surface: { ...(proposal ? { mount: { kind: 'page' }, target: { kind: 'app' } }
+                : { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId } }),
+                accountScope: { serverId: ref.serverId, accountId: 'requester' } },
+            ...(proposal ? { subPath: `work/${ref.artifactId}`, launchInput: proposal } : { launchInput: widget.input }),
+            signal: lifetime.signal,
+            hostApi: { executeAction, deviceState, publishCurrentUiContext: publish, openSideChat: async () => {},
+                watchCurrentUiAction: async (listener: Listener) => { notify = listener; return { dispose() {} }; },
+                readResource: async () => ({ bytes: new TextEncoder().encode(JSON.stringify(invocations)) }) },
+        }));
+        const press = async (label: string, tab = false) => {
+            const button = () => [...element.querySelectorAll('button')].find(item =>
+                (item.getAttribute('role') === 'tab') === tab && (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label);
+            await vi.waitFor(() => expect(button(), element.querySelector('#status')?.textContent ?? '').toBeDefined());
+            await act(async () => button()!.click());
+        };
+        const preview = () => element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+        return { element, press, preview, close };
+    }
+
+    const card = await mount();
+    await card.press('Round 2', true);
+    expect(card.preview()).toContain('Other round drawing');
+    await card.press('Round 1', true);
+    await card.press('Refine');
+    const drawing = home.revisions.get(ref.artifactId)!;
+    expect(drawing.bodyVersion).toBe(4);
+    const command = publish.mock.lastCall?.[0]?.commands?.find(({ command }) =>
+        command.kind === 'executeAction' && command.action === DESIGN_ACTION_IDS.proposalsCreate)?.command;
+    if (command?.kind !== 'executeAction') throw new Error('Refine did not offer Propose a change');
+    const design = home.rows.get(ref.artifactId)!;
+    const layer = Object.entries(design.frames[frameId]!.layerTree.nodes).find(([, node]) => node.kind === 'text')![0];
+    const input = { ...command.input as Record<string, JsonValue>, localId: 'refine-round',
+        rationale: 'Make the headline clearer.', operations: [{ op: 'set_text', nodeId: layer, text: 'Accepted refinement' }] };
+    const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, input) as JsonValue;
+    const proposal = DesignProposalCreateResultSchema.parse(result);
+    if (!('firstMessage' in proposal)) throw new Error('Expected a new proposal thread');
+    expect(proposal.round).toEqual({ runId, round: 1 });
+    if (entry === 'transcript') {
+        await card.close();
+        const transcript = await mount({ proposal: proposal.firstMessage.messageRef, round: proposal.round });
+        await transcript.press('Accept');
+        await transcript.close();
+    } else {
+        await act(async () => notify?.({ action: DESIGN_ACTION_IDS.proposalsCreate, input, result }));
+        await act(async () => card.element.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
+        await card.press('Accept');
+        await card.close();
+    }
+    const accepted = home.revisions.get(ref.artifactId)!;
+    expect(accepted.bodyVersion).toBe(5);
+
+    const reopened = await mount();
+    const implementsRevision = async (revision: typeof basis, text: string) => {
+        const count = home.sends.length;
+        await reopened.press('Implement');
+        expect(home.sends).toHaveLength(count + 1);
+        const [attachment] = (await home.resolveAttachment(home.sends.at(-1)!.input.attachments![0]!)).attachments;
+        const { destination, bundle } = JSON.parse(attachment!.context!);
+        expect.soft(destination).toMatchObject({ ref, revision, frameId });
+        expect.soft(Object.values(bundle.destination.frame.layerTree.nodes)).toContainEqual(expect.objectContaining({ text }));
+    };
+    expect.soft(reopened.preview()).toContain('Accepted refinement');
+    await implementsRevision(accepted, 'Accepted refinement');
+    await reopened.press('As drawn');
+    expect(reopened.preview()).toContain('Round drawing');
+    await implementsRevision(drawing, 'Round drawing');
+    await reopened.press('Round 2', true);
+    expect(reopened.preview()).toContain('Other round drawing');
+    expect(home.revisions.get(ref.artifactId)).toEqual(accepted);
 });

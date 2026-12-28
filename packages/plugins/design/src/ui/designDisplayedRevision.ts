@@ -79,7 +79,10 @@ export function designDisplayedRevision(host: Pick<PluginUiHostApi, 'deviceState
         async write(ref: CanvasNodeRefV1['ref'], revision: ArtifactRevisionV1, options: DesignRevisionReadOptions,
             showing: NonNullable<DisplayedDesignRevision['refinement']>['showing'] = 'refined', original?: ArtifactRevisionV1) {
             const { round } = options;
-            const value = { revision, showing, ...(round && original ? { original } : {}) };
+            const retained = round
+                ? original ?? (await readRun(ref, round.runId, options)).displayed(round.round, revision).original
+                : undefined;
+            const value = { revision, showing, ...(retained ? { original: retained } : {}) };
             const result = await host.deviceState?.(round
                 ? { operation: 'update', scope: 'plugin', key: runKey(ref, round.runId), initial: {}, set: { [String(round.round)]: value } }
                 : { operation: 'write', scope: 'plugin', key: revisionKey(ref), value }, options).catch(() => undefined);
