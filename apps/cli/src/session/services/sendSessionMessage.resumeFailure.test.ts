@@ -85,6 +85,7 @@ vi.mock('@/api/session/sockets', async importOriginal => {
 
 const sessionId = 'c123456789012345678901234';
 let receiverActive = false;
+let receiverArchivedAt: number | null = null;
 let receiverMetadata: Record<string, unknown> = {};
 let receiverMuteScopes: unknown[] = [];
 let muteReadAvailable = true;
@@ -98,6 +99,7 @@ const protectedSender = {
 
 beforeEach(() => {
   receiverActive = false;
+  receiverArchivedAt = null;
   receiverMetadata = {};
   receiverMuteScopes = [];
   muteReadAvailable = true;
@@ -115,7 +117,7 @@ beforeEach(() => {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
     } };
     if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: {
-      id: sessionId, seq: 1, createdAt: 1, updatedAt: 2, active: receiverActive, activeAt: 1, archivedAt: null,
+      id: sessionId, seq: 1, createdAt: 1, updatedAt: 2, active: receiverActive, activeAt: 1, archivedAt: receiverArchivedAt,
       latestTurnStatus: receiverActive ? 'in_progress' : 'completed',
       pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
       encryptionMode: 'plain', metadataVersion: 0, agentState: null, agentStateVersion: 0,
@@ -132,6 +134,38 @@ beforeEach(() => {
     if (url.endsWith('/discard')) return { status: 200, data: { ok: true } };
     throw new Error(`Unexpected HTTP request: ${url}`);
   });
+});
+
+it.each(['accepted', 'refused', 'automation'] as const)('handles a send to an archived Session (%s)', async scenario => {
+  receiverArchivedAt = 3;
+  const effects: string[] = [];
+  const previousPost = http.post.getMockImplementation();
+  http.post.mockImplementation(async (url: string, body: unknown) => {
+    if (url.endsWith('/unarchive')) {
+      effects.push('unarchive');
+      if (scenario === 'refused') return { status: 404, data: { error: 'Session not found' } };
+      receiverArchivedAt = null;
+      return { status: 200, data: { success: true, archivedAt: null } };
+    }
+    if (url.endsWith('/pending')) {
+      effects.push('pending');
+      expect(receiverArchivedAt).toBeNull();
+    }
+    return previousPost?.(url, body);
+  });
+  const result = sendSessionMessage({
+    credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId, message: 'Keep going',
+    wait: false, timeoutMs: 1000, explicitMessageSend: true, resumeInactiveSession: false,
+    requestedAction: { v: 1, kind: 'enqueue' },
+    executionAuthority: scenario === 'automation' ? 'account_automation' : 'present_user',
+  });
+  if (scenario === 'refused') {
+    await expect(result).rejects.toMatchObject({ errorCode: 'session_not_found', error: 'Session not found' });
+  } else {
+    await expect(result).resolves.toMatchObject(scenario === 'accepted' ? { ok: true, sessionId }
+      : { ok: false, code: 'session_archived' });
+  }
+  expect(effects).toEqual(scenario === 'accepted' ? ['unarchive', 'pending'] : scenario === 'refused' ? ['unarchive'] : []);
 });
 
 it('accepts the Discussion original into Machine Pending before reusing the hosting daemon local resume owner', async () => {
@@ -307,7 +341,7 @@ describe('a message send after Stop', () => {
 
   // The person's own Send lifts their Stop wherever the Session runs, from the App or from their terminal.
   it.each([
-    ...(['physical Stop', 'person Stop', 'denied Resume', 'managed guest after Start', 'managed guest while stopped', 'owned managed guest after Start', 'refused start', 'person Stop, then Open'] as const)
+    ...(['physical Stop', 'person Stop', 'denied Resume', 'managed guest after Start', 'managed guest while stopped', 'owned managed guest after Start', 'archived Session', 'archive refusal', 'refused start', 'person Stop, then Open'] as const)
       .map(scenario => ({ signIn: 'terminal' as const, scenario })),
     ...(['physical Stop', 'person Stop', 'denied Resume', 'refused start', 'person Stop, then Open'] as const).map(scenario => ({ signIn: 'account' as const, scenario })),
   ])('routes a $signIn sign-in Send through Home and the Session Resume Action after $scenario', async ({ signIn, scenario }) => {
@@ -317,9 +351,11 @@ describe('a message send after Stop', () => {
       const errorDetail = { kind: 'provider_error', providerError } as const;
       const opens = scenario === 'person Stop, then Open';
       if (opens || scenario === 'person Stop' || scenario === 'refused start') heldStop();
-      const own = scenario === 'owned managed guest after Start';
+      const archivedSend = scenario === 'archived Session' || scenario === 'archive refusal';
+      if (archivedSend) receiverArchivedAt = 3;
+      const own = archivedSend || scenario === 'owned managed guest after Start';
       const managed = own || scenario === 'managed guest after Start' || scenario === 'managed guest while stopped';
-      const reachable = scenario !== 'managed guest while stopped';
+      const reachable = !archivedSend && scenario !== 'managed guest while stopped';
       const custodianAccountId = own ? 'member' : 'custodian';
       const role = own ? 'manage' : 'use';
       receiverMetadata.lifecycleState = 'stopped';
@@ -332,7 +368,7 @@ describe('a message send after Stop', () => {
       const readSession = http.get.getMockImplementation();
       http.get.mockImplementation(async (url: string) => {
         if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
-          id: sessionId, encryptionMode: 'plain', share: null, active: false, machineId: 'machine-1',
+          id: sessionId, encryptionMode: 'plain', share: null, active: false, machineId: 'machine-1', archivedAt: receiverArchivedAt,
           metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo', claudeSessionId: 'native-1',
             runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, ...receiverMetadata }),
         }) } };
@@ -357,6 +393,12 @@ describe('a message send after Stop', () => {
       const ceilings: unknown[] = [];
       let pendingInput: unknown;
       http.post.mockImplementation(async (url: string, body: unknown, config?: { headers?: Record<string, unknown> }) => {
+        if (url.endsWith('/unarchive')) {
+          effects.push('unarchive');
+          if (scenario === 'archive refusal') return { status: 403, data: { error: 'Forbidden' } };
+          receiverArchivedAt = null;
+          return { status: 200, data: { success: true, archivedAt: null } };
+        }
         if (url.endsWith('/session.open/execution-authorization')) {
           effects.push('resume admission');
           ceilings.push(config?.headers?.[AUTHORITY_CEILING_HEADER_V1]);
@@ -419,8 +461,14 @@ describe('a message send after Stop', () => {
             readCredentialsFn: async () => credentials,
           });
           const result = stdout.json();
+          if (scenario === 'archive refusal') {
+            expect(result, JSON.stringify({ result, effects })).toMatchObject({ ok: false, error: { code: 'access_denied' } });
+            expect(effects).toEqual(['unarchive']);
+            return;
+          }
           expect(result, JSON.stringify({ result, effects })).toMatchObject({ ok: true, kind: 'session_send', data: { sessionId } });
-          expect(effects).toEqual(reachable ? ['resume admission', 'pending', 'resume dispatch'] : ['pending']);
+          expect(effects).toEqual(archivedSend ? ['unarchive', 'pending']
+            : reachable ? ['resume admission', 'pending', 'resume dispatch'] : ['pending']);
           expect(pendingInput).toMatchObject({
             targetMachineId: 'machine-1', requestedAction: { kind: 'steer_if_active' }, resumeWhenAvailable: true,
           });

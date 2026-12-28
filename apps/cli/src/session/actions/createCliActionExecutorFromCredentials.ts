@@ -2144,8 +2144,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           serverFeaturesSnapshot: await resolveServerFeaturesSnapshotForCredentials(credentials),
           ...(signal ? { signal } : {}),
         });
+        const personMessage = presentRequester && readRecord(admittedInput)?.kind !== 'notice';
         if (actionId === 'session.message.send' && (transport.ok
-          ? transport.rawSession.archivedAt != null : transport.code === 'session_not_found')) {
+          ? transport.rawSession.archivedAt != null && !personMessage : transport.code === 'session_not_found')) {
           return { context, invocation: createOneShotPatInvocation(async () => ({
             ok: true, result: rejectMissingOrArchivedSessionInputV1(),
           })) };

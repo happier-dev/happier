@@ -93,8 +93,11 @@ async function readArchiveFailure(response: Response, fallbackMessage: string): 
         return { success: false, code, message: describeManagedAcquisitionRefusal(code) ?? fallbackMessage };
     }
     const transient = readTransientAvailabilityFailure(code, { safeToRetry: true });
-    return transient ? { success: false, code: transient.code, message: transient.message }
-        : { success: false, message: message || fallbackMessage };
+    if (transient) return { success: false, code: transient.code, message: transient.message };
+    if (code === 'Forbidden') return { success: false, code: 'access_denied', message: code };
+    if (code === 'Session not found') return { success: false, code: 'session_not_found', message: code };
+    if (typeof code === 'string') return { success: false, code, message: code };
+    return { success: false, message: message || fallbackMessage };
 }
 
 export async function sessionArchiveWithServerScope(
@@ -132,10 +135,11 @@ export async function sessionArchiveWithServerScope(
 
 export async function sessionUnarchiveWithServerScope(
     sessionId: string,
-    opts?: Readonly<{ serverId?: string | null; authority?: Pick<ServerAccountRequestAuthority, 'scope' | 'request'> }>,
+    opts?: Readonly<{ serverId?: string | null; authority?: Pick<ServerAccountRequestAuthority, 'scope' | 'request'>; signal?: AbortSignal }>,
 ): Promise<SessionArchiveResponse> {
     try {
-        const request = await archiveRequestWithContext({ sessionId, serverId: opts?.serverId ?? null, authority: opts?.authority, action: 'unarchive' });
+        const request = await archiveRequestWithContext({ sessionId, serverId: opts?.serverId ?? null, authority: opts?.authority,
+            action: 'unarchive', signal: opts?.signal });
         try {
             const { response } = request;
             if (!response.ok) return await readArchiveFailure(response, 'Failed to unarchive session');

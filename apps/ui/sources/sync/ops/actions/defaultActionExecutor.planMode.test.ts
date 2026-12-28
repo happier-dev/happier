@@ -1305,6 +1305,43 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path)).toEqual([]);
     expect(outgoing.filter(request => request.method.startsWith('machine-a:'))).toEqual([]);
   });
+  it.each(['accepted', 'refused', 'automation'] as const)('handles a composer send to an archived Session (%s)', async scenario => {
+    const sessionId = `archived-send-${scenario}`;
+    const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' } as const;
+    installSession(sessionId, metadata, serverId, 1, {
+      ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, metadata }), archivedAt: 3,
+    });
+    storage.setState({ sessions: {} });
+    await answerSessionSendInputSchema();
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
+      machine: { activeAt: Date.now(), access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use',
+        resourceMode: 'plain', accessState: 'ready' } } })]);
+    homes.answer(serverId, `/v1/sessions/${sessionId}`, { body: { success: true } });
+    const baseline = createRootLayoutFeaturesResponse();
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ capabilities: {
+      ...baseline.capabilities, session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 1 } } } }) } });
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'not_found' }] } });
+    const archivePath = `/v2/sessions/${sessionId}/unarchive`;
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    homes.answer(serverId, `POST ${archivePath}`, scenario === 'refused'
+      ? { status: 403, body: { error: 'Forbidden' } }
+      : { body: { success: true, archivedAt: null } });
+    homes.answer(serverId, `POST ${pendingPath}`, { body: { requestedAction: { v: 1, kind: 'enqueue' }, pending: { localId: 'archived-draft' } } });
+    const send = { sessionId, message: 'Keep going', localId: 'archived-draft', reply: 'none' as const,
+      requestedAction: { v: 1 as const, kind: 'enqueue' as const } };
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+    const execute = createFrontDoorActionExecute(undefined, { sessionMessageAuthoringInput: () => send });
+    const result = await execute('session.message.send', { sessionId, message: send.message }, {
+      ...context(), authority: scenario === 'automation' ? 'account_automation' : 'present_user',
+    });
+    expect(result, JSON.stringify(result)).toMatchObject(scenario === 'accepted' ? { ok: true }
+      : scenario === 'refused' ? { ok: false, errorCode: 'access_denied', error: 'Forbidden' }
+        : { ok: true, result: { status: 'rejected', code: 'session_input_archived' } });
+    expect(homes.requests.filter(request => request.method === 'POST'
+      && (request.path === archivePath || request.path === pendingPath)).map(request => request.path))
+      .toEqual(scenario === 'accepted' ? [archivePath, pendingPath] : scenario === 'refused' ? [archivePath] : []);
+  });
   it('keeps attachment preflight guidance through the real wrapper and Action consumer', async () => {
     const sessionId = 'attachment-preflight';
     installSession(sessionId, { path: '/repo', machineId: 'machine-a', flavor: 'claude' });

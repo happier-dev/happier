@@ -1431,6 +1431,10 @@ export default {
           'The message is saved to Pending and the session shows as offline. A banner offers Resume, Retry or Process when online, and an account preference decides whether Happier starts the session when the machine returns.',
         ],
         [
+          'Can I send a message to an archived session?',
+          'Yes. Send restores the session from the archive and delivers your message if you have permission to unarchive it. If the Home refuses, the composer keeps your draft and shows the reason.',
+        ],
+        [
           'Does forking change the original session?',
           'No. A fork is a new session titled with “(fork 1)”. It shows the earlier conversation as read-only context under a “Forked from…” divider. The backend determines native fork, replay, or available history, and recipients of a shared session cannot fork it.',
         ],

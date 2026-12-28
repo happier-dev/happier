@@ -2036,24 +2036,26 @@ async function postArchiveMutation(params: Readonly<{
     });
   });
 
+  const refusal = readServerRefusalCode(response.data);
+  if (response.status === 403 && refusal === 'Forbidden') {
+    throw createHttpStatusError(403, 'Forbidden', 'access_denied');
+  }
   if (isAuthenticationStatus(response.status)) {
     throwAuthenticationStatusError(response.status, response.data);
   }
   if (response.status === 404) {
-    const err = new Error('Session not found');
-    (err as any).code = 'session_not_found';
-    throw err;
+    throw createHttpStatusError(404, 'Session not found', 'session_not_found');
   }
   if (response.status === 409 && params.op === 'archive') {
     const err = new Error('Cannot archive an active session');
     (err as any).code = 'session_active';
     throw err;
   }
-  if (response.status >= 500) {
+  if (response.status >= 500 && refusal !== 'team_authentication_unavailable') {
     throw Object.assign(new Error('Session archive mutation outcome is unknown'), { code: 'outcome_unknown' });
   }
   if (response.status !== 200) {
-    throw new Error(`Unexpected status from /v2/sessions/${params.sessionId}/${params.op}: ${response.status}`);
+    throwUnexpectedStatusError(path, response.status, response.data);
   }
 
   const data: unknown = response.data;

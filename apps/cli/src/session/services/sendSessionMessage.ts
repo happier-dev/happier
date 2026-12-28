@@ -4,7 +4,7 @@ import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/session
 import { SESSION_COMPUTER_OFFLINE_MESSAGE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import type { SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1,
+import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1,
   type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
 import { isApiTokenGrantRestrictedV1, isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -100,6 +100,8 @@ import {
   readSessionProjectedTurnStatus,
   type SessionTurnActivity,
 } from '@/session/query/detectSessionTurnInFlight';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { setSessionArchivedStateById } from '@/session/services/sessionArchivedStateById';
 import { fetchSessionById, fetchSessionTurnsProjection, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { SessionMessageReplyKnownPendingRequestsV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -1836,25 +1838,39 @@ export async function sendSessionMessage(
         : {}),
     };
   }
+  if (params.localId !== undefined && readPendingLocalId(params.localId) === null) {
+    throw new Error('Pending localId must not be blank');
+  }
   const { accountEncryptionCurrentness } = sessionTarget;
-  if (accountEncryptionCurrentness) params.onResolvedSessionTarget?.({ ...sessionTarget, accountEncryptionCurrentness });
   const sessionId = sessionTarget.sessionId;
   if (typeof sessionId !== 'string' || sessionId.length === 0) {
     throw new Error('Resolved session transport context is missing session id');
   }
-  const archivedAt = (sessionTarget.rawSession as { archivedAt?: unknown }).archivedAt;
-  if (archivedAt !== null && archivedAt !== undefined) {
-    return {
-      ok: false,
-      code: 'session_archived',
-      ...(params.inputAdmission
-        ? { admissionResult: rejectedProtectedInputBeforeAdmission('session_archived', 'session.message.target_lookup') }
-        : {}),
-    };
+  if (sessionTarget.rawSession.archivedAt != null) {
+    if (params.explicitMessageSend !== true || params.executionAuthority !== 'present_user'
+      || params.callerSessionId || params.informationDelivery) {
+      return {
+        ok: false,
+        code: 'session_archived',
+        ...(params.inputAdmission
+          ? { admissionResult: rejectedProtectedInputBeforeAdmission('session_archived', 'session.message.target_lookup') }
+          : {}),
+      };
+    }
+    try {
+      await setSessionArchivedStateById({ token: params.credentials.token, sessionId, archived: false, signal: params.signal });
+    } catch (error) {
+      const cancelled = cancelledBeforeAdmission(params.signal, params.inputAdmission !== undefined);
+      if (cancelled) return cancelled;
+      throw createActionExecuteFailureError({ ok: false,
+        ...normalizeActionExecutorThrownError(error, 'session.unarchive', readActionErrorCodeV1(error) ?? undefined),
+        effectAttempted: false });
+    }
+    const cancelled = cancelledBeforeAdmission(params.signal, params.inputAdmission !== undefined);
+    if (cancelled) return cancelled;
+    sessionTarget = { ...sessionTarget, rawSession: { ...sessionTarget.rawSession, archivedAt: null } };
   }
-  if (params.localId !== undefined && readPendingLocalId(params.localId) === null) {
-    throw new Error('Pending localId must not be blank');
-  }
+  if (accountEncryptionCurrentness) params.onResolvedSessionTarget?.({ ...sessionTarget, accountEncryptionCurrentness });
   let localId = readPendingLocalId(params.localId) ?? randomUUID();
   const recipient = params.recipient === undefined
     ? undefined : normalizeParticipantRecipientRoutingIdentityV1(params.recipient);

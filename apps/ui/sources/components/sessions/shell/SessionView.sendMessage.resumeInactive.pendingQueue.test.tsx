@@ -254,6 +254,7 @@ const httpWrites: HttpWrite[] = [];
 const pendingReads: string[] = [];
 const rpcCalls: RpcCall[] = [];
 let enqueueResponse: (write: HttpWrite) => Promise<Response>;
+let unarchiveResponse: () => Response;
 type ComposerSendInput = Extract<SessionMessageSendAuthoredInput, { message: string }>;
 const homeSends: Array<Readonly<{ input: ComposerSendInput; localId: string; machineId: string }>> = [];
 const homeOrigin = 'https://session-pane.test';
@@ -491,6 +492,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
                 return Response.json({ v: 1, actionId: 'machines.managed.inspect', requestId: envelope.requestId,
                     execution: { ok: true, result: { machine: managedWakeMachine } } });
             }
+            if (url.pathname === '/v2/sessions/s1/unarchive' && method === 'POST') return unarchiveResponse();
             if (url.pathname === '/v2/sessions/s1/pending/wake-message/withdraw') return Response.json({ ok: true, outcome: 'removed' });
             if (url.pathname === '/v2/sessions/s1/pending' && method === 'POST') return enqueueResponse(write);
             if (url.pathname.startsWith('/v2/sessions/s1/pending/') && method === 'PATCH') {
@@ -732,6 +734,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {} });
         clearDaemonMergedProjectionCacheForTests();
         enqueueResponse = async write => acceptedEnqueue(write);
+        unarchiveResponse = () => Response.json({ success: true, archivedAt: null });
         resumeResponse = async () => ({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE', errorMessage: 'Daemon RPC is not available' });
         loseResumeReply = null;
         guestResumeHttp = null;
@@ -2050,19 +2053,36 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('says an archived Session takes no message and keeps the draft', async () => {
+    it.each(['allowed', 'forbidden'] as const)('handles the composer draft when unarchiving is %s', async decision => {
         updateSession({ active: false, presence: 0, archivedAt: 1 });
         setMachineOnline(true);
+        const draft = 'Written to an archived Session';
+        const effects: string[] = [];
+        unarchiveResponse = () => {
+            effects.push('unarchive');
+            return decision === 'allowed' ? Response.json({ success: true, archivedAt: null })
+                : Response.json({ error: 'Forbidden' }, { status: 403 });
+        };
+        homeSendResult = localId => {
+            effects.push('send');
+            return { status: 'accepted', localId };
+        };
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
-            await changeText(screen, 'Written to an archived Session');
+            await changeText(screen, draft);
             await send(screen);
             await waitForSubmittedDraft(screen);
-            expect(modalMockState.current?.spies.alert.mock.calls.map(call => call[1]))
-                .toEqual(['session.pendingMessages.admissionRejected.archived']);
-            expect(readComposerText(findAgentInput(screen))).toBe('Written to an archived Session');
-            expect(homeSends).toEqual([]);
-            expect(pendingWrites()).toEqual([]);
+            if (decision === 'allowed') {
+                await expectHomeSend({ message: draft });
+                expect(effects).toEqual(['unarchive', 'send']);
+                expect(currentSession().archivedAt).toBeNull();
+                expect(readComposerText(findAgentInput(screen))).toBe('');
+            } else {
+                expect(effects).toEqual(['unarchive']);
+                expect(modalMockState.current?.spies.alert.mock.calls.map(call => call[1])).toContain('errors.permissionDenied');
+                expect(readComposerText(findAgentInput(screen))).toBe(draft);
+                expect(pendingWrites()).toEqual([]);
+            }
         } finally { await screen.unmount(); }
     });
 

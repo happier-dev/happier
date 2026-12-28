@@ -37,6 +37,7 @@ import { executeAccountHomeCloudAction, isActionMachineMissingAtHome, readAction
 import { randomUUID } from '@/platform/randomUUID';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { endSessionStopHold } from './endSessionStopHold';
+import { sessionUnarchiveWithServerScope } from '@/sync/ops/sessionArchive';
 import { tellSessionElsewhere } from '@/sync/ops/sessions/tellSessionsElsewhere';
 import { createUiAccountAction } from './accountActionDeps';
 import { readSessionMessageInputSchema } from './sessionMessageInputSchema';
@@ -172,7 +173,25 @@ export function createSessionMessageDelivery(params: Readonly<{
           [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: authoredInput.structuredInput,
         })
       )) return buildUnavailableSessionInputTargetFailureV1();
-      if (target.archived) return { ok: false, errorCode: 'session_input_archived', error: 'session_input_archived', effectAttempted: false };
+      const personAuthoredInApp = params.authoredInApp && actionContext.surface === 'ui' && actionContext.authority === 'present_user';
+      if (target.archived) {
+        if (!personAuthoredInApp || args.sessionInputSource) {
+          return { ok: false, errorCode: 'session_input_archived', error: 'session_input_archived', effectAttempted: false };
+        }
+        const unarchived = await sessionUnarchiveWithServerScope(sessionId, {
+          authority: { scope: account.accountLifetime.scope, request: account.request }, signal,
+        });
+        if (!unarchived.success) {
+          return { ok: false, errorCode: unarchived.code ?? 'action_failed',
+            error: unarchived.message ?? unarchived.code ?? 'action_failed', effectAttempted: false };
+        }
+        account.assertCurrent();
+        throwIfAborted(signal);
+        if (composerSubmission && !composerSubmission.isCurrent()) {
+          return { ok: false, errorCode: 'session_account_scope_retired', error: 'session_account_scope_retired', effectAttempted: false };
+        }
+        if (opened) opened = { ...opened, session: { ...opened.session, archivedAt: null } };
+      }
       if (target.runtimePlacement?.kind === 'home') {
         if (args.sessionInputSource || composerSubmission?.legacyAttachments) {
           return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.send' };
@@ -186,7 +205,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       }
       let resumedOnReplacement = false;
       const continuation = target.replacementContinuation;
-      if (opened && continuation && params.authoredInApp && actionContext.surface === 'ui' && actionContext.authority === 'present_user'
+      if (opened && continuation && personAuthoredInApp
         && homeResume !== 'queue_only' && args.requestedAction?.kind !== 'reset_start') {
         if (continuation.status === 'restricted') return refuseActionOnSessionWithoutRequesterSignInV1();
         if (continuation.status !== 'resume' || (actionContext.externalActionTarget?.kind === 'machine'
