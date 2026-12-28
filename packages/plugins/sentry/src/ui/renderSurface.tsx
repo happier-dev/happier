@@ -540,7 +540,8 @@ function TagValuesSection({
       />
     );
   }
-  if (state.rows.length === 0) {
+  if (state.rows.length === 0 && state.omittedRowCount === 0
+    && state.failure === null && state.incomplete === null && !state.canLoadMore) {
     return (
       <EmptyState
         title={text('plugins.sentry.ui.noTagValues', 'No {tag} values', { tag: tagKey })}
@@ -565,24 +566,26 @@ function TagValuesSection({
             )}
           /><TriageSourceReadFailureDetails failures={[state.failure]} /></>
         )}
-      <ItemGroup accessibilityLabel={text(
-        'plugins.sentry.ui.tagValuesLabel',
-        'Values of {tag} on this Sentry issue',
-        { tag: tagKey },
-      )}>
-        {state.rows.map((row: SentryProjectedTagValueV1) => (
-          <Item
-            key={row.value}
-            title={row.value}
-            {...(row.count === undefined
-              ? {}
-              : { subtitle: text('plugins.sentry.ui.tagDistributionTotal', '{count} event(s)', { count: formatNumber(locale, row.count, 'compact') }) })}
-            {...(row.lastSeenAtMs === undefined
-              ? {}
-              : { detail: formatTimestamp(locale, row.lastSeenAtMs, 'relative', nowMs) })}
-          />
-        ))}
-      </ItemGroup>
+      {state.rows.length > 0 && (
+        <ItemGroup accessibilityLabel={text(
+          'plugins.sentry.ui.tagValuesLabel',
+          'Values of {tag} on this Sentry issue',
+          { tag: tagKey },
+        )}>
+          {state.rows.map((row: SentryProjectedTagValueV1) => (
+            <Item
+              key={row.value}
+              title={row.value}
+              {...(row.count === undefined
+                ? {}
+                : { subtitle: text('plugins.sentry.ui.tagDistributionTotal', '{count} event(s)', { count: formatNumber(locale, row.count, 'compact') }) })}
+              {...(row.lastSeenAtMs === undefined
+                ? {}
+                : { detail: formatTimestamp(locale, row.lastSeenAtMs, 'relative', nowMs) })}
+            />
+          ))}
+        </ItemGroup>
+      )}
       <Text
         variant="micro"
         tone="neutral"
@@ -590,6 +593,15 @@ function TagValuesSection({
         fallback="{count} value(s) read."
         values={{ count: state.rows.length }}
       />
+      {state.omittedRowCount > 0 && (
+        <Text
+          variant="micro"
+          tone="neutral"
+          valueKey="plugins.sentry.ui.recordsNotShown"
+          fallback="{count} record(s) could not be shown."
+          values={{ count: state.omittedRowCount }}
+        />
+      )}
       <IncompleteWalkNotice incomplete={state.incomplete} />
       {state.canLoadMore
         ? (
