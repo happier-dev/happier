@@ -34,7 +34,7 @@ type NativeImportSelection = Readonly<{
     targetAgentLabel?: string;
     sourceMachineLabel?: string;
     onAgentCliMissing?: (presentation: NativeImportMissingCliPresentation) => void;
-    openSession(sessionId: string): void;
+    onConverted(sessionId: string): void;
 }>;
 
 export type UseExternalSessionMaterializeResult = Readonly<{
@@ -193,7 +193,7 @@ export function useExternalSessionMaterialize(
                 }
                 if ('conversion' in result && nativeImport) {
                     attempt?.receive(idempotencyKey, 'finished');
-                    nativeImport.openSession(result.conversion.sessionId);
+                    nativeImport.onConverted(result.conversion.sessionId);
                     return null;
                 }
                 if (!receipt.progress) {

@@ -1,4 +1,4 @@
-import { createDeferred, createModalModuleMock, renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createModalModuleMock, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -258,6 +258,41 @@ describe('useExternalSessionTakeover', () => {
     await harness.unmount();
   });
 
+  it.each([false, true])('opens the converted Session only if the import sheet accepts it (cancelled: %s)', async cancelled => {
+    const harness = await renderHarness({
+      externalSessionLink, status: null, refreshNow: async () => null, sessionServerId: 'server-owned',
+    });
+    const targetAgent = { pluginId: 'happier.agent.kilo', localId: 'kilo' };
+    const dialog = createDeferred<Parameters<IModal['show']>[0]>();
+    takeoverDialog.mockImplementationOnce(config => { dialog.resolve(config); return 'native-import'; });
+    const conversion = createDeferred<{ sessionId: string }>();
+    const execute = vi.fn(() => conversion.promise);
+    const openSession = vi.fn();
+    const nativeImport = { targets: [{ agent: targetAgent, title: 'Target Agent' }], execute, openSession };
+    let preflight: Promise<boolean> | undefined;
+    act(() => {
+      preflight = harness.getCurrent().requestTakeoverPreflight({ nativeImport });
+    });
+    const config = await dialog.promise;
+    const Sheet = config.component;
+    const screen = await renderScreen(<Sheet {...config.props} onClose={() => config.onRequestClose?.()} />);
+    try {
+      await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
+      expect(execute).toHaveBeenCalledWith({ agent: targetAgent, title: 'Target Agent' });
+      if (cancelled) {
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-cancel');
+        await expect(preflight).resolves.toBe(false);
+      }
+      await act(async () => { conversion.resolve({ sessionId: 'converted-session' }); });
+      expect(openSession.mock.calls).toEqual(cancelled ? [] : [['converted-session']]);
+      await expect(preflight).resolves.toBe(false);
+    } finally {
+      await act(async () => { config.onRequestClose?.(); });
+      await screen.unmount();
+      await harness.unmount();
+    }
+  });
+
   it('keeps importing available with a reason when the latest Machine status cannot continue linked', async () => {
     const unavailable = { ...status, canTakeOverDirect: false, canTakeOverPersist: false };
     const harness = await renderHarness({
@@ -265,7 +300,7 @@ describe('useExternalSessionTakeover', () => {
     });
     const targetAgent = { pluginId: 'happier.agent.codex', localId: 'codex' };
     const importOnly = vi.fn();
-    const nativeImport = { targets: [{ agent: targetAgent, title: 'Codex' }], execute: vi.fn(async () => null) };
+    const nativeImport = { targets: [{ agent: targetAgent, title: 'Codex' }], execute: vi.fn(async () => null), openSession: vi.fn() };
     chooseTakeoverOnce({ action: 'import' });
 
     await act(async () => {

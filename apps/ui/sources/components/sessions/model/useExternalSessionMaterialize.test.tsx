@@ -152,7 +152,7 @@ describe('footer materialization through the Action front door', () => {
     it('replays a signed native import for the same requester after the Session footer remounts', async () => {
         const targetAgent = { pluginId: 'happier.agent.kilo', localId: 'kilo' };
         const convertedId = 'converted-session';
-        const openSession = vi.fn();
+        const onConverted = vi.fn();
         const idempotencyKeys: string[] = [];
         await answerExternalActionAccountForHome(homes, serverId, {
             actionId, machineId, tokenEpoch: 0,
@@ -172,19 +172,19 @@ describe('footer materialization through the Action front door', () => {
         answerRpc = () => ({ ok: false, error: { code: 'not_allowed', message: 'Custodian required' } });
         const first = await mount();
         try {
-            await act(async () => { await first.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+            await act(async () => { await first.getCurrent().requestMaterialize({ targetAgent, onConverted }); });
             expect(idempotencyKeys).toHaveLength(1);
             expect(requests).toHaveLength(0);
             expect(modal.alert).toHaveBeenCalledWith(t('common.error'), t('externalSessions.operationErrorInternal'));
-            expect(openSession).not.toHaveBeenCalled();
+            expect(onConverted).not.toHaveBeenCalled();
         } finally {
             await first.unmount();
         }
 
         const remounted = await mount();
         try {
-            await act(async () => { await remounted.getCurrent().requestMaterialize({ targetAgent, openSession }); });
-            expect(openSession).toHaveBeenCalledWith(convertedId);
+            await act(async () => { await remounted.getCurrent().requestMaterialize({ targetAgent, onConverted }); });
+            expect(onConverted).toHaveBeenCalledWith(convertedId);
             expect(requests).toHaveLength(0);
         } finally {
             await remounted.unmount();
@@ -193,7 +193,7 @@ describe('footer materialization through the Action front door', () => {
 
     it('starts a new attempt on an explicit Import after the previous session opened', async () => {
         const targetAgent = { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' };
-        const openSession = vi.fn();
+        const onConverted = vi.fn();
         const convertedByKey = new Map<string, string>();
         await answerExternalActionAccountForHome(homes, serverId, {
             actionId, machineId, tokenEpoch: 0,
@@ -207,20 +207,20 @@ describe('footer materialization through the Action front door', () => {
         });
 
         const first = await mount();
-        await act(async () => { await first.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+        await act(async () => { await first.getCurrent().requestMaterialize({ targetAgent, onConverted }); });
         await first.unmount();
         const next = await mount();
-        await act(async () => { await next.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+        await act(async () => { await next.getCurrent().requestMaterialize({ targetAgent, onConverted }); });
         await next.unmount();
 
-        expect(openSession.mock.calls).toEqual([['conversion-1'], ['conversion-2']]);
+        expect(onConverted.mock.calls).toEqual([['conversion-1'], ['conversion-2']]);
         expect(requests).toHaveLength(0);
         expect(modal.confirm).not.toHaveBeenCalled();
     });
 
     it('reports the confirmed Codex no-op without opening a new Session', async () => {
         const targetAgent = { pluginId: 'happier.agent.codex', localId: 'codex' };
-        const openSession = vi.fn();
+        const onConverted = vi.fn();
         const idempotencyKeys: string[] = [];
         await answerExternalActionAccountForHome(homes, serverId, {
             actionId, machineId, tokenEpoch: 0,
@@ -233,16 +233,16 @@ describe('footer materialization through the Action front door', () => {
         });
         const hook = await mount();
         try {
-            await act(async () => { await hook.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+            await act(async () => { await hook.getCurrent().requestMaterialize({ targetAgent, onConverted }); });
             expect(modal.alert).toHaveBeenCalledWith(
                 t('common.error'), expect.stringContaining('did not create a new Session'),
             );
-            expect(openSession).not.toHaveBeenCalled();
+            expect(onConverted).not.toHaveBeenCalled();
 
-            await act(async () => { await hook.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+            await act(async () => { await hook.getCurrent().requestMaterialize({ targetAgent, onConverted }); });
             expect(new Set(idempotencyKeys).size).toBe(2);
             expect(modal.confirm).not.toHaveBeenCalled();
-            expect(openSession).not.toHaveBeenCalled();
+            expect(onConverted).not.toHaveBeenCalled();
         } finally {
             await hook.unmount();
         }
@@ -250,7 +250,7 @@ describe('footer materialization through the Action front door', () => {
 
     it.each(['alert', 'chooser'] as const)('presents the native import refusal through the %s', async (surface) => {
         const targetAgent = { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' };
-        const openSession = vi.fn();
+        const onConverted = vi.fn();
         const onAgentCliMissing = vi.fn();
         const missingCli = {
             errorCode: 'agent_cli_missing',
@@ -267,7 +267,7 @@ describe('footer materialization through the Action front door', () => {
         const hook = await mount();
         try {
             await act(async () => { await hook.getCurrent().requestMaterialize({
-                targetAgent, targetAgentLabel: 'Oh My Pi', sourceMachineLabel: 'Workshop', openSession,
+                targetAgent, targetAgentLabel: 'Oh My Pi', sourceMachineLabel: 'Workshop', onConverted,
                 ...(surface === 'chooser' ? { onAgentCliMissing } : {}),
             }); });
             if (surface === 'chooser') {
@@ -279,7 +279,7 @@ describe('footer materialization through the Action front door', () => {
             } else {
                 expect(modal.alert.mock.calls.at(-1)?.slice(0, 2)).toEqual([t('common.error'), t('machineAgents.agentNotReady')]);
             }
-            expect(openSession).not.toHaveBeenCalled();
+            expect(onConverted).not.toHaveBeenCalled();
         } finally {
             await hook.unmount();
         }
@@ -287,7 +287,7 @@ describe('footer materialization through the Action front door', () => {
 
     it('requires a new explicit confirmation before replacing an uncertain attempt', async () => {
         const targetAgent = { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' };
-        const openSession = vi.fn();
+        const onConverted = vi.fn();
         const idempotencyKeys: string[] = [];
         await answerExternalActionAccountForHome(homes, serverId, {
             actionId, machineId, tokenEpoch: 0,
@@ -301,24 +301,24 @@ describe('footer materialization through the Action front door', () => {
         });
 
         const uncertain = await mount();
-        await act(async () => { await uncertain.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+        await act(async () => { await uncertain.getCurrent().requestMaterialize({ targetAgent, onConverted }); });
         expect(idempotencyKeys).toHaveLength(1);
-        expect(openSession).not.toHaveBeenCalled();
+        expect(onConverted).not.toHaveBeenCalled();
         await uncertain.unmount();
 
         const remounted = await mount();
         try {
             modal.confirm.mockResolvedValueOnce(false);
-            await act(async () => { await remounted.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+            await act(async () => { await remounted.getCurrent().requestMaterialize({ targetAgent, onConverted }); });
             expect(modal.confirm).toHaveBeenCalledOnce();
             expect(idempotencyKeys).toHaveLength(1);
-            expect(openSession).not.toHaveBeenCalled();
+            expect(onConverted).not.toHaveBeenCalled();
 
             modal.confirm.mockResolvedValueOnce(true);
-            await act(async () => { await remounted.getCurrent().requestMaterialize({ targetAgent, openSession }); });
+            await act(async () => { await remounted.getCurrent().requestMaterialize({ targetAgent, onConverted }); });
             expect(idempotencyKeys).toHaveLength(2);
             expect(idempotencyKeys[1]).not.toBe(idempotencyKeys[0]);
-            expect(openSession).toHaveBeenCalledWith('reviewed-conversion');
+            expect(onConverted).toHaveBeenCalledWith('reviewed-conversion');
             expect(requests).toHaveLength(0);
         } finally {
             await remounted.unmount();
