@@ -1,8 +1,8 @@
 // /enterprise demos: one project, Northstar Checkout, as each role sees it (#workspace, aui.js recreations of the real
 // surfaces), and the Teams page's shared-session demo (#together). Rendered by pages/R11EnterprisePage.tsx and armed by
-// R11AgentsIsland (tabs through editorialHydrate armTabs, the session demo through teams.js mountTogether).
+// R11AgentsIsland (tabs through editorialHydrate armTabs, the session demo through mountTogether).
 import * as A from '../engines/aui.js';
-import { togetherHTML, mountTogether } from './teams.js';
+import { togetherHTML, mountTogether } from '../scenes/teams/session-demo.js';
 
 // Code: Team Sessions across the project, so people see who is fixing what before they start; #together then shows one of
 // those sessions being steered.

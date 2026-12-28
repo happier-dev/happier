@@ -56,7 +56,7 @@ export function R11AgentsIsland() {
             });
         }
 
-        // The Teams page's shared-session demo (data/teams.js togetherHTML) where /enterprise#together embeds it
+        // The Teams page's shared-session demo (scenes/teams/session-demo.js) where /enterprise#together embeds it
         if (root.querySelector('[data-ttg]')) {
             void import('../data/enterprise.js').then((m) => {
                 root.querySelectorAll<HTMLElement>('[data-ttg]').forEach((el) => m.default.mountTogether(el.parentElement ?? el));
