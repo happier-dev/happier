@@ -84,6 +84,7 @@ import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugin
 import { createOpenCodeServerRuntimeAssembly } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly';
 import { createContextFixture as createOpenCodeContextFixture } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 import { resumeBackendControllerForResumableRun } from './resumeBackendController';
+import { projectSessionProviderInputRuntimeIssue, resolveSessionProviderInputBlockReason, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 
 const TEST_BACKEND_ID = `${'test'}.${'agent'}` as never;
 
@@ -112,7 +113,7 @@ type RuntimeEvent = Parameters<NonNullable<ExecutionRunBackendController['backen
 function composeRetainedRun(admissionFailure?: 'rejected' | 'outcomeUnknown', onPublicStateUpdated?: (run: ExecutionRunPublicState) => void,
     replyTransportUnavailable = false, committedResultSidechainId = 'sidechain-1', nativeRuntime?: ExecutionRunHostRuntime, detached = false,
     pendingTransport?: Readonly<{
-        bindExecutionRunPendingInput: (binding: ExecutionRunPendingInputBinding) => import('./pending/executionRunPendingInputConsumer').ExecutionRunPendingInputPortLike;
+        bindExecutionRunPendingInput?: (binding: ExecutionRunPendingInputBinding) => import('./pending/executionRunPendingInputConsumer').ExecutionRunPendingInputPortLike;
         listExecutionRunPendingDeliveryStatuses?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session']['listExecutionRunPendingDeliveryStatuses'];
         blockExecutionRunPendingDelivery?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session']['blockExecutionRunPendingDelivery'];
     }>, sessionMetadata?: Pick<NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session'],
@@ -1902,6 +1903,16 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         let wake: (() => void) | undefined;
         // What the Home recorded for each message.
         const settled = new Map<string, 'accepted' | 'not_accepted'>();
+        let refusal: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }> | undefined;
+        const readPendingStatuses = vi.fn(async () => {
+            if (!refusal) return [];
+            const runtimeIssueV1 = projectSessionProviderInputRuntimeIssue(refusal, 1);
+            return [{
+                localId: refusal.localId, status: 'blocked',
+                deliveryStatus: { status: 'blocked', reason: resolveSessionProviderInputBlockReason(refusal),
+                    ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) },
+            }] as const;
+        }).mockRejectedValueOnce(new Error('Home unavailable'));
         const queue = (localId: string, pendingProviderAction: 'send' | 'steer') => {
             row = { role: 'user', content: { type: 'text', text: 'Look at this' }, localId,
                 authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction };
@@ -1910,6 +1921,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         };
         const { manager, internals, attachment, acceptInput, emitRuntimeEvent, transcriptPublications } = composeRetainedRun(
             undefined, undefined, false, 'sidechain-1', undefined, false, {
+                listExecutionRunPendingDeliveryStatuses: async () => [...await readPendingStatuses()],
                 bindExecutionRunPendingInput: bound => {
                     binding = bound;
                     return {
@@ -1925,6 +1937,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                             return { type: 'materialized', localId: input.localId!, seq: null, content: null };
                         },
                         observeProviderInputSettlement: async outcome => {
+                            if (outcome.kind === 'rejected_before_effect') refusal = outcome;
                             settled.set(outcome.localId, outcome.kind === 'rejected_before_effect' ? 'not_accepted' : 'accepted');
                             return true;
                         },
@@ -1955,6 +1968,28 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                     message: expect.stringContaining('This image format is not supported.') } },
             ]));
             expect(manager.get('run-1')?.status).toBe('running');
+            expect(settled.get('added-input')).toBe('not_accepted');
+            const rpc = createExecutionRunRpcActionDeps({ manager, context: { sessionId: 'session-1', cwd: '/repo' },
+                isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
+                    reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });
+            const request = { runId: 'run-1', waitForInputId: 'added-input' };
+            const abort = new AbortController();
+            const results: unknown[] = [];
+            const waiting = rpc.executionRunGet!('session-1', request, { signal: abort.signal })
+                .then(result => { results.push(result); }, error => { results.push(error); });
+            try {
+                await vi.waitFor(() => expect(results).toMatchObject([
+                    { ok: false, errorCode: 'execution_run_input_result_unavailable' },
+                ]));
+                expect(readPendingStatuses).toHaveBeenCalledOnce();
+            } finally {
+                abort.abort();
+                await waiting;
+            }
+            await expect(rpc.executionRunGet!('session-1', request)).resolves.toMatchObject({
+                ok: false, errorCode: 'provider_error',
+            });
+            expect(refused).toHaveBeenCalledOnce();
             emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'native-session', sequence: 2, emittedAtMs: 2, turnId: 'working-turn' });
             await internals.controllers.get('run-1')!.pendingHostBarrier;
             expect(JSON.stringify(transcriptPublications).split('This image format is not supported.')).toHaveLength(2);
@@ -2639,13 +2674,19 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         }
     });
 
-    it('observes a completed retained input under the same occurrence the public state exposes', async () => {
-        const { manager, attachment, emitRuntimeEvent, acceptInput } = composeRetainedRun();
+    it('observes an active retained input through a failed Home read', async () => {
+        const homeRead = createDeferred<never>();
+        const readPendingStatuses = vi.fn(() => homeRead.promise);
+        const { manager, attachment, emitRuntimeEvent, acceptInput } = composeRetainedRun(
+            undefined, undefined, false, 'sidechain-1', undefined, false,
+            { listExecutionRunPendingDeliveryStatuses: readPendingStatuses });
         try {
             await acceptInput('input-1', 'turn-1');
             let observed: unknown = 'pending';
             const waiting = manager.waitForInputTurn('run-1', 'input-1').then((value) => { observed = value; });
-            await Promise.resolve();
+            expect(readPendingStatuses).toHaveBeenCalledOnce();
+            homeRead.reject(new Error('Home unavailable'));
+            await homeRead.promise.catch(() => undefined);
             expect(observed).toBe('pending');
             emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId: 'turn-1' });
             await vi.waitFor(() => expect(observed).not.toBe('pending'), { timeout: 1_000 });
@@ -2660,6 +2701,23 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally {
             await attachment?.release();
         }
+    });
+
+    it('returns a settled retained input without reading Home', async () => {
+        const readPendingStatuses = vi.fn(async () => []);
+        const { manager, attachment, emitRuntimeEvent, acceptInput, internals } = composeRetainedRun(
+            undefined, undefined, false, 'sidechain-1', undefined, false,
+            { listExecutionRunPendingDeliveryStatuses: readPendingStatuses });
+        try {
+            await acceptInput('input-1', 'turn-1');
+            emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId: 'turn-1' });
+            await internals.controllers.get('run-1')!.pendingHostBarrier;
+            await expect(manager.waitForInputTurn('run-1', 'input-1')).resolves.toMatchObject({
+                occurrenceId: 'retained-occurrence-1',
+                turn: { inputIds: ['input-1'], state: 'completed' },
+            });
+            expect(readPendingStatuses).not.toHaveBeenCalled();
+        } finally { await attachment.release(); }
     });
 
     it('retains the cancelled retained input under the canonical occurrence when the Run is stopped', async () => runWithScmAccountScope('retained-input-fixture-account', async () => {

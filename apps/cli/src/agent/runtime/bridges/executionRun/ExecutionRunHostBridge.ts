@@ -30,6 +30,7 @@ import {
 } from './executionRunHostRuntime';
 import type {
   ExecutionRunHistoryDeleteResult,
+  ExecutionRunInputTurnWaitResult,
   ExecutionRunObservedInputTurn,
   ExecutionRunPermissionResponseBridgeResult,
   ExecutionRunPermissionCompletionInput,
@@ -3120,43 +3121,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     runId: string,
     localInputId: string,
     signal?: AbortSignal,
-  ): Promise<ExecutionRunObservedInputTurn | Readonly<{ refusedCode: string }> | null> {
-    // A refused message gets no turn: its refusal ends the wait, also one from before the wait.
-    const ended = new AbortController();
-    let refuse!: (code: string) => void;
-    const refused = new Promise<Readonly<{ refusedCode: string }>>(resolve => { refuse = refusedCode => resolve({ refusedCode }); });
-    const onRefused = (refusedRunId: string, localId: string, code: string) => {
-      if (refusedRunId === runId && localId === localInputId) refuse(code);
-    };
-    this.inputRefusalWaiters.add(onRefused);
-    try {
-      void this.readRefusedInputCode(runId, localInputId).then(code => { if (code) refuse(code); });
-      return await Promise.race([refused,
-        this.waitForSettledInputTurn(runId, localInputId, signal ? AbortSignal.any([signal, ended.signal]) : ended.signal)]);
-    } finally {
-      this.inputRefusalWaiters.delete(onRefused);
-      ended.abort();
-    }
-  }
-
-  private endWaitsForRefusedInput(runId: string, localId: string, code: string): void {
-    for (const waiter of this.inputRefusalWaiters) waiter(runId, localId, code);
-  }
-
-  /** The code on the queue row of a message this Run refused earlier. */
-  private async readRefusedInputCode(runId: string, localInputId: string): Promise<string | null> {
-    const rows = await this.sessionInteractionHost?.session.listExecutionRunPendingDeliveryStatuses?.(runId).catch(() => []) ?? [];
-    const status = rows.find(row => row.localId === localInputId)?.deliveryStatus;
-    return status?.status === 'blocked' && status.reason === 'provider_rejected_before_acceptance'
-      ? status.runtimeIssueV1?.code ?? status.reason : null;
-  }
-
-  private async waitForSettledInputTurn(runId: string, localInputId: string, signal: AbortSignal): Promise<ExecutionRunObservedInputTurn | null> {
+  ): Promise<ExecutionRunInputTurnWaitResult> {
     if (!this.runs.has(runId)) await this.recoverRetainedRun(runId);
-    const readSettledOrUnobservable = (): Readonly<{
-      settled: boolean;
-      observation: ExecutionRunObservedInputTurn | null;
-    }> => {
+    const readLocalTurn = ():
+      | Readonly<{ settled: true; observation: ExecutionRunObservedInputTurn | null }>
+      | Readonly<{ settled: false; active: boolean }> => {
       const run = this.runs.get(runId);
       if (!run) return { settled: true, observation: null };
       const controller = this.controllers.get(runId);
@@ -3173,16 +3142,55 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       // controller. A running marker/state without that process-local owner is
       // recovery evidence, not a reason to wait forever or to replay input.
       if (!controller || controller.kind !== 'backend') return { settled: true, observation: null };
-      return { settled: false, observation: null };
+      return { settled: false, active: turn?.state === 'active' };
     };
-    while (true) {
-      const current = readSettledOrUnobservable();
-      if (current.settled) return current.observation;
-      const wait = this.waitForRunStateChange(runId, signal);
-      const afterRegistration = readSettledOrUnobservable();
-      if (afterRegistration.settled) this.emitPublicStateUpdated(runId);
-      await wait;
+
+    const initial = readLocalTurn();
+    if (initial.settled) return initial.observation;
+
+    // A refused message gets no turn. Observe both a new refusal and one already on Home.
+    const ended = new AbortController();
+    const waitSignal = signal ? AbortSignal.any([signal, ended.signal]) : ended.signal;
+    let refuse!: (code: string) => void;
+    const refused = new Promise<Readonly<{ refusedCode: string }>>(resolve => { refuse = refusedCode => resolve({ refusedCode }); });
+    const onRefused = (refusedRunId: string, localId: string, code: string) => {
+      if (refusedRunId === runId && localId === localInputId) refuse(code);
+    };
+    const waitForLocalTurn = async () => {
+      while (true) {
+        const current = readLocalTurn();
+        if (current.settled) return current.observation;
+        const wait = this.waitForRunStateChange(runId, waitSignal);
+        if (readLocalTurn().settled) this.emitPublicStateUpdated(runId);
+        await wait;
+      }
+    };
+    this.inputRefusalWaiters.add(onRefused);
+    try {
+      const priorRefusal = this.readRefusedInputCode(runId, localInputId).then(
+        code => code ? { refusedCode: code } : refused,
+        () => {
+          const current = readLocalTurn();
+          return initial.active || current.settled || current.active ? refused : { unavailable: true } as const;
+        },
+      );
+      return await Promise.race([refused, waitForLocalTurn(), priorRefusal]);
+    } finally {
+      this.inputRefusalWaiters.delete(onRefused);
+      ended.abort();
     }
+  }
+
+  private endWaitsForRefusedInput(runId: string, localId: string, code: string): void {
+    for (const waiter of this.inputRefusalWaiters) waiter(runId, localId, code);
+  }
+
+  /** The code on the queue row of a message this Run refused earlier. */
+  private async readRefusedInputCode(runId: string, localInputId: string): Promise<string | null> {
+    const rows = await this.sessionInteractionHost?.session.listExecutionRunPendingDeliveryStatuses?.(runId) ?? [];
+    const status = rows.find(row => row.localId === localInputId)?.deliveryStatus;
+    return status?.status === 'blocked' && status.reason === 'provider_rejected_before_acceptance'
+      ? status.runtimeIssueV1?.code ?? status.reason : null;
   }
 
   private projectInputTurns(

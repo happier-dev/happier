@@ -17,6 +17,11 @@ export type ExecutionRunObservedInputTurn = Readonly<{
   turn: ExecutionRunInputTurnV1;
 }>;
 
+export type ExecutionRunInputTurnWaitResult = ExecutionRunObservedInputTurn
+  | Readonly<{ refusedCode: string }>
+  | Readonly<{ unavailable: true }>
+  | null;
+
 export type ExecutionRunHistoryDeleteResult =
   | Readonly<{ success: true }>
   | Readonly<{ ok: false; errorCode: 'session_absent' | 'session_active'; error: string }>;
@@ -92,7 +97,7 @@ export interface ExecutionRunHostBridgeContract {
     runId: string,
     localInputId: string,
     signal?: AbortSignal,
-  ): Promise<ExecutionRunObservedInputTurn | Readonly<{ refusedCode: string }> | null>;
+  ): Promise<ExecutionRunInputTurnWaitResult>;
   rebindWorkflowInputPermissionRequestStore(runId: string, params: Readonly<{
     workflowRunId: string;
     localInputId: string;

@@ -4041,9 +4041,11 @@ message to it. `execution.run.send` returns that refusal at once, for example
 `permission_mode_not_granted`, so there is no input to wait for.
 `session.message.send` to a Session's Run answers `accepted` when the message is
 handed over, before that decision. With `reply: 'wait'` it returns
-`status: 'failed'` and names the cause in `runtimeIssueV1.code`. Reading or
-waiting for the Run doesn't name a refused message; a wait with
-`waitForInputId` ends with its code.
+`status: 'failed'` and names the cause in `runtimeIssueV1.code`. Use
+`execution.run.get` with `waitForInputId` to read a refusal for that exact
+message. If the input is unknown to the running computer and its Home lookup
+fails, the wait returns `execution_run_input_result_unavailable`. Repeat the
+wait with the same Run ID and input ID when the Home is reachable.
 
 In 0.3 development, `execution.run.start` with `waitForCompletion` returns the
 admitted Run handle even when the observation expires. A client deadline with

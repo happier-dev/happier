@@ -1109,6 +1109,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const observedInputTurn = parsed.waitForInputId
         ? await params.manager.waitForInputTurn(parsed.runId, parsed.waitForInputId, opts?.signal)
         : null;
+      if (observedInputTurn && 'unavailable' in observedInputTurn) {
+        return { ok: false, errorCode: 'execution_run_input_result_unavailable',
+          error: 'Could not check the result of this message. Try waiting for it again.' };
+      }
       if (observedInputTurn && 'refusedCode' in observedInputTurn) {
         return { ok: false, errorCode: observedInputTurn.refusedCode, error: `The Run didn't take this message: ${observedInputTurn.refusedCode}` };
       }
