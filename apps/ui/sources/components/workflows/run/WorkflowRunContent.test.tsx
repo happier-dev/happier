@@ -5005,6 +5005,8 @@ describe('WorkflowRunContent', () => {
       await screen.pressByTestIdAsync('workflow-run-overflow');
       await layoutPopoverContent(screen);
       await screen.pressByTestIdAsync('workflow-run-run-again');
+      // The menu closes first and runs the action one macrotask later.
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
       expect(replay).toHaveBeenCalledOnce();
     });
   });
