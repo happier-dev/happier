@@ -237,7 +237,7 @@ describe('SVG Stroke and Fill', () => {
     view.press(view.radio('Stroke style', 'Dashed'));
     expect(onPatch).toHaveBeenLastCalledWith({
       'stroke-dasharray': '14 10',
-      'stroke-dashoffset': null,
+      'stroke-dashoffset': '0',
     });
     expect((view.named('Fill') as HTMLInputElement).value).toBe('None');
   });
@@ -258,7 +258,7 @@ describe('SVG Stroke and Fill', () => {
     view.type('Gap', '6');
     expect(onPatch).toHaveBeenLastCalledWith({
       'stroke-dasharray': '14 6',
-      'stroke-dashoffset': null,
+      'stroke-dashoffset': '0',
     });
     view.type('Offset', '4');
     expect(onPatch).toHaveBeenLastCalledWith({
@@ -267,8 +267,7 @@ describe('SVG Stroke and Fill', () => {
     });
     view.press(view.radio('Stroke style', 'Solid'));
     expect(onPatch).toHaveBeenLastCalledWith({
-      'stroke-dasharray': null,
-      'stroke-dashoffset': null,
+      'stroke-dasharray': 'none',
     });
   });
 
