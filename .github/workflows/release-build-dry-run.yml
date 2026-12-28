@@ -122,3 +122,23 @@ jobs:
             ' "$archive"
             echo "started: $archive"
           done
+      # The Mac Server uses the SQLite of macOS, which is older than ours: a query can fail in a Home that starts.
+      - name: Sign in to a new Home and list its plugins (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/mac-home"
+          mkdir -p "$work"
+          tar -xzf dist/release-assets/server/happier-server-v"$CLI_VERSION"-"$CLI_TARGET".tar.gz -C "$work" --strip-components 1
+          # The sign-in script makes an Account without encryption.
+          HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=optional HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE=plain \
+            PORT=43117 METRICS_PORT=0 HAPPIER_SERVER_LIGHT_DATA_DIR="$work/data" "$work/happier-server" > "$work/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; tail -n 60 "$work/server.log"' EXIT
+          home=http://127.0.0.1:43117
+          curl --silent --fail --retry 120 --retry-delay 1 --retry-all-errors --output /dev/null "$home/ready"
+          node scripts/pipeline/testing/create-auth-credentials.mjs --server-url "$home" --home-dir "$work/signed-in"
+          token="$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).token' "$work/signed-in/access.key")"
+          curl --silent --show-error --fail-with-body --header "Authorization: Bearer $token" \
+            --json '{}' "$home/v1/plugins/availability/intents/list"
