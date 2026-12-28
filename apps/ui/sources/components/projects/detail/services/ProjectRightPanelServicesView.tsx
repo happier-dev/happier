@@ -7,6 +7,7 @@ import { createProjectServicePlacementRenderer } from './ProjectServicePlacement
 import { isProjectServiceTargetFromSource } from './projectServiceSource';
 import { ProjectServicePlacementObservationProvider } from './projectServicePlacementObservation';
 import { ServerFolderUnavailableState } from '@/components/projects/ServerFolderUnavailableState';
+import { useOptionalProjectPageCatalog } from '@/components/projects/navigation/useProjectPageCatalog';
 import { useProjectDefinitionInspection } from '@/components/projects/projectSetup/useProjectDefinitionInspection';
 import { describeProjectCommandSource, findProjectInvocation } from '@/components/projects/projectSetup/projectScriptPresentation';
 import type { DescribeServiceDeclaration } from '@/sync/domains/local/services/serviceRow';
@@ -44,6 +45,7 @@ export type ProjectRightPanelServicesViewProps = Readonly<{
 }>;
 
 export function ProjectRightPanelServicesView(props: ProjectRightPanelServicesViewProps = {}): React.ReactElement {
+    const catalog = useOptionalProjectPageCatalog();
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId ?? '');
     const workspace = React.useMemo<WorkspaceAddressV1 | null>(() => props.serverId && props.machineId && props.workspaceRefId && props.workspaceRoot
         ? { serverId: props.serverId, machineId: props.machineId, workspaceId: props.workspaceRefId, rootPath: props.workspaceRoot } : null,
@@ -85,6 +87,7 @@ export function ProjectRightPanelServicesView(props: ProjectRightPanelServicesVi
                 serverId={props.serverId}
                 workspaceRoot={props.workspaceRoot}
                 workspaceRefId={props.workspaceRefId}
+                projectContext={catalog?.context}
                 scope="workspace"
                 inventoryState={props.inventoryState}
                 launcherState={props.launcherState}

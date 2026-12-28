@@ -39,6 +39,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { useProjectContext } from '@/components/projects/useProjectContext';
+import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
 import { readPluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
@@ -69,6 +70,8 @@ export type LocalServicesSurfaceHostProps = Readonly<{
     /** Session-less project scoping by repo root (raw; canonicalized at the daemon boundary). */
     workspaceRoot?: string | null;
     workspaceRefId?: string | null;
+    /** The Project catalogue's context, including its resolved checkout when available. */
+    projectContext?: ProjectWidgetAreaContextV1;
     /** Initial scope; defaults to 'workspace'. The toggle mutates local scope state. */
     scope?: 'workspace' | 'machine';
     inventoryState?: LocalServiceInventoryState;
@@ -171,10 +174,12 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
 
     // The Project and its admitted checkout, read once: the Services panel's plugin surfaces (the Workbench mount's
     // Worktree scope) and this page's capture views are about the same checkout.
-    const projectRef = useProjectAccountWorkspaceRef(sessionId ? null : workspaceRefId, serverId ?? undefined);
-    const projectContext = useProjectContext(sessionId
+    const projectRef = useProjectAccountWorkspaceRef(sessionId || props.projectContext ? null : workspaceRefId, serverId ?? undefined);
+    const fallbackProjectContext = useProjectContext(sessionId
         ? { sessionId, serverId: serverId ?? sessionWorkspace?.serverId ?? '' }
-        : { serverId: serverId ?? projectRef?.serverId ?? '', projectRef, activeCheckout: projectRef });
+        : { serverId: serverId ?? projectRef?.serverId ?? '', projectRef, activeCheckout: projectRef,
+            ...(props.projectContext ? { accountLifetime: null } : {}) });
+    const projectContext = props.projectContext ?? fallbackProjectContext;
     const projectKey = projectContext.target?.projectKey ?? null;
     const checkout = projectContext.target?.checkout ?? null;
     // Capture is offered where this Machine's Telemetry declares its capture Resource for the checkout's Project.
