@@ -8921,7 +8921,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.draftWithAgent": "用智能体起草",
   "plugins.seo.ui.draftsOnePullRequestIn": "在 {projectName} 中起草一个拉取请求",
   "plugins.seo.ui.duplicates": "重复项",
-  "plugins.seo.ui.eachDeployStartsACrawl": "每次部署都会启动一次抓取。",
+  "plugins.seo.ui.eachDeployStartsACrawl": "已设为每次部署后抓取。",
   "plugins.seo.ui.eachPlaceReadsTheSame": "每处读取的词都相同。目标页面按站点设置，因此两个站点可以将同一个词指向不同页面。",
   "plugins.seo.ui.eachSearchUsesCreditsFrom": "每次搜索都会使用所选 DataForSEO 账户的额度。运行前 Happier 会询问你。",
   "plugins.seo.ui.easyUnder": "容易，低于 {limit}",

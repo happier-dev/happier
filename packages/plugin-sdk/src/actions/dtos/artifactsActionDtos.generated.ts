@@ -75,11 +75,13 @@ export type ArtifactsActionInputById = {
         expectedRevision: ActionDtoShape_968a7793d24a089b;
         header: Record<string, unknown>;
         body: string;
+        restoredFromBodyVersion?: number | undefined;
     } | {
         artifactId: string;
         uploadPath: string;
         expectedRevision: ActionDtoShape_968a7793d24a089b;
         header: Record<string, unknown>;
+        restoredFromBodyVersion?: number | undefined;
         mime?: string | undefined;
     } | {
         expectedRevision: ActionDtoShape_968a7793d24a089b;
@@ -90,6 +92,7 @@ export type ArtifactsActionInputById = {
         header: Record<string, unknown>;
         uploadHandle: string;
         artifactId: string;
+        restoredFromBodyVersion?: number | undefined;
     };
     readonly "artifact.delete": {
         artifactId: string;

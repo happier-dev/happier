@@ -8921,7 +8921,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.draftWithAgent": "Prepara una bozza con un agente",
   "plugins.seo.ui.draftsOnePullRequestIn": "Prepara una pull request in {projectName}",
   "plugins.seo.ui.duplicates": "Duplicati",
-  "plugins.seo.ui.eachDeployStartsACrawl": "Ogni deploy avvia una scansione.",
+  "plugins.seo.ui.eachDeployStartsACrawl": "Impostato per la scansione dopo ogni deploy.",
   "plugins.seo.ui.eachPlaceReadsTheSame": "Ogni posto legge le stesse parole. Le pagine di destinazione si impostano per sito, quindi due siti possono puntare una parola a pagine diverse.",
   "plugins.seo.ui.eachSearchUsesCreditsFrom": "Ogni ricerca usa crediti dell’account DataForSEO selezionato. Happier ti chiede prima di avviarla.",
   "plugins.seo.ui.easyUnder": "Facile, sotto {limit}",

@@ -8921,7 +8921,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.draftWithAgent": "用代理草擬",
   "plugins.seo.ui.draftsOnePullRequestIn": "在 {projectName} 中草擬一個拉取請求",
   "plugins.seo.ui.duplicates": "重複項目",
-  "plugins.seo.ui.eachDeployStartsACrawl": "每次部署都會啟動一次爬取。",
+  "plugins.seo.ui.eachDeployStartsACrawl": "已設為每次部署後爬取。",
   "plugins.seo.ui.eachPlaceReadsTheSame": "每處讀取的字詞都相同。目標頁面依網站設定，因此兩個網站可以將同一個字詞指向不同頁面。",
   "plugins.seo.ui.eachSearchUsesCreditsFrom": "每次搜尋都會使用所選 DataForSEO 帳號的點數。執行前 Happier 會詢問你。",
   "plugins.seo.ui.easyUnder": "容易，低於 {limit}",
