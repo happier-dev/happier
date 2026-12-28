@@ -19,6 +19,7 @@ import {
     type DedicatedDaemonBootstrapExec,
     type RemoteCliInstallation,
     type RemoteSelfDownloadFirstPartyInstallPlan,
+    normalizeRemoteBootstrapCliJsonResult,
 } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 
 import type { NativeSshModule } from '@happier-dev/ssh-native';
@@ -401,10 +402,7 @@ function normalizeNativeRemoteCommandResult(output: unknown, label: string): Rea
     const record = readRecord(output);
     if (typeof record.ok === 'boolean') {
         if (label === 'auth.status' && record.ok === false) {
-            return {
-                ok: true,
-                data: { authenticated: false },
-            };
+            return normalizeRemoteBootstrapCliJsonResult(record, true);
         }
         return {
             ok: record.ok,

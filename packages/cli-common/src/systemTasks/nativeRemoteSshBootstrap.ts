@@ -41,6 +41,7 @@ export {
 export {
   createOpenSshHappierJsonExecutor,
 } from './executors/openSshHappierJsonExecutor.js';
+export { normalizeRemoteBootstrapCliJsonResult } from './executors/remoteEnrollMachineFlowExecutor.js';
 export {
   installRemoteCli,
   type RemoteCliInstallation,
