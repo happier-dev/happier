@@ -27,7 +27,7 @@ import {
 import { putSessionUnderLead } from '@/components/sessions/work/putSessionUnderLead';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { SessionSection } from '@/sync/domains/session/organization/sections';
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { resolveSessionListSessionRowDragPolicy } from '@/sync/domains/session/listing/sessionListLayout';
 import {
     type SessionOrganizationMutationScope,
@@ -44,7 +44,11 @@ import type { SessionListDragSnapshot } from './drag/_types';
 import { buildSessionListDragSource } from './drop-resolution/buildSessionListDragSource';
 import { buildSessionListTreeRows } from './drop-resolution/buildSessionListTreeRows';
 import { treeRowId } from './drop-resolution/treeRowId';
-import { SESSION_LIST_SUPPORTING_SECTIONS_NODE } from './sessionListVirtualizedNodes';
+import {
+    findSessionListVirtualizedOccurrenceIndex,
+    SESSION_LIST_SUPPORTING_SECTIONS_NODE,
+    type SessionListVirtualizedNode,
+} from './sessionListVirtualizedNodes';
 import {
     buildSessionListKeyboardMoveResult,
     type SessionListKeyboardMoveDirection,
@@ -110,6 +114,7 @@ export type UseSessionListRowInteractionsInput = Readonly<{
     setSessionTagsForKey: (sessionKey: string, tags: readonly string[], mode: SessionTagLabelMode) => void;
     scrollToOffset?: (offsetY: number) => void;
     scrollToIndex?: (index: number) => void;
+    getDisplayedNodes?: () => readonly SessionListVirtualizedNode[];
 }>;
 
 type DragGeometryRefresh = {
@@ -487,8 +492,12 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
             if (!row) {
                 const target = snapshot.topology.rowMetadataById.get(visual.targetId);
                 if (target && keyboardScrollTargetRef.current !== visual.targetId) {
-                    keyboardScrollTargetRef.current = visual.targetId;
-                    input.scrollToIndex?.(target.itemIndex);
+                    const index = findSessionListVirtualizedOccurrenceIndex(input.getDisplayedNodes?.() ?? [],
+                        buildSessionListIndexNodeId(target.item));
+                    if (index >= 0) {
+                        keyboardScrollTargetRef.current = visual.targetId;
+                        input.scrollToIndex?.(index);
+                    }
                 }
                 return { kind: 'none' };
             }
@@ -525,6 +534,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
 
     const stagedMove = useSessionListStagedMove({
         getTree: () => latestTreeRef.current,
+        getDisplayedNodes: input.getDisplayedNodes,
         foldersFeatureEnabled: input.folderActionsEnabled,
         beginCarry: (snapshot, mode) => {
             const carry = entityDragDrop.beginCarry(snapshot, mode);

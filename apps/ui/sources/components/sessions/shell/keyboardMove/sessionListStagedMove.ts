@@ -5,6 +5,7 @@ import {
 } from '@/components/ui/treeDragDrop/treeStagedMove';
 export type { SessionListStagedMoveState, SessionListStagedPlace };
 import type { SessionListFolderAssignmentDestination } from '../drag/_types';
+import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
 
 import type {
     SessionListTreeDragSource,
@@ -20,7 +21,11 @@ import type {
  * the same domain resolver that admits a pointer drop admits or refuses it, and the docked release
  * preview says which.
  */
-type Input = Readonly<{ tree: SessionListTreeModel; source: SessionListTreeDragSource }>;
+type Input = Readonly<{
+    tree: SessionListTreeModel;
+    source: SessionListTreeDragSource;
+    displayedIds?: ReadonlySet<string>;
+}>;
 
 function candidateRows(input: Input): SessionListTreeRowMetadata[] {
     const sourceMetadata = input.source.metadata as SessionListTreeRowMetadata;
@@ -28,6 +33,7 @@ function candidateRows(input: Input): SessionListTreeRowMetadata[] {
         .filter((row) => row.rowId !== input.source.id
             && !input.source.excludedDescendantIds.has(row.rowId)
             && row.kind !== 'workspace-root'
+            && (input.displayedIds?.has(buildSessionListIndexNodeId(row.item)) ?? true)
             && (sourceMetadata.kind !== 'folder' || row.kind === 'folder')
             && row.serverId === sourceMetadata.serverId
             && !(sourceMetadata.kind === 'session' && row.kind === 'session' && row.sessionId === sourceMetadata.sessionId))

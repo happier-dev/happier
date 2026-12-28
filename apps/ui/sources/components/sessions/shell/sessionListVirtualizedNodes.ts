@@ -21,6 +21,12 @@ export type SessionListVirtualizedNode = Readonly<{
     treeLevel?: number;
 }>;
 
+export function findSessionListVirtualizedOccurrenceIndex(
+    nodes: readonly SessionListVirtualizedNode[], occurrenceId: string,
+): number {
+    return nodes.findIndex(node => node.id === occurrenceId);
+}
+
 /** Admitted source rows carry just the placement facts the Session list needs. */
 export type MixedWorkVirtualizedRows = Readonly<{
     entries: readonly Readonly<{

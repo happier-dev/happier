@@ -257,7 +257,7 @@ import {
     SESSION_LIST_FILTERED_NO_RESULTS_MESSAGE_KEY,
     type SessionListVirtualizedNode,
 } from './sessionListVirtualizedContent';
-import type { MixedWorkVirtualizedRows } from './sessionListVirtualizedNodes';
+import { findSessionListVirtualizedOccurrenceIndex, type MixedWorkVirtualizedRows } from './sessionListVirtualizedNodes';
 import {
     buildSessionListRowStorePriorityKeys,
     resolveSessionListRowStoreScopeKey,
@@ -1511,6 +1511,7 @@ export function useSessionListViewStateFromPaneState(
         pinnedKeySet: orderingPersistenceState.pinnedKeySet,
         setSessionPinForKey: setSessionPinForSessionKey,
         setSessionTagsForKey: setSessionTagsForSessionKey,
+        getDisplayedNodes: () => virtualizedNodesRef.current,
         scrollToOffset: scrollToTreeOffset,
         scrollToIndex: index => scrollToRetainedIndex({ index, animated: true, viewPosition: 0.5 }),
     });
@@ -2509,7 +2510,7 @@ export function useSessionListViewStateFromPaneState(
         // Presentation cells (Drafts/Scheduled and Older sessions) also occupy
         // virtualized indices; navigation indices address the domain rows.
         const occurrenceKey = buildSessionListIndexNodeId(item);
-        const nodeIndex = virtualizedNodesRef.current.findIndex(node => node.id === occurrenceKey);
+        const nodeIndex = findSessionListVirtualizedOccurrenceIndex(virtualizedNodesRef.current, occurrenceKey);
         if (nodeIndex < 0) return;
         void virtualizedListRef.current?.scrollToIndex({ index: nodeIndex, animated: false });
     }, [virtualizedProjection.navigationItems]);

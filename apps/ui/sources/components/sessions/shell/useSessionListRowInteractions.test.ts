@@ -8,7 +8,8 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { buildSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { OLDER_SESSION_AGE_MS, projectOlderSessionRows } from '@/sync/domains/session/listing/nestSessionListReports';
 import type { UseSessionListRowInteractionsInput } from './useSessionListRowInteractions';
 import { treeRowId } from './drop-resolution/treeRowId';
 import { useEntityDragDomBinding } from '@/components/ui/treeDragDrop/useEntityDragDomBinding';
@@ -28,6 +29,7 @@ import { buildSessionOrganizationListViewStateForServers } from '@/sync/domains/
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { useFrozenSessionListItemsDuringDrag } from './drag/useFrozenSessionListItemsDuringDrag';
 import { SESSION_LIST_SUPPORTING_SECTIONS_NODE } from './sessionListVirtualizedNodes';
+import { useSessionListVirtualizedProjection } from './useSessionListVirtualizedProjection';
 
 // This suite statically imports the mounted Sync consumer; install its external transport first.
 vi.mock('socket.io-client', async importOriginal =>
@@ -578,6 +580,67 @@ describe('useSessionListRowInteractions', () => {
             act(() => { hook.getCurrent().stagedMove.cancel(); });
             expect(initialInput.setSessionListGroupOrderV1).not.toHaveBeenCalled();
         } finally { await hook.unmount(); }
+    });
+
+    it.each([
+        { expanded: false, targetId: 's1', targetIndex: 2, order: ['s2', 's1', 'older-1', 'older-2'] },
+        { expanded: true, targetId: 'older-2', targetIndex: 4, order: ['s1', 'older-1', 's2', 'older-2'] },
+    ])('stages and commits at the displayed neighbor with Older expanded=$expanded', async ({ expanded, targetId, targetIndex, order }) => {
+        const [project, first, source] = twoSessionListItems;
+        if (!project || first?.type !== 'session' || source?.type !== 'session') throw new Error('Expected project Sessions');
+        const items = [project, first, { ...first, sessionId: 'older-1' }, { ...first, sessionId: 'older-2' }, source];
+        const olderRows = projectOlderSessionRows({
+            items, nowMs: OLDER_SESSION_AGE_MS + 1,
+            readFacts: item => ({
+                settledAt: item.sessionId.startsWith('older-') ? 0 : null,
+                lastFocusedAt: null, active: false, needsYou: false, selected: false,
+            }),
+        });
+        const projection = await renderHook(() => useSessionListVirtualizedProjection({
+            renderedListItems: items, scopeListItems: items, olderRows,
+            expandedOlderGroups: new Set(expanded ? ['project-a'] : []), isSidebar: true, showSessionSections: true,
+        }));
+        const scrollToIndex = vi.fn();
+        const setOrder = vi.fn(async (_next: Record<string, string[]>) => {});
+        const drops: Promise<boolean>[] = [];
+        const input = {
+            ...buildInteractionsInput({ listItems: items, scrollToIndex, setSessionListGroupOrderV1: setOrder,
+                onKeyboardDrop: drop => { drops.push(drop.applied); } }),
+            getDisplayedNodes: () => projection.getCurrent().nodes,
+        };
+        const hook = await renderMutableInteractions(input);
+        const press = async (key: string) => act(async () => {
+            hook.getCurrent().stagedMove.handleRowKey({
+                sessionKey: sessionAddressKey({ serverId: ACTIVE_SCOPE.serverId, sessionId: source.sessionId }),
+                label: 'Two', key,
+            });
+        });
+        try {
+            const nodes = projection.getCurrent().nodes;
+            expect(nodes[0]).toBe(SESSION_LIST_SUPPORTING_SECTIONS_NODE);
+            expect(nodes[targetIndex]?.id).toBe(buildSessionListIndexNodeId({ ...first, sessionId: targetId }));
+            expect(nodes.some(node => node.kind === 'older_sessions')).toBe(true);
+            await act(async () => {
+                hook.getCurrent().handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 0, 300, 240) });
+            });
+            await press(' ');
+            await press('ArrowUp');
+            expect(scrollToIndex.mock.calls).toEqual([[targetIndex]]);
+            const targetTop = 100 + targetIndex * 20;
+            await act(async () => {
+                hook.getCurrent().registerTreeRowBounds(treeRowId.session(ACTIVE_SCOPE.serverId, targetId),
+                    { measureInWindow: callback => callback(0, targetTop, 300, 40) });
+            });
+            expect(hook.getCurrent().dropOverlayShared.overlayVisible.value).toBe(1);
+            expect(hook.getCurrent().dropOverlayShared.overlayTop.value).toBe(targetTop - 1);
+            await press('Enter');
+            await act(async () => { expect(await drops[0]).toBe(true); });
+            expect(setOrder.mock.calls[0]?.[0]['project-a']).toEqual(order.map(sessionId =>
+                sessionAddressKey({ serverId: ACTIVE_SCOPE.serverId, sessionId })));
+        } finally {
+            await hook.unmount();
+            await projection.unmount();
+        }
     });
 
     it('reports ordering refusals and the relation verdict for list-only Session rows', async () => {
