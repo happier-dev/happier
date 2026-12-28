@@ -8639,7 +8639,7 @@ export const ru: TranslationStructure = {
     machineKeyPending: "Для доступа нужен ключ шифрования этой машины. Happier владельца сможет передать ключ, когда владелец будет в сети.",
     machineShareSyncPending: "Этот компьютер ещё получает настройки общего доступа. Повторите попытку через минуту.",
     machineOwnerShareRequired: ({ owner }: { owner: string | null }) => owner ? `${owner} сначала должен предоставить вам доступ к этому компьютеру.` : "Сначала владелец должен предоставить вам доступ к этому компьютеру.",
-    machineOwnerShareWriteIncomplete: "Не завершено. Нажмите «Поделиться» ещё раз.",
+    machineOwnerShareWriteIncomplete: "Не завершено. Повторите попытку.",
     machineOwnerShareAgain: "Поделиться снова",
     sessionOnOthersMachineUnavailable: "Недоступно: на этом компьютере нет вашего входа",
     stoppedSessionOnOthersMachine: "Эта сессия работает без вашего входа. Если она остановлена, отправьте сообщение, чтобы продолжить.",

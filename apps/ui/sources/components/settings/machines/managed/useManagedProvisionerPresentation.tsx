@@ -4,7 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { describeManagedPresetFacts, describeManagedPresetOffer, describeManagedPresetSize, type ManagedConfigurationReceiptInput } from './managedConfigurationPresentation';
-import { MachineSizeColumns, MachineSizeFact } from '@/components/machines/summary/MachineSummaryStrip';
+import { CompactMachineSizeColumnsContext, MachineSizeColumns, MachineSizeFact } from '@/components/machines/summary/MachineSummaryStrip';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { describeArchiveChoiceConsequence } from './managedRetentionPresentation';
@@ -431,10 +431,11 @@ export function ManagedPresetPickerColumns(props: Readonly<{
     preset: ManagedPresetMarkSource & Parameters<typeof describeManagedPresetSize>[0];
     phone: boolean;
 }>) {
+    const compact = React.useContext(CompactMachineSizeColumnsContext);
     const { creation, presentation } = useManagedPresetMarkPresentation(props, 'offer');
     const size = describeManagedPresetSize({ ...props.preset,
         ...(creation ? { launch: creation.launch, savedLaunchPresentation: presentation.savedLaunchPresentation } : {}) });
-    return props.phone ? <MachineSizeFact size={size} /> : <MachineSizeColumns size={size} metrics={MANAGED_PRESET_PICKER_METRICS} omitUnknown />;
+    return props.phone || compact ? <MachineSizeFact size={size} /> : <MachineSizeColumns size={size} metrics={MANAGED_PRESET_PICKER_METRICS} omitUnknown />;
 }
 const MANAGED_PRESET_PICKER_METRICS = ['cpu', 'memory', 'disk'] as const;
 

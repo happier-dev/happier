@@ -7717,7 +7717,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         machineKeyPending: "存取正在等待這台機器的加密金鑰。擁有者上線時，其 Happier 可以傳送金鑰。",
         machineShareSyncPending: "這台電腦仍在接收共享設定。請稍後再試。",
         machineOwnerShareRequired: ({ owner }: { owner: string | null }) => owner ? `${owner} 需要先與你共享這台電腦。` : "擁有者需要先與你共享這台電腦。",
-        machineOwnerShareWriteIncomplete: "尚未完成，請再次點選「共享」。",
+        machineOwnerShareWriteIncomplete: "尚未完成，請再試一次。",
         machineOwnerShareAgain: "再次分享",
         sessionOnOthersMachineUnavailable: "無法使用：這台電腦沒有你的登入資訊",
         stoppedSessionOnOthersMachine: "此工作階段執行時沒有使用你的登入資訊。如果它已停止，傳送一則訊息即可繼續。",

@@ -12,6 +12,8 @@ import { useInputFieldOptions } from '@/components/sessions/actions/useInputFiel
 import { EMPTY_INPUT_OPTIONS, type InputFieldOptionsState } from '@/components/sessions/actions/inputFieldOptionsStore';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import type { StoreDemand, StoreInstalledInput, StoreItemSummary, StoreListInput } from './storeKinds';
 import { useInstalledScope, type InstalledScopeAdmission } from './storeAccountAdmission';
 
@@ -40,7 +42,13 @@ export function useMachineSetupListingOption(target: StoreSoftwareTarget, demand
 export function useMachineSetupRecipeOptions(target: StoreSoftwareTarget | null | undefined, demand: StoreDemand) {
     const declarationTarget = React.useMemo(() => target ? { scope: target.scope, machine: null } : null, [target?.scope]);
     const admission = useInstalledScope({ scope: declarationTarget?.scope ?? null, machine: null });
-    return useAdmittedMachineSetupRecipeOptions(declarationTarget, demand, admission);
+    const result = useAdmittedMachineSetupRecipeOptions(declarationTarget, demand, admission);
+    // Only the active Account's declarations are on their way; another Account's names may never arrive.
+    const active = useActiveServerAccountScope();
+    const arriving = result.state.status === 'loading' && !!active && !!admission.scope && areServerAccountScopesEqual(active, admission.scope);
+    /** What the rows are named from: the offers, `loading` while they are on their way, `null` when they can't be known. */
+    const offers = result.state.status === 'ready' ? result.state.options : arriving ? 'loading' as const : null;
+    return { ...result, offers };
 }
 
 /** Inert catalog choices use the captured Account's declarations, without Machine probes or installation. */

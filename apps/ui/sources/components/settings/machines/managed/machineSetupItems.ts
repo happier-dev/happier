@@ -117,13 +117,14 @@ const sameRecipe = (value: InputOptionValue, ref: MachineRecipeReferenceV1) => !
 /**
  * An item's name and purpose. A recipe resolves against the offer with its identical native value; a retired revision
  * keeps the offered title and says it is no longer offered, an unknown ref keeps its recipe id. `offered: null` means
- * the offers are not known (not read yet, unreadable, or an App), so nothing is claimed about availability.
+ * the offers are not known (unreadable, or an App), so nothing is claimed about availability. While they are `loading`
+ * the name is `pending`: the recipe id then only identifies the row.
  */
 export function machineSetupItemPresentation(
   item: MachinePresetItemV1,
-  offers: readonly MachineSetupRecipeOffer[] | null,
+  offers: readonly MachineSetupRecipeOffer[] | 'loading' | null,
   agents: readonly MachineSetupAgentOffer[] | null = null,
-): Readonly<{ title: string; description?: string; icon?: string; markAgentId?: AgentId; offered: boolean | null }> {
+): Readonly<{ title: string; description?: string; icon?: string; markAgentId?: AgentId; offered: boolean | null; pending?: true }> {
   if (item.kind === 'app') return { title: item.definition.name, offered: null };
   if (item.kind === 'agent') {
     const offer = agents?.find(agent => agent.agentId === item.agentId);
@@ -132,6 +133,7 @@ export function machineSetupItemPresentation(
       : { title: item.agentId, offered: agents === null ? null : false };
   }
   const ref = item.selection.ref;
+  if (offers === 'loading') return { title: ref.recipeId, offered: null, pending: true };
   if (!offers) return { title: ref.recipeId, offered: null };
   const exact = offers.find((offer) => isSameActionInputOptionValue(offer.value, ref));
   if (exact) return { title: exact.label, ...(exact.description ? { description: exact.description } : {}), ...(exact.icon ? { icon: exact.icon } : {}), offered: true };

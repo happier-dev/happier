@@ -9252,7 +9252,7 @@ const enErrors = {
   machineKeyPending: "Access is waiting for this Machine’s encryption key. The owner’s Happier can deliver it when they’re online.",
   machineShareSyncPending: "This computer is still receiving its share. Try again in a moment.",
   machineOwnerShareRequired: ({ owner }: { owner: string | null }) => owner ? `${owner} has to share this computer with you first.` : "The owner has to share this computer with you first.",
-  machineOwnerShareWriteIncomplete: "Not finished, press Share again",
+  machineOwnerShareWriteIncomplete: "Not finished, try again",
   machineOwnerShareAgain: "Share again",
   sessionOnOthersMachineUnavailable: "Not available: this computer doesn’t have your sign-in",
   stoppedSessionOnOthersMachine: "This session runs without your sign-in. If it has stopped, send a message to continue.",

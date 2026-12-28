@@ -50,7 +50,7 @@ function ManagedCreationReview(props: ManagedCreationReviewProps & CustomModalIn
     const apps = items.filter(item => item.kind === 'app');
     const target = React.useMemo(() => props.scope ? { scope: props.scope, machine: null } : null, [props.scope]);
     const recipeOptions = useMachineSetupRecipeOptions(target, { presented: recipes.length > 0 });
-    const offers = recipeOptions.state.status === 'ready' ? recipeOptions.state.options : null;
+    const offers = recipeOptions.offers;
     const footer = React.useMemo(() => (
         <MachineSetupReviewFooter onCancel={onClose} cancelTestID="managed-config.review.cancel"
             primary={{ label: props.confirmLabel, testID: 'managed-config.review.confirm', disabled: !inputsValid,
@@ -67,8 +67,9 @@ function ManagedCreationReview(props: ManagedCreationReviewProps & CustomModalIn
     }), [footer, props.name]);
     useModalCardChrome(props.setChrome, chrome);
     const row = (item: (typeof items)[number]) => {
-        const read = machineSetupItemReadRow(item, machineSetupItemPresentation(item, offers));
-        return <Item key={`${item.kind}:${read.title}`} {...read} subtitleLines={0} mode="info" showChevron={false} />;
+        const presented = machineSetupItemPresentation(item, offers);
+        const read = machineSetupItemReadRow(item, presented);
+        return <Item key={`${item.kind}:${presented.title}`} {...read} subtitleLines={0} mode="info" showChevron={false} />;
     };
     const setupFacts = describeMachineSetup(props.setup).filter(fact =>
         fact.id !== 'setup-items' && fact.id !== 'setup-script' && fact.id !== 'setup-toolchain');

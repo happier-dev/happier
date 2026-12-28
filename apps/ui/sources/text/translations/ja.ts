@@ -9209,7 +9209,7 @@ localTailscale: {
     machineKeyPending: "アクセスにはこのマシンの暗号化キーが必要です。所有者がオンラインになると、その Happier からキーを送信できます。",
     machineShareSyncPending: "このコンピューターはまだ共有設定を受信中です。少し待ってからもう一度お試しください。",
     machineOwnerShareRequired: ({ owner }: { owner: string | null }) => owner ? `先に ${owner} がこのコンピューターをあなたと共有する必要があります。` : "先に所有者がこのコンピューターをあなたと共有する必要があります。",
-    machineOwnerShareWriteIncomplete: "完了していません。もう一度「共有」を押してください。",
+    machineOwnerShareWriteIncomplete: "完了していません。もう一度お試しください。",
     machineOwnerShareAgain: "もう一度共有",
     sessionOnOthersMachineUnavailable: "利用できません：このコンピューターにはあなたのサインイン情報がありません",
     stoppedSessionOnOthersMachine: "このセッションは、あなたのサインイン情報なしで動作しています。停止している場合は、メッセージを送信すると続けられます。",

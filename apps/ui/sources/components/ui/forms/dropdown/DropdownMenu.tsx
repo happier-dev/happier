@@ -281,6 +281,8 @@ export type DropdownMenuProps = Readonly<{
     maxWidthCap?: number;
     /** Match the popover width to the trigger width in web portal mode (default true). */
     matchTriggerWidth?: boolean;
+    /** A menu that matches its trigger never opens narrower than this, where the window has the room. */
+    minWidth?: number;
     popoverBoundaryRef?: React.RefObject<any> | null;
     /**
      * The drawn field box of a page field select whose trigger the caller draws itself (`trigger`): its choices hang
@@ -742,7 +744,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
     // less its gutters, with submenus pushing inside it. A desktop width or a side placement left a plain menu
     // narrow, or at the top of the screen beside a trigger near the bottom (NATIVE-SWEEP L10).
     // `anchored` is the plain anchored popover path, which leaves `Popover` without a phone presentation.
-    const requestedPhonePresentation = props.popoverPhonePresentation ?? (phoneField && !statedFieldMenu ? 'anchored' : 'panel');
+    const requestedPhonePresentation = props.popoverPhonePresentation ?? (phoneField && !statedFieldMenu && !props.minWidth ? 'anchored' : 'panel');
     const phonePresentation = requestedPhonePresentation === 'anchored' ? undefined : requestedPhonePresentation;
 
     const rowVariant: SelectableRowVariant = props.variant ?? 'slim';
@@ -753,6 +755,8 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
     // reads at the field's own width, hanging flush from it (DESIGN-ACCEPT-WIZARD-1201 #10/#11).
     const describedFieldMenu = matchTriggerWidth && menuItems.some((item) => !item.prompt
         && typeof item.subtitle === 'string' && item.subtitle.length > SHORT_FIELD_MENU_SUBTITLE_CHARS);
+    const menuMinWidth = Math.max(props.minWidth ?? 0, describedFieldMenu ? DESCRIBED_FIELD_MENU_MIN_WIDTH_PX
+        : statedFieldMenu ? STATED_FIELD_MENU_MIN_WIDTH_PX : 0);
     // A menu is as tall as its content and the window allow (the Popover clamps to the room on its
     // side); it never cuts a list off at a fixed height. A caller's explicit cap still wins.
     const { height: windowHeight } = usePresentationWindowDimensions();
@@ -1329,9 +1333,8 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
                 web: props.popoverPortalWebTarget ? { target: props.popoverPortalWebTarget } : true,
                 native: true,
                 matchAnchorWidth: matchTriggerWidth,
-                ...(describedFieldMenu ? { anchoredMinWidth: DESCRIBED_FIELD_MENU_MIN_WIDTH_PX }
-                    : statedFieldMenu ? { anchoredMinWidth: STATED_FIELD_MENU_MIN_WIDTH_PX } : {}),
-                anchorAlign: props.popoverAnchorAlign ?? (describedFieldMenu || statedFieldMenu ? 'auto' : undefined),
+                ...(menuMinWidth > 0 ? { anchoredMinWidth: menuMinWidth } : {}),
+                anchorAlign: props.popoverAnchorAlign ?? (menuMinWidth > 0 ? 'auto' : undefined),
                 anchorAlignVertical: props.popoverAnchorAlignVertical ?? 'start',
             }}
             boundaryRef={props.popoverBoundaryRef}

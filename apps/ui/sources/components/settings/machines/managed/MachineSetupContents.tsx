@@ -32,7 +32,7 @@ export function MachineSetupContents(
   const groups = groupMachineSetupItems(items);
   const target = React.useMemo(() => props.scope ? { scope: props.scope, machine: null } : null, [props.scope]);
   const recipeOptions = useMachineSetupRecipeOptions(target, { presented: items.some((item) => item.kind !== 'app') });
-  const offers = recipeOptions.state.status === 'ready' ? recipeOptions.state.options : null;
+  const offers = recipeOptions.offers;
   const facts = describeMachineSetup(props.setup).filter((fact) =>
     fact.id !== 'setup-items' && fact.id !== 'setup-script' && fact.id !== 'setup-toolchain');
   const commandLines = machineSetupScriptCommandLines(props.setup?.scripts);
@@ -49,8 +49,9 @@ export function MachineSetupContents(
     return (
       <>
         {group.rows.map(({ item, index }) => {
-          const read = machineSetupItemReadRow(item, machineSetupItemPresentation(item, offers));
-          return <Item key={`${item.kind}:${index}:${read.title}`} testID={`${props.testID}.item.${index}`} {...read}
+          const presented = machineSetupItemPresentation(item, offers);
+          const read = machineSetupItemReadRow(item, presented);
+          return <Item key={`${item.kind}:${index}:${presented.title}`} testID={`${props.testID}.item.${index}`} {...read}
             subtitleLines={0} mode="info" showChevron={false} />;
         })}
         {extras && toolchainLines.length ? <MachineSetupChangeGroupRow testID={`${props.testID}.files`} targetCount={0}

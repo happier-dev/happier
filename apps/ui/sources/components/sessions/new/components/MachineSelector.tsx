@@ -7,6 +7,8 @@ import type { ManagedMachineSelectionOffer } from './machineSelection/managedMac
 import type { ManagedSessionPlacementV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { DropdownMenu, type DropdownMenuItem, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { CompactMachineSizeColumnsContext } from '@/components/machines/summary/MachineSummaryStrip';
+import { AGENT_INPUT_POPOVER_WIDTH_PX } from '@/components/sessions/agentInput/selection/useAgentInputPopoverLayout';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { resolveMachinePickerPresence } from './resolveMachinePickerPresence';
@@ -129,8 +131,14 @@ function renderMachineSelectorDropdown(
     menu: Pick<DropdownMenuProps, 'open' | 'onOpenChange' | 'renderContent' | 'items' | 'selectedId' | 'onSelect'>,
     selectedTitle?: string | null,
 ) {
+    const { renderContent } = menu;
     const dropdown = <DropdownMenu
         {...menu}
+        // New Session's picker width, whatever its field's. Where the window leaves less, the names keep the room.
+        minWidth={AGENT_INPUT_POPOVER_WIDTH_PX}
+        renderContent={renderContent && (layout => <CompactMachineSizeColumnsContext.Provider value={layout.maxWidth < AGENT_INPUT_POPOVER_WIDTH_PX}>
+            {renderContent(layout)}
+        </CompactMachineSizeColumnsContext.Provider>)}
         rowKind="item" variant="selectable" search={false}
         emptyLabel={props.noItemsMessage ?? t('newSession.machinePicker.emptyMessage')}
         matchTriggerWidth connectToTrigger popoverBoundaryRef={props.popoverBoundaryRef}

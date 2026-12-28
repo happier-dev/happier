@@ -8,6 +8,8 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { MachineSizeColumns, MachineSizeFact, MachineSummaryColumnCaptions } from '@/components/machines/summary/MachineSummaryStrip';
+import { AGENT_INPUT_POPOVER_WIDTH_PX } from '@/components/sessions/agentInput/selection/useAgentInputPopoverLayout';
 import { buildServerScopedMachine } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 
 // The visible words are part of what these cases check, so the text stays real.
@@ -17,8 +19,11 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native', async () =>
     (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+// The frame stands for the menu's measured room; its width is what the window leaves.
+const menu = vi.hoisted(() => ({ frame: { maxHeight: 320, maxWidth: 280, placement: 'bottom' as const }, minWidth: undefined as number | undefined }));
 vi.mock('@/components/ui/popover', async importOriginal =>
-    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, menu.frame,
+        { onRender: props => { menu.minWidth = props.portal?.anchoredMinWidth; } }));
 
 // The list draws its rows after a layout pass this renderer has none of.
 vi.mock('@legendapp/list/react-native', async importOriginal => ({ ...(await importOriginal<Record<string, unknown>>()),
@@ -265,6 +270,26 @@ describe('MachineSelector', () => {
             await act(async () => { option?.onSelect?.(); });
         }
         expect(onSelect).toHaveBeenCalledWith(shared);
+    });
+    it.each([
+        { room: 1024, columns: true },
+        { room: 366, columns: false },
+    ])('opens the dropdown at New Session\'s picker width and leaves the size columns out where the window is narrower ($room)', async ({ room, columns }) => {
+        const online = machine('Build box', true);
+        const offline = machine('Studio', false);
+        menu.frame.maxWidth = room;
+        try {
+            const screen = await renderMachineSelector(<MachineSelector machines={[online, offline]} selectedMachine={null}
+                presentation="dropdown" disableOfflineMachines={false} onSelect={vi.fn()} showCliGlyphs={false}
+                showFavorites={false} showRecent={false} testIdPrefix="field" />);
+            await act(async () => { screen.tree.findByType(DropdownMenu).props.onOpenChange(true); });
+            expect(menu.minWidth).toBe(AGENT_INPUT_POPOVER_WIDTH_PX);
+            expect(screen.getTextContent()).toContain(online.id);
+            // The captions name the columns, so they stand and go with them.
+            expect(screen.tree.findAllByType(MachineSizeColumns).length > 0).toBe(columns);
+            expect(screen.tree.findAllByType(MachineSummaryColumnCaptions).length > 0).toBe(columns);
+            expect(screen.tree.findAllByType(MachineSizeFact).length > 0).toBe(!columns);
+        } finally { menu.frame.maxWidth = 280; }
     });
     it('names machines, not commands, when the dropdown has none to offer', async () => {
         const screen = await renderMachineSelector(<MachineSelector machines={[]} selectedMachine={null}

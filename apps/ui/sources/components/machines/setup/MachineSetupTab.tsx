@@ -167,7 +167,7 @@ function MachineSetupRoot(
   );
   const recipeTarget = React.useMemo(() => saveScope ? { scope: saveScope, machine: null } : null, [saveScope]);
   const recipeOptions = useMachineSetupRecipeOptions(recipeTarget, { presented: presented && recipes.length > 0 });
-  const recipeOffers = recipeOptions.state.status === 'ready' ? recipeOptions.state.options : null;
+  const recipeOffers = recipeOptions.offers;
   const drifted = recipes.filter(
     (recipe) => recipe.status === 'drifted',
   ).length;

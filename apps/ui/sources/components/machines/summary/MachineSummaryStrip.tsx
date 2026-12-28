@@ -43,6 +43,9 @@ export type MachineSummaryStripLayout = 'under' | 'inline' | 'cells' | 'tiles' |
 /** The layouts drawn as one instrument per metric; the others have a view of their own. */
 type InstrumentLayout = Exclude<MachineSummaryStripLayout, 'fact' | 'columns' | 'labelled-columns' | 'readings'>;
 
+/** True in a picker too narrow for the size columns: its rows keep their name and show one trailing fact, as on a phone. */
+export const CompactMachineSizeColumnsContext = React.createContext(false);
+
 /** The instrument widths the layouts draw (the figure slots are tabular and fixed so live values never shift). */
 const LINE_WIDTH = { under: 44, inline: 28, cells: 56, tiles: 120, preview: 36 } as const satisfies Record<InstrumentLayout, number>;
 const LINE_HEIGHT = { under: 12, inline: 10, cells: 14, tiles: 24, preview: 10 } as const satisfies Record<InstrumentLayout, number>;

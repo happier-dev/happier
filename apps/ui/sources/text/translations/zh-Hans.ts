@@ -8619,7 +8619,7 @@ export const zhHans: TranslationStructure = {
     machineKeyPending: "访问正在等待这台机器的加密密钥。所有者在线时，其 Happier 可以发送密钥。",
     machineShareSyncPending: "这台电脑仍在接收共享设置。请稍后重试。",
     machineOwnerShareRequired: ({ owner }: { owner: string | null }) => owner ? `${owner} 需要先与你共享这台电脑。` : "所有者需要先与你共享这台电脑。",
-    machineOwnerShareWriteIncomplete: "尚未完成，请再次点击「共享」。",
+    machineOwnerShareWriteIncomplete: "尚未完成，请重试。",
     machineOwnerShareAgain: "再次共享",
     sessionOnOthersMachineUnavailable: "不可用：这台电脑没有你的登录信息",
     stoppedSessionOnOthersMachine: "此会话运行时没有使用你的登录信息。如果它已停止，发送一条消息即可继续。",

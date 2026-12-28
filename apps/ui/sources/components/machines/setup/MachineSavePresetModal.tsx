@@ -69,7 +69,7 @@ function MachineSavePresetModal(props: MachineSavePresetProps & CustomModalInjec
   const target = React.useMemo(() => ({ scope, machine: null }), [scope]);
   const recipes = useMachineSetupRecipeOptions(target, { presented: capture.rows.some(({ item }) => isMachineSetupRecipeItemV1(item)) });
   const agents = useMachineSetupAgentOptions(target, { presented: capture.rows.some(({ item }) => item.kind === 'agent') });
-  const offers = recipes.state.status === 'ready' ? recipes.state.options : null;
+  const offers = recipes.offers;
 
   const approval = useActionApprovalContinuation({ serverId, scopeKey: JSON.stringify([serverId, scope.accountId, 'machine-save-preset']), onExecuted: () => {} });
   const client = React.useMemo(() => createMachinePresetCollectionClient(scope, homeId), [homeId, scope]);
