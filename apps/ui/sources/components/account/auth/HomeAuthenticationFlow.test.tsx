@@ -465,6 +465,36 @@ describe('HomeAuthenticationFlow', () => {
         expect((await TokenStorage.readPendingExternalAuthStateForServerUrl(serverUrl, { serverId })).value).toBeNull();
     });
 
+    it('starts one ordinary provider proof when the Home advertises both modes and intents', async () => {
+        boundary.platformOS = 'ios';
+        boundary.request.mockImplementation(async () => Response.json({ url: 'https://github.example.test/authorize' }));
+        const serverUrl = 'https://home.example.test';
+        const actions = ([
+            ['provision', 'keyed'], ['provision', 'keyless'], ['login', 'keyless'],
+        ] as const).map(([action, mode]) => actionFromEntry({ kind: 'authenticate', methodId: 'github', action, mode, origin: 'home' }));
+        const screen = await renderScreen(<StepMotionStage><AuthProvider initialCredentials={null}>
+            <HomeAuthenticationFlow
+                target={{ kind: 'descriptor', authority: 'account_directory', descriptor: {
+                    v: 1, homeServerIdentityId: 'srv_home', canonicalServerUrl: serverUrl, revision: 1,
+                    endpoints: [{ kind: 'https', url: serverUrl }],
+                } }}
+                actions={actions}
+                returnTo="/projects/setup"
+                onAuthenticated={vi.fn()}
+                onBack={vi.fn()}
+            />
+        </AuthProvider></StepMotionStage>);
+
+        expect(['provision-keyed', 'provision-keyless', 'login-keyless']
+            .flatMap(action => screen.findAllHostsByTestId(`home-auth-github-${action}`))).toHaveLength(1);
+        await screen.pressByTestIdAsync('home-auth-github-login-keyless');
+        const start = boundary.request.mock.calls.find(([url]) => String(url).includes('/external/github/params'));
+        const params = new URL(String(start?.[0])).searchParams;
+        expect(params.get('mode')).toBe('keyless');
+        expect(params.get('proofHash')).toMatch(/^[a-f0-9]{64}$/);
+        expect(boundary.openURL).toHaveBeenCalledExactlyOnceWith('https://github.example.test/authorize');
+    });
+
     it('runs native Team mTLS through the shared executor and persists its admission continuation', async () => {
         boundary.platformOS = 'ios';
         boundary.request.mockImplementation(async () => Response.json({

@@ -7,7 +7,7 @@ import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import type { NativeAccountAdmissionV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
-import type { HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
+import { selectOAuthEntryActions, type HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
 import { useAuth } from '@/auth/context/AuthContext';
 import { executeHomeAuthentication, type AuthenticationProblem, type ExecuteHomeAuthenticationOptions } from '@/auth/flows/executeHomeAuthentication';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
@@ -427,8 +427,9 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             <WelcomeActionCard {...secondary} presentation="link" />
         </WelcomeActionList> : <></>;
     }
-    if (props.methodsLayout === 'doorAndWays' && !chosenAction && props.actions.length > 0) {
-        const [door, ...ways] = props.actions;
+    const actions = selectOAuthEntryActions(props.actions);
+    if (props.methodsLayout === 'doorAndWays' && !chosenAction && actions.length > 0) {
+        const [door, ...ways] = actions;
         const doorPresentation = methodPresentation(door!);
         const secondary = browserChoice(door!, doorPresentation.browserChoice);
         return showMethod('methods', <WelcomeActionList admission={admission}>
@@ -454,7 +455,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     }
 
     return showMethod('methods', <WelcomeActionList admission={admission}>
-        {props.actions.map((homeAction) => {
+        {actions.map((homeAction) => {
             const { method } = homeAction;
             const testID = homeActionTestId(homeAction);
             const presentation = methodPresentation(homeAction);

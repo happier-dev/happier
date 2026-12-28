@@ -722,6 +722,56 @@ describe('WelcomeDecisionPanel', () => {
         expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        ['keyed only', [['provision', 'keyed']], ['provision', 'keyed']],
+        ['keyless only', [['provision', 'keyless'], ['login', 'keyless']], ['login', 'keyless']],
+        ['both modes', [['provision', 'keyed'], ['provision', 'keyless'], ['login', 'keyless']], ['login', 'keyless']],
+        ['sign-in only', [['login', 'keyless']], ['login', 'keyless']],
+        ['sign-up only', [['provision', 'keyless']], ['provision', 'keyless']],
+    ] as const)('shows one GitHub entry and launches the advertised action for %s', async (_label, offers, selected) => {
+        const authenticationActions = offers.map(([id, mode]) => ({
+            method: { id: 'github', enabledActions: [{ id, mode }] },
+            action: { id, mode },
+            execution: { kind: 'oauth' as const, providerId: 'github', mode },
+        }));
+        const { callbacks, screenPromise } = renderPanel({ authenticationActions });
+        const screen = await screenPromise;
+        const providerButtons = ['welcome-primary-start', 'welcome-provider-primary', 'welcome-login-provider-github']
+            .flatMap(testID => screen.findAllHostsByTestId(testID));
+        expect(providerButtons).toHaveLength(1);
+        await screen.pressByTestIdAsync(providerButtons[0]!.props.testID);
+        expect(callbacks.onContinueWithHomeAuthentication).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            action: { id: selected[0], mode: selected[1] },
+            execution: { kind: 'oauth', providerId: 'github', mode: selected[1] },
+        }));
+    });
+
+    it('opens a selected sign-in service provider once when it also advertises sign-up', async () => {
+        const service = readyAccountServiceEntry(['github']);
+        if (service.status !== 'ready') throw new Error('Expected ready sign-in service');
+        const keyedSignup = readyAccountServiceEntry(['github'], { oauthAction: 'provision', oauthMode: 'keyed' });
+        const keylessSignup = readyAccountServiceEntry(['github'], { oauthAction: 'provision', oauthMode: 'keyless' });
+        if (keyedSignup.status !== 'ready' || keylessSignup.status !== 'ready') throw new Error('Expected ready sign-in service');
+        const { callbacks, screenPromise } = renderPanel({ requestedHomeTarget: undefined }, chosenAccountServiceEntry({
+            ...service,
+            discovery: {
+                ...service.discovery,
+                authenticationActions: [
+                    ...keyedSignup.discovery.authenticationActions,
+                    ...keylessSignup.discovery.authenticationActions,
+                    ...service.discovery.authenticationActions,
+                ],
+            },
+        }));
+        const screen = await screenPromise;
+        expect(screen.findAllHostsByTestId('welcome-account-service-provider-github')).toHaveLength(1);
+        await screen.pressByTestIdAsync('welcome-account-service-provider-github');
+        expect(callbacks.onContinueWithAccountServiceProvider).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            action: { id: 'login', mode: 'keyless' },
+            execution: { kind: 'oauth', providerId: 'github', mode: 'keyless' },
+        }));
+    });
+
     it('uses provider signup as the New here action', async () => {
         const { callbacks, screenPromise } = renderPanel({
             authenticationActions: [{

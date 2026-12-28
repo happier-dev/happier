@@ -2,7 +2,7 @@ import type { ProjectedAuthenticationCatalog } from '@happier-dev/cli-common/aut
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 
 import type { AccountDirectoryAuthenticationAction, VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
-import { omitRepeatedCertificateSignUp, type HomeAuthenticationExecution } from '@/auth/capabilities/authMethodCapabilities';
+import { omitRepeatedCertificateSignUp, selectOAuthEntryActions, type HomeAuthenticationExecution } from '@/auth/capabilities/authMethodCapabilities';
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 
 type CatalogMethod = ProjectedAuthenticationCatalog['methods'][number];
@@ -238,13 +238,14 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
     const showHomeStatus = input.target.kind !== 'selected_service'
         && (input.target.kind !== 'none' || input.serviceCatalogState.kind === 'not_offered' || sameServer);
     if (!showHomeStatus) input = { ...input, homeMethods: [], observedHomeServerIdentityId: undefined };
-    const homeProvision = input.homeMethods.filter((row) => row.action.id === 'provision');
+    const homeMethods = selectOAuthEntryActions(input.homeMethods);
+    const homeProvision = homeMethods.filter((row) => row.action.id === 'provision');
     // Certificate linking belongs to the signed-in Account Security flow.
     const homeDirect = preferCatalogSignIn(
-        input.homeMethods.filter(({ action, execution }) => action.id !== 'provision' && !(action.id === 'connect' && execution.kind === 'mtls')),
+        homeMethods.filter(({ action, execution }) => action.id !== 'provision' && !(action.id === 'connect' && execution.kind === 'mtls')),
         input.preferredSignInMethods?.home,
     );
-    const serviceMethods = preferCatalogSignIn(withoutSameServerDuplicates(input), input.preferredSignInMethods?.accountService);
+    const serviceMethods = preferCatalogSignIn(selectOAuthEntryActions(withoutSameServerDuplicates(input)), input.preferredSignInMethods?.accountService);
     const actions: WelcomeAction[] = [];
     const isRestore = input.context.kind === 'restore';
     const waysList = input.context.kind === 'ways';
@@ -253,7 +254,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         ? homeProvision.find((row) => row.execution.kind === 'generated_key')
         : undefined;
     const primaryProvision = oneTapProvision ?? homeProvision[0];
-    const listedOnce = omitRepeatedCertificateSignUp(input.homeMethods, (row) => ({
+    const listedOnce = omitRepeatedCertificateSignUp(homeMethods, (row) => ({
         methodId: row.method.id, actionId: row.action.id, mode: row.action.mode,
     }));
     const remainingProvision = homeProvision.filter((row) => row !== primaryProvision && listedOnce.includes(row));

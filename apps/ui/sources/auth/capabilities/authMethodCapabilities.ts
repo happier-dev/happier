@@ -91,6 +91,35 @@ export function omitRepeatedCertificateSignUp<Row>(
     return rows.filter((row) => isCertificate(row, 'provision')?.mode !== 'keyless');
 }
 
+/**
+ * One provider browser start per authority. A keyless proof can return to an
+ * existing Account or let a new person choose an allowed protection mode.
+ */
+export function selectOAuthEntryActions<Row extends Readonly<{
+    action: ProjectedAuthenticationAction;
+    execution: Extract<HomeAuthenticationExecution, { kind: 'oauth' }>
+        | Readonly<{ kind: Exclude<HomeAuthenticationExecution['kind'], 'oauth'> }>;
+}>>(rows: readonly Row[]): readonly Row[] {
+    const result: Row[] = [];
+    const selected = new Map<string, Readonly<{ index: number; priority: number }>>();
+    for (const row of rows) {
+        const execution = row.execution;
+        if (execution.kind !== 'oauth' || (row.action.id !== 'login' && row.action.id !== 'provision')) {
+            result.push(row);
+            continue;
+        }
+        const { providerId, mode } = execution;
+        const priority = (mode === 'keyless' ? 2 : 0) + (row.action.id === 'login' ? 1 : 0);
+        const previous = selected.get(providerId);
+        if (!previous || priority > previous.priority) {
+            const index = previous?.index ?? result.length;
+            result[index] = row;
+            selected.set(providerId, { index, priority });
+        }
+    }
+    return result;
+}
+
 export type HomeAuthenticationAction = Readonly<{
     method: ProjectedAuthenticationMethod;
     action: ProjectedAuthenticationAction;
