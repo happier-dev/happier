@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol';
+import type { DiscussionOpenedMessageV1, DiscussionOpenedSummaryV1 } from '@happier-dev/protocol';
+import { findCompiledActionCliCommandAsync } from '@/cli/actions/compiledCommands';
+import { captureConsoleText } from '@/testkit/logger/captureOutput';
 
-import { buildDiscussionMentionLabels, formatDiscussionMessageForHuman } from './discussionPresentation';
+import { buildDiscussionMentionLabels, DISCUSSION_DETAILS_PRESENTATION, formatDiscussionMessageForHuman } from './discussionPresentation';
 
 function message(overrides: Partial<DiscussionOpenedMessageV1> = {}): DiscussionOpenedMessageV1 {
   return {
@@ -26,6 +28,51 @@ function message(overrides: Partial<DiscussionOpenedMessageV1> = {}): Discussion
 }
 
 describe('Discussion human presentation', () => {
+  it('cleans the displayed title and keeps the original title in JSON', async () => {
+    const title = 'Design \u001b[31mreview';
+    const discussion: DiscussionOpenedSummaryV1 = {
+      id: 'discussion-1', title, ownerAccountId: 'private-account-id',
+      encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true,
+      dataEncryptionKey: null, creationLocalId: null,
+      latestMessage: { id: 'message-1', seq: 1, localId: null, authorAccountId: null,
+        accountActor: null, producerV1: null, createdAt: 1 },
+      messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+      recentAuthorAccountIds: [], archivedAt: null,
+      capabilities: { postMessages: true, rename: true, archive: true, restore: false,
+        askAgent: true, sendToSession: true, manageAccess: true, leave: true },
+    };
+    const command = await findCompiledActionCliCommandAsync(['discussions', 'show']);
+    if (!command) throw new Error('Missing discussion show command');
+    const payload = { v: 1, serverId: 'server-1', discussion };
+    const output = captureConsoleText();
+    try {
+      await DISCUSSION_DETAILS_PRESENTATION.presentSuccess?.(payload, { command, json: false, input: {}, callerInput: {} });
+      await DISCUSSION_DETAILS_PRESENTATION.presentSuccess?.(payload, { command, json: true, input: {}, callerInput: {} });
+      expect(JSON.parse(output.lines[1]!)).toMatchObject({ ok: true, data: { discussion: { title } } });
+      expect(output.lines[0]).toContain('Design review');
+      expect(output.lines[0]).not.toContain('\u001b[31m');
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('cleans names and message text and keeps message line breaks', () => {
+    const output = formatDiscussionMessageForHuman(message({
+      accountActor: {
+        v: 1, accountId: 'private-account-id',
+        profile: { firstName: 'Ali\u001b[31mce', lastName: 'Chen', username: null, avatarUrl: null, name: null },
+      },
+      content: { v: 1, parts: [
+        { t: 'text', text: 'Ready\u001b[31m now\nSee ' },
+        { t: 'attachment', attachment: {
+          kind: 'folder', id: '7578de54-3f59-4d6d-8293-ff6e4682fd11', name: 'pro\u001b[31mject', entries: [], directories: [],
+        } },
+      ] },
+    }));
+
+    expect(output).toBe('1. Alice Chen: Ready now\nSee [Folder: project]');
+  });
+
   it('renders the kind of a shared entry without reading or revealing its private presentation', () => {
     expect(formatDiscussionMessageForHuman(message({ content: { v: 1, parts: [{ t: 'triage_entry', entry: {
       source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task', collisionScope: 'account:author', entryId: 'task-42',
