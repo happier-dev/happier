@@ -12,6 +12,8 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import { Action, ErrorState, Metric, Row, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
 
+import { isOneTimeConnectionTarget } from '../../../targetIdentity.js';
+import { useWorkbenchInstance } from '../../hooks.js';
 import { FindingBrief } from './FindingBrief.js';
 
 const action = databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1);
@@ -44,6 +46,7 @@ function canRetry(reason: DatabaseStatsReasonV1): boolean {
 /** One statement's index check, started from its More menu. */
 export function useStatementIndexAdvice(target: DatabaseTargetV1, statementKey: string) {
   const { execute, execution } = useExecutePluginAction(action);
+  const { client } = useWorkbenchInstance();
   const lifetime = useRef<AbortController | null>(null);
   useEffect(() => () => {
     lifetime.current?.abort();
@@ -52,9 +55,15 @@ export function useStatementIndexAdvice(target: DatabaseTargetV1, statementKey: 
   const request = { kind: 'stats.read', group: 'indexAdvice', selection: { statementKey } } as const;
   const run = async () => {
     lifetime.current ??= new AbortController();
+    const { signal } = lifetime.current;
+    // A refused one-time connection still runs the check, whose own answer says why.
+    const subscriptionId = isOneTimeConnectionTarget(target)
+      ? await client.readDemandSubscriptionId?.(target, signal).catch(() => undefined) : undefined;
+    if (signal.aborted) return;
     await execute(projectNativeJsonValueForTransport({
       operation: 'stats.read', target, request,
-    }), { signal: lifetime.current.signal });
+      ...(subscriptionId === undefined ? {} : { subscriptionId }),
+    }), { signal });
   };
   return { execution, request, run };
 }

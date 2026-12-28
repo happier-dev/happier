@@ -61,8 +61,15 @@ function postgresFixture(extension: { installed: boolean }): DatabaseEnginesServ
                 hadExtension ||= extension.installed;
                 return { ok: true, operation: input.operation,
                   observation: hadExtension
-                    ? { ...observation, group: 'statements', status: 'available', coverage: { status: 'complete' }, completeness: { complete: true }, data: [] }
+                    ? { ...observation, group: 'statements', status: 'available', coverage: { status: 'complete' }, completeness: { complete: true }, data: [
+                      { key: 'find-by-number', database: 'postgres', calls: '12', totalTimeMs: 2000, rows: '12',
+                        nativeTimeUnit: 'milliseconds', shape: 'SELECT * FROM public.invoices WHERE number = ?' },
+                    ] }
                     : { ...observation, group: 'statements', status: 'unavailable', reason: 'extension_missing' } };
+              }
+              if (input.request.group === 'indexAdvice' && input.request.selection.statementKey === 'find-by-number') {
+                return { ok: true, operation: input.operation,
+                  observation: { ...observation, group: 'indexAdvice', status: 'unavailable', reason: 'hypopg_missing' } };
               }
               return { ok: true, operation: input.operation,
                 observation: { ...observation, group: input.request.group, status: 'unavailable', reason: 'unsupported_group' } };
@@ -191,7 +198,8 @@ it.each(['already enabled', 'enabled from Insights', 'enabled externally'] as co
           return cloneElement(entry, undefined, <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
             renderActionControl: ({ control, presentation }) => <Button title={presentation.title}
               disabled={!control || presentation.disabled} onPress={() => controls.press(presentation.title)} />,
-            renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+            renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+            renderPopover: popover => popover.open ? popover.content({ maxHeight: 800, requestClose: popover.onRequestClose }) : null,
           }}>{entry.props.children}</PluginUiHostPresentationScope>);
         },
         handlers: {
@@ -256,6 +264,14 @@ it.each(['already enabled', 'enabled from Insights', 'enabled externally'] as co
         const before = hasStatistics();
         await page.press(await page.findByRole('button', { name: 'Refresh' }));
         await vi.waitFor(() => expect(hasStatistics(), `Refresh ${refresh + 1} reads statistics through the held connection`).toBeGreaterThan(before));
+      }
+      if (mode === 'already enabled') {
+        const statement = (await page.getAllByRole('button')).find(row => row.name?.includes('SELECT * FROM public.invoices'));
+        expect(statement).toBeDefined();
+        await page.press(statement!);
+        await page.press(await page.findByRole('button', { name: 'More' }));
+        await page.press(await page.findByRole('menuitem', { name: 'Check for index suggestions' }));
+        await vi.waitFor(async () => expect(await page?.queryByText('Index suggestions need the hypopg extension')).toBeTruthy());
       }
       await page.updatePageLocation(`${route}/console`);
       await page.findByRole('button', { name: 'Run' });
