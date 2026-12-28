@@ -470,6 +470,16 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     projectTerminalEvidence?(evidence: AgentAcpTerminalEvidence, turn?: Readonly<{ providerSessionId: string | null }>): PluginDiagnosticData | null;
     /** Translate an Agent extension to ACP v1; null leaves an unknown reason unclassified. */
     projectStopReason?(stopReason: string): 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled' | null;
+    /** Stop a native tool-launched child through the peer's own task identities. */
+    nativeChildStop?: Readonly<{
+      minimumAgentVersion: string;
+      request(input: Readonly<{
+        sessionId: string;
+        launchToolCallId: string;
+        requestExtension: AgentAcpHistorySession['requestExtension'];
+        signal?: AbortSignal;
+      }>): ReturnType<NonNullable<AgentSessionRuntime['controlNativeSubagent']>>;
+    }>;
     /** Extract an ACP message chunk's vendor-native launch ID, if any. */
     readMessageLaunchToolCallId?(update: unknown): string | null;
     /** Identify a native background reply in the notification envelope for session-scoped publication. */

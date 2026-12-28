@@ -966,6 +966,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const nativeChildActivity = !executionRunRequest && options.definition?.nativeChildActivity
     ? createAcpNativeChildActivity(options.definition.nativeChildActivity)
     : null;
+  const nativeChildStop = executionRunRequest ? undefined : options.definition?.sessionUpdates?.nativeChildStop;
+  const canStopNativeChild = () => nativeChildStop
+    ? semver.satisfies(backend.getNegotiatedAgentVersion() ?? '', `>=${nativeChildStop.minimumAgentVersion}`)
+    : nativeChildActivity?.canStop(backend.getAgentCapabilities()) === true;
   // The transcript identity each generic subagent launch threads its child output under.
   const subagentLaunches = new Map<string, {
     sidechainId: string;
@@ -1493,9 +1497,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       let stopToolId: string | undefined;
       if (isSubagentLaunch && (attributeSubagentToolCall || subagent?.kind === 'launch')) {
         const canStop = subagent?.kind === 'launch' && !message.lateUpdate
-          && nativeChildActivity?.canStop(backend.getAgentCapabilities()) === true;
+          && canStopNativeChild();
         if (canStop && 'sessionId' in request) {
-          stopToolId = sidechainId ?? createAcpToolIdentity({
+          stopToolId = createAcpToolIdentity({
             sessionId: request.sessionId, turnId, sidechainId: null, toolCallId: message.callId,
           }).callLocalId;
         }
@@ -2964,14 +2968,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       return conversationRollback;
     },
     ...(managedSessionHooks ? { managedSessionHooks } : {}),
-    ...(nativeChildActivity?.stop ? {
+    ...(nativeChildActivity?.stop || nativeChildStop ? {
       async controlNativeSubagent(
         input: Parameters<NonNullable<AgentSessionRuntime['controlNativeSubagent']>>[0],
         options?: Parameters<NonNullable<AgentSessionRuntime['controlNativeSubagent']>>[1],
       ) {
         options?.signal?.throwIfAborted();
-        const stop = nativeChildActivity.stop;
-        if (!stop || input.command.kind !== 'stop' || !nativeChildActivity.canStop(backend.getAgentCapabilities())) {
+        if (input.command.kind !== 'stop' || !canStopNativeChild()) {
           return { status: 'unsupported' as const };
         }
         if (disposed || runtimeEnded || dependencies.signal.aborted || !dependencies.isCurrent() || !providerSessionId) {
@@ -2980,6 +2983,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         for (const [childId, launch] of subagentLaunches) {
           if (launch.stopToolId !== input.toolId || !backend.isRunningNativeChild(childId)) continue;
           try {
+            if (nativeChildStop) {
+              return await nativeChildStop.request({
+                sessionId: providerSessionId,
+                launchToolCallId: childId,
+                requestExtension: extensionSession.requestExtension,
+                ...(options?.signal ? { signal: options.signal } : {}),
+              });
+            }
+            const stop = nativeChildActivity?.stop;
+            if (!stop) return { status: 'unsupported' as const };
             await backend.requestExtension(stop.method, {
               [stop.sessionIdKey]: providerSessionId,
               [stop.childIdKey]: childId,

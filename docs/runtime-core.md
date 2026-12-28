@@ -6670,6 +6670,15 @@ notification. The ACP host commits the streamed text for that Session and reply
 ID, using the existing transcript event and row format. The foreground prompt
 and Run answer keep their own lifecycle.
 
+### Native ACP child Stop (0.3 development)
+
+The ACP host publishes the existing Stop control for a live native child
+launch when the Agent declares its control contract and the peer supports it.
+Qwen Code 0.21.0 and newer expose the native launch tool-use ID in the
+Session task snapshot. The Qwen definition resolves that ID to one Agent
+task and sends Qwen's cancellation request for it. The ACP host owns the
+transcript address and control admission. This lookup runs on Stop.
+
 ## Rules for changes
 
 - Extend the owning host path and migrate its callers together. Do not add another Agent registry, lifecycle loop, prompt queue, permission owner, thinking flag or whole-metadata state writer.

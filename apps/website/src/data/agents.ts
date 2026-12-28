@@ -751,6 +751,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'Qwen Code is Alibaba’s terminal coding agent, distributed as an npm package. `happier qwen` starts it in your repository with the credentials the CLI already has, and does not put a model of its own in the path.',
             'If you are on Qwen because of where your models are hosted rather than because of an editor preference, the useful part here is that nothing about that changes. The agent runs where your code is; Happier only makes the conversation portable.',
             'In unreleased Happier 0.3, use Native fork on a completed reply with Qwen Code 0.22.0 or newer to try a different direction in a new session. The branch carries the conversation through that reply and leaves the original session intact.',
+            'In unreleased Happier 0.3 with Qwen Code 0.21.0 or newer, you can stop an active foreground child agent while the parent session and other children continue.',
         ],
         faq: [
             {

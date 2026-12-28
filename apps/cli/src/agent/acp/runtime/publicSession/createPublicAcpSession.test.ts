@@ -523,6 +523,23 @@ function writePublicComposerAgent(dir: string): string {
             const promptRequestId = successorPrompt;
             successorPrompt = null;
             setTimeout(() => ok(promptRequestId, { stopReason: 'end_turn' }), 100);
+          } else if (scenario.startsWith('sidechain-qwen-stop') && request.method === 'qwen/status/session/tasks') {
+            appendFileSync(join(process.cwd(), 'qwen-child-requests.jsonl'), JSON.stringify(request) + '\\n');
+            const tasks = [
+              { kind: 'agent', id: 'vendor-two', toolUseId: 'launch-two', status: 'running' },
+              { kind: 'shell', id: 'shell-one', toolUseId: 'launch-one', status: 'running' },
+              { kind: 'agent', id: 'vendor-one', toolUseId: 'launch-one', status: 'running' },
+            ];
+            ok(request.id, { v: 1, sessionId: request.params.sessionId, tasks });
+          } else if (scenario.startsWith('sidechain-qwen-stop') && request.method === 'qwen/control/session/task/cancel') {
+            appendFileSync(join(process.cwd(), 'qwen-child-requests.jsonl'), JSON.stringify(request) + '\\n');
+            if (request.params.taskId === 'vendor-one') {
+              updateRaw(request.params.sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'launch-one',
+                status: 'failed', rawOutput: { error: 'Agent cancelled' }, _meta: { toolName: 'agent' } });
+              ok(request.id, { cancelled: true, status: 'cancelled' });
+            } else {
+              ok(request.id, { cancelled: false, reason: 'not_running', status: 'completed' });
+            }
           } else if (request.method === '_cognition.ai/subagent/cancel' && scenario.startsWith('sidechain-devin')) {
             writeFileSync(join(process.cwd(), 'devin-stop.json'), JSON.stringify(request.params));
             ok(request.id, {});
@@ -559,6 +576,9 @@ function writePublicComposerAgent(dir: string): string {
               } : {}),
               ...(scenario.startsWith('standard-fork-metadata-') ? {
                 agentInfo: { name: 'fixture-acp', version: scenario.endsWith('-legacy') ? '2.0.0' : '2.1.0' },
+              } : {}),
+              ...(scenario.startsWith('sidechain-qwen-stop') ? {
+                agentInfo: { name: 'qwen-code', version: scenario.endsWith('-legacy') ? '0.20.0' : '0.21.0' },
               } : {}),
               ...(scenario.startsWith('qwen-rewind') || scenario === 'f05-qwen-lookup-error' ? {
                 agentInfo: { name: 'qwen-code', version: scenario === 'qwen-rewind-legacy' ? '0.27.3' : '0.29.7' },
@@ -1193,6 +1213,16 @@ function writePublicComposerAgent(dir: string): string {
               updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call_kilo123', status: 'completed', rawOutput });
               update(sessionId, 'parent output');
               ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario.startsWith('sidechain-qwen-stop')) {
+              for (const id of ['one', 'two']) {
+                updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'launch-' + id,
+                  title: 'Inspect the README', kind: 'think', status: 'in_progress',
+                  rawInput: { description: 'Inspect the README', prompt: 'Read one line', subagent_type: 'explore' },
+                  _meta: { toolName: 'agent' } });
+              }
+              updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'qwen-child-read',
+                title: 'Read README', kind: 'read', status: 'in_progress', rawInput: { path: 'README.md' },
+                _meta: { toolName: 'read_file', parentToolCallId: 'launch-one' } });
             } else if (scenario.startsWith('sidechain-devin')) {
               const parentId = request.params.sessionId;
               const parentFinishesFirst = scenario === 'sidechain-devin-background';
@@ -7998,6 +8028,87 @@ describe('createPublicAcpSession', () => {
         expect(imported).toEqual([]);
         expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId, text: 'parent output' }));
       } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it.each([true, false])('opens Qwen child activity and exposes exact Stop on a compatible peer (%s)', async supported => {
+    await withTempDir('happier-public-acp-qwen-child-', async dir => {
+      const fixture = createFixture(dir, supported ? 'sidechain-qwen-stop' : 'sidechain-qwen-stop-legacy');
+      const sessionId = 'host-qwen-parent';
+      const turnId = 'qwen-turn';
+      const pluginId = QWEN_PLUGIN_MANIFEST.id;
+      const agent = PluginAgentContributionV2Schema.parse(QWEN_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'qwen'));
+      const { signal } = fixture.dependencies;
+      const factory = createQwenAgentRuntime({ plugin: { id: pluginId, version: QWEN_PLUGIN_MANIFEST.version },
+        agent: { id: agent.id }, signal });
+      const services = createUnavailablePluginServices();
+      const { context } = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
+        services: { ...services, connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; } } },
+        protocols: { acp: {
+          open: (request, options) => createPublicAcpSession(request, { ...options, transport: fixture.options.transport },
+            { ...fixture.dependencies, agentId: agent.id, pluginId,
+              sidechainSession: { enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: false }) },
+            }),
+          openExecutionRunConversationV1: (request, options) => createPublicAcpExecutionRunConversation(request, options, fixture.dependencies),
+        } },
+      });
+      const session = await factory.sessions.open({ kind: 'create', sessionId, cwd: dir }, context);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+      const address = (toolCallId: string) => createAcpToolIdentity({
+        sessionId, turnId, sidechainId: null, toolCallId,
+      }).callLocalId;
+      try {
+        expect(await session.send({ inputIds: ['inspect-qwen-child'], delivery: { kind: 'newTurn', turnId },
+          input: { text: 'Start two children' } })).toEqual({ status: 'admitted' });
+        await waitForCondition(() => events.some(event => event.kind === 'tool-call' && event.toolCallId === 'qwen-child-read'),
+          { timeoutMs: 5000, intervalMs: 10, label: 'live Qwen child tool' });
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'tool-call', toolCallId: 'qwen-child-read', sidechainId: address('launch-one'),
+        }));
+        const { messages } = reducer(createReducer(), normalizeRawMessages(events.flatMap(event => {
+          if (event.kind !== 'tool-call' || event.sidechainId) return [];
+          const localId = address(event.toolCallId);
+          return [{ id: localId, localId, createdAt: 1,
+            raw: buildAcpAgentMessageEnvelope({ provider: 'qwen', body: {
+              type: 'tool-call', callId: event.toolCallId, name: event.toolName, input: event.input, id: localId,
+            } }),
+          }];
+        })));
+        const children = deriveSubAgentSidechainSubagents({ messages });
+        const first = children.find(child => child.transcript.toolId === 'launch-one');
+        const second = children.find(child => child.transcript.toolId === 'launch-two');
+        expect(first?.capabilities.canStop).toBe(supported);
+        expect(second?.capabilities.canStop).toBe(supported);
+        const requestsFile = path.join(dir, 'qwen-child-requests.jsonl');
+        expect(existsSync(requestsFile)).toBe(false);
+        if (!supported) return;
+        const firstId = first?.transcript.nativeControlToolId;
+        const secondId = second?.transcript.nativeControlToolId;
+        if (!firstId || !secondId) throw new Error('Expected Stop operands from both Qwen child rows');
+        const command = { kind: 'stop' } as const;
+        expect(await session.controlNativeSubagent?.({ toolId: address('foreign'), command })).toEqual({ status: 'not_running' });
+        expect(existsSync(requestsFile)).toBe(false);
+        expect(await session.controlNativeSubagent?.({ toolId: firstId, command })).toEqual({ status: 'requested' });
+        await waitForCondition(() => events.some(event => event.kind === 'tool-result' && event.toolCallId === 'launch-one'),
+          { timeoutMs: 5000, intervalMs: 10, label: 'selected Qwen child settles' });
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'tool-result', toolCallId: 'launch-two' }));
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'turn-complete' }));
+        expect(await session.controlNativeSubagent?.({ toolId: firstId, command })).toEqual({ status: 'not_running' });
+        expect(await session.controlNativeSubagent?.({ toolId: secondId, command })).toEqual({ status: 'not_running' });
+        expect(readFileSync(requestsFile, 'utf8').trim().split('\n').map(line => {
+          const { method, params } = JSON.parse(line);
+          return { method, params };
+        })).toEqual([
+          { method: 'qwen/status/session/tasks', params: { sessionId: 'provider-created' } },
+          { method: 'qwen/control/session/task/cancel', params: { sessionId: 'provider-created', taskKind: 'agent', taskId: 'vendor-one' } },
+          { method: 'qwen/status/session/tasks', params: { sessionId: 'provider-created' } },
+          { method: 'qwen/control/session/task/cancel', params: { sessionId: 'provider-created', taskKind: 'agent', taskId: 'vendor-two' } },
+        ]);
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
     });
   });
 
