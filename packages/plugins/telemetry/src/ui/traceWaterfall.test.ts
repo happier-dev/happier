@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DatabaseCaptureSummaryV1 } from '@happier-dev/database-protocol';
+import { analyzeCaptureQueryRepetitions } from '../read.js';
 import { failedStep, projectWaterfall, slowestSteps } from './traceWaterfall.js';
 
 const base = { worktree: 'w', source: 'otlp' as const, traceId: 't1' };
@@ -98,6 +99,26 @@ describe('the captured request waterfall', () => {
     const orphaned = projectWaterfall([root, span('lost', 5, 3, { parentSpanId: 'missing' })], []);
     expect(orphaned.orphans).toBe(1);
     expect(orphaned.rows.map((row) => [row.id, row.depth])).toEqual([['req', 0], ['lost', 1]]);
+  });
+
+  it.each(['wire', 'otlp'] as const)('keeps a repeated query under its nested span with %s arriving first', (firstSource) => {
+    const root = span('req', 0, 400, { spanKind: 2 });
+    const nested = span('nested', 10, 300, { spanKind: 1, parentSpanId: 'req' });
+    const observations = [25, 50].flatMap((at, index) => {
+      const wire = {
+        ...query(`wire-${index}`, at, 5, 'nested'),
+        parentSpanId: undefined, spanId: `sql-${index}`,
+        executionIdentity: `execution-${index}`, statementKind: 'select' as const,
+      };
+      const otlp = { ...wire, source: 'otlp' as const, id: `otlp-${index}`, parentSpanId: 'nested', spanKind: 3 };
+      return firstSource === 'wire' ? [wire, otlp] : [otlp, wire];
+    });
+    const summaries = [root, nested, ...observations];
+    const waterfall = projectWaterfall(summaries, analyzeCaptureQueryRepetitions(summaries));
+    expect(waterfall.rows.map(({ kind, depth }) => [kind, depth])).toEqual([
+      ['request', 0], ['span', 1], ['query', 2],
+    ]);
+    expect(waterfall.rows[2]?.repeated?.count).toBe(2);
   });
 
   it('names the request’s slowest direct steps by their share of its time, never the request itself', () => {

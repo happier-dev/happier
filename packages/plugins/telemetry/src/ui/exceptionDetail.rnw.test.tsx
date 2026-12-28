@@ -15,7 +15,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
-import { TriageEvidenceDisclosureProvider, TriagePostMutationCompletionProvider, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
+import { TriageDetailPanelNavigationProvider, TriageEvidenceDisclosureProvider, TriagePostMutationCompletionProvider, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -172,7 +172,7 @@ async function mount(
   presentationHost?: PluginUiPresentationHost,
   options?: Pick<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>, 'openResource' | 'readResource'> &
     Pick<NonNullable<Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0]>, 'peopleDirectory'> &
-    { presentedActions?: boolean },
+    { presentedActions?: boolean; selectPanel?: (panel: string) => void },
 ) {
   const calls: Call[] = [];
   const presented = createPluginUiActionControlTestHost(async ({ action, input }) => {
@@ -198,11 +198,21 @@ async function mount(
         mountNonce: 'mount-1',
       },
       authorPlugin: { id: 'happier.telemetry', version: '0.0.0' },
-      surface: presentationHost === undefined ? renderSurface : context => (
-        <PluginUiHostPresentationScope environment={environment} presentationHost={presentationHost}>
-          {renderSurface(context) as ReactNode}
-        </PluginUiHostPresentationScope>
-      ),
+      surface: context => {
+        let content = renderSurface(context) as ReactNode;
+        if (options?.selectPanel) {
+          content = (
+            <TriageDetailPanelNavigationProvider navigation={{ panels: ['occurrences', 'stack-trace'], select: options.selectPanel }}>
+              {content}
+            </TriageDetailPanelNavigationProvider>
+          );
+        }
+        return presentationHost === undefined ? content : (
+          <PluginUiHostPresentationScope environment={environment} presentationHost={presentationHost}>
+            {content}
+          </PluginUiHostPresentationScope>
+        );
+      },
       surfaceContext,
       adapter: createPluginUiRnwSemanticSurfaceAdapter({
         ...(options?.peopleDirectory === undefined ? {} : { overlays: true, peopleDirectory: options.peopleDirectory }),
@@ -657,6 +667,113 @@ describe('the Happier exception detail', () => {
         .filter((call) => call.localId === 'capture/exceptions/occurrences/read')
         .map((call) => (call.input as { occurrenceId?: string }).occurrenceId),
     ).toEqual([undefined, 'occ-3']);
+  });
+
+  it('switches stacks and requests while a previous occurrence is still loading', async () => {
+    const late = Promise.withResolvers<void>();
+    const launch = await detailInput(false, 'stack-trace');
+    const older = { ...OCCURRENCES[1]!, traceId: 'trace-older', spanId: 'span-older' };
+    const olderTrace = {
+      ...TRACE,
+      traceId: older.traceId,
+      summaries: [span('older-root', 1_000, 180, { traceId: older.traceId, spanId: older.spanId,
+        spanKind: 2, endpointMethod: 'GET', endpointRoute: '/receipts' })],
+      logCorrelations: [],
+    };
+    let newestStackReads = 0;
+    let newestTraceReads = 0;
+    let panelUpdate: Promise<void> | undefined;
+    const setPanel = (panel: string) => page.updateLaunchInput({ ...launch, panel } as unknown as JsonValue);
+    const { page, calls } = await mount(launch as unknown as JsonValue, async (input, localId) => {
+      if (localId === 'capture/trace/get') {
+        if (input.traceId === older.traceId) return olderTrace;
+        if (++newestTraceReads === 1) await late.promise;
+        return TRACE;
+      }
+      if (input.occurrenceId === undefined) return { status: 'ok', items: [OCCURRENCES[0]!, older] };
+      if (input.occurrenceId === older.id) {
+        return { status: 'ok', items: [], stacktrace: 'TypeError\n    at reopenReceipt (receipt.ts:29:5)' };
+      }
+      if (++newestStackReads === 1) {
+        await late.promise;
+        return { status: 'ok', items: [], stacktrace: 'TypeError\n    at lateStack (receipt.ts:3:5)' };
+      }
+      return { status: 'ok', items: [], stacktrace: STACK };
+    }, undefined, { selectPanel: (panel) => { panelUpdate = setPanel(panel); } });
+
+    const openOccurrence = async (index: number) => {
+      const row = (await page.getAllByRole('option'))[index]!;
+      await page.press(row);
+      await panelUpdate;
+    };
+    try {
+      await vi.waitFor(() => expect([newestStackReads, newestTraceReads]).toEqual([1, 1]));
+      await act(async () => { await setPanel('occurrences'); });
+      await openOccurrence(1);
+      await vi.waitFor(() => {
+        expect(calls.map(({ input }) => input)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ occurrenceId: older.id }),
+          expect.objectContaining({ traceId: older.traceId }),
+        ]));
+      });
+      await expect(page.getByText('reopenReceipt')).resolves.toBeDefined();
+      await expect(page.getByText('GET /receipts · 180 ms · v1.43')).resolves.toBeDefined();
+    } finally {
+      await act(async () => { late.resolve(); });
+    }
+    await expect(page.getByText('reopenReceipt')).resolves.toBeDefined();
+    await expect(page.getByText('GET /receipts · 180 ms · v1.43')).resolves.toBeDefined();
+    await act(async () => { await setPanel('occurrences'); });
+    await openOccurrence(0);
+    await vi.waitFor(async () => {
+      await expect(page.getByText('formatTotal')).resolves.toBeDefined();
+      await expect(page.getByText('POST /checkout · 412 ms · v1.43')).resolves.toBeDefined();
+    });
+    expect([newestStackReads, newestTraceReads]).toEqual([2, 2]);
+  });
+
+  it('settles independently opened log bodies in either order and shows the collector refusal on its own line', async () => {
+    const first = Promise.withResolvers<JsonValue>();
+    const second = Promise.withResolvers<JsonValue>();
+    const { page, calls } = await mount((await detailInput(false, 'stack-trace')) as unknown as JsonValue, async (input, action) => {
+      if (action === 'capture/trace/get') return {
+        ...TRACE,
+        summaries: TRACE.summaries.map(row => row.id === 'log-1' ? { ...row, bodyPrefixTruncated: true } : row),
+      };
+      if (action === 'capture/query/get') return input.id === 'log-1' ? first.promise : second.promise;
+      return okRead(input);
+    });
+    try {
+      const buttons = await page.getAllByRole('button');
+      const checkout = buttons.find(target => target.name?.includes('checkout start'))!;
+      const failure = buttons.find(target => target.name?.includes('TypeError: Cannot read'))!;
+      expect(checkout).toBeDefined();
+      expect(failure).toBeDefined();
+      await page.press(checkout);
+      await page.press(failure);
+      await act(async () => {
+        second.resolve({ ok: true, source: TRACE.source,
+          detail: { log: { body: 'Full checkout exception body' }, secretMasking: 'incomplete' } });
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="telemetry.exception.log.log-2"]')?.textContent)
+          .toContain('Full checkout exception body');
+      });
+      await expect(page.getByRole('button', { name: checkout.name!, state: { busy: true } })).resolves.toBeDefined();
+    } finally {
+      await act(async () => {
+        first.resolve({ ok: false, status: 'failed', code: 'telemetry_collector_read_failed',
+          reason: 'The collector refused the read.',
+          cause: { source: 'platform', code: '503', message: 'The collector is restarting.' } });
+        second.resolve(null);
+      });
+    }
+    expect(document.querySelector('[data-testid="telemetry.exception.log.log-1"]')?.textContent)
+      .toContain('The collector is restarting.');
+    expect(document.querySelector('[data-testid="telemetry.exception.log.log-2"]')?.textContent)
+      .toContain('Full checkout exception body');
+    await expect(page.queryByText('The collector didn’t return this line.')).resolves.toBeUndefined();
+    expect(calls.filter(call => call.localId === 'capture/query/get')).toHaveLength(2);
   });
 
   it('draws the occurrence’s request from the capture trace read and reads a log body only when opened', async () => {

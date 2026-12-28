@@ -1019,7 +1019,7 @@ function ExceptionDetailBody({
   const traceSource = React.useMemo(() => address === null ? null : ({
     kind: 'environment' as const, serverId: address.serverId, environmentId: address.environmentId,
   }), [address]);
-  const trace = useOccurrenceTrace(traceSource, controller.selected?.traceId ?? null, signal, memberCollectorId);
+  const trace = useOccurrenceTrace(traceSource, controller.selected?.traceId ?? null, controller.getSelectionSignal, memberCollectorId);
   const collectorUnavailable = shared && memberCollectorId === undefined ? <SharedNote /> : <OccurrenceHomeUnavailable />;
   const panels: Readonly<Record<string, React.ReactNode>> = {
     'stack-trace':

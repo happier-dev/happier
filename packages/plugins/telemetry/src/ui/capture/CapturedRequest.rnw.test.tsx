@@ -11,6 +11,8 @@ import { CapturedLogLines } from '@happier-dev/plugin-ui/components';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { analyzeCaptureQueryRepetitions } from '../../read.js';
+import { projectWaterfall } from '../traceWaterfall.js';
 import {
   CapturedRequestSlowest,
   CapturedRequestWaterfall,
@@ -130,6 +132,30 @@ describe('a captured request', () => {
     const text = document.body.textContent ?? '';
     expect(text).toContain(`${shape} × 3`);
     expect(text.split('Likely N+1')).toHaveLength(2);
+  });
+
+  it('ranks repeated queries by database time and keeps their elapsed width in the waterfall', async () => {
+    const sql = { ...trace.summaries[2]!, statementKind: 'select' as const, durationMs: 5 };
+    const summaries = [
+      trace.summaries[0]!,
+      { ...trace.summaries[1]!, durationMs: 200 },
+      { ...sql, at: NOW + 5 },
+      { ...sql, id: 'q-carts-later', at: NOW + 310 },
+    ];
+    const repeatedQueries = analyzeCaptureQueryRepetitions(summaries);
+    const repeatedTrace = { ...trace, summaries, repeatedQueries };
+    await mount(() => (
+      <>
+        <CapturedRequestSlowest trace={repeatedTrace} locale="en-GB" />
+        <CapturedRequestWaterfall trace={repeatedTrace} locale="en-GB" title="Waterfall" />
+      </>
+    ));
+    const text = document.body.textContent ?? '';
+    expect(text.indexOf('stripe.paymentIntents.create')).toBeLessThan(text.indexOf(sql.shape!));
+    expect(text).toContain('2.5% of the request');
+    expect(text.match(/10 ms/g)).toHaveLength(2);
+    expect(projectWaterfall(summaries, repeatedQueries).rows.find(row => row.id === sql.id))
+      .toMatchObject({ start: NOW + 5, end: NOW + 315 });
   });
 
   it('sets a waterfall’s SQL rows in the code face, led by the database mark, and its request as the route cell', async () => {

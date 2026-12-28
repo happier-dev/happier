@@ -20,6 +20,8 @@ export type WaterfallRowV1 = Readonly<{
   depth: number;
   start: number;
   end: number;
+  /** Time spent in the step, which can differ from the elapsed width of a repeated query group. */
+  durationMs: number;
   kind: 'request' | 'span' | 'query';
   /** The span's own id, so a consumer can mark the span an exception was recorded in. */
   spanId: string | null;
@@ -50,16 +52,14 @@ export function projectWaterfall(
   repeatedQueries: readonly DatabaseCaptureRepeatedQueryV1[],
 ): WaterfallV1 {
   const items = summaries.filter(timed);
-  const bySpan = new Map(
-    items.flatMap((item) =>
-      item.spanId ? [[item.spanId, item] as const] : [],
-    ),
+  const spanIds = new Set(
+    items.flatMap((item) => item.kind === 'span' && item.spanId ? [item.spanId] : []),
   );
   const root =
     items.find(
       (item) =>
         item.spanKind === 2 &&
-        (!item.parentSpanId || !bySpan.has(item.parentSpanId)),
+        (!item.parentSpanId || !spanIds.has(item.parentSpanId)),
     ) ??
     items.find((item) => !item.parentSpanId) ??
     null;
@@ -77,11 +77,23 @@ export function projectWaterfall(
   let orphans = 0;
   for (const item of items) {
     if (hidden.has(item.id) || item === root) continue;
-    const parent =
-      item.kind === 'query'
-        ? (item.parentSpanId ?? item.spanId)
-        : item.parentSpanId;
-    if (parent && (bySpan.has(parent) || parent === root?.spanId)) {
+    let parent = item.kind === 'query' ? (item.parentSpanId ?? item.spanId) : item.parentSpanId;
+    const group = collapsed.get(item.id);
+    if (group && byObservationId && (!parent || !spanIds.has(parent))) {
+      parent = group.requestSpanId;
+      // Wire evidence can arrive before its paired span, which carries the nesting in the request.
+      if (item.spanId && item.executionIdentity) {
+        for (const id of group.observationIds) {
+          const member = byObservationId.get(id);
+          if (member?.spanId === item.spanId && member.executionIdentity === item.executionIdentity
+              && member.parentSpanId && spanIds.has(member.parentSpanId)) {
+            parent = member.parentSpanId;
+            break;
+          }
+        }
+      }
+    }
+    if (parent && spanIds.has(parent)) {
       const list = children.get(parent) ?? [];
       list.push(item);
       children.set(parent, list);
@@ -109,6 +121,7 @@ export function projectWaterfall(
       depth,
       start,
       end,
+      durationMs: group?.totalDatabaseTimeMs ?? item.durationMs ?? 0,
       kind:
         item === root ? 'request' : item.kind === 'query' ? 'query' : 'span',
       spanId: item.spanId ?? null,
@@ -161,9 +174,9 @@ export function slowestSteps(
   const top = waterfall.root ? 1 : 0;
   return waterfall.rows
     .filter((row) => row.depth === top && row.kind !== 'request')
-    .map((row) => ({ row, share: Math.min(1, (row.end - row.start) / total) }))
-    .sort((a, b) => b.share - a.share)
-    .slice(0, count);
+    .sort((a, b) => b.durationMs - a.durationMs)
+    .slice(0, count)
+    .map((row) => ({ row, share: Math.min(1, row.durationMs / total) }));
 }
 
 /** A step that failed carries the failure mark; the request a failure ended is the frame, never the mark. */

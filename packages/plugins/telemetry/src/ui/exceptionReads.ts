@@ -8,6 +8,7 @@
  */
 
 import * as React from 'react';
+import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import {
   useExecutePluginAction,
   type PluginActionExecution,
@@ -104,6 +105,7 @@ export type ExceptionOccurrencesControllerV1 = Readonly<{
   loadMore: () => void;
   select: (occurrenceId: string) => void;
   demandStack: () => void;
+  getSelectionSignal: () => AbortSignal | undefined;
 }>;
 
 function failureOf(
@@ -255,9 +257,29 @@ export function useExceptionOccurrences(
       ? null
       : (items.find((item) => item.id === selectedId) ?? items[0] ?? null);
   const selectedKey = selected?.id ?? null;
+  const selectedTraceId = selected?.traceId;
+  const selectionSignal = React.useRef<AbortSignal | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    if (selectedKey === null) return;
+    const selection = new AbortController();
+    const lifetime = mergeAbortSignals([signal, selection.signal]);
+    selectionSignal.current = lifetime.signal;
+    return () => {
+      selectionSignal.current = undefined;
+      selection.abort();
+      lifetime.dispose();
+      if (stacksRef.current[selectedKey]?.kind === 'loading') {
+        const stacks = { ...stacksRef.current };
+        delete stacks[selectedKey];
+        stacksRef.current = stacks;
+        setStacks(stacks);
+      }
+    };
+  }, [address, selectedKey, selectedTraceId, signal]);
+  const getSelectionSignal = React.useCallback(() => selectionSignal.current, []);
 
   const settleStack = React.useCallback((occurrenceId: string, read: Read | null) => {
-    if (signal.aborted || read === null) return;
+    if (read === null) return;
     const next: ExceptionStackStateV1 =
       read.kind === 'ok'
         ? { kind: 'ready', stacktrace: read.stacktrace ?? null, sourceContext: read.sourceContext ?? null }
@@ -270,19 +292,22 @@ export function useExceptionOccurrences(
           };
     stacksRef.current = { ...stacksRef.current, [occurrenceId]: next };
     setStacks(stacksRef.current);
-  }, [signal]);
+  }, []);
 
   const stackInput = React.useCallback((readAddress: ExceptionOccurrenceAddressV1, occurrenceId: string) => ({
     ...readAddress, page: { limit: 1 }, occurrenceId, detailOnly: true as const,
   }), []);
   const demandStack = React.useCallback(() => {
-    if (address === null || selectedKey === null || signal.aborted) return;
+    const signal = getSelectionSignal();
+    if (address === null || selectedKey === null || signal === undefined || signal.aborted) return;
     const known = stacksRef.current[selectedKey];
     if (known !== undefined && known.kind !== 'unavailable') return;
     stacksRef.current = { ...stacksRef.current, [selectedKey]: { kind: 'loading' } };
     setStacks(stacksRef.current);
-    void executeStack(stackInput(address, selectedKey), { signal }).then(execution => settleStack(selectedKey, readOf(execution)));
-  }, [address, executeStack, selectedKey, settleStack, signal, stackInput]);
+    void executeStack(stackInput(address, selectedKey), { signal }).then(execution => {
+      if (!signal.aborted) settleStack(selectedKey, readOf(execution));
+    });
+  }, [address, executeStack, getSelectionSignal, selectedKey, settleStack, stackInput]);
 
   return {
     state,
@@ -293,5 +318,6 @@ export function useExceptionOccurrences(
     loadMore,
     select: setSelectedId,
     demandStack,
+    getSelectionSignal,
   };
 }
