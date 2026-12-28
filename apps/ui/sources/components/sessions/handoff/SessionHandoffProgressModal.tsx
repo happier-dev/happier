@@ -573,11 +573,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const terminalResult = SessionHandoffActionResultV1Schema.safeParse(requestResult ?? operation?.result);
     const workspaceOutcome = terminalResult.success ? terminalResult.data.workspace : undefined;
     const outcomeLabel = workspaceOutcome ? translateWorkspaceOutcome(workspaceOutcome) : null;
-    const outcomeCleanupWarning = terminalResult.success
-        ? terminalResult.data.warning
-            ?? (workspaceOutcome && workspaceOutcome.kind !== 'none' ? workspaceOutcome.cleanupWarning : undefined)
-            ?? null
-        : null;
+    const sourceCleanupWarning = terminalResult.success ? terminalResult.data.warning : undefined;
+    const workspaceCleanupWarning = workspaceOutcome?.kind !== 'none' ? workspaceOutcome?.cleanupWarning : undefined;
     const hasLegacyStatus = effectiveStatus !== undefined;
     const operationFailed = !hasLegacyStatus && operation?.state === 'failed';
     const operationCancelled = !hasLegacyStatus && (requestCancelled || operation?.state === 'cancelled');
@@ -676,8 +673,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
         message
         ?? (creationFailed ? t('sessionHandoff.failure.nothingMoved') : creationPending ? t('sessionHandoff.progress.message') : null)
         ?? (movedUnanswered ? t('sessionHandoff.failure.moved') : null)
-        ?? ((isCompleted || outcomeLabel) && !isFailureState
-            ? t('sessionHandoff.progress.completedMessage')
+        ?? ((isCompleted || outcomeLabel || sourceCleanupWarning) && !isFailureState
+            ? t(sourceCleanupWarning && !outcomeLabel ? 'sessionHandoff.failure.moved' : 'sessionHandoff.progress.completedMessage')
             : movedTo
             ? [resumeFailureMessage, t('sessionHandoff.failure.movedNotStarted')].filter(Boolean).join(' ')
             : isAwaitingRecovery
@@ -900,6 +897,13 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                         );
                     })}
                 </View>
+            {sourceCleanupWarning ? (
+                <View style={styles.outcomeSection}>
+                    <Text style={styles.outcomeWarningText} accessibilityLiveRegion="polite" role="status">
+                        {t('sessionHandoff.targetApproval.sourceLabel')} · {sourceCleanupWarning.message}
+                    </Text>
+                </View>
+            ) : null}
             {outcomeLabel ? (
                 <View testID="session-handoff-workspace-outcome" style={styles.outcomeSection}>
                     <Text
@@ -911,12 +915,12 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                     >
                         {outcomeLabel}
                     </Text>
-                    {outcomeCleanupWarning ? (
+                    {workspaceCleanupWarning ? (
                         <Text
                             testID="session-handoff-workspace-outcome-cleanup-warning"
                             style={styles.outcomeWarningText}
                         >
-                            {outcomeCleanupWarning.message}
+                            {t('sessionInfo.workspaceLabel')} · {workspaceCleanupWarning.message}
                         </Text>
                     ) : null}
                 </View>

@@ -283,10 +283,7 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
     } finally {
         disposeScope();
         unsubscribeAdmission();
-        // Workspace outcomes and failures remain visible through the canonical
-        // Action operation result. Only an ordinary handoff with no workspace
-        // result retains the compact auto-close behavior.
-        if (result?.ok && 'result' in result && result.result.workspace?.kind === 'none') {
+        if (result?.ok && 'result' in result && result.result.workspace?.kind === 'none' && !result.result.warning) {
             currentProgress()?.close();
             closePicker();
         }

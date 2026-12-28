@@ -328,6 +328,23 @@ describe('runSessionHandoffPickerFlow', () => {
         expect(progressCloseMock).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a successful move with a source warning visible without a workspace copy', async () => {
+        openSessionHandoffPickerMock.mockResolvedValueOnce({
+            targetMachineId: 'target', workspaceAction: { kind: 'none' },
+        });
+        const clean = completedResult();
+        const completed = { ...clean, result: { ...clean.result, warning: {
+            code: 'source_cleanup_failed', message: 'The source process did not stop.',
+        } } };
+        executeSessionHandoffActionMock.mockResolvedValueOnce(completed);
+        const { runSessionHandoffPickerFlow } = await import('./runSessionHandoffPickerFlow');
+
+        await expect(runSessionHandoffPickerFlow({
+            execute: vi.fn(), sessionId: 'sess_1', sourceMachineId: 'source', serverId: 'server', placement: 'session_info',
+        })).resolves.toEqual(completed);
+        expect(progressCloseMock).not.toHaveBeenCalled();
+    });
+
     it('confirms the daemon-owned committed workspace outcome on the same progress surface', async () => {
         const workspaceAction = { kind: 'create_relationship' as const, mode: 'keep_synced' as const, contentPolicy, flushBeforeCommit: true as const };
         openSessionHandoffPickerMock.mockResolvedValueOnce({

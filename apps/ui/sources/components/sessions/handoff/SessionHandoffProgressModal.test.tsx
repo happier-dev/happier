@@ -1314,6 +1314,25 @@ describe('SessionHandoffProgressModal', () => {
         expect(textContent).not.toContain('relationship-1');
     });
 
+    it.each([false, true])('keeps source cleanup visible on success (workspace attached: %s)', async (withWorkspace) => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const operation = completedOperation(withWorkspace ? {
+            kind: 'relationship', relationshipId: 'relationship-1', created: true,
+            cleanupWarning: { code: 'staging_release_failed', message: 'Staging could not be released.' },
+        } : { kind: 'none' });
+        const screen = await renderScreen(<SessionHandoffProgressModal
+            onClose={vi.fn()}
+            operation={{ ...operation, result: { ...operation.result, warning: {
+                code: 'source_cleanup_failed', message: 'The source process did not stop.',
+            } } }}
+        />);
+
+        const text = screen.getTextContent();
+        expect(text).toContain(withWorkspace ? 'sessionHandoff.progress.completedMessage' : 'sessionHandoff.failure.moved');
+        expect(text).toContain('The source process did not stop.');
+        if (withWorkspace) expect(text).toContain('Staging could not be released.');
+    });
+
     it('says that a Session whose start failed on the new computer has moved there, and starts it there', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { createSessionFixture } = await import('@/dev/testkit');
