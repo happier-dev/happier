@@ -98,6 +98,30 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
             expect(metadataRow).toMatchObject({ id: artifactId, hasBinaryBody: true });
             expect(metadataRow).not.toHaveProperty('currentBlobId');
             expect(metadataRow).not.toHaveProperty('body');
+
+            const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: 'member' } });
+            await db.artifactGrant.updateMany({ where: { artifactId, teamId: team.id }, data: { accessLevel: 'view' } });
+            const { app: viewerApp, restoreEnvironment: restoreViewerEnvironment } = createAttachmentApp(() => viewer.id, {
+                authenticate: request => { request.authAuthority = 'account_automation'; },
+            });
+            artifactsRoutes(viewerApp);
+            try {
+                const rejectedBlobId = randomUUID();
+                const denied = await viewerApp.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+                    headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+                    payload: Buffer.concat([Buffer.from(JSON.stringify({ ...metadata, blobId: rejectedBlobId, expectedBodyVersion: 2,
+                        body: encodePlainArtifactStoredContent({ body: { blobId: rejectedBlobId, sizeBytes, sha256, mime: 'application/octet-stream' } }),
+                    }) + '\n'), ...payload()]),
+                });
+                expect.soft(denied.statusCode, denied.body).toBe(403);
+                expect.soft(denied.json()).toEqual({ error: 'artifact_view_only' });
+                expect(await db.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, bodyVersion: true } }))
+                    .toEqual({ currentBlobId: blobId, bodyVersion: 2 });
+            } finally {
+                await viewerApp.close();
+                restoreViewerEnvironment();
+            }
         } finally {
             await app.close();
             restoreEnvironment();

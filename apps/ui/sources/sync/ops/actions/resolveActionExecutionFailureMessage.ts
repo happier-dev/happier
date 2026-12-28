@@ -1,3 +1,4 @@
+import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DatabaseAccessRefusalV1Schema, type DatabaseAccessRefusalV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
@@ -634,6 +635,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     if (code === 'bot_template_release_version_required') return t('botTemplates.releaseVersionRequired');
     if (code === 'version_mismatch' || code === 'version-mismatch') return t('artifacts.browser.conflict.title');
+    if (code === ARTIFACT_VIEW_ONLY_V1) return t('sharing.viewOnly');
     if (code === 'artifact_not_found' || code === 'not_found') return t('artifacts.notFound');
     if (code === 'artifact_content_unavailable') {
         return t((record.status ?? cause?.httpStatus) === 503 ? 'common.unavailable' : 'artifacts.contentUnavailable');

@@ -3,7 +3,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { randomUUID } from '@/platform/randomUUID';
-import { ArtifactTemplateAcceptedVersionResponseV1Schema, type ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactTemplateAcceptedVersionResponseV1Schema, readArtifactWriteAccessRefusalV1, type ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactKindCoverageV1Schema, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1, type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { requireArtifactKindCoverageV1, requireArtifactSharedFolderListScopeV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -121,7 +121,7 @@ async function readWriteRefusal(response: Response, fallback: string): Promise<H
         return new HappyError(refusal.error, true, { ...refusal, code: refusal.errorCode, status: response.status });
     }
     const code = sourceError.success ? sourceError.data
-        : response.status === 403 && message === 'artifact_access_forbidden' ? message : undefined;
+        : response.status === 403 ? readArtifactWriteAccessRefusalV1(message) : undefined;
     // Every Action that saves a document shows this refusal, not only the generic document Actions.
     const cause = code ? { ok: false as const, errorCode: code, error: code, effectAttempted: false } : undefined;
     return new HappyError(response.status >= 500 && !code ? fallback : message,

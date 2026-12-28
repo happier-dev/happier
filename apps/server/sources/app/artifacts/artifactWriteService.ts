@@ -42,7 +42,7 @@ import {
     readCurrentAccountResourceRecipientsInTx,
 } from "@/app/encryption/accountContentKeyAdmission";
 import type { AccountEncryptionMigrateArtifactsDirective, AccountReleasedContentConversionRequestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
-import { ArtifactRecipientKeyEnvelopesV1Schema, canWriteArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ARTIFACT_VIEW_ONLY_V1, ArtifactRecipientKeyEnvelopesV1Schema, canWriteArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -1473,6 +1473,7 @@ export type UpdateArtifactResult =
             | "version-mismatch"
             | "artifact_binary_content_requires_explicit_update"
             | "artifact_access_forbidden"
+            | typeof ARTIFACT_VIEW_ONLY_V1
             | "artifact_content_unavailable"
             | MemoryDecisionAdmissionError
             | "internal";
@@ -1537,7 +1538,8 @@ export async function updateArtifact(params: {
                 authentication: params.authentication }), {
                 transactionClass: "artifact-update-admission",
             });
-            if (!access || !hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false, error: 'not-found' };
+            if (!access) return { ok: false, error: 'not-found' };
+            if (!hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false, error: ARTIFACT_VIEW_ONLY_V1 };
             const accountId = access.ownerAccountId ?? actorUserId;
             const content = params.blob.content;
             const candidate = content
@@ -1906,8 +1908,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     });
     if (!access) return { ok: false, error: 'not-found' };
     const { owner, ownerAccountId } = access;
-    if (!hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false,
-        error: owner.kind === 'team' ? 'artifact_access_forbidden' : 'not-found' };
+    if (!hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false, error: ARTIFACT_VIEW_ONLY_V1 };
     const isEditor = ownerAccountId !== params.actorUserId;
     const account = batch || owner.kind !== 'account' ? null : await tx.account.findUnique({
         where: { id: owner.accountId }, select: artifactUpdateEncryptionSelect,

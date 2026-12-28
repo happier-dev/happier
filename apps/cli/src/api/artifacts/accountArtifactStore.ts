@@ -12,7 +12,7 @@ import type { ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/ses
 import { isReviewArtifactHeaderV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { prepareCrewArtifactUpdateV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { sameArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { readArtifactWriteAccessRefusalV1, sameArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { artifactAccessUrl as accessUrl, requireArtifactAccessResponse as requireAccessResponse,
   reportArtifactTemplateAcceptedVersion } from './artifactAccessHttp';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
@@ -291,9 +291,9 @@ function readWriteFailure(response: Readonly<{ status: number; data: unknown }>)
     && 'error' in response.data && response.data.error === 'artifact_account_mode_mismatch') {
     return { ok: false, errorCode: 'artifact_account_mode_mismatch', error: 'artifact_account_mode_mismatch' } as const;
   }
-  if (response.status === 403 && response.data && typeof response.data === 'object'
-    && 'error' in response.data && response.data.error === 'artifact_access_forbidden') {
-    return { ok: false, errorCode: 'artifact_access_forbidden', error: 'artifact_access_forbidden' } as const;
+  if (response.status === 403 && response.data && typeof response.data === 'object' && 'error' in response.data) {
+    const code = readArtifactWriteAccessRefusalV1(response.data.error);
+    if (code) return { ok: false, errorCode: code, error: code } as const;
   }
   if (response.status !== 413) return null;
   const parsed = ArtifactQuotaExceededV1Schema.safeParse(response.data);

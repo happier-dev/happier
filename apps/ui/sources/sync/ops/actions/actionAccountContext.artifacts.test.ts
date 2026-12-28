@@ -1439,6 +1439,44 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(runtimeFetch.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/public-shares')).toBe(false);
         } finally { account.dispose(); storage.setState(previous); }
     });
+    it('carries the Home view-only refusal from a shared Design save to the person', async () => {
+        const previous = storage.getState();
+        const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-view-only.test', scope: 'tab' });
+        const accountId = 'artifact-account';
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        const artifact = { ...createPlainArtifactHttpFixture({ id: artifactId, title: 'Design',
+            header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Design' }, body: '{}',
+            isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'design-owner'),
+            access: 'view' as const };
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {} });
+            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === `/v1/artifacts/${artifactId}`) return init?.method === 'POST'
+                ? json({ error: 'artifact_view_only' }, 403) : json(projectArtifactBoundaryReadRow(artifact));
+            if (path === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), id =>
+                ({ artifactId: id, ok: true, artifact: projectArtifactBoundaryReadRow(artifact), recipientCensus: null }));
+            throw new Error(`Unexpected route ${path}`);
+        });
+        storage.setState({ settingsScope: { serverId: home.id, accountId }, artifacts: {} });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const failure = await createUiArtifactAction(account)({
+                actionId: 'artifact.update',
+                input: { artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+                    header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Design' }, body: 'Updated Design' },
+                context: { surface: 'plugin' },
+            });
+            expect.soft(failure).toMatchObject({ ok: false, errorCode: 'artifact_view_only' });
+            expect(resolveActionExecutionFailureMessage(failure, t('common.requestFailed')))
+                .toBe(t('sharing.viewOnly'));
+        } finally { account.dispose(); storage.setState(previous); }
+    });
+
     it('says that an encrypted Team Design is waiting for its recipient key', async () => {
         const previous = storage.getState();
         const accountId = 'artifact-account';

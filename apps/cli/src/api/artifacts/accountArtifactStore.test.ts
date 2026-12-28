@@ -1400,6 +1400,23 @@ describe('createAccountArtifactStore', () => {
         errorCode: 'database_transaction_conflict_exhausted', error: 'database_transaction_conflict_exhausted' });
   });
 
+  it('preserves the Home edit refusal for a Design its requester can view', async () => {
+    const store = createAccountArtifactStore({ credentials: { token: 'synthetic-token', encryption: null },
+      getAccountEncryptionMode: async () => 'plain' });
+    mockGet.mockResolvedValue({ status: 200, data: {
+      id: 'shared-design', ownerAccountId: 'owner', access: 'view', encryptionMode: 'plain',
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      header: encodePlainArtifactStoredContent({ kind: 'design_work.v1', title: 'Design' }),
+      body: encodePlainArtifactStoredContent({ body: 'original' }),
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    } });
+    mockPost.mockResolvedValue({ status: 403, data: { error: 'artifact_view_only' } });
+    await expect(store.update({ artifactId: 'shared-design', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+      header: { kind: 'design_work.v1', title: 'Design' }, body: 'replacement',
+      mutationAuthorizationHeaders: async () => ({ authorization: 'Bearer requester' }),
+    })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_view_only' });
+  });
+
   it.each(['retired', 'aborted', 'forbidden'] as const)('does not retry a revision update after live admission is %s', async outcome => {
     const store = createAccountArtifactStore({ credentials: { token: 'synthetic-token', encryption: null },
       getAccountEncryptionMode: async () => 'plain' });

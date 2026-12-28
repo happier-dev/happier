@@ -2,6 +2,7 @@ import { Readable } from 'node:stream';
 import { rm } from 'node:fs/promises';
 import { z } from 'zod/mini';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
+import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { type ArtifactBlobUploadInitV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1, readBinaryUploadFrameV1, BinaryUploadFrameErrorV1 } from '@happier-dev/transfers';
 import { TransferSessionStore, createTransferSessionLifecycle, readFiniteTransferConfig } from '@happier-dev/transfers/node';
@@ -39,7 +40,9 @@ async function admitDestination(accountId: string, metadata: ArtifactBlobUploadI
         }
         const access = await resolveArtifactAccessInTx(tx, { actorAccountId: accountId, artifactId: metadata.artifactId, authentication });
         if (!access || !hasResourceAccessLevelV1(access.level, 'edit') || (metadata.kind === 'encryption-conversion' && access.level !== 'owner')) {
-            return { statusCode: 404, body: { error: 'Artifact not found' } };
+            return access && metadata.kind === 'update'
+                ? { statusCode: 403, body: { error: ARTIFACT_VIEW_ONLY_V1 } }
+                : { statusCode: 404, body: { error: 'Artifact not found' } };
         }
         if (access.encryptionMode === null) return { statusCode: 503, body: { error: 'artifact_content_unavailable' } };
         const matches = (access.encryptionMode === 'plain') === (metadata.t === 'plain');

@@ -193,6 +193,12 @@ export const ArtifactAccessErrorCodeV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type ArtifactAccessErrorCodeV1 = z.infer<typeof ArtifactAccessErrorCodeV1Schema>;
 
+export const ARTIFACT_VIEW_ONLY_V1 = 'artifact_view_only';
+
+export function readArtifactWriteAccessRefusalV1(code: unknown) {
+  return code === ARTIFACT_VIEW_ONLY_V1 || code === 'artifact_access_forbidden' ? code : undefined;
+}
+
 /** An authorized Plain recipient cannot open an encrypted Artifact. */
 export const ArtifactPlainRecipientReadRefusalV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.literal('recipient_key_unavailable'),

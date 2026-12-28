@@ -19,7 +19,7 @@ import { PrivateStorageUnavailableError } from '@/storage/blob/files';
 import type { ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
-import type { ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { readArtifactWriteAccessRefusalV1, type ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { ArtifactKindWriteBatchInputV1, ArtifactKindWriteBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
@@ -51,7 +51,8 @@ function memoryDecisionHttpFailure(error: string) {
 }
 
 function artifactUpdateHttpRefusal(result: Extract<UpdateArtifactResult, { ok: false }>) {
-    if (result.error === 'artifact_access_forbidden') return { statusCode: 403 as const, body: { error: result.error } };
+    const accessRefusal = readArtifactWriteAccessRefusalV1(result.error);
+    if (accessRefusal) return { statusCode: 403 as const, body: { error: accessRefusal } };
     if (result.error === 'artifact_content_unavailable') return { statusCode: 503 as const, body: { error: result.error } };
     const decisionFailure = memoryDecisionHttpFailure(result.error);
     if (decisionFailure) return decisionFailure;

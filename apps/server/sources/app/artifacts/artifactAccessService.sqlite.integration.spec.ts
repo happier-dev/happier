@@ -1004,7 +1004,7 @@ describe("Artifact document grants (real SQLite)", () => {
             return updateArtifactTx(observed, { actorUserId, artifactId: artifact.id,
                 kind: 'v1:other:workflow-definition.v1', expectedHeaderVersion });
         });
-        expect(await classify(viewer.id, 1)).toMatchObject({ ok: false, error: 'not-found' });
+        expect(await classify(viewer.id, 1)).toMatchObject({ ok: false, error: 'artifact_view_only' });
         const stale = await classify(owner.id, 0);
         expect(stale).toMatchObject({ ok: false, error: 'version-mismatch', current: { headerVersion: 1 } });
         if (!stale.ok && 'current' in stale) expect(stale.current).not.toHaveProperty('body');
@@ -1445,7 +1445,8 @@ describe("Artifact document grants (real SQLite)", () => {
             expect(filtered.json()).toMatchObject({ items: [{ id, kind: 'skill' }], hasUnclassified: true });
             const denied = await app.inject({ method: 'POST', url: `/v1/artifacts/${unknown.id}`,
                 headers: { 'x-test-user-id': viewer.id, ...protocolHeaders }, payload: { kind: 'other', expectedHeaderVersion: 1 } });
-            expect(denied.statusCode, denied.body).toBe(404);
+            expect(denied.statusCode, denied.body).toBe(403);
+            expect(denied.json()).toEqual({ error: 'artifact_view_only' });
             const conflict = await app.inject({ method: 'POST', url: `/v1/artifacts/${unknown.id}`, headers,
                 payload: { kind: 'other', expectedHeaderVersion: 0 } });
             expect(conflict.json()).toMatchObject({ success: false, error: 'version-mismatch', currentHeaderVersion: 1 });
@@ -2466,7 +2467,7 @@ describe("Artifact document grants (real SQLite)", () => {
         }))).resolves.toMatchObject({ ok: false, error: "version-mismatch", current: { bodyVersion: 2, body } });
         await expect(inTx(tx => updateArtifactTx(tx, {
             actorUserId: viewer.id, artifactId: artifact.id, body: { bytes: body, expectedVersion: 2 },
-        }))).resolves.toMatchObject({ ok: false, error: "not-found" });
+        }))).resolves.toMatchObject({ ok: false, error: "artifact_view_only" });
         await expect(deleteArtifact({ actorUserId: editor.id, artifactId: artifact.id }))
             .resolves.toMatchObject({ ok: false, error: "not-found" });
         expect(await db.artifact.count({ where: { id: artifact.id } })).toBe(1);
