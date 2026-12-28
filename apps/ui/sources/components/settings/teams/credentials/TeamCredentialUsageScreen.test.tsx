@@ -681,8 +681,8 @@ describe('TeamCredentialUsageScreen', () => {
         expect(String(declaredRow('team-credential-usage-limit:limit-member')?.props.subtitle))
             .not.toContain('teams.credentials.limits.groupShared');
 
-        expect(String(declaredRow('team-credential-usage-limit:limit-each')?.props.subtitle)).toContain('common.you');
-        expect(String(groupRow?.props.subtitle)).not.toContain('common.you');
+        expect(String(declaredRow('team-credential-usage-limit:limit-each')?.props.subtitle)).toContain('teams.members.you');
+        expect(String(groupRow?.props.subtitle)).not.toContain('teams.members.you');
 
         // Most restrictive first: 1 remaining, then 2, 90 and 990.
         const order = collectRenderedTestIds(screen.tree.toJSON())

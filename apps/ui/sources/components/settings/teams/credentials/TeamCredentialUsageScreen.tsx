@@ -532,7 +532,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                                 title={`${limitSubjectLine(limit, resolveLimitSubjectName)} · ${limitMetricLabel(limit.metric)}`}
                                 subtitle={[
                                     limitPeriodLabel(limit.period),
-                                    limit.subjectKind === 'each_member' ? `${t('common.you')} · ${recorded}` : recorded,
+                                    limit.subjectKind === 'each_member' ? `${t('teams.members.you')} · ${recorded}` : recorded,
                                     reset,
                                     // A Group allowance is one shared pool, not a
                                     // private per-member one; saying so is the
