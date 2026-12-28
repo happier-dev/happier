@@ -2414,6 +2414,112 @@ describe('WorkflowRunContent', () => {
     ).toBeNull();
   });
 
+  it('scopes nested Steps to the selected occurrence of a repeated Workflow call', async () => {
+    const workflowRef = 'builtin:child-review';
+    const definition = createWorkflowDefinitionFixture({ blocks: [{
+      kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+      body: [{ kind: 'workflow', id: 'call', workflowRef, input: {} }],
+    }] });
+    const selections = (['codex', 'claude'] as const).map(agent => {
+      const agentTarget = { kind: 'agent' as const, identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agent] };
+      const modelSelection = { v: 1 as const, updatedAt: 1, ref: {
+        agentTargetKey: `agent:happier.agent.${agent}/${agent}`, providerConnectionId: null, modelId: `${agent}-review-model`,
+      } };
+      const selection = { agentTarget, modelSelection };
+      return { value: selection, selection, executionTarget: { kind: 'detached_run' as const } };
+    });
+    const analyze = createWorkflowDefinitionFixture().blocks[0]!;
+    const child = createWorkflowDefinitionFixture({
+      blocks: [analyze, { ...analyze, id: 'first-only' }, { ...analyze, id: 'never-ran' }],
+    });
+    const materializedLeaves = child.blocks.map(({ id }) => WorkflowMaterializedLeafV1Schema.parse({
+      sourceKey: workflowRef, blockId: id, kind: 'step',
+      selection: selections[0]!.selection, authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'detached_run' },
+      engineBindings: { reference: { kind: 'input', name: 'engine' }, selections },
+    }));
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'completed' });
+    const loop = createWorkflowInvocationIndexFixture({ id: 'loop', parentRecordId: root.id, sequence: '1', lifecycle: 'completed' });
+    const frames = selections.map(({ value }, index) => {
+      const iteration = createWorkflowInvocationIndexFixture({
+        id: `iteration-${index}`, parentRecordId: loop.id, sequence: String(2 + index * 4),
+        memberOrdinal: String(index), lifecycle: 'completed',
+      });
+      const call = createWorkflowInvocationIndexFixture({
+        id: `call-${index}`, parentRecordId: iteration.id, sequence: String(3 + index * 4), lifecycle: 'completed',
+      });
+      const leaf = createWorkflowInvocationIndexFixture({
+        id: `leaf-${index}`, parentRecordId: call.id, sequence: String(4 + index * 4), lifecycle: 'completed',
+      });
+      const scope = [{ kind: 'iteration' as const, blockId: 'rounds', index }];
+      const callProgress = WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1', blockKind: 'workflow', invocationPath: { blockId: 'call', scope },
+        attempt: call.attempt, logicalInvocationRecordId: call.id,
+        container: { kind: 'body', nextBlockOrdinal: '1', frameInputs: { engine: value } },
+      });
+      const leafProgress = WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1', blockKind: 'step',
+        invocationPath: { blockId: 'analyze', scope: [...scope, { kind: 'workflow', blockId: 'call' }] },
+        attempt: leaf.attempt, logicalInvocationRecordId: leaf.id,
+      });
+      return { iteration, call, leaf, callProgress, leafProgress };
+    });
+    const firstOnly = createWorkflowInvocationIndexFixture({
+      id: 'first-only-leaf', parentRecordId: frames[0]!.call.id, sequence: '5',
+      memberOrdinal: '1', lifecycle: 'completed',
+    });
+    const firstOnlyProgress = WorkflowProgressEnvelopeV1Schema.parse({
+      ...frames[0]!.leafProgress,
+      invocationPath: { ...frames[0]!.leafProgress.invocationPath, blockId: 'first-only' },
+      logicalInvocationRecordId: firstOnly.id,
+    });
+    const onSelectInvocation = vi.fn();
+    const screen = await renderContent({
+      view: 'steps', definition, frozenChildren: { [workflowRef]: child }, materializedLeaves,
+      invocations: [root, loop, ...frames.flatMap(({ iteration, call, leaf }, index) =>
+        index === 0 ? [iteration, call, leaf, firstOnly] : [iteration, call, leaf])],
+      invocationProgressById: new Map([
+        ...frames.flatMap(({ call, leaf, callProgress, leafProgress }) =>
+          [[call.id, callProgress], [leaf.id, leafProgress]] as const),
+        [firstOnly.id, firstOnlyProgress] as const,
+      ]),
+      selectedInvocationId: frames[0]!.leaf.id,
+      onSelectInvocation,
+    });
+    const engine = (id: string) => screen.findByTestId(`workflow-run-steps-call-step-${id}-card-title`)?.props.children;
+    const firstOnlyOpen = 'workflow-run-steps-call-occurrence-first-only-leaf';
+    const analyzePicker = 'workflow-run-steps-call-analyze-select-occurrence';
+    expect(engine('analyze')).toMatch(/Codex.*codex-review-model/);
+    expect(engine('first-only')).toMatch(/Codex.*codex-review-model/);
+    expect(screen.findByTestId(firstOnlyOpen)).not.toBeNull();
+
+    const unchangedRowId = 'workflow-run-steps-call-never-ran-block';
+    expect(arrivalCosts.get(unchangedRowId)).toBeDefined();
+    arrivalCosts.get(unchangedRowId)?.reset();
+    await screen.updateContent({ selectedInvocationId: frames[1]!.leaf.id });
+    expect(engine('analyze')).toMatch(/Claude.*claude-review-model/);
+    expect(arrivalCosts.get(unchangedRowId)?.read().renders).toBe(0);
+    expect(screen.findByTestId(firstOnlyOpen)).toBeNull();
+    expect(screen.findByTestId(analyzePicker)).toBeNull();
+    await screen.pressByTestIdAsync('workflow-run-steps-call-occurrence-leaf-1');
+    expect(onSelectInvocation).toHaveBeenLastCalledWith(frames[1]!.leaf.id);
+
+    await screen.updateContent({ selectedInvocationId: frames[1]!.call.id });
+    expect(screen.findByTestId(firstOnlyOpen)).toBeNull();
+
+    await screen.updateContent({ selectedInvocationId: null });
+    expect(screen.findByTestId(firstOnlyOpen)).not.toBeNull();
+    expect(screen.findByTestId(analyzePicker)).not.toBeNull();
+
+    await screen.updateContent({ selectedInvocationId: frames[0]!.leaf.id });
+    expect(engine('analyze')).toMatch(/Codex.*codex-review-model/);
+    expect(screen.findByTestId(firstOnlyOpen)).not.toBeNull();
+    expect(screen.findByTestId(analyzePicker)).toBeNull();
+
+    // While history has not brought the call of a row yet, the row stays reachable.
+    await screen.updateContent({ invocations: [root, loop, frames[0]!.iteration, frames[0]!.call, frames[0]!.leaf, firstOnly, frames[1]!.leaf] });
+    expect(screen.findByTestId(analyzePicker)).not.toBeNull();
+  });
+
   it('states a single occurrence lifecycle once in the Steps document and keeps it selectable', async () => {
     const onSelectInvocation = vi.fn();
     const invocation = createWorkflowInvocationIndexFixture({

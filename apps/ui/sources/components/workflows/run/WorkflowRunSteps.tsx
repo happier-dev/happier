@@ -36,7 +36,7 @@ import { readWorkflowActionFieldRequests } from '@/components/workflows/presenta
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
 
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
-import { listWorkflowReusedFlowNodeIds, readWorkflowLoopOccurrenceItem } from './workflowInvocationStructure';
+import { listWorkflowReusedFlowNodeIds, readWorkflowLoopOccurrenceItem, walkWorkflowInvocationAncestry } from './workflowInvocationStructure';
 import { workflowRunStyles as styles } from './workflowRunStyles';
 import type { WorkflowReviewerStatus } from './workflowRunReviewResult';
 
@@ -50,6 +50,8 @@ type StepPresentation = Readonly<{
     context: object;
     facts: readonly StepOccurrenceFact[];
     selectedInvocationId: string | null;
+    displayedOccurrenceId: string | null;
+    frameInputs: Readonly<Record<string, JsonValue>> | undefined;
     notTaken: boolean;
     reused: boolean;
     slots: WorkflowDocumentStepSlots;
@@ -158,6 +160,8 @@ export function WorkflowRunSteps(props: Readonly<{
     /** Accepted definition identity, distinct from this call site's occurrence path. */
     sourceKey?: string;
     workflowPath?: readonly string[];
+    /** Selected call that contains this document's invocation rows. */
+    callInvocationId?: string;
     invocations: readonly WorkflowRunInvocationIndexV1[];
     progressById?: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
     structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
@@ -202,51 +206,84 @@ export function WorkflowRunSteps(props: Readonly<{
         }
         return result;
     }, [blocksById]);
-    const byBlock = React.useMemo(() => {
-        const result = new Map<string, WorkflowRunInvocationIndexV1[]>();
-        for (const invocation of props.invocations) {
-            const blockId = props.structure.get(invocation.id)?.blockId;
-            if (!blockId || blockId === '$root') continue;
-            if (props.structure.get(invocation.id)?.nodeId !== resolveWorkflowFlowScopedNodeId(blockId, workflowPath)) continue;
-            const entries = result.get(blockId) ?? [];
-            entries.push(invocation);
-            result.set(blockId, entries);
+    const invocationById = React.useMemo(() => new Map(props.invocations.map(invocation => [invocation.id, invocation])), [props.invocations]);
+    const selectedAncestry = React.useMemo(() => {
+        const byNodeId = new Map<string, WorkflowRunInvocationIndexV1>();
+        if (props.selectedInvocationId !== null) {
+            for (const invocation of walkWorkflowInvocationAncestry(props.selectedInvocationId, invocationById)) {
+                const entry = props.structure.get(invocation.id);
+                if (entry?.blockId && entry.nodeId && !byNodeId.has(entry.nodeId)) byNodeId.set(entry.nodeId, invocation);
+            }
         }
-        return result;
-    }, [props.invocations, props.structure, scopeKey]);
+        return byNodeId;
+    }, [invocationById, props.selectedInvocationId, props.structure]);
     const selectedEntry = props.selectedInvocationId === null ? undefined : props.structure.get(props.selectedInvocationId);
     const selectedBlockId = selectedEntry?.blockId && selectedEntry.nodeId === resolveWorkflowFlowScopedNodeId(selectedEntry.blockId, workflowPath)
         ? selectedEntry.blockId : null;
     const presentationContext = React.useMemo(() => ({}), [draft, acceptedByBlockId, props.frozenChildren,
-        props.inputs, props.sessionDisplayLabelsById, presentEngine, props.invocationStatusContext,
+        props.sessionDisplayLabelsById, presentEngine, props.invocationStatusContext,
         props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.reviewerStatuses, sourceKey, preferredLanguage]);
     const [previousPresentations] = React.useState(() => ({ current: new Map<string, StepPresentation>() }));
-    const factsByBlock = React.useMemo(() => {
-        const result = new Map<string, StepOccurrenceFact[]>();
+    const { byBlock, factsByBlock } = React.useMemo(() => {
+        const byBlock = new Map<string, WorkflowRunInvocationIndexV1[]>();
+        const factsByBlock = new Map<string, StepOccurrenceFact[]>();
         for (const invocation of props.invocations) {
             const entry = props.structure.get(invocation.id);
             if (entry === undefined) continue;
             const path = entry.occurrence.filter(coordinate => coordinate.kind === 'workflow');
-            if (!workflowPath.every((id, index) => path[index]?.blockId === id)) continue;
-            const localBlockId = path.length > workflowPath.length ? path[workflowPath.length]?.blockId : entry.blockId;
+            const localBlockId = workflowPath.every((id, index) => path[index]?.blockId === id)
+                ? path.length > workflowPath.length ? path[workflowPath.length]?.blockId : entry.blockId
+                : null;
+            const blockId = entry.blockId;
+            const isLocalOccurrence = blockId !== null && blockId !== '$root'
+                && entry.nodeId === resolveWorkflowFlowScopedNodeId(blockId, workflowPath);
+            if (!isLocalOccurrence && localBlockId == null) continue;
+            // Occurrence controls and row reuse consume facts from the same selected call.
+            if (props.callInvocationId !== undefined) {
+                // A row stays while the history that names its call is still being read.
+                let parentId = invocation.parentRecordId;
+                for (const parent of walkWorkflowInvocationAncestry(parentId ?? '', invocationById)) {
+                    if (parentId === props.callInvocationId) break;
+                    parentId = parent.parentRecordId;
+                }
+                if (parentId === null || (parentId !== props.callInvocationId && invocationById.has(parentId))) continue;
+            }
+            if (isLocalOccurrence) {
+                const occurrences = byBlock.get(blockId) ?? [];
+                occurrences.push(invocation);
+                byBlock.set(blockId, occurrences);
+            }
             if (localBlockId == null) continue;
             const fact = { invocation, progress: props.progressById?.get(invocation.id), label: props.occurrenceLabel(entry) };
             for (const ancestor of ancestorsByBlock.get(localBlockId) ?? []) {
-                const facts = result.get(ancestor) ?? [];
+                const facts = factsByBlock.get(ancestor) ?? [];
                 facts.push(fact);
-                result.set(ancestor, facts);
+                factsByBlock.set(ancestor, facts);
             }
         }
-        return result;
-    }, [ancestorsByBlock, props.invocations, props.occurrenceLabel, props.progressById, props.structure, scopeKey]);
+        return { byBlock, factsByBlock };
+    }, [ancestorsByBlock, invocationById, props.callInvocationId, props.invocations, props.occurrenceLabel, props.progressById, props.structure, scopeKey]);
     const nextPresentations = new Map<string, StepPresentation>();
     const renderStep = (blockId: string): WorkflowDocumentStepSlots => {
             const facts = factsByBlock.get(blockId) ?? NO_OCCURRENCE_FACTS;
             const selectedInvocationId = facts.some(fact => fact.invocation.id === props.selectedInvocationId) ? props.selectedInvocationId : null;
-            const blockNotTaken = notTaken?.has(resolveWorkflowFlowScopedNodeId(blockId, workflowPath)) === true;
-            const blockReused = reusedNodes.has(resolveWorkflowFlowScopedNodeId(blockId, workflowPath));
+            const nodeId = resolveWorkflowFlowScopedNodeId(blockId, workflowPath);
+            const occurrences = byBlock.get(blockId) ?? NO_INVOCATIONS;
+            const block = blocksById.get(blockId);
+            const ancestor = selectedAncestry.get(nodeId);
+            const selected = block?.kind === 'workflow' || ancestor?.id === props.selectedInvocationId
+                ? ancestor : undefined;
+            const only = occurrences.length === 1 ? occurrences[0]! : null;
+            const displayedOccurrence = selected ?? only;
+            const displayedOccurrenceId = displayedOccurrence?.id ?? null;
+            const blockNotTaken = notTaken?.has(nodeId) === true;
+            const blockReused = reusedNodes.has(nodeId);
+            const leaf = block?.kind === 'step' ? acceptedByBlockId.get(blockId) : undefined;
+            const progress = displayedOccurrence === null ? undefined : props.progressById?.get(displayedOccurrence.id);
+            const frameInputs = leaf && progress ? props.inputs : undefined;
             const previous = previousPresentations.current.get(blockId);
             if (previous?.context === presentationContext && previous.selectedInvocationId === selectedInvocationId
+                && previous.displayedOccurrenceId === displayedOccurrenceId && previous.frameInputs === frameInputs
                 && previous.notTaken === blockNotTaken && previous.reused === blockReused
                 && previous.facts.length === facts.length && facts.every((fact, index) => {
                     const before = previous.facts[index]!;
@@ -255,9 +292,6 @@ export function WorkflowRunSteps(props: Readonly<{
                 nextPresentations.set(blockId, previous);
                 return previous.slots;
             }
-            const occurrences = byBlock.get(blockId) ?? NO_INVOCATIONS;
-            const selected = occurrences.find((entry) => entry.id === props.selectedInvocationId);
-            const block = blocksById.get(blockId);
             const child = block?.kind === 'workflow' ? props.frozenChildren?.[block.workflowRef] : undefined;
             // A first attempt is not worth naming; only a retry says which attempt it is.
             const label = (invocation: WorkflowRunInvocationIndexV1) => {
@@ -266,12 +300,8 @@ export function WorkflowRunSteps(props: Readonly<{
                 return [entry ? props.occurrenceLabel(entry) : null, attempt.retried ? attempt.label : null].filter(Boolean).join(' · ')
                     || attempt.label;
             };
-            const only = occurrences.length === 1 ? occurrences[0]! : null;
             const onlyEntry = only === null ? undefined : props.structure.get(only.id);
             const onlyAttempt = only === null ? null : describeWorkflowInvocationAttempt(only.attempt);
-            const displayedOccurrence = selected ?? only;
-            const leaf = block?.kind === 'step' ? acceptedByBlockId.get(blockId) : undefined;
-            const progress = displayedOccurrence == null ? undefined : props.progressById?.get(displayedOccurrence.id);
             const execution = progress?.execution;
             const sessionId = execution?.kind === 'session' || execution?.kind === 'session_ready' ? execution.sessionId : null;
             const participantChoices = leaf?.participantBindings?.selections;
@@ -288,9 +318,9 @@ export function WorkflowRunSteps(props: Readonly<{
                     if (coordinate.kind !== 'iteration') continue;
                     const owner = blocksById.get(coordinate.blockId);
                     if (owner?.kind !== 'loop' || owner.repetition.kind !== 'items') continue;
-                    item = readWorkflowLoopOccurrenceItem({ loop: owner, index: coordinate.index, inputs: props.inputs, outerItem: item });
+                    item = readWorkflowLoopOccurrenceItem({ loop: owner, index: coordinate.index, inputs: frameInputs, outerItem: item });
                 }
-                try { exactSelection = resolveWorkflowAcceptedStepSelectionV1(leaf, item, props.inputs); }
+                try { exactSelection = resolveWorkflowAcceptedStepSelectionV1(leaf, item, frameInputs); }
                 catch (error) { if (!(error instanceof WorkflowStepSelectionErrorV1)) throw error; }
             }
             const choices: readonly Pick<WorkflowMaterializedLeafV1, 'selection' | 'participant' | 'role'>[] = exactSelection
@@ -320,8 +350,7 @@ export function WorkflowRunSteps(props: Readonly<{
                 engineLabel: [...new Set(identities.map(identity => identity.label))].join(', ') || t('workflows.input.unavailable'),
                 modelMode: identities.length === 1 ? identities[0]!.modelId : undefined,
             };
-            const elapsed = formatWorkflowInvocationElapsedLabel(displayedOccurrence === null
-                ? undefined : props.progressById?.get(displayedOccurrence.id)?.timing);
+            const elapsed = formatWorkflowInvocationElapsedLabel(progress?.timing);
             // The single occurrence opens from the step's footer, worded for what it opens (lab
             // run-A_steps "Open conversation", "Review"), instead of a bare "Attempt 1" line.
             const onlyNeedsYou = only !== null && WORKFLOW_ATTENTION_LIFECYCLES.includes(only.lifecycle);
@@ -356,7 +385,7 @@ export function WorkflowRunSteps(props: Readonly<{
                 </>,
                 occurrenceSelector: occurrences.length > 1 ? <WorkflowRunOccurrenceSelector
                     reviewerStatus={props.reviewerStatuses?.get(blockId)}
-                    invocations={occurrences} selectedInvocationId={props.selectedInvocationId}
+                    invocations={occurrences} selectedInvocationId={selected?.id ?? null}
                     onSelectInvocation={selectInvocation} label={label} blockKind={block?.kind ?? null} testIDPrefix={`${props.testIDPrefix}-${blockId}`}
                     progressById={props.progressById}
                     invocationStatusContext={props.invocationStatusContext}
@@ -365,11 +394,13 @@ export function WorkflowRunSteps(props: Readonly<{
                     {openWork}
                     <WorkflowRunSteps
                         {...props} definition={child} sourceKey={block?.kind === 'workflow' ? block.workflowRef : sourceKey} workflowPath={[...workflowPath, blockId]}
+                        callInvocationId={selected?.id ?? props.callInvocationId}
                         inputs={progress?.container?.kind === 'body' ? progress.container.frameInputs : undefined}
                         testIDPrefix={`${props.testIDPrefix}-${blockId}`} />
                 </>,
             };
-            nextPresentations.set(blockId, { context: presentationContext, facts, selectedInvocationId, notTaken: blockNotTaken, reused: blockReused, slots });
+            nextPresentations.set(blockId, { context: presentationContext, facts, selectedInvocationId, displayedOccurrenceId,
+                frameInputs, notTaken: blockNotTaken, reused: blockReused, slots });
             return slots;
     };
     for (const blockId of blockIds) renderStep(blockId);
@@ -387,11 +418,11 @@ export function WorkflowRunSteps(props: Readonly<{
         editable: false,
         note: presentationNote,
         step: blockId => previousPresentations.current.get(blockId)?.slots ?? null,
-    }), [presentationContext, factsByBlock, notTaken, props.selectedInvocationId, presentationNote]);
-    const selectBlock = React.useCallback((blockId: string | null) => {
+    }), [presentationContext, factsByBlock, notTaken, props.inputs, props.selectedInvocationId, presentationNote]);
+    const selectBlock = useEventCallback((blockId: string | null) => {
         const occurrences = blockId === null ? NO_INVOCATIONS : byBlock.get(blockId) ?? NO_INVOCATIONS;
         if (occurrences.length === 1) selectInvocation(occurrences[0]!.id);
-    }, [byBlock, selectInvocation]);
+    });
     return <WorkflowBlockListEditor
         draft={draft} list={ROOT_BLOCK_LIST} blocks={draft.blocks} depth={0}
         selectedBlockId={selectedBlockId} validation={validation}

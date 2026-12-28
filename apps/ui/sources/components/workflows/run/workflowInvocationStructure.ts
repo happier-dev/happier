@@ -596,6 +596,20 @@ function describeOccurrence(
     return result;
 }
 
+/** Walk the selected row and its loaded parents, closest first. */
+export function* walkWorkflowInvocationAncestry(
+    invocationId: string,
+    invocationById: ReadonlyMap<string, WorkflowRunInvocationIndexV1>,
+): Iterable<WorkflowRunInvocationIndexV1> {
+    const seen = new Set<string>();
+    let ancestor = invocationById.get(invocationId);
+    while (ancestor !== undefined && !seen.has(ancestor.id)) {
+        seen.add(ancestor.id);
+        yield ancestor;
+        ancestor = ancestor.parentRecordId === null ? undefined : invocationById.get(ancestor.parentRecordId);
+    }
+}
+
 export type WorkflowInvocationStructureInputs = Readonly<{
     definition: WorkflowDefinitionV1 | null;
     frozenChildren?: FrozenChildren;
@@ -699,16 +713,12 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
         // loaded item-frame ancestry, never an older frame with matching coordinates.
         let itemLabels: Map<string, string> | undefined;
         if (itemLabelsById.size > 0 && resolved.scope.length > 0) {
-            const seen = new Set<string>();
-            let ancestorId: string | null = invocationId;
-            while (ancestorId !== null && !seen.has(ancestorId)) {
-                seen.add(ancestorId);
-                const label = itemLabelsById.get(ancestorId);
+            for (const ancestor of walkWorkflowInvocationAncestry(invocationId, invocationById)) {
+                const label = itemLabelsById.get(ancestor.id);
                 if (label) {
                     itemLabels ??= new Map<string, string>();
                     if (!itemLabels.has(label.scopeKey)) itemLabels.set(label.scopeKey, label.label);
                 }
-                ancestorId = invocationById.get(ancestorId)?.parentRecordId ?? null;
             }
         }
         let occurrence = describeOccurrence(resolved.scope, loopsById, frameHint, itemLabels);
