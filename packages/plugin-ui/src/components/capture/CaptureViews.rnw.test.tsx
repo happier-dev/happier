@@ -6,6 +6,7 @@ import { CaptureEndpoints, CaptureLogs, CaptureQueries, CaptureQueryDetail, Capt
 import { HappierUiPlatformProvider } from '../../environment/context.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { readHitAreaReach } from '../../presentation/interaction/hitArea.testSupport.js';
+import { CapturedLogLines } from './CapturedLogLines.js';
 import { PluginUiProvider } from '../PluginUiProvider.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../../surfaceFixture.testSupport.js';
@@ -143,6 +144,41 @@ describe('the public capture renderers', () => {
     } finally {
       view.unmount();
     }
+  });
+
+  it.each(['environment', 'request'] as const)('exposes the full %s log outside its disclosure button', async (surface) => {
+    const log = {
+      id: 'log', worktree: 'worktree', kind: 'log', source: 'otlp', at: 0,
+      serviceName: 'reports', bodyPrefix: 'Request paused', bodyPrefixTruncated: true,
+    } satisfies DatabaseCaptureSummaryV1;
+    const readBody = vi.fn(async () => ({ text: 'Request paused while draining', secretMaskingIncomplete: false }));
+    const context = createSurfaceContext();
+    const prefix = surface === 'environment' ? 'telemetry.capture' : 'request';
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        {surface === 'environment'
+          ? <CaptureLogs items={[log]} loading={false} locale="en-GB" readBody={readBody} />
+          : <CapturedLogLines logs={[log]} locale="en-GB" readBody={readBody} testIDPrefix={prefix} />}
+      </PluginUiProvider>,
+    );
+    try {
+      const row = view.container.querySelector(`[data-testid="${prefix}.log.log"]`)!;
+      const button = row.querySelector<HTMLElement>('[role="button"]')!;
+      expect(button.getAttribute('aria-label')).toContain('Request paused…');
+      await act(async () => button.click());
+      expect(button.getAttribute('aria-expanded')).toBe('true');
+      const message = row.querySelector(`[data-testid="${prefix}.log.log.message"]`)!;
+      expect(message.textContent).toBe('Request paused while draining');
+      expect(message.closest('[role="button"], [aria-hidden="true"]')).toBeNull();
+      expect(row.textContent?.match(/draining/g)).toHaveLength(1);
+      expect(button.getAttribute('aria-label')).not.toContain('draining');
+      act(() => button.click());
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      expect(row.textContent).not.toContain('draining');
+      act(() => button.click());
+      expect(row.textContent?.match(/draining/g)).toHaveLength(1);
+      expect(readBody).toHaveBeenCalledOnce();
+    } finally { view.unmount(); }
   });
 
   it('renders selected endpoint and trace evidence and reads a truncated log body on demand', async () => {
