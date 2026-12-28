@@ -3259,7 +3259,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // ---- the rows each geometry draws: open branches in a nested presentation, owners otherwise ----
   const openBranches = model.openBranches;
   const nestedRows = tree !== null && (rowGeometry === 'table' || props.responsiveBranches === true);
-  const collapsedGroups = props.collapsedGroups;
+  const collapsedGroups = cards ? undefined : props.collapsedGroups;
   const drawnSections = useMemo<readonly HappierCollectionSection<Item>[]>(() => model.sections.map((section) => {
     if (section.group !== null && collapsedGroups?.has(section.group.key) === true) return { ...section, items: [] };
     return tree === null ? section : {

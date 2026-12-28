@@ -3028,6 +3028,33 @@ describe('Collection table', () => {
     expect(view.openChanges).toEqual([]);
     view.unmount();
   });
+  it('reaches and selects a visible board card while its list group stays folded', async () => {
+    const store = createListMultiSelectionStore({ scopeKey: 'entries', visibleOrderedKeys: [] });
+    const view = mount({ presentation: 'list', detail: 'none', collapsedGroups: new Set(['rest']), selection: { multiple: { store } } });
+    try {
+      view.measure(1440);
+      expect(view.query('row:c')).toBeNull();
+
+      await view.update({ presentation: 'board' });
+      const first = view.query('row:a')!;
+      const completed = view.query('row:c')!;
+      expect(completed).not.toBeNull();
+      act(() => {
+        first.focus();
+        first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement).toBe(completed);
+      act(() => {
+        completed.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+      });
+      expect([...store.getSnapshot().selectedKeys]).toEqual(['c']);
+
+      await view.update({ presentation: 'list' });
+      expect(view.query('row:c')).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
   it('merges host destination actions into the existing row context menu without losing its actions', () => {
     const selected: string[] = [];
     const view = mount({
