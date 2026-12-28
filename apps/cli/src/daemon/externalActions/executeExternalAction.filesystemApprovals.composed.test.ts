@@ -4,7 +4,8 @@ import { cp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync, watch } from 'node:fs';
 import { basename, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
+import '@/testkit/http/stubUndiciFetch';
+import { loadUndici } from '@/utils/loadUndici';
 import { AccountApiTokensCreateActionOutputV1Schema, API_TOKEN_FULL_GRANT_V1,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
   decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol';
@@ -154,19 +155,15 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
   it('copies binary bytes through Home without sending requester identity on root control', async () => {
     const actionId = 'daemon.filesystem.copy';
     const h = await createHarness(actionId, 'allowed');
-    const rootCalls: Array<{ method: string | undefined; body: string }> = [];
-    stubUndiciFetch(async (url: string | URL | Request, options?: RequestInit) => {
-      if (new URL(String(url)).pathname === '/actions/root/execute') rootCalls.push({
-        method: options?.method, body: String(options?.body),
-      });
-      return await fetch(url, options);
-    });
     try {
+      const fetchBoundary = vi.mocked((await loadUndici()).fetch);
+      fetchBoundary.mockClear();
       const input = { rootPath: h.rootPath, from: 'original', to: 'terminal-copy.bin', overwrite: false, recursive: false };
       expect(await h.runRootControl(input, actionId))
         .toEqual({ ok: true, result: { success: true } });
+      const rootCalls = fetchBoundary.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/actions/root/execute');
       expect(rootCalls).toHaveLength(1);
-      const options = rootCalls[0];
+      const options = rootCalls[0]?.[1];
       expect(options?.method).toBe('POST');
       if (typeof options?.body !== 'string') throw new Error('Missing original CLI root request body');
       const wire: unknown = JSON.parse(options.body);
