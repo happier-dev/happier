@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { readWorkflowActionOutputRefusalV1 } from './workflowActionOutputRefusalV1.js';
 
 const id = (letter: string) => letter.repeat(43);
@@ -20,6 +23,21 @@ function publish(outcomes: readonly unknown[], verdict?: unknown, extra: object 
     ...extra,
   });
 }
+
+describe('a SQL statement the database refused', () => {
+  it('carries the engine diagnostic into the Workflow reason', () => {
+    const message = 'relation "missing_table" does not exist';
+    const failed = {
+      ok: false, status: 'failed', operation: 'statement.run', code: 'database_engine_error',
+      cause: { source: 'engine', code: '42P01', message },
+    };
+    expect(readWorkflowActionOutputRefusalV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1, failed))
+      .toEqual({ code: 'database_engine_error', message });
+    expect(readWorkflowActionOutputRefusalV1(ACTION_INVOKE_ACTION_ID_V1, failed, {
+      action: parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1), input: { mode: 'read' },
+    })).toEqual({ code: 'database_engine_error', message });
+  });
+});
 
 describe('a restore that was asked to check its data', () => {
   const restore = 'deployments.backups.restore';

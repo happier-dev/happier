@@ -6,6 +6,8 @@ import { WIDGET_INSTANCE_ACTION_IDS_V1 } from '../widgets/instanceIdsV1.js';
 import { ActionInputPathSchema, type ActionInputFieldHint, type ActionInputHints } from './actionInputHints.js';
 import { isUrlJsonSchemaFormat, zodSchemaToJsonSchemaObject, type JsonSchemaObject } from './actionInputJsonSchema.js';
 import { readActionSchemaTopLevelFieldNames } from './actionCliProjection.js';
+import { fixedInputVisibility } from '../inputs/inputFieldRuntime.js';
+import { InputPrimitiveSchema, type InputPredicate } from '../inputs/inputPredicates.js';
 import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../inputs/inputTypes.js';
 import { dereferenceSchemaNode } from '../plugins/actions/inputSchemaTraversal.js';
 
@@ -110,6 +112,45 @@ function fieldPresentation(position: JsonSchemaObject, root: JsonSchemaObject): 
   }
 }
 
+/** Find the required operands that distinguish each arm supplying a fixed field. */
+function fixedFieldRequirement(
+  key: string, alternatives: readonly JsonSchemaObject[], prefix: string, root: JsonSchemaObject,
+): InputPredicate | undefined {
+  const declaring = alternatives.filter(arm => isSchema(arm.properties) && Object.hasOwn(arm.properties, key));
+  const otherArms = alternatives.filter(arm => !declaring.includes(arm));
+  if (otherArms.length === 0 || !declaring.every(arm => Array.isArray(arm.required) && arm.required.includes(key))) return;
+  const selectors: InputPredicate[] = [];
+  for (const arm of declaring) {
+    const required = Array.isArray(arm.required) ? arm.required : [];
+    let selector: InputPredicate | undefined;
+    for (const name of required) {
+      if (typeof name !== 'string' || name === key || name.includes('.')) continue;
+      const path = prefix ? `${prefix}.${name}` : name;
+      if (!ActionInputPathSchema.safeParse(path).success) continue;
+      const property = isSchema(arm.properties) && arm.properties[name];
+      if (!isSchema(property)) continue;
+      const fixed = InputPrimitiveSchema.safeParse(dereferenceSchemaNode(property, root, 'bare').const);
+      const excludesOtherArms = otherArms.every(other => {
+        if (!isSchema(other.properties) || !Object.hasOwn(other.properties, name)) return other.additionalProperties === false;
+        const candidate = other.properties[name];
+        if (!fixed.success || !isSchema(candidate)) return false;
+        const alternative = dereferenceSchemaNode(candidate, root, 'bare');
+        return Object.hasOwn(alternative, 'const') && !sameStrictJsonValue(alternative.const, fixed.data);
+      });
+      if (!excludesOtherArms) continue;
+      if (fixed.success) {
+        selector = { op: 'eq', path, value: fixed.data };
+        break;
+      }
+      const schema = dereferenceSchemaNode(property, root, 'bare');
+      if (schema.type === 'object' || schema.type === 'array') selector ??= { op: 'truthy', path };
+    }
+    if (selector === undefined) return;
+    selectors.push(selector);
+  }
+  return selectors.length === 1 ? selectors[0] : { op: 'or', any: selectors };
+}
+
 /** Presentation only: authored semantics win; the unchanged schema admits complete inputs. */
 export function deriveActionInputHints(
   schema: JsonSchemaObject | undefined,
@@ -146,19 +187,23 @@ export function deriveActionInputHints(
       const property = variants[0]!;
       const required = parentRequired && alternatives.every(alternative => Array.isArray(alternative.required) && alternative.required.includes(key));
       const authoredIndex = fields.findIndex(field => field.path === path);
-      if (hideFixedFields && Object.hasOwn(property, 'const') && variants.length === alternatives.length
-        && variants.every(variant => sameStrictJsonValue(property.const, variant.const))) {
-        const fixed = StrictJsonValueSchema.safeParse(property.const);
-        if (fixed.success) {
-          const truthy = { op: 'truthy', path } as const;
+      const fixedProperty = dereferenceSchemaNode(property, schema, 'bare');
+      if (hideFixedFields && Object.hasOwn(fixedProperty, 'const')
+        && variants.every(variant => sameStrictJsonValue(fixedProperty.const, dereferenceSchemaNode(variant, schema, 'bare').const))) {
+        const fixed = StrictJsonValueSchema.safeParse(fixedProperty.const);
+        const common = variants.length === alternatives.length;
+        // An authored branch-specific field can be the person's way to select that arm.
+        const requiredWhen = !common && parentRequired && authoredIndex === -1
+          ? fixedFieldRequirement(key, alternatives, prefix, schema) : undefined;
+        if (fixed.success && (common || requiredWhen)) {
           const field: ActionInputFieldHint = {
             ...fields[authoredIndex],
             path,
             title: fields[authoredIndex]?.title ?? fieldTitle(key),
             widget: fields[authoredIndex]?.widget ?? fieldPresentation(property, schema).widget,
-            defaultValue: required ? fixed.data : undefined,
-            // Keep the schema's fixed value available to draft seeding and out of every form state.
-            visibleWhen: { op: 'and', all: [truthy, { op: 'not', predicate: truthy }] },
+            defaultValue: required || requiredWhen ? fixed.data : undefined,
+            ...(requiredWhen ? { requiredWhen } : {}),
+            visibleWhen: fixedInputVisibility(path),
           };
           if (authoredIndex === -1) fields.push(field);
           else fields[authoredIndex] = field;

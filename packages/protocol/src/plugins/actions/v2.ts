@@ -5,6 +5,7 @@ export { PluginActionInvocationBindingV1Schema, type PluginActionInvocationBindi
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { InputOptionValueSchema } from '../../inputs/inputFields.js';
+import { isFixedInputField } from '../../inputs/inputFieldRuntime.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 
 import {
@@ -379,7 +380,13 @@ export function overlayPluginActionAuthoredInputHintsV2(
   authored: PluginActionInputHintsV2 | undefined,
 ): PluginActionInputHintsV2 {
   const authoredByPath = new Map(authored?.fields.map(field => [field.path, field]));
-  return { ...completed, ...authored, fields: completed.fields.map(field => authoredByPath.get(field.path) ?? field) };
+  const fields = completed.fields.map(field => {
+    const original = authoredByPath.get(field.path);
+    if (!original) return field;
+    if (!isFixedInputField(field)) return original;
+    return { ...original, defaultValue: field.defaultValue, requiredWhen: field.requiredWhen, visibleWhen: field.visibleWhen };
+  });
+  return { ...completed, ...authored, fields };
 }
 
 /** Normalizes the bounded author declaration into the incumbent Action slash field. */

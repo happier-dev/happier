@@ -8,6 +8,7 @@ import { readWorkflowActionFieldRequests } from '@/components/workflows/presenta
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
+import { isFixedInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import type { EffectiveActionInputField } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -15,7 +16,7 @@ import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 
 import { ActionInputFields, formatActionInputFieldChoice } from '@/components/sessions/actions/ActionInputFields';
-import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
+import { findWorkflowActionSpec, type WorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -98,7 +99,11 @@ type ActionFieldRow = Readonly<{
  * optional field. Previously bound input without a current declaration stays visible,
  * and so does an optional group that names list items: fields cannot edit a list in place.
  */
-function resolveActionFieldRows(fields: readonly EffectiveActionInputField[], input: WorkflowActionLeafV1['input']): readonly ActionFieldRow[] {
+function resolveActionFieldRows(
+    fields: readonly EffectiveActionInputField[],
+    input: WorkflowActionLeafV1['input'],
+    hints: WorkflowActionSpec['inputHints'],
+): readonly ActionFieldRow[] {
     const rows: ActionFieldRow[] = [];
     const seen = new Set<string>();
     const nested = new Map<string, EffectiveActionInputField[]>();
@@ -127,8 +132,9 @@ function resolveActionFieldRows(fields: readonly EffectiveActionInputField[], in
         seen.add(key);
         rows.push({ key, label: formatWorkflowFieldLabel(key), required, hint: null, nestedFields: group });
     }
+    const fixedPaths = new Set(hints?.fields.filter(isFixedInputField).map(field => field.path));
     for (const key of Object.keys(input)) {
-        if (seen.has(key)) continue;
+        if (seen.has(key) || fixedPaths.has(key)) continue;
         seen.add(key);
         rows.push({ key, label: formatWorkflowFieldLabel(key), required: false, hint: null });
     }
@@ -196,7 +202,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const choosesSeriesView = choosesWorkflowSeriesView(block);
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
-        const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input);
+        const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input, spec?.inputHints);
         const rows = choosesSeriesView ? allRows.filter(row => !WORKFLOW_SERIES_VIEW_FIELDS.includes(row.key))
             : sendTo !== null ? allRows.filter(row => row.key !== 'channelDestinations') : allRows;
         const offeredOptions = new Set(rows.flatMap(row => {

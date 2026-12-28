@@ -1,4 +1,5 @@
 import { EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { projectReturnedDatabaseFailureV1 } from '../actions/databaseActionMetadata.js';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
 import { ExecutionRunWaitResultSchema } from '../execution/runs/responseSchemas.js';
@@ -115,7 +116,11 @@ export function readWorkflowActionOutputRefusalV1(
   if (record.ok === false && record.cost === undefined && typeof record.code === 'string') {
     const effect = readWorkflowPaidWorkAction(actionId, input);
     if (effect?.kind === 'statement' || effect?.kind === 'view' || effect?.kind === 'view_series') {
-      return { code: record.code, ...(typeof record.reason === 'string' ? { message: record.reason } : {}) };
+      // A statement diagnostic has already passed through the contributed Action's result redactor.
+      const message = effect.kind === 'statement' && record.status === 'failed' && record.cause !== undefined
+        ? projectReturnedDatabaseFailureV1(effect.targetId, effect.input, record)?.error ?? record.reason
+        : record.reason;
+      return { code: record.code, ...(typeof message === 'string' ? { message } : {}) };
     }
   }
   if (actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return readUncheckedRestoreRefusal(record, input);

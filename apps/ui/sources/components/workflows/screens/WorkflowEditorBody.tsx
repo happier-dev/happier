@@ -83,6 +83,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 
 import {
     findWorkflowBlock,
+    getWorkflowDraftBlockIndex,
     walkWorkflowBlocks,
     type WorkflowBlockRemoval,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -102,6 +103,10 @@ import { useWorkflowEditorComposerCustody } from '../editor/useWorkflowEditorCom
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { WorkflowInspector } from '../editor/WorkflowInspector';
 import { WorkflowResultFoot } from '../editor/WorkflowResultFoot';
+import { completeWorkflowActionInputs } from '../editor/completeWorkflowActionInputs';
+import { useWorkflowActionCatalog } from '../presentation/useWorkflowActionCatalog';
+import { findWorkflowActionSpec } from '../presentation/workflowActionCatalog';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
 import { useWorkflowSessionBinding } from '../editor/useWorkflowSessionBinding';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
@@ -628,6 +633,12 @@ function WorkflowEditorHistoryActions(props: Readonly<{ testIDPrefix: string; hi
 }
 
 const readDraftId = (draft: WorkflowEditorDraft) => draft.draftId;
+const hasPluginActionBlocks = (draft: WorkflowEditorDraft) => {
+    for (const block of getWorkflowDraftBlockIndex(draft).blocksById.values()) {
+        if (block.kind === 'action' && parseQualifiedPluginActionId(block.actionId) !== null) return true;
+    }
+    return false;
+};
 const readDraftName = (draft: WorkflowEditorDraft) => draft.name;
 const readWholeDraft = (draft: WorkflowEditorDraft) => draft;
 /** While its fact is not shown, a reader keeps the value it last showed. */
@@ -1035,11 +1046,28 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const dragRuntime = useEntityDragDropRuntime();
     const refreshDropMeasurements = React.useCallback(() => { void dragRuntime.refreshMeasurements(); }, [dragRuntime]);
     const testIDPrefix = props.testIDPrefix ?? 'workflow-editor';
-    const { draftStore, onChange, onRunNow, onSave, onExportJson, runPending, savePending } = props;
+    const { draftStore, onRunNow, onSave, onExportJson, runPending, savePending } = props;
     // The page itself reads only the facts it decides on; handlers read the draft when they run.
     const readDraft = draftStore.get;
     const draftId = useWorkflowEditorSelector(draftStore, readDraftId);
     const documentEditable = props.documentPresentation?.editable !== false;
+    const needsActionCatalog = useWorkflowEditorSelector(draftStore, hasPluginActionBlocks);
+    const actionCatalog = useWorkflowActionCatalog(props.composerScope, 'workflowStep', {
+        enabled: documentEditable && needsActionCatalog,
+        ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }),
+    });
+    const readActionInputHints = (actionId: string) => findWorkflowActionSpec(actionId, actionCatalog.specs, { authored: true })?.inputHints;
+    const onChange: WorkflowEditorBodyProps['onChange'] = useEventCallback((next, label, committed) => {
+        props.onChange(completeWorkflowActionInputs(next, readActionInputHints, readDraft()), label, committed);
+    });
+    const completeOpenedDraft = useEventCallback(() => {
+        const draft = readDraft();
+        const completed = completeWorkflowActionInputs(draft, readActionInputHints);
+        if (completed !== draft) props.onChange(completed);
+    });
+    React.useEffect(() => {
+        if (documentEditable) completeOpenedDraft();
+    }, [actionCatalog.specs, completeOpenedDraft, documentEditable, draftId, draftStore]);
     const sessionDrop = useWorkflowSessionBinding({
         draftActions: props.mountedDraftActions,
         context: { scope: props.sessionBindingScope ?? null, get draft() { return readDraft(); }, editable: documentEditable,

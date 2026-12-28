@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 
-import { normalizePluginActionInputHintsV2, PluginActionInputHintsV2Schema } from '../plugins/actions/v2.js';
+import { normalizePluginActionInputHintsV2, overlayPluginActionAuthoredInputHintsV2, PluginActionInputHintsV2Schema } from '../plugins/actions/v2.js';
 import { ActionInputHintsSchema } from './actionInputHints.js';
 import { getActionSpec, listActionSpecs } from './actionSpecs.js';
 import { completeActionInputHints } from './schemaInputHints.js';
@@ -113,6 +113,11 @@ describe('schema-derived Action input hints', () => {
     const spec = { inputHints: hints };
     const draft = seedInputByFieldHints(spec, {});
     expect(draft).toEqual({ v: 1 });
+    expect(seedInputByFieldHints(spec, { v: 2 })).toEqual({ v: 2 });
+    const localized = overlayPluginActionAuthoredInputHintsV2(ActionInputHintsSchema.parse(hints), {
+      fields: [{ path: 'v', title: { key: 'sample.version', fallback: 'Version' }, widget: 'integer' }],
+    });
+    expect(seedInputByFieldHints({ inputHints: normalizePluginActionInputHintsV2(localized) }, {})).toEqual({ v: 1 });
     expect(resolveEffectiveActionInputFields(spec, draft)).toEqual(resolveEffectiveActionInputFields({ inputHints: baseline }, {}));
     expect(resolveEffectiveActionInputFields(spec, { v: 2, optionalFixed: 'wrong' })).toEqual(
       resolveEffectiveActionInputFields({ inputHints: baseline }, {}));
@@ -129,6 +134,29 @@ describe('schema-derived Action input hints', () => {
     expect(resolveEffectiveActionInputFields(spec, {}).find(field => field.path === path)).toMatchObject({ widget: 'boolean' });
     expect(spec.inputSchema.safeParse(input).success).toBe(true);
     expect(spec.inputSchema.safeParse({ ...input, [path]: false }).success).toBe(true);
+  });
+
+  it('seeds only the hidden constants required by the selected union arm', () => {
+    const operation = { const: 'statement.run' };
+    const hints = normalizePluginActionInputHintsV2(undefined, { anyOf: [
+      { type: 'object', additionalProperties: false,
+        properties: { operation, mode: { const: 'read' }, statement: { type: 'object' } },
+        required: ['operation', 'mode', 'statement'] },
+      { type: 'object', additionalProperties: false,
+        properties: { operation, mode: { const: 'read' }, savedQuery: { type: 'object' } },
+        required: ['operation', 'mode', 'savedQuery'] },
+      { type: 'object', additionalProperties: false,
+        properties: { operation, mode: { const: 'write' }, executionMode: { const: 'transaction' }, statements: { type: 'array' } },
+        required: ['operation', 'mode', 'executionMode', 'statements'] },
+    ] });
+    const spec = { inputHints: ActionInputHintsSchema.parse(hints) };
+
+    expect(seedInputByFieldHints(spec, { mode: 'write' })).toEqual({
+      mode: 'write', operation: 'statement.run', executionMode: 'transaction',
+    });
+    expect(seedInputByFieldHints(spec, { mode: 'read' })).toEqual({ mode: 'read', operation: 'statement.run' });
+    expect(resolveEffectiveActionInputFields(spec, { mode: 'write' }).map(field => field.path))
+      .not.toContain('executionMode');
   });
 
   it('lets an Action with its own editor explicitly omit the host input form', () => {
