@@ -51,7 +51,7 @@ let projectDesignReadable: boolean;
 let retainedDesign: ReturnType<typeof storedDocument> | undefined;
 let admittedRoute: string;
 let catalogReads: number;
-let projectRowRequests: string[];
+let projectRowRequests: { path: string; input: unknown }[];
 let catalogReadAvailable: boolean;
 let beforeCatalogResponse: (() => Promise<void>) | undefined;
 let selectedProfileId: string | null;
@@ -146,10 +146,11 @@ beforeEach(async () => {
     if (request.headers.authorization !== `Bearer ${credentials.token}`) { status = 401; data = { error: 'wrong_account' }; }
     else if (path === '/v1/account/encryption') data = { mode: 'plain', updatedAt: 1 };
     else if (path === '/v1/account/project-rows/list' || path === '/v1/account/project-rows/read') {
-      projectRowRequests.push(path);
       let body = '';
       for await (const chunk of request) body += String(chunk);
-      data = projectAccountRowsReadHttpResponse(rows, path, JSON.parse(body)).data;
+      const input: unknown = JSON.parse(body);
+      projectRowRequests.push({ path, input });
+      data = projectAccountRowsReadHttpResponse(rows, path, input).data;
     }
     else if (path === '/v1/projects/sources/source') {
       status = sourceAvailable ? 200 : 503;
@@ -302,12 +303,13 @@ it('uses the admitted unassociated Session on a plain reply without reading Proj
   expect(projectRowRequests).toEqual([]);
 });
 
-it('uses the admitted Project checkout without listing every Project on a plain reply', async () => {
+it('uses one Home checkout query to inherit Source prompts for the admitted Project', async () => {
   const prepare = await resolver(true, true, false, undefined, true, {}, undefined, daemonBridge, 'project');
   const text = await prepare({ baseOverride: 'CONTEXT_BASE' });
   expect(text).toContain('CONTEXT_SOURCE');
   expect(text).toContain('CONTEXT_SESSION');
-  expect(projectRowRequests).toEqual(['/v1/account/project-rows/read']);
+  expect(projectRowRequests).toEqual([{ path: '/v1/account/project-rows/list',
+    input: { kinds: ['workspace-ref'], serverId } }]);
 });
 
 it('inherits the selected Design snapshot for the requester and keeps it through publication', async () => {
