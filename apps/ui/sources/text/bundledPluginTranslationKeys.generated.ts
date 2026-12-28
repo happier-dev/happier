@@ -9194,6 +9194,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.removeSite'
     | 'plugins.seo.ui.rendering'
     | 'plugins.seo.ui.replies'
+    | 'plugins.seo.ui.requestTracesAreOff'
     | 'plugins.seo.ui.requests'
     | 'plugins.seo.ui.retry'
     | 'plugins.seo.ui.reviewWhichCrawlersTheSite'
@@ -9754,6 +9755,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.state.notConfirmed'
     | 'plugins.social.state.notConfirmed.claim'
     | 'plugins.social.state.notConfirmed.reason'
+    | 'plugins.social.state.notConfirmed.reconnect'
     | 'plugins.social.state.partial'
     | 'plugins.social.state.partial.reason'
     | 'plugins.social.tab.calendar'
@@ -20986,6 +20988,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.removeSite",
   "plugins.seo.ui.rendering",
   "plugins.seo.ui.replies",
+  "plugins.seo.ui.requestTracesAreOff",
   "plugins.seo.ui.requests",
   "plugins.seo.ui.retry",
   "plugins.seo.ui.reviewWhichCrawlersTheSite",
@@ -21546,6 +21549,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.state.notConfirmed",
   "plugins.social.state.notConfirmed.claim",
   "plugins.social.state.notConfirmed.reason",
+  "plugins.social.state.notConfirmed.reconnect",
   "plugins.social.state.partial",
   "plugins.social.state.partial.reason",
   "plugins.social.tab.calendar",

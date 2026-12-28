@@ -2780,6 +2780,7 @@
 | `./machine-provisioners` | `defineMachineProvisionerPreparationSchemas` | value | any |
 | `./machine-provisioners` | `defineMachineProvisionerReconciliationSchemas` | value | any |
 | `./machine-provisioners` | `defineMachineProvisionerSchemas` | value | any |
+| `./machine-provisioners` | `disposeMachineProvisionerProcess` | value | any |
 | `./machine-provisioners` | `isMachineProvisionerCreateRefusal` | value | any |
 | `./machine-provisioners` | `isMachineProvisionerGuestHomeOnControllerHost` | value | any |
 | `./machine-provisioners` | `managedMachineResizeRequiresRestartV1` | value | any |
