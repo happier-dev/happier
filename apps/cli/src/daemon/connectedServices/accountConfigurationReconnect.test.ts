@@ -128,6 +128,8 @@ describe('discovered Account configuration settlement', () => {
     it.each(['unchanged', 'changed secret'] as const)('settles Supabase OAuth with %s configuration', async scenario => {
         let registrationCount = 0;
         let grants = 0;
+        const tokenClientAuthorizations: (string | undefined)[] = [];
+        const organizationAuthorizations: (string | undefined)[] = [];
         const http = { ...createUnavailablePluginServices().http, async request(
             request: Parameters<ReturnType<typeof createUnavailablePluginServices>['http']['request']>[0],
         ) {
@@ -138,10 +140,12 @@ describe('discovered Account configuration settlement', () => {
                 body = { id: 'registration-1', client_id: 'client-1', client_secret: 'fixture-secret',
                     client_secret_expires_at: 0, redirect_uris };
             } else if (request.url.endsWith('/v1/oauth/token')) {
+                tokenClientAuthorizations.push(request.headers?.authorization);
                 grants++;
                 body = { access_token: `fixture-access-${grants}`, refresh_token: `fixture-refresh-${grants}`,
                     token_type: 'Bearer', expires_in: 3600, scope: 'organizations:read' };
             } else if (request.url.endsWith('/v1/organizations')) {
+                organizationAuthorizations.push(request.headers?.authorization);
                 body = [{ id: 'acme', slug: 'acme', name: 'Acme' }];
             } else {
                 throw new Error('Unexpected fixture provider endpoint');
@@ -194,7 +198,9 @@ describe('discovered Account configuration settlement', () => {
                 expect(reconnected).toMatchObject(configurationRefusal);
             }
             expect(registrationCount).toBe(1);
-            expect(grants).toBe(2);
+            const registeredClient = `Basic ${Buffer.from('client-1:fixture-secret').toString('base64')}`;
+            expect(tokenClientAuthorizations).toEqual([registeredClient, registeredClient]);
+            expect(organizationAuthorizations).toEqual(['Bearer fixture-access-1', 'Bearer fixture-access-2']);
             expect(h.readGrant()?.credentialRevision).toBe(scenario === 'unchanged' ? nextGrantRevision : firstGrantRevision);
             if (scenario === 'unchanged') expect(h.readGrant()?.health).toMatchObject({ status: 'connected', reconnectRequired: false });
             expect(h.readConfiguration()).toBe(savedConfiguration);
