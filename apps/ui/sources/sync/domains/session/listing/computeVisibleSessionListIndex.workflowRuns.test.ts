@@ -5,6 +5,9 @@ import { computeVisibleSessionListIndex as computeSessionListIndex, computeVisib
 import type { SessionListRenderableSession } from './sessionListRenderable';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionListProjectHeaderViewModels } from '@/components/sessions/shell/sessionListProjectHeaderViewModels';
+import { resolveSessionListHeaderActionHandlers } from '@/components/sessions/shell/resolveSessionListHeaderActionHandlers';
+import { resolveSessionListHeaderViewState } from '@/components/sessions/shell/resolveSessionListHeaderViewState';
+import { readProjectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionProjectGroupingIdentity, resolveSessionProjectGroupingKeyParts, sessionProjectGroupingIdentityKey } from './sessionListProjectGroupingKeys';
@@ -195,6 +198,28 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
             .toEqual(['imported', 'new-folder']);
         expect(result.flatMap(item => item.type === 'workflow_run' ? [[item.runId, item.folderId]] : []).sort())
             .toEqual([['run-imported', 'imported'], ['run-new-folder', 'new-folder']]);
+
+        const header = result.find((item): item is Extract<SessionListIndexItem, { type: 'header' }> =>
+            item.type === 'header' && item.headerKind === 'project')!;
+        const { projectHeaderViewModelByGroupKey } = buildSessionListProjectHeaderViewModels({ listItems: result, workspaceRefs });
+        const headerViewState = resolveSessionListHeaderViewState({
+            item: header, projectHeaderViewModelByGroupKey, collapsedKeys: {}, translateServerHeader: title => title,
+        });
+        const targets: Array<readonly [string, ReturnType<typeof readProjectGroupIdentityKey>]> = [];
+        const actions = resolveSessionListHeaderActionHandlers({
+            headerViewState,
+            onOpenProject: () => {},
+            onCreateSessionFromWorkspaceScope: () => {},
+            onRenameWorkspace: ({ legacyWorkspaceKey }) => targets.push(['rename', readProjectGroupIdentityKey(legacyWorkspaceKey)]),
+            onResetWorkspaceName: ({ legacyWorkspaceKey }) => targets.push(['reset', readProjectGroupIdentityKey(legacyWorkspaceKey)]),
+            onToggleCollapse: () => {},
+        });
+        actions?.onRename();
+        actions?.onReset();
+        expect(targets).toEqual([
+            ['rename', { serverId: 'home', projectKey: 'release-project' }],
+            ['reset', { serverId: 'home', projectKey: 'release-project' }],
+        ]);
     });
 
     it('keeps held kind availability before kind selection and applies the selected Space membership', () => {

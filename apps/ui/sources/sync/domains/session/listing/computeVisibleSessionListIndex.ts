@@ -1666,7 +1666,7 @@ function projectWorkflowRunRows(
             const groupKey = projectKey ? projectGroupIdentityKey(projectKey) : fallback
                 ? sessionProjectGroupingIdentityKey(buildSessionProjectGroupingIdentity(serverId, resolveSessionProjectGroupingKeyParts(fallback))) : key;
             missingProjects.set(key, { type: 'header', headerKind: 'project', serverId, workspace, groupKey,
-                ...(projectKey ? { projectKey } : {}), title: projectDisplay.get(groupKey)?.title ?? fallback?.path ?? t('common.loading') });
+                ...(projectKey ? { projectKey, workspaceKey: groupKey } : {}), title: projectDisplay.get(groupKey)?.title ?? fallback?.path ?? t('common.loading') });
         }
         if (catalog && missingProjects.size > 0) {
             // A Project can have a filed Run before any of its Sessions have paged in.
