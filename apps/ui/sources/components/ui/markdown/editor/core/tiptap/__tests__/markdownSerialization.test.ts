@@ -52,6 +52,16 @@ describe('markdown serialization round-trip', () => {
         expect(twice).toBe(once);
     });
 
+    it('writes blank lines as blank lines, not as entities', () => {
+        const paragraph = (text?: string) => ({ type: 'paragraph', ...(text ? { content: [{ type: 'text', text }] } : {}) });
+        const list = markdownToDoc('- one\n- two').content!;
+
+        expect(docToMarkdown({ type: 'doc', content: [...list, paragraph(), paragraph()] }).trimEnd()).toBe('- one\n- two');
+        const between = docToMarkdown({ type: 'doc', content: [paragraph('above'), paragraph(), paragraph(), paragraph(), paragraph('below')] });
+        expect(between).toMatch(/^above\n+below$/);
+        expect(roundTripMarkdown(between)).toBe(between);
+    });
+
     it.each(['`````', '~~~~'])('reopens an edited example fenced with %s', (fence) => {
         const example = '````sh\necho ready\n````\n\n```text\nready\n```';
         const doc = markdownToDoc(`${fence}markdown\n${example}\n${fence}\n\nA note`);
