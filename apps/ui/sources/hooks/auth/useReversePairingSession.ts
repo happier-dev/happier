@@ -19,7 +19,7 @@ import {
     type HomeProfileAdoptionPartialCommitFailure,
 } from '@/sync/domains/server/adoptHomeProfile';
 import { homeTransportFields } from '@/sync/runtime/homeCarrier';
-import { readHomeClientCertificateFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { readHomeClientCertificateFailure, type HomeClientCertificateFailure, type HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { getServerProfileById, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -37,7 +37,7 @@ export type ReversePairingPresentation =
     | Readonly<{ phase: 'generating' }>
     /** No saved Home matches the requested target: the person picks one before a code can exist. */
     | Readonly<{ phase: 'no_target' }>
-    | Readonly<{ phase: 'target_failure'; reason: ReversePairingHomeFailure; descriptor?: HomeConnectionDescriptorV1; certificateFailure?: HomeClientCertificateFailure }>
+    | Readonly<{ phase: 'target_failure'; reason: ReversePairingHomeFailure; descriptor?: HomeConnectionDescriptorV1; certificateFailure?: HomeClientCertificateFailure; certificateRepair?: HomeClientCertificateRepair }>
     | Readonly<{ phase: 'ready'; invite: HomeQrInviteV2; link: string; qrAvailable: boolean; descriptor: HomeConnectionDescriptorV1 }>
     | Readonly<{ phase: 'adding'; descriptor: HomeConnectionDescriptorV1; expiresAtMs: number }>
     | Readonly<{ phase: 'succeeded'; descriptor: HomeConnectionDescriptorV1; profileId: string }>
@@ -235,9 +235,9 @@ export function useReversePairingSession(params: Readonly<{
                 return;
             }
             if (!transportResolution.ok) {
-                const failure = certificateTargetFailure(transportResolution.certificateRepair?.failure);
-                publish(attempt, failure
-                    ? { phase: 'target_failure', ...failure, descriptor }
+                const { certificateRepair } = transportResolution;
+                publish(attempt, certificateRepair
+                    ? { phase: 'target_failure', reason: 'network', certificateFailure: certificateRepair.failure, certificateRepair, descriptor }
                     : { phase: 'retryable_error', descriptor, partialCommit: null });
                 return;
             }

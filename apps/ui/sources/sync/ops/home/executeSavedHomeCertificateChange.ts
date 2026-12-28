@@ -33,7 +33,7 @@ export async function executeSavedHomeCertificateChange(
     };
     if (!isCurrent()) return unavailable;
     if (account.kind === 'signed_out') {
-        if (change.operation === 'replace') return replaceSavedHomeCertificate(change.address, change.attempt, signal);
+        if (change.operation === 'replace') return replaceSavedHomeCertificate(change.address, change.attempt, signal, change.targetProfileId);
         if (!(await confirmRemoveSavedHomeCertificate(change.address, signal))) return null;
         throwIfAborted(signal);
         const currentAccount = await resolveServerCredentialAccountScope(active.serverId);

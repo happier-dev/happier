@@ -319,6 +319,8 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         targetProfile,
         pairing.phase === 'target_failure' ? pairing.certificateFailure?.code : null,
         () => { void reversePairing.start(); },
+        'reason',
+        pairing.phase === 'target_failure' ? pairing.certificateRepair?.address : undefined,
     );
     const certificateButton = certificate?.action ? {
         testID: certificate.action.testID,

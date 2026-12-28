@@ -1,5 +1,5 @@
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
-import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { buildHomeConnectionDescriptorForProfile, getServerProfileById, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import {
     commitVerifiedHomeClientCertificate,
@@ -13,10 +13,20 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 import { observeHomeAddressReadiness } from './connectHomeAtAddress';
 
-function readHomeForCertificateChange(address: string) {
+function readHomeForCertificateChange(address: string, targetProfileId?: string) {
     const entered = canonicalizeServerUrl(address);
     if (!entered) return null;
-    return listServerProfiles().find(profile => canonicalizeServerUrl(resolveHomeConnectionAddress(profile)) === entered) ?? null;
+    if (!targetProfileId) {
+        return listServerProfiles().find(profile => canonicalizeServerUrl(resolveHomeConnectionAddress(profile)) === entered) ?? null;
+    }
+    const profile = getServerProfileById(targetProfileId);
+    if (!profile) return null;
+    if (canonicalizeServerUrl(resolveHomeConnectionAddress(profile)) === entered) return profile;
+    // Reverse pairing can take an HTTPS endpoint from the selected Home's admitted descriptor.
+    const descriptor = buildHomeConnectionDescriptorForProfile(profile);
+    return descriptor && descriptor.homeServerIdentityId === profile.serverIdentityId
+        && descriptor.endpoints.some(endpoint => endpoint.kind === 'https' && canonicalizeServerUrl(endpoint.url) === entered)
+        ? profile : null;
 }
 
 export async function removeSavedHomeCertificate(address: string): Promise<HomeClientCertificateFailure | null> {
@@ -29,8 +39,9 @@ export async function replaceSavedHomeCertificate(
     address: string,
     attempt: HomeCertificateAttempt,
     signal?: AbortSignal,
+    targetProfileId?: string,
 ): Promise<HomeCertificateChangeFailure | null> {
-    const profile = readHomeForCertificateChange(address);
+    const profile = readHomeForCertificateChange(address, targetProfileId);
     if (!profile) return { code: 'client_certificate_unavailable' };
     const entered = canonicalizeServerUrl(address);
 
@@ -54,7 +65,7 @@ export async function replaceSavedHomeCertificate(
                 return { code: 'home_identity_mismatch' };
             }
             throwIfAborted(signal);
-            if (readHomeForCertificateChange(entered)?.id !== profile.id) {
+            if (readHomeForCertificateChange(entered, targetProfileId)?.id !== profile.id) {
                 return { code: 'client_certificate_unavailable' };
             }
             return await commitVerifiedHomeClientCertificate(entered, attempt);

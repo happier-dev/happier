@@ -34,9 +34,10 @@ export function useHomeCertificateProblem(
     reason: string | null | undefined,
     onRepaired: () => void,
     lifetime: 'reason' | 'home' = 'reason',
+    observedAddress?: string,
 ) {
     const originalFailure = readHomeClientCertificateFailureCode(reason ?? undefined);
-    const address = profile ? resolveHomeConnectionAddress(profile) : '';
+    const address = profile ? observedAddress ?? resolveHomeConnectionAddress(profile) : '';
     const profileId = profile?.id;
     const target = useMemo(() => ({ address, profileId }), [address, profileId]);
     // The failure reason scopes trial copy. In the applied Home, background probes describe the saved certificate.
@@ -91,7 +92,10 @@ export function useHomeCertificateProblem(
                     trialController.current = controller;
                     setRepair({ messageTarget, checking: true, failure: null });
                     const { executeSavedHomeCertificateChange } = await import('@/sync/ops/home/executeSavedHomeCertificateChange');
-                    result = await executeSavedHomeCertificateChange({ address, operation: 'replace', attempt }, controller.signal);
+                    result = await executeSavedHomeCertificateChange({
+                        address, operation: 'replace', attempt,
+                        ...(observedAddress ? { targetProfileId: profileId } : {}),
+                    }, controller.signal);
                 } catch {
                     if (!controller?.signal.aborted) {
                         console.warn('[home-auth] Could not check the chosen certificate');
