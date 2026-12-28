@@ -112,6 +112,11 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
    * a `thread/resume` request that names any other native thread.
    */
   expectedResumeThreadId?: string;
+  /**
+   * Play Codex's own terminal too (`--remote <server> resume <thread>`), and run this command in every turn.
+   * As in Codex, every client of the shared server then sees each turn: the input, the command and the reply.
+   */
+  terminalCommand?: string;
   initialGoal?: FakeCodexAppServerGoal | null;
   goalSetBehavior?: 'objectiveRequired' | 'nativePartial';
   vendorPlugins?: readonly FakeCodexAppServerVendorPlugin[];
@@ -141,6 +146,29 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     `const nativeVersion = ${JSON.stringify(FAKE_CODEX_APP_SERVER_VERSION)};`,
     'if (process.argv.includes("--version")) { console.log(`codex-cli ${nativeVersion}`); process.exit(0); }',
     'if (process.argv[2] === "features" || process.argv[2] === "login") process.exit(0);',
+    `const terminalCommand = ${JSON.stringify(params.terminalCommand ?? null)};`,
+    'if (terminalCommand && process.argv.includes("--remote")) {',
+    '  const endpoint = process.argv[process.argv.indexOf("--remote") + 1];',
+    '  const threadId = process.argv[process.argv.indexOf("resume") + 1];',
+    '  const client = new WebSocketPackage(`ws+unix://${endpoint.slice("unix://".length)}:/`, { perMessageDeflate: false });',
+    '  let sent = 0;',
+    '  const send = (method, params) => client.send(JSON.stringify({ id: ++sent, method, params }));',
+    '  client.on("open", () => {',
+    '    send("initialize", { clientInfo: { name: "codex-tui", title: null, version: nativeVersion } });',
+    '    send("thread/resume", { threadId });',
+    '  });',
+    '  client.on("message", (payload) => {',
+    '    const message = JSON.parse(payload.toString());',
+    '    if (message.id === 2) console.log("CODEX TERMINAL READY");',
+    '    if (message.method === "item/completed" && message.params.item.type === "agentMessage") console.log(message.params.item.text);',
+    '  });',
+    '  client.on("close", () => process.exit(0));',
+    '  client.on("error", (error) => { console.error(error.message); process.exit(1); });',
+    '  for await (const line of readline.createInterface({ input: process.stdin })) {',
+    '    if (line.trim()) send("turn/start", { threadId, clientUserMessageId: randomUUID(), input: [{ type: "text", text: line.trim(), text_elements: [] }] });',
+    '  }',
+    '  process.exit(0);',
+    '}',
     'if (process.argv[3] === "proxy") {',
     '  const socket = connect(process.argv[process.argv.indexOf("--sock") + 1]);',
     '  process.stdin.pipe(socket); socket.pipe(process.stdout);',
@@ -543,13 +571,21 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    await keepMessage(threadId, "assistant", responseText ?? `reply:${promptText}:done`);',
     '    setTimeout(() => {',
     '      write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
+    '      if (terminalCommand) {',
+    '        const command = { id: `cmd_${turnCounter}`, type: "commandExecution", command: terminalCommand, cwd: process.cwd() };',
+    '        const items = [[{ id: `user_${turnCounter}`, type: "userMessage", clientId: msg.params.clientUserMessageId ?? null, content: input }], [command, { ...command, stdout: "ok\\n", exitCode: 0 }]];',
+    '        for (const [started, completed = started] of items) {',
+    '          write(JSON.stringify({ method: "item/started", params: { threadId, turnId, item: started } }) + "\\n");',
+    '          write(JSON.stringify({ method: "item/completed", params: { threadId, turnId, item: completed } }) + "\\n");',
+    '        }',
+    '      }',
     '    }, turnDelayMs + 5);',
     '    setTimeout(() => {',
-    '      write(JSON.stringify({ method: "item/agentMessage/delta", params: { itemId: messageId, delta: responseText ?? `reply:${promptText}:` } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/agentMessage/delta", params: { ...(terminalCommand ? { threadId, turnId } : {}), itemId: messageId, delta: responseText ?? `reply:${promptText}:` } }) + "\\n");',
     '    }, turnDelayMs + 6);',
     '    setTimeout(() => {',
     '      if (activeTurn?.id === turnId) activeTurn.items.push({ id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done` });',
-    '      write(JSON.stringify({ method: "item/completed", params: { item: { id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done` } } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/completed", params: { ...(terminalCommand ? { threadId, turnId } : {}), item: { id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done` } } }) + "\\n");',
     '    }, turnDelayMs + 7);',
     '    setTimeout(() => {',
     '      if (turnResponseUsage) write(JSON.stringify({ method: "rawResponse/completed", params: { threadId, turnId, responseId: turnId + "-response", usage: turnResponseUsage, usageMetadata: null } }) + "\\n");',
@@ -638,7 +674,10 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '  const sockets = new WebSocketServer({ server, perMessageDeflate: false });',
     '  sockets.on("connection", socket => {',
     '    socket.on("message", payload => {',
-    '      void handleRequest(payload.toString(), line => { if (socket.readyState === socket.OPEN) socket.send(line.trimEnd()); });',
+    '      void handleRequest(payload.toString(), line => {',
+    '        const receivers = terminalCommand && JSON.parse(line).id === undefined ? sockets.clients : [socket];',
+    '        for (const receiver of receivers) if (receiver.readyState === receiver.OPEN) receiver.send(line.trimEnd());',
+    '      });',
     '    });',
     '  });',
     '  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(socketPath, resolve); });',
