@@ -24,6 +24,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import type { CustomModalChromeConfig } from '@/modal';
 import type { PluginSurfaceHostApiMethodHandler } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
 import type { SessionAuthoringPresentation } from './newSessionSeedNavigation';
+import type { SelectionListStep } from '@/components/ui/selectionList';
 import type { DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { PluginUiExecuteActionRequestV1Schema, PluginUiJsonObjectV1Schema, type PluginUiJsonValueV1, type PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -1044,6 +1045,12 @@ describe('mounted Session server-start recipe composer', () => {
         const draft = SessionServerStartSpawnDraftV1Schema.parse({ ...recipe(), directory: { kind: 'managed' } });
         const editingFolder = await mount(draft);
         await waitForHomeGovernance(() => expect(editingFolder.screen.findAllByType(SessionAuthoringControls).length).toBeGreaterThan(0));
+        // The same tree as New Session's: a search covers all of it and says where each match sits.
+        const folderStep = editingFolder.screen.findAllByType(AgentInputSelectionListPopover)
+            .find(node => node.props.testID === 'server-start-draft-folder-options')!.props.rootStep as SelectionListStep;
+        const folderMatches = folderStep.sections.flatMap(section => section.kind === 'static' ? section.searchOptions ?? [] : []);
+        expect(folderStep.searchAcrossSections).toBe(true);
+        expect(folderMatches.find(match => match.id === 'intake')).toMatchObject({ label: 'Intake', titleQualifier: 'Delivery' });
         await act(async () => {
             editingFolder.screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.testID === 'server-start-draft-folder-options')!.props.onSelect('root');
         });

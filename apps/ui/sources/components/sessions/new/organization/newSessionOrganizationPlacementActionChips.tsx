@@ -2,9 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
-import type { SelectionListStep } from '@/components/ui/selectionList';
+import type { SelectionListOption, SelectionListStep } from '@/components/ui/selectionList';
 import { buildSessionTagsMenuContent } from '@/components/sessions/organization/SessionTagsMenuContent';
-import { buildSessionFolderSelectionListOption, formatSessionFolderSelectionPath, groupSessionFolderSelectionTargets, projectSessionFolderSelectionTargets } from '@/components/sessions/organization/sessionFolderSelectionOptions';
+import { buildSessionFolderSelectionSections, projectSessionFolderSelectionTargets } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { resolveSessionSectionIcon } from '@/components/sessions/organization/sessionSectionIcons';
 import { resolveSessionSectionChoiceLabel, type SectionAddress, type SessionSection } from '@/sync/domains/session/organization/sections';
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -148,15 +148,14 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
         : null;
     const sectionLabel = params.sectionAddress === null ? t('sessionsList.noSection')
         : selected ? resolveSessionSectionChoiceLabel(selected, { unavailableLabel }).title : unavailableLabel;
-    const folderOption = ({ section, depth }: Readonly<{ section: SessionSection; depth: number }>) => buildSessionFolderSelectionListOption({
+    const folderOption = ({ section, depth }: Readonly<{ section: SessionSection; depth: number }>): SelectionListOption => ({
         id: section.address.sectionId,
         label: resolveSessionSectionChoiceLabel(section, { unavailableLabel }).choiceLabel,
         icon: () => normalizeNodeForView(<Icon name={resolveSessionSectionIcon(section.display.status === 'available'
             ? section.display.value.icon : null, { folder: depth > 0 || Boolean(section.project) })}
             size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),
         onSelect: () => params.onSectionSelect(section.address),
-    }, depth);
-    const groups = groupSessionFolderSelectionTargets(choices);
+    });
     const sectionRoot: SelectionListStep = {
         id: 'new-session-section-root',
         title: t('sessionsList.sectionTitle'),
@@ -170,13 +169,7 @@ export function createNewSessionOrganizationPlacementActionChips(params: Readonl
                     icon: () => normalizeNodeForView(<Icon name="list" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),
                     onSelect: () => params.onSectionSelect(null) }],
             },
-            ...groups.map(({ group, targets }) => {
-                const options = targets.map(folderOption);
-                return { kind: 'static' as const, id: `new-session-folders:${group?.key ?? 'sections'}`,
-                    title: group?.title ?? t('sessionsList.sectionsMenuTitle'), options,
-                    searchOptions: targets.map((target, index) => ({ ...options[index]!, treeDepth: undefined,
-                        titleQualifier: formatSessionFolderSelectionPath(target) || undefined })) };
-            }),
+            ...buildSessionFolderSelectionSections(choices, folderOption),
             ...(params.onSectionCreate ? [{ kind: 'static' as const, id: 'new-session-section-actions', options: [{
                 id: 'new-session-create-section', label: t('sessionsList.newSectionEllipsis'),
                 icon: () => normalizeNodeForView(<Icon name="plus" size={AGENT_INPUT_MENU_ICON_SIZE_PX} color={params.iconColor} />),

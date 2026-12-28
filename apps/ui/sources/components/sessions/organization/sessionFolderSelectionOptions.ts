@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { SelectionListOption } from '@/components/ui/selectionList';
+import type { SelectionListOption, SelectionListStep } from '@/components/ui/selectionList';
 import {
     createSessionProjectKeyResolverV1, createWorkspaceRefResolverV1, projectWorkspaceRefV1, resolveWorkspacePathBasenameV1,
 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -13,10 +13,10 @@ import { t } from '@/text';
 
 type SessionFolderSelectionGroup = Readonly<{ key: string; title: string; kind: 'sections' | 'project' }>;
 export type SessionFolderSelectionTarget = Readonly<{
-    folderId: string; title: string; depth: number; group?: SessionFolderSelectionGroup;
+    folderId: string; title: string; depth: number; path: readonly string[]; group?: SessionFolderSelectionGroup;
 }>;
 export type SessionFolderSelectionOption = Readonly<{
-    id: string; folderId: string | null; label: string; depth: number; group?: SessionFolderSelectionGroup;
+    id: string; folderId: string | null; label: string; depth: number; path: readonly string[]; group?: SessionFolderSelectionGroup;
 }>;
 
 export function formatSessionFolderSelectionPath(row: Pick<SessionFolderPickerRow, 'path'> & Readonly<{ group?: SessionFolderSelectionGroup }>): string {
@@ -131,8 +131,8 @@ export function buildSessionFolderSelectionOptions(
     folderTargets: readonly SessionFolderSelectionTarget[],
 ): readonly SessionFolderSelectionOption[] {
     return [
-        { id: SESSION_FOLDER_SELECTION_ROOT_ID, folderId: null, label: t('sessionsList.moveToWorkspaceRoot'), depth: 0 },
-        ...folderTargets.map((folder) => ({ id: folder.folderId, folderId: folder.folderId, label: folder.title, depth: folder.depth, group: folder.group })),
+        { id: SESSION_FOLDER_SELECTION_ROOT_ID, folderId: null, label: t('sessionsList.moveToWorkspaceRoot'), depth: 0, path: [] },
+        ...folderTargets.map((folder) => ({ id: folder.folderId, folderId: folder.folderId, label: folder.title, depth: folder.depth, path: folder.path, group: folder.group })),
     ];
 }
 
@@ -142,6 +142,24 @@ export function buildSessionFolderSelectionListOption<T extends Pick<SelectionLi
     depth: number | undefined,
 ): T & Pick<SelectionListOption, 'treeDepth'> {
     return depth ? { ...option, treeDepth: depth } : option;
+}
+
+/**
+ * The folder tree as a searchable step's sections, for every composer. A search leaves the tree, so each match
+ * says the place it sits in instead.
+ */
+export function buildSessionFolderSelectionSections<T extends SessionFolderSelectionTarget | SessionFolderSelectionOption>(
+    targets: readonly T[],
+    toOption: (target: T) => SelectionListOption,
+): SelectionListStep['sections'] {
+    return groupSessionFolderSelectionTargets(targets).map(({ group, targets: rows }) => {
+        const options = rows.map(row => buildSessionFolderSelectionListOption(toOption(row), row.depth));
+        return {
+            kind: 'static' as const, id: `folders:${group?.key ?? 'root'}`, ...(group ? { title: group.title } : {}), options,
+            searchOptions: rows.map((row, index) => ({ ...options[index]!, treeDepth: undefined,
+                titleQualifier: formatSessionFolderSelectionPath(row) || undefined })),
+        };
+    });
 }
 
 /** The selected folder's label, or the no-folder label; a folder that is no longer eligible says so. */
