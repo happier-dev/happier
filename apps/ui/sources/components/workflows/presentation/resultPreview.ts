@@ -6,8 +6,9 @@
  * popover render agent detail through the SAME renderer, so normalization lives here (one owner)
  * instead of being re-derived per surface.
  *
- * Contract: a raw string becomes `{ kind, display }` — JSON-ish payloads are pretty-printed
- * (2-space), everything else is trimmed text. Normalization preserves the complete value;
+ * Contract: a raw string becomes `{ kind, display }`. JSON objects and arrays are pretty-printed
+ * unless they contain a number outside the safe integer range, which keeps the original text.
+ * Other input is trimmed text. Normalization preserves the complete value;
  * collapsed reading is a presentation concern via `clampPreviewLines` and the preview viewport.
  */
 
@@ -25,7 +26,14 @@ export function normalizeResultPreview(raw: string): NormalizedResultPreview {
         try {
             const parsed: unknown = JSON.parse(trimmed);
             if (parsed !== null && typeof parsed === 'object') {
-                return { kind: 'json', display: JSON.stringify(parsed, null, 2) };
+                let hasUnsafeNumber = false;
+                const formatted = JSON.stringify(parsed, (_key, value: unknown) => {
+                    if (typeof value === 'number' && Math.abs(value) > Number.MAX_SAFE_INTEGER) {
+                        hasUnsafeNumber = true;
+                    }
+                    return value;
+                }, 2);
+                return { kind: 'json', display: hasUnsafeNumber ? raw : formatted };
             }
         } catch {
             // Not valid JSON — fall through to text handling.

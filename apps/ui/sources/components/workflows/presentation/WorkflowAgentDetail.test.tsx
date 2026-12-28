@@ -41,13 +41,17 @@ describe('WorkflowAgentDetail', () => {
         act(() => screen.tree.unmount());
     });
 
-    it('pretty-prints JSON payloads instead of dumping the raw source', async () => {
-        const tree = await render('{"status":"done","count":2}');
-        const body = tree.findHostByTestId('detail-body')!;
-        const rendered = collectText(body.props.children);
-        expect(rendered).toContain('"status": "done"');
-        expect(rendered).toContain('\n');
-        act(() => tree.unmount());
+    it.each([
+        ['unsafe integer', '[{"id":9007199254740993}]', undefined, '[{"id":9007199254740993}]'],
+        ['ordinary array', '[{"id":42}]', undefined, '[\n  {\n    "id": 42\n  }\n]'],
+        ['given summary', '[{"id":42}]', 'Finished checking the records.', 'Finished checking the records.'],
+    ])('shows the complete %s in the expanded detail', async (_label, resultPreview, summary, expected) => {
+        const screen = await renderScreen(<WorkflowAgentRow
+            title="Builder" status="complete" resultPreview={resultPreview} summary={summary} testID="agent"
+        />);
+        await screen.pressByTestIdAsync('agent');
+        expect(collectText(screen.tree.findHostByTestId('agent-detail-body')!.props.children)).toBe(expected);
+        act(() => screen.tree.unmount());
     });
 
     it('clamps long bodies to a line budget and offers a Show more toggle', async () => {
