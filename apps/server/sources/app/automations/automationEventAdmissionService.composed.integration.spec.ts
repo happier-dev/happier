@@ -19,7 +19,13 @@ import {
 import { createDeferred } from '@/testkit/createDeferred';
 import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createFolderArrivalEventSourceAdapter, FOLDER_FILE_ARRIVED_EVENT, FolderFileArrivedPayloadV1Schema } from "../../../../../packages/plugins/machine-services/src/folderArrivalEvents";
+import { MACHINE_SERVICES_PLUGIN_ID } from "../../../../../packages/plugins/machine-services/src/healthSetup";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
@@ -4705,6 +4711,90 @@ describe("Automation Event admission", () => {
             },
         })).resolves.toEqual({ results: [{ kind: "skipped", reason: "occurrenceRejected", checkpointSafe: true }] });
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(0);
+    });
+
+    it("admits one Run for a folder arrival edited after a failed checkpoint save", async () => {
+        const directory = await mkdtemp(join(tmpdir(), "happier-folder-admission-"));
+        const directoryPath = join(directory, "watched");
+        const eventRef = { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: FOLDER_FILE_ARRIVED_EVENT };
+        const sourceInstanceId = randomUUID();
+        const definition = {
+            ...input().definitions[0]!,
+            eventRef, sourceInstanceId, sourceContractVersion: 1,
+            sourceConfig: { v: 1, machineId: MACHINE_ID, directoryPath, settleMs: 10 },
+            observationTransport: {
+                kind: "checkpointedPull" as const,
+                watcherMaterializationRef: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: eventRef.pluginId },
+            },
+            filter: null, maximumObservationAgeMs: null,
+        };
+        let retained: unknown = null;
+        const save = vi.fn(async (_key: string, value: unknown) => { retained = value; });
+        const context = {
+            signal: new AbortController().signal,
+            services: {
+                storage: { daemon: { get: async () => retained, set: save }, account: { kv: { get: async () => null } } },
+                actions: { getCurrentExecutionRouting: async () => ({ machineId: MACHINE_ID, serverIdentityId: SERVER_IDENTITY_ID }) },
+            },
+        };
+        const watcher = Object.assign(new EventEmitter(), { close() {} });
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, (_path, callback) => {
+            if (typeof callback === "function") watcher.on("change", callback);
+            return watcher as ReturnType<NonNullable<Parameters<typeof createFolderArrivalEventSourceAdapter>[1]>>;
+        });
+        const wake = vi.fn(async () => {});
+        const subscription = adapter.subscribeWake!(wake);
+        const attempt = {
+            context: context as unknown as Parameters<typeof adapter.observe>[0]["context"],
+            definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true,
+        };
+        const countRuns = () => db.automationRun.count({ where: { automationId: AUTOMATION_ID } });
+        const filename = "invoice.pdf";
+        const admit = async () => {
+            const result = await adapter.observe(attempt);
+            expect(result.observations).toHaveLength(1);
+            const { eventRef, occurrenceId, occurredAt, observationReceivedAt, payload } = result.observations[0]!;
+            const admission = await admitAutomationEventV1({
+                accountId: ACCOUNT_ID, caller: { ...caller, pluginId: eventRef.pluginId },
+                input: { ...input({ occurrenceId, occurredAt, payload }), eventRef, observationReceivedAt },
+            });
+            expect(admission.results[0]).toMatchObject({ checkpointSafe: true });
+            return result.checkpoint!;
+        };
+        try {
+            await seed({ eventRef, sourceInstanceId, payloadSchema: FolderFileArrivedPayloadV1Schema.jsonSchema });
+            await mkdir(directoryPath);
+            const baseline = await adapter.observe(attempt);
+            await adapter.save({ ...attempt, checkpoint: baseline.checkpoint! });
+            await writeFile(join(directoryPath, filename), "first");
+            watcher.emit("change", "rename", filename);
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
+            const checkpoint = await admit();
+            expect(await countRuns()).toBe(1);
+            save.mockRejectedValueOnce(new Error("checkpoint write failed"));
+            await expect(adapter.save({ ...attempt, checkpoint })).rejects.toThrow("checkpoint write failed");
+
+            await writeFile(join(directoryPath, filename), "first, edited in place");
+            watcher.emit("change", "change", filename);
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(2));
+            await adapter.save({ ...attempt, checkpoint: await admit() });
+            expect(await countRuns()).toBe(1);
+            const edit = await adapter.observe(attempt);
+            expect(edit.observations).toEqual([]);
+            if (edit.checkpoint) await adapter.save({ ...attempt, checkpoint: edit.checkpoint });
+
+            const replacement = join(directory, "replacement");
+            await writeFile(replacement, "different file");
+            const wakesBeforeReplacement = wake.mock.calls.length;
+            await rename(replacement, join(directoryPath, filename));
+            watcher.emit("change", "rename", filename);
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(wakesBeforeReplacement + 1));
+            await adapter.save({ ...attempt, checkpoint: await admit() });
+            expect(await countRuns()).toBe(2);
+        } finally {
+            subscription.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it("saves an exact Environment deployment listener through the real trigger validator", async () => {

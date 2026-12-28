@@ -566,7 +566,7 @@ describe('settled machine-local folder file-arrival observer', () => {
     });
 
     /** A saved empty baseline, one file missed while stopped, and the real runner against a Home that records reports. */
-    async function setupMissedFile(reportGap: () => void = () => {}) {
+    async function setupMissedFile(reportGap: (file: string) => void | Promise<void> = () => {}) {
         const dir = await makeTempWatchDir();
         const { context: storageContext, store } = createMemoryStorageContext();
         const definition = makeDefinition(dir);
@@ -580,7 +580,8 @@ describe('settled machine-local folder file-arrival observer', () => {
         } finally {
             watcher.dispose();
         }
-        await writeFile(join(dir, 'missed.pdf'), 'arrived offline');
+        const missedPath = join(dir, 'missed.pdf');
+        await writeFile(missedPath, 'arrived offline');
 
         const confirmed: string[] = [];
         const startObserver = () => {
@@ -599,7 +600,7 @@ describe('settled machine-local folder file-arrival observer', () => {
                             }
                             if (id !== 'automation.event.source.status.report') throw new Error(`Unexpected action ${id}`);
                             if (input.kind !== 'source') return {};
-                            if (input.code === 'observation_gap') reportGap();
+                            if (input.code === 'observation_gap') await reportGap(missedPath);
                             if (input.code !== undefined) confirmed.push(input.code);
                             return {};
                         },
@@ -655,6 +656,25 @@ describe('settled machine-local folder file-arrival observer', () => {
             await vi.waitFor(() => expect(savedFiles()).toEqual(['missed.pdf']));
         } finally {
             await restarted.stop();
+        }
+    });
+
+    it('replays a refused restart gap even if the missed file disappears before retry', async () => {
+        let attempts = 0;
+        const { confirmed, startObserver, savedFiles } = await setupMissedFile(async file => {
+            attempts += 1;
+            if (attempts === 1) {
+                await unlink(file);
+                throw new Error('Home temporarily refused the gap report');
+            }
+        });
+        const observer = startObserver();
+        try {
+            await vi.waitFor(() => expect(confirmed).toContain('observation_gap'));
+            expect(attempts).toBe(2);
+            await vi.waitFor(() => expect(savedFiles()).toEqual([]));
+        } finally {
+            await observer.stop();
         }
     });
 

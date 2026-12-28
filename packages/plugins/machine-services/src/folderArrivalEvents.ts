@@ -22,6 +22,7 @@ import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import {
     runCheckpointedPluginEventObserverV1,
     type BackgroundServiceContext,
+    type PluginCheckpointedEventAttemptResultV1,
     type PluginCheckpointedEventSourceAdapterV1,
     type PluginCheckpointedEventSourceDefinitionV1,
 } from '@happier-dev/plugin-sdk/background-services';
@@ -267,11 +268,10 @@ export function createFolderArrivalEventSourceAdapter(
         watcher: FSWatcher | null;
         watcherError: string | null;
         observationGap: boolean;
-        /** A reconciled directory whose baseline is not saved yet; an observation repeats it until then. */
-        reconciliationUnsaved: boolean;
+        /** Retry the observation and its matching baseline together until the checkpoint is saved. */
+        pendingCheckpoint: PluginCheckpointedEventAttemptResultV1<FolderCheckpointCandidate> | null;
         settleTimers: Map<string, ReturnType<typeof setTimeout>>;
         settledQueue: Map<string, PendingSettledChange>;
-        emittedSettled: WeakSet<PendingSettledFile>;
     };
 
     const liveWatchers = new Map<string, LiveWatchState>();
@@ -382,10 +382,9 @@ export function createFolderArrivalEventSourceAdapter(
             watcher: null,
             watcherError: null,
             observationGap: false,
-            reconciliationUnsaved: false,
+            pendingCheckpoint: null,
             settleTimers: new Map(),
             settledQueue: new Map(),
-            emittedSettled: new WeakSet(),
         };
         const attached = attachWatcher(sourceInstanceId, state);
         liveWatchers.set(stateKey, state);
@@ -444,6 +443,13 @@ export function createFolderArrivalEventSourceAdapter(
 
         async observe({ context, definition, source }) {
             const basis = watchStateKey(definition.sourceInstanceId, source);
+            const pending = liveWatchers.get(basis)?.pendingCheckpoint;
+            if (pending) {
+                return {
+                    ...pending,
+                    observations: pending.observations.map(observation => ({ ...observation, observedDelta: 0 })),
+                };
+            }
             // The basis names this Machine, whose id belongs to one Home and Account.
             const key = checkpointKey(basis);
             // A large folder's list doesn't fit into one Account value, so it stays on the Machine that watches.
@@ -504,9 +510,8 @@ export function createFolderArrivalEventSourceAdapter(
             }
 
             // Reconcile unknown entries on a gap while preserving pending named arrivals on the live watcher.
-            const reconcile = newlyAttached || state.observationGap || state.reconciliationUnsaved;
+            const reconcile = newlyAttached || state.observationGap;
             state.observationGap = false;
-            state.reconciliationUnsaved = reconcile;
             let nextFiles: Map<string, FileSnapshot> | null = null;
             try {
                 if (reconcile) {
@@ -573,8 +578,6 @@ export function createFolderArrivalEventSourceAdapter(
                     // A later rename-over may reuse an earlier inode with the original size and mtime.
                     ...(file.fileIdentity === undefined ? [] : [file.fileIdentity, settled.changeTimeNs]),
                 ]);
-                const observedDelta: 0 | 1 = state.emittedSettled.has(settled) ? 0 : 1;
-                state.emittedSettled.add(settled);
                 observations.push({
                     eventRef: { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: FOLDER_FILE_ARRIVED_EVENT },
                     sourceInstanceId: definition.sourceInstanceId,
@@ -582,7 +585,7 @@ export function createFolderArrivalEventSourceAdapter(
                     occurrenceId,
                     occurredAt: settled.arrivedAt,
                     observationReceivedAt: settled.arrivedAt,
-                    observedDelta,
+                    observedDelta: 1,
                     subjectContexts,
                     payload: {
                         relativePath,
@@ -607,7 +610,7 @@ export function createFolderArrivalEventSourceAdapter(
                 };
             }
 
-            return {
+            const result: PluginCheckpointedEventAttemptResultV1<FolderCheckpointCandidate> = {
                 observations,
                 checkpoint: {
                     key,
@@ -625,17 +628,24 @@ export function createFolderArrivalEventSourceAdapter(
                 nextEligibleAt: null,
                 ...(status ? { status } : {}),
             };
+            if (observations.length > 0 || missedFiles) state.pendingCheckpoint = result;
+            return result;
         },
 
         async save({ context, definition, source, checkpoint }) {
             await context.services.storage.daemon.set(checkpoint.key, checkpoint.value, { signal: context.signal });
             const state = liveWatchers.get(checkpoint.stateKey ?? watchStateKey(definition.sourceInstanceId, source));
             if (!state) return;
-            state.reconciliationUnsaved = false;
+            const wasPending = state.pendingCheckpoint?.checkpoint === checkpoint;
+            if (wasPending) state.pendingCheckpoint = null;
             for (const [relativePath, committed] of checkpoint.committedSettled ?? []) {
                 if (state.settledQueue.get(relativePath) === committed) {
                     state.settledQueue.delete(relativePath);
                 }
+            }
+            // A native wake may already have been consumed replaying the previous observation.
+            if (wasPending && (state.settledQueue.size > 0 || state.observationGap || state.watcher === null)) {
+                void wakeCallback?.(definition.sourceInstanceId).catch(() => {});
             }
         },
 
