@@ -1,3 +1,4 @@
+import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { renderWithSessionTranscriptSource, createTestSessionTranscriptSource, createActionExecutorBoundaryFixture, expandDisclosureAsync } from '@/dev/testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -1382,6 +1383,53 @@ describe('ApprovalPromptCard', () => {
             expect(Modal.show).toHaveBeenCalledTimes(2);
         });
         vi.mocked(Modal.show).mock.calls[1]![0].onRequestClose?.();
+    });
+
+    it.each(['signed_in', 'anonymous'] as const)('offers visual Network settings only for anonymous publication (%s)', async (audience) => {
+        const { Modal } = await import('@/modal');
+        const { PublicLinkNetworkConfirmation } = await import('@/components/sharing/PublicLinkNetworkConfirmation');
+        vi.mocked(Modal.show).mockClear();
+        const artifactId = 'approval-visual';
+        const html = { ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'), requestedCapabilities: { network: 'open' } };
+        const seeded = await home.artifacts(homeId).handle('/v1/artifacts', {
+            method: 'POST', body: JSON.stringify({ id: artifactId,
+                header: encodePlainArtifactStoredContent({ kind: 'html', title: 'Saved visual', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(html) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }),
+        });
+        expect(seeded?.ok).toBe(true);
+        const ui = localUiApprovalRequest();
+        const actionId = 'artifact.public_link.create';
+        const screen = await renderCard({ ...ui, actionId, actionArgs: { artifactId, audience },
+            summary: 'Create a document link', executionOriginV1: { ...ui.executionOriginV1, actionId } }, { chrome: 'inline' });
+        const confirmation = () => vi.mocked(Modal.show).mock.calls.map(([modal]) => modal)
+            .find(modal => modal.component === PublicLinkNetworkConfirmation);
+        const pressed = screen.pressByTestIdAsync('approval-prompt-approve');
+        try {
+            if (audience === 'signed_in') {
+                await vi.waitFor(() => expect(Boolean(confirmation()) || readApproval().status !== 'open').toBe(true));
+                expect(confirmation()).toBeUndefined();
+                const decided = readApproval();
+                expect(decided.actionArgs).toEqual({ artifactId, audience });
+                expect(decided.decision).toMatchObject({ kind: 'approve' });
+                expect(decided.decision).not.toHaveProperty('narrowedInput');
+            } else {
+                await vi.waitFor(() => expect(confirmation()).toBeDefined());
+                const modal = confirmation()!;
+                const prompt = await renderScreen(<PublicLinkNetworkConfirmation
+                    {...modal.props as React.ComponentProps<typeof PublicLinkNetworkConfirmation>} onClose={() => modal.onRequestClose?.()} />);
+                try {
+                    const toggle = prompt.findByTestId('session-public-link-network-off');
+                    expect(toggle?.props.value).toBe(false);
+                    await act(async () => toggle?.props.onValueChange(true));
+                    expect(prompt.findByTestId('session-public-link-network-off')?.props.value).toBe(true);
+                } finally { await prompt.unmount(); }
+                expect(readApproval().status).toBe('open');
+            }
+        } finally {
+            confirmation()?.onRequestClose?.();
+            await pressed;
+            await screen.unmount();
+        }
     });
 
     describe('a first Computer click at Ask (lab computer CS)', () => {

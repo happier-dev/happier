@@ -3793,7 +3793,8 @@ describe('managed Machine detail', () => {
         let reviewingDelete = false;
         let confirmedDelete = false;
         // Any other case can't read who has access.
-        const sharing = authority === 'controller-refusal' ? 'nobody' : authority === 'typed-controller-read-failure' ? 'somebody' : null;
+        const sharing = authority === 'controller-refusal' ? 'nobody' : authority === 'typed-controller-read-failure' ? 'direct'
+            : authority === 'controller' ? 'inherited' : authority === 'record-changed' ? 'untold' : null;
         const plainControllerRow = createPlainMachineRowFixture({ id: controller.machineId, accountId: 'foreign-owner' });
         const controllerRow = { ...plainControllerRow,
             access: { custodian: { accountId: 'foreign-owner', displayName: 'Foreign owner' },
@@ -3815,9 +3816,15 @@ describe('managed Machine detail', () => {
             }
             if (sharing && machine.enrolledMachineId && url.pathname === bindMachineAccessActionHttpRequestV1('machines.access.grants.list',
                 { serverId: machine.homeId, machineId: machine.enrolledMachineId }).path) {
-                return Response.json({ machineId: machine.enrolledMachineId, custodian: controllerRow.access.custodian, access: controllerRow.access,
-                    canManage: true, ownDirectGrant: false, ownAccessSources: [], grants: sharing === 'nobody' ? [] : [{ machineId: machine.enrolledMachineId,
-                        principal: { kind: 'account', accountId: 'bob' }, level: 'view', display: { name: 'Bob' }, readiness: 'ready', audience: [], removal: { losesAccessAccountIds: [] } }] });
+                const custodian = { accountId: 'owner', displayName: 'Owner' };
+                const other = { accountId: 'bob', displayName: 'Bob' };
+                return Response.json({ machineId: machine.enrolledMachineId, custodian, access: { ...controllerRow.access, custodian },
+                    canManage: sharing !== 'untold', ownDirectGrant: false, ownAccessSources: [],
+                    ...(sharing === 'untold' ? {} : { currentRequesterDisplayIdentities: sharing === 'nobody' ? [custodian] : [custodian, other] }),
+                    grants: sharing === 'direct' ? [{ machineId: machine.enrolledMachineId,
+                        principal: { kind: 'team', teamId: 'team' }, level: 'admin', display: { name: 'Bob' },
+                        readiness: 'ready', audience: [{ ...other, readiness: 'ready', reason: null, canPrepareKeys: false }],
+                        removal: { losesAccessAccountIds: [] } }] : [] });
             }
             if (url.pathname === '/v1/machines/managed/actions/list') return Response.json({ machines: [machine] });
             if (url.pathname === '/v1/machines/managed/actions/get') {
@@ -3951,6 +3958,18 @@ describe('managed Machine detail', () => {
                 expect([screen.findByTestId('managed-machine.delete-audience.pending') !== null, screen.findAllByType(MachineWorkSummaryReader).length > 0])
                     .toEqual([false, sharing !== 'nobody']);
             });
+        }
+        if (sharing === 'nobody') {
+            expect(screen.findByTestId('managed-machine.delete-audience.none')).not.toBeNull();
+        } else if (sharing === 'untold') {
+            expect(screen.findByTestId('managed-machine.delete-audience.none')).toBeNull();
+            expect(screen.findByTestId('managed-machine.delete-audience.unavailable')).not.toBeNull();
+        } else if (sharing) {
+            expect(screen.findByTestId('managed-machine.delete-audience.none')).toBeNull();
+            const audience = screen.findByTestId('managed-machine.delete-audience');
+            const namedRows = audience?.findAll(node => typeof node.props.testID === 'string'
+                && node.props.testID.startsWith('managed-machine.delete-audience.') && node.props.title === 'Bob') ?? [];
+            expect(new Set(namedRows.map(node => node.props.testID)).size).toBe(1);
         }
         if (authority === 'controller') {
             expect(screen.getTextContent()).toContain('Preparing the build');

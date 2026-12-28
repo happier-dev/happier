@@ -45,6 +45,7 @@ export async function preparePublicLinkApproval(input: Readonly<{
         if (consequence.status === 'ready') label = describePublicLinkNetworkConsequence(consequence);
     } else {
         artifactInput = ArtifactPublicLinkCreateInputV1Schema.parse(executionInput.input);
+        if (artifactInput.audience === 'signed_in') return { kind: 'continue' };
         initiallyOff = artifactInput.networkOff === true;
         const result = await executor.execute('artifact.get', { artifactId: artifactInput.artifactId }, context);
         check();

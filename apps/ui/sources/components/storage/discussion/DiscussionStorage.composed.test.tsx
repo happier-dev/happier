@@ -11,6 +11,8 @@ import type {
   StorageInventoryV1,
 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { DiscussionAttachmentRemovedV1 } from '@happier-dev/protocol/discussions/attachments';
+import { DISCUSSION_CHANGE_HINT_V1, DISCUSSION_READ_STATE_CHANGE_HINT_V1 } from '@happier-dev/protocol/discussions';
+import { publishMountedDiscussionChanges } from '@/sync/domains/discussions/discussionChangeWatch';
 import { readDiscussionAttachmentPayloadsV1 } from '@happier-dev/protocol/discussions/content';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
@@ -245,6 +247,7 @@ async function serve(options: Readonly<{
   refuseRefreshOnce?: 'discussion' | 'account';
   /** The Discussion holds no files. */
   empty?: boolean;
+  removedElsewhere?: () => boolean;
 }> = {}) {
   let refuseNext = options.refuseNextOnce === true;
   let failExact = options.failFirstExactRead === true;
@@ -279,7 +282,7 @@ async function serve(options: Readonly<{
         return Response.json(features);
       }
       if (request.path === '/v1/artifacts/storage/usage') {
-        const afterRemoval = options.refuseRefreshOnce !== undefined && removals.length > 0;
+        const afterRemoval = options.removedElsewhere?.() || options.refuseRefreshOnce !== undefined && removals.length > 0;
         if (request.url.searchParams.get('discussionId') !== DISCUSSION) {
           accountReads.push(request.url);
           if (afterRemoval && refuseRefresh === 'account') {
@@ -584,6 +587,68 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         await page.unmount();
       }
     } finally {
+      await disconnect();
+    }
+  });
+
+  it.each(['pane', 'page'] as const)('updates open Discussion Storage after remote attachment removal (%s)', async (surface) => {
+    let removed = false;
+    const disconnect = await serve({ removedElsewhere: () => removed });
+    const { scope } = source();
+    const url = new URL(buildDiscussionStorageRouteHref({ serverId: scope.serverId, discussionId: DISCUSSION }), 'https://app.test');
+    routerMock.state = { pathname: url.pathname, params: Object.fromEntries(url.searchParams) };
+    const screen = await renderScreen(
+      <AppPaneProvider>
+        {surface === 'pane' ? (
+          <SurfaceStateSizeProvider size="pane">
+            <PaneHeaderSlotProvider>
+              <PaneHeaderSlotScope slotKey="discussionDetails">
+                <DiscussionDetailsPanel actions={[]} storage={source()} />
+              </PaneHeaderSlotScope>
+            </PaneHeaderSlotProvider>
+          </SurfaceStateSizeProvider>
+        ) : <DiscussionStorageRoute />}
+      </AppPaneProvider>,
+    );
+    const signal = (discussionId: string, cursor: number, hint: typeof DISCUSSION_CHANGE_HINT_V1) => act(async () => {
+      publishMountedDiscussionChanges({ ...scope, changes: [{ kind: 'discussion', entityId: discussionId, cursor, changedAt: cursor, hint }] });
+    });
+    try {
+      if (surface === 'pane') {
+        await vi.waitFor(() => expect(textOf(screen.findHostByTestId('discussion-details-storage'))).toContain(storage(77.6 * MB)));
+        await act(async () => invokeTestInstanceHandler(screen.findHostByTestId('discussion-details-storage'), 'onPress'));
+      }
+      await layOut(screen);
+      const file = () => screen.findHostByTestId(`storage:discussion:file:${TRACE}`);
+      const total = () => textOf(screen.findHostByTestId('storage:discussion'));
+      const accountTotal = () => textOf(screen.findHostByTestId('storage:discussion:share-figure'));
+      await vi.waitFor(() => expect(file()).not.toBeNull());
+      expect(total()).toContain(storage(77.6 * MB));
+      if (surface === 'pane') await vi.waitFor(() => expect(accountTotal()).toContain(storage(1_840 * MB)));
+      const before = scopedReads.length;
+      const beforeAccount = accountReads.length;
+      await signal(DISCUSSION, 1, DISCUSSION_READ_STATE_CHANGE_HINT_V1);
+      expect(scopedReads).toHaveLength(before);
+      expect(accountReads).toHaveLength(beforeAccount);
+      await signal(DISCUSSION, 1, {
+        ...DISCUSSION_CHANGE_HINT_V1, messageChanges: { latestSeq: 3, append: true, previousResourceCursor: 0, previous: [] },
+      });
+      expect(scopedReads).toHaveLength(before);
+      expect(accountReads).toHaveLength(beforeAccount);
+      await signal('another-thread', 2, DISCUSSION_CHANGE_HINT_V1);
+      expect(scopedReads).toHaveLength(before);
+      removed = true;
+      await signal(DISCUSSION, 3, {
+        ...DISCUSSION_CHANGE_HINT_V1, messageChanges: { latestSeq: 2, previousResourceCursor: 0, previous: [] },
+      });
+      await vi.waitFor(() => {
+        expect(file()).toBeNull();
+        expect(total()).toContain(storage(67.8 * MB));
+        if (surface === 'pane') expect(accountTotal()).toContain(storage(1_830.2 * MB));
+      });
+      expect(removals).toEqual([]);
+    } finally {
+      await screen.unmount();
       await disconnect();
     }
   });

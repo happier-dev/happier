@@ -11,6 +11,7 @@ import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/m
 import { WidgetInstanceActionInputSchemasV1, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { watchMountedDiscussions } from '@/sync/domains/discussions/discussionChangeWatch';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -253,8 +254,24 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
     const client = useArtifactActionsClient(selection?.home);
     const presentation = useLayoutPresentationSignal();
     const [attempt, setAttempt] = React.useState(0);
-    // Account inventory follows Home mutations. Exact headers loaded to name a page do not change its bytes.
-    const accountServerId = selection?.scope?.kind === 'discussion' ? null : client?.scope.serverId ?? null;
+    const discussionId = selection?.scope?.kind === 'discussion' ? selection.scope.discussionId : null;
+    React.useEffect(() => {
+        if (!client) return;
+        const watch = watchMountedDiscussions({
+            scope: client.scope,
+            address: client.scope,
+            onInvalidated: (ids, _revisions, readStateOnlyIds, _docArtifactIds, messageChanges) => {
+                // An added message alone starts no read: this one goes over all stored content.
+                if (ids.some(id => (discussionId === null || id === discussionId) && !readStateOnlyIds?.has(id)
+                    && messageChanges?.get(id)?.appendedSeq === undefined)) {
+                    setAttempt(value => value + 1);
+                }
+            },
+        });
+        return () => watch.dispose();
+    }, [client, discussionId]);
+    // Account inventory also follows Artifact changes on its Home. Headers loaded to name a page do not change its bytes.
+    const accountServerId = discussionId === null ? client?.scope.serverId ?? null : null;
     React.useEffect(() => {
         if (!accountServerId) return;
         return subscribeHomeAccountChange(event => {
