@@ -28,7 +28,9 @@ export const ConfiguredSshHostsV1Schema = lazyZodSchema(() => z.array(Configured
 export type ConfiguredSshHostV1 = z.output<typeof ConfiguredSshHostV1Schema>;
 
 export const RemoteHostSaveActionInputV1Schema = lazyZodSchema(() => z.strictObject({
-  host: RemoteHostRecordV1Schema,
+  host: RemoteHostRecordV1Schema.check(z.refine(host => host.id === host.id.trim(), {
+    path: ['id'], message: 'Host IDs must not have leading or trailing whitespace',
+  })),
   expectedRevision: ExpectedRevision,
   referencedSavedSecretRevisions: z.optional(z.array(ResourceRevision)),
   savedSecretResources: z.optional(z.array(SharedSavedSecretCreateInputV1Schema)),
