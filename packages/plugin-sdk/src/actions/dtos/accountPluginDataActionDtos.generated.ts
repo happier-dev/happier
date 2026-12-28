@@ -31,7 +31,7 @@ export type AccountPluginDataActionResultById = {
             reason: 'account-not-found' | 'invalid-response' | 'request-rejected';
         } | {
             status: 'pending';
-            reason: 'outcome-unknown' | 'transition-cleanup' | 'unavailable';
+            reason: 'outcome-unknown' | 'unavailable';
         } | ActionDtoShape_20d6f81b49cbc420;
     } | ActionDtoShape_20d6f81b49cbc420;
 };

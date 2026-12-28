@@ -490,6 +490,8 @@ export type WorkflowsActionInputById = {
         healthSource: {
             environmentId: string;
         } | {
+            environmentIds: string[];
+        } | {
             sourceInstanceIds: string[];
         };
     } | {
