@@ -287,6 +287,21 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     return viewsByKey.has(browserViewKey(view)) || input.ownsView?.(view) === true;
   }
 
+  function allocateExtensionViewIdentity(
+    browserSessionId: string,
+    handle: ExtensionBridgePageHandle,
+    releasedViewId?: string,
+  ): BrowserDaemonControlViewIdentity {
+    const available = (viewId: string) => viewId !== releasedViewId && !isViewTaken({ browserSessionId, viewId });
+    const attachmentViewId = extensionAttachmentViewId(handle);
+    if (available(attachmentViewId)) return { browserSessionId, viewId: attachmentViewId };
+
+    const targetViewId = extensionTargetViewId(handle);
+    let viewId = targetViewId;
+    for (let suffix = 2; !available(viewId); suffix++) viewId = `${targetViewId}:${suffix}`;
+    return { browserSessionId, viewId };
+  }
+
   function bindAttachedTab(tabInput: Readonly<{
     browserSessionId: string;
     viewId?: string;
@@ -310,7 +325,6 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     }
     const attachment = { browserSessionId, viewId: extensionAttachmentViewId(tabInput) };
     const named = { browserSessionId, viewId: tabInput.viewId?.trim() || attachment.viewId };
-    const targetAlias = { browserSessionId, viewId: extensionTargetViewId(tabInput) };
     // The target ID is stream-scoped. A replay of the same attachment keeps its allocated alias.
     const ended = tabInput.attachmentId && [...endedViews.values()].find(({ view, targetAliasAttachmentId }) =>
       view.browserSessionId === browserSessionId && targetAliasAttachmentId === tabInput.attachmentId);
@@ -319,7 +333,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     if (replay && !isViewTaken(replay)) {
       identity = replay;
     } else if (isViewTaken(named) || endedViews.has(browserViewKey(attachment))) {
-      identity = isViewTaken(attachment) ? targetAlias : attachment;
+      identity = allocateExtensionViewIdentity(browserSessionId, tabInput);
     }
     const { viewId } = identity;
     const key = browserViewKey(identity);
@@ -331,7 +345,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         ? { kind: 'externalUrl', targetId: `ext:${tabInput.targetId}`, url: url.data }
         : { kind: 'streamedBrowser', targetId: viewId, streamId: key, daemonView: identity },
       platform: tabInput.platform ?? 'desktop',
-      ...(identity === replay || identity === targetAlias ? { targetAlias: true } : {}),
+      ...(identity === replay || (identity !== named && identity.viewId !== attachment.viewId) ? { targetAlias: true } : {}),
       handle: {
         targetId: tabInput.targetId,
         ...(tabInput.attachmentId ? { attachmentId: tabInput.attachmentId } : {}),
@@ -532,13 +546,16 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     endedViews.delete(key);
     const bound = viewsByKey.get(key);
     if (!bound) return;
-    const targetViewId = extensionTargetViewId(bound.handle);
     unbindView(bound, true);
-    if (bound.targetAlias || bound.viewId === targetViewId) return;
-    const attachmentViewId = extensionAttachmentViewId(bound.handle);
-    bindView(bound.viewId === attachmentViewId
-      ? { ...bound, viewId: targetViewId, targetAlias: true }
-      : { ...bound, viewId: attachmentViewId });
+    const identity = allocateExtensionViewIdentity(view.browserSessionId, bound.handle, view.viewId);
+    const { targetAlias: _releasedAlias, ...retained } = bound;
+    const target = bound.target.kind === 'streamedBrowser'
+      ? { ...bound.target, targetId: identity.viewId, streamId: browserViewKey(identity), daemonView: identity }
+      : bound.target;
+    bindView({
+      ...retained, ...identity, target,
+      ...(identity.viewId !== extensionAttachmentViewId(bound.handle) ? { targetAlias: true } : {}),
+    });
   }
 
   function subscribeViewLifecycle(listener: (event: BrowserDaemonViewLifecycleEvent) => void): () => void {

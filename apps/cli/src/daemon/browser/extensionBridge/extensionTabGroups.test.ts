@@ -593,6 +593,44 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it.each([
+    ['open', 'groups the tab'], ['attach', 'groups the tab'],
+    ['open', 'rejects the request'], ['attach', 'rejects the request'],
+  ])('withdraws the first %s if Chrome %s after Detach all', async (mode, outcome) => {
+    const ext = await connectExtension();
+    try {
+      if (mode === 'attach') ext.mock.tabs.set(77, {
+        id: 77, url: 'https://example.test/own', title: 'My tab', groupId: -1, windowId: 1,
+      });
+      const grouped = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const { group } = ext.mock.chrome.tabs;
+      const groupTab = group.getMockImplementation()!;
+      group.mockImplementationOnce(async input => {
+        const id = outcome === 'groups the tab' ? await groupTab(input) : undefined;
+        grouped.resolve();
+        await finish.promise;
+        if (id === undefined) throw new Error('Chrome could not group the tab.');
+        return id;
+      });
+      const opening = Promise.allSettled([mode === 'open' ? ext.open() : ext.attachTab(77)]);
+      await grouped.promise;
+      try { await ext.detachAll({}); }
+      finally { finish.resolve(); }
+
+      expect(await opening).toMatchObject(mode === 'open'
+        ? [{ status: 'rejected', reason: { code: 'user_revoked' } }]
+        : [{ status: 'fulfilled', value: { status: 'failed', errorCode: 'user_revoked' } }]);
+      expect(ext.mock.chrome.debugger.attach).not.toHaveBeenCalled();
+      expect(ext.controller.getAttachedTabs().size).toBe(0);
+      expect((await ext.popup()).groups).toEqual([]);
+      if (mode === 'attach') expect(ext.mock.tabs.get(77)?.title).toBe('My tab');
+
+      await ext.open('https://example.test/fresh');
+      expect(ext.controller.getAttachedTabs().size).toBe(1);
+    } finally { ext.dispose(); }
+  });
+
   it('does not reinstate a group withdrawn while an Agent page was joining it', async () => {
     const ext = await connectExtension();
     try {
@@ -728,6 +766,31 @@ describe('browser extension tab groups', () => {
       await expect(ext.mock.sendPopupMessage({ kind: 'popup_handback', groupKey: 'surface-sess-auth' })).resolves.toEqual({ ok: true });
       expect([...ext.controller.getAttachedTabs().keys()]).toEqual(tabs);
       expect((await ext.popup()).notices).toEqual([]);
+    } finally { ext.dispose(); }
+  });
+
+  it.each([false, true])('offers Hand back for Billing while Auth stays paused (Auth refused: %s)', async refuseAuth => {
+    const ext = await connectExtension();
+    try {
+      await ext.open();
+      await ext.open('https://example.test/billing', 'Billing', 'sess-billing');
+      const [auth, billing] = [...ext.mock.tabs.keys()];
+      ext.mock.emitDebuggerDetach(auth!, 'canceled_by_user');
+      ext.mock.emitDebuggerDetach(billing!, 'canceled_by_user');
+      if (refuseAuth) {
+        ext.mock.chrome.debugger.attach.mockRejectedValueOnce(new Error('Chrome refused Auth'));
+        await expect(ext.mock.sendPopupMessage({ kind: 'popup_handback', groupKey: 'surface-sess-auth' }))
+          .resolves.toMatchObject({ ok: false, errorCode: 'bridge_command_failed' });
+      }
+
+      const notices = (await ext.popup()).notices;
+      expect(notices.map(({ actionLabel, groupKey }) => [actionLabel, groupKey])).toEqual([
+        ['Hand back', 'surface-sess-auth'], ['Hand back', 'surface-sess-billing'],
+      ]);
+      await expect(ext.mock.sendPopupMessage({ kind: 'popup_handback', groupKey: notices[1]!.groupKey }))
+        .resolves.toEqual({ ok: true });
+      expect([...ext.controller.getAttachedTabs().keys()]).toEqual([billing]);
+      expect((await ext.popup()).notices.map(notice => notice.groupKey)).toEqual(['surface-sess-auth']);
     } finally { ext.dispose(); }
   });
 

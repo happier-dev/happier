@@ -57,13 +57,14 @@ export function presentTabGroups(groups, now = Date.now()) {
 /** What needs the person, most urgent first: a paused group to hand back, then a tab the agent had to skip. */
 function presentNotices(status, groups) {
   const notices = [];
-  const paused = groups.find((group) => group.status === 'paused');
-  if (paused) {
+  for (const paused of groups) {
+    if (paused.status !== 'paused') continue;
     notices.push({
       tone: 'amber',
       title: 'You took back control',
       body: `The agent paused in ${paused.label} and waits for you.`,
       actionLabel: 'Hand back',
+      actionAriaLabel: `Hand back ${paused.label}`,
       groupKey: paused.key,
     });
   }
@@ -262,6 +263,7 @@ function buildNoticeStrip(notice, onAction) {
     btn.type = 'button';
     btn.className = 'btn secondary sm';
     btn.textContent = notice.actionLabel;
+    if (notice.actionAriaLabel) btn.setAttribute('aria-label', notice.actionAriaLabel);
     btn.addEventListener('click', () => onAction(notice));
     acts.appendChild(btn);
     strip.appendChild(acts);
@@ -418,7 +420,8 @@ async function initPopup() {
           buildNoticeStrip(notice, async (n) => {
             if (typeof n.tabId === 'number' && chrome.tabs?.update) {
               try {
-                await chrome.tabs.update(n.tabId, { active: true });
+                const tab = await chrome.tabs.update(n.tabId, { active: true });
+                await chrome.windows.update(tab.windowId, { focused: true });
                 setFeedback('Switched to tab.');
               } catch {
                 setFeedback('Could not focus that tab.', true);
