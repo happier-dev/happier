@@ -139,8 +139,7 @@ export const SessionHandoffSettingsView = React.memo(function SessionHandoffSett
                                 value={defaults.ignoredIncludeGlobs.join(', ')}
                                 onCommit={(draft) => {
                                     const patterns = parseSessionHandoffIgnoredIncludeGlobs(draft);
-                                    void setSetting(HANDOFF_SETTINGS.settings.ignoredIncludeGlobs, patterns);
-                                    return patterns.join(', ');
+                                    return setSetting(HANDOFF_SETTINGS.settings.ignoredIncludeGlobs, patterns);
                                 }}
                             />
                         </SettingAnchor>
