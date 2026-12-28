@@ -307,7 +307,8 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                 expect.soft(factRunningRes.sql, 'factRunningRes').toBeLessThanOrEqual(21);
                 expect.soft(factCompletedRes.sql, 'factCompletedRes').toBeLessThanOrEqual(24);
                 expect.soft(transitionRes.sql, 'transitionRes').toBeLessThanOrEqual(26);
-                expect.soft(getRes.sql, 'getRes').toBeLessThanOrEqual(17);
+                // A succeeded Run uses one existence query to project hasFailedSteps.
+                expect.soft(getRes.sql, 'getRes').toBeLessThanOrEqual(18);
                 expect.soft(emptyClaimRes.sql, 'emptyClaimRes').toBeLessThanOrEqual(14);
                 expect(claimRes.body.workflowSnapshot?.keyCensus?.ownerAccountId).toBe(account.id);
                 expect(claimRes.body.workflowSnapshot?.keyCensus?.encryptionMode).toBe("plain");
@@ -317,6 +318,7 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                 expect(transitionRes.body.state).toBe("succeeded");
                 expect(transitionRes.body.workflowCustodyState).toBe("settled");
                 expect(getRes.body.run.state).toBe("succeeded");
+                expect(getRes.body.run).not.toHaveProperty("hasFailedSteps");
             },
         );
     }, 60_000);
