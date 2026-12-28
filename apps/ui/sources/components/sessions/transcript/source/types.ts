@@ -24,7 +24,13 @@ export type TranscriptHistoryState = Readonly<{
     isLoadingOlder: boolean;
     hasNewer?: boolean;
     isLoadingNewer?: boolean;
-    targetWindow?: Readonly<{ windowId: string; targetSeq: number; olderCursor: number | null; newerCursor: number | null }> | null;
+    targetWindow?: Readonly<{
+        windowId: string;
+        targetSeq: number;
+        olderCursor: number | null;
+        newerCursor: number | null;
+        hasMoreOlder: boolean | null;
+    }> | null;
 }>;
 export type SessionTranscriptSubmitOptions = Pick<NonNullable<Parameters<typeof sync.submitMessage>[4]>, 'callerSurface'> & Readonly<{
     permissionModeOverride?: import('@/sync/domains/permissions/permissionTypes').PermissionMode;

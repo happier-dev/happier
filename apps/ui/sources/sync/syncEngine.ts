@@ -14952,14 +14952,33 @@ class Sync {
       }
 
         public async loadOlderMessagesForkAware(childSessionId: string, options?: LoadOlderMessagesOptions): Promise<TranscriptOlderPageLoadResult> {
-            const fork = getForkedTranscriptSnapshotCached(storage.getState() as any, childSessionId);
+            const window = this.getSessionTargetWindowState(childSessionId);
+            if (window.isWindowMode && window.hasMoreOlder !== false && window.windowId !== null && window.targetSeq !== null) {
+                const result = await this.loadTargetWindowMessages(childSessionId, { kind: 'seq', seq: window.targetSeq }, {
+                    direction: 'older', limit: options?.limit, continuationWindowId: window.windowId,
+                });
+                const hasMore = this.getSessionOlderMessagesAvailability(childSessionId) !== false;
+                return {
+                    loaded: result.appliedSeqs.length,
+                    hasMore,
+                    status: result.status === 'loaded' ? hasMore ? 'loaded' : 'no_more'
+                        : result.status === 'retryable_error' ? 'retryable_error' : 'not_ready',
+                };
+            }
+
+            const fork = getForkedTranscriptSnapshotCached(storage.getState(), childSessionId, {
+                childWindowHasMoreOlder: window.isWindowMode ? window.hasMoreOlder : undefined,
+            });
+            if (window.isWindowMode && (!fork || fork.segments.length === 1)) {
+                return { loaded: 0, hasMore: false, status: 'no_more' };
+            }
             if (!fork || (fork.segments.length === 1 && this.isLiveAgentTranscriptSession(childSessionId))) {
                 return this.loadOlderMessages(childSessionId, options);
             }
 
             const request = resolveNextForkedTranscriptLoadOlderRequest({
                 fork,
-                getHasMoreOlder: (id) => this.readSessionOwnOlderMessagesAvailability(id) ?? undefined,
+                getHasMoreOlder: (id) => this.readForkSegmentOlderMessagesAvailability(childSessionId, id) ?? undefined,
                 getBeforeSeqCursor: (id) => {
                     const key = this.buildSessionMessagesPaginationKey({ sessionId: id, scope: 'main' });
                     return this.sessionMessagesBeforeSeqByKey.get(key);
@@ -14970,9 +14989,21 @@ class Sync {
             }
 
             if (request.sessionId !== childSessionId) {
-                const hydration = await this.ensureSessionVisibleForMessageRoute(request.sessionId);
+                const hydration = await this.ensureSessionVisibleForMessageRoute(request.sessionId, { hydrateMessages: false });
                 if (hydration.kind !== 'available') {
                     return { loaded: 0, hasMore: true, status: 'not_ready' };
+                }
+                // Hosted ancestors can start at the fork cutoff. The Agent supplies its
+                // opaque older cursor on the initial transcript read.
+                if (this.isLiveAgentTranscriptSession(request.sessionId)
+                    && !this.externalSessionOlderCursorBySessionId.has(request.sessionId)) {
+                    try {
+                        await this.getOrCreateMessagesSync(request.sessionId).invalidateAndAwait({
+                            coalesce: true, settleOnFirstAttempt: true,
+                        });
+                    } catch {
+                        return { loaded: 0, hasMore: true, status: 'retryable_error' };
+                    }
                 }
             }
 
@@ -14981,10 +15012,7 @@ class Sync {
                     ? await this.loadOlderMessagesFromCursor(request.sessionId, request.beforeSeq, options)
                     : await this.loadOlderMessages(request.sessionId, options);
 
-            const overallHasMore = computeForkedTranscriptHasMoreOlder({
-                fork,
-                getHasMoreOlder: (id) => this.readSessionOwnOlderMessagesAvailability(id) ?? undefined,
-            });
+            const overallHasMore = this.getSessionOlderMessagesAvailability(childSessionId);
 
             if (overallHasMore === false) {
                 return { ...result, hasMore: false, status: 'no_more' };
@@ -15005,6 +15033,8 @@ class Sync {
          * revealing older read-only context before the child transcript's own older pages are loaded.
          */
         public async prefetchForkedTranscriptContext(childSessionId: string): Promise<void> {
+            // A detached window reaches ancestors through its own older edge.
+            if (this.getSessionTargetWindowState(childSessionId).isWindowMode) return;
             const fork = getForkedTranscriptSnapshotCached(storage.getState() as any, childSessionId);
             if (!fork) return;
 
@@ -17473,15 +17503,22 @@ class Sync {
 
     /** Retained older availability belongs to the cursor, not a mounted list's lifetime. */
     getSessionOlderMessagesAvailability(sessionId: string): boolean | null {
-        if (this.getSessionTargetWindowState(sessionId).isWindowMode) return null;
         const segments = readForkedTranscriptLineage(storage.getState(), sessionId);
         if (segments) {
             return computeForkedTranscriptHasMoreOlder({
                 fork: { segments },
-                getHasMoreOlder: (id) => this.readSessionOwnOlderMessagesAvailability(id) ?? undefined,
+                getHasMoreOlder: (id) => this.readForkSegmentOlderMessagesAvailability(sessionId, id) ?? undefined,
             });
         }
-        return this.readSessionOwnOlderMessagesAvailability(sessionId);
+        return this.readForkSegmentOlderMessagesAvailability(sessionId, sessionId);
+    }
+
+    private readForkSegmentOlderMessagesAvailability(viewedSessionId: string, segmentSessionId: string): boolean | null {
+        if (viewedSessionId === segmentSessionId) {
+            const window = this.getSessionTargetWindowState(viewedSessionId);
+            if (window.isWindowMode) return window.hasMoreOlder;
+        }
+        return this.readSessionOwnOlderMessagesAvailability(segmentSessionId);
     }
 
     /**

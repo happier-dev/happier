@@ -23,10 +23,14 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
     const storedTurns = options?.turns;
     const source = useSessionTranscriptSource();
     const scope = useActiveServerAccountScope(source.kind === 'app' ? source.serverId ?? undefined : null);
+    const { isLoaded, targetWindow } = source.history.useState();
+    const isTargetWindowActive = targetWindow != null;
     // Fork ancestry is an app-owned cross-session projection, never a snapshot fallback.
-    const fork = source.kind === 'app' ? useForkedTranscriptSnapshot(sessionId, { textUpdates: options?.liveText === true }) : null;
+    const fork = source.kind === 'app' ? useForkedTranscriptSnapshot(sessionId, {
+        textUpdates: options?.liveText === true,
+        childWindowHasMoreOlder: targetWindow?.hasMoreOlder,
+    }) : null;
     const childMessageIdsOldestFirst = source.useMessageIdsOldestFirst();
-    const { isLoaded } = source.history.useState();
     const childMessagesById = source.useMessagesById({ textUpdates: options?.liveText === true });
     const forkedTranscriptEnabled = fork != null;
     const storedRollbackRanges = source.useMetadata()?.sessionRollbackRangesV1;
@@ -56,7 +60,7 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
         // flipping true re-fires this effect against the settled state.
         if (!isLoaded) return;
         fireAndForget(sync.prefetchForkedTranscriptContext(sessionId), { tag: 'ChatList.prefetchForkedTranscriptContext' });
-    }, [forkContextNeedsPrefetch, isLoaded, sessionId]);
+    }, [forkContextNeedsPrefetch, isLoaded, isTargetWindowActive, sessionId]);
 
     const forkAwareMessageDescriptors = React.useMemo(() => {
         if (!forkedTranscriptEnabled || !fork) return null;

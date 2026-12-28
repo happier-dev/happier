@@ -12,6 +12,11 @@ vi.mock('react-native', async () => {
 });
 
 const requestMock = vi.hoisted(() => vi.fn());
+const agentTranscriptPage = vi.hoisted(() => vi.fn<typeof import('@/sync/ops/machineExternalSessions').machineExternalSessionTranscriptPage>());
+vi.mock('@/sync/ops/machineExternalSessions', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/machineExternalSessions')>(),
+    machineExternalSessionTranscriptPage: agentTranscriptPage,
+}));
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -48,6 +53,7 @@ async function restoreTestHome(serverUrl = 'https://transcript-tests.example'): 
     });
 }
 import type { Session } from './domains/state/storageTypes';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
 import { getForkedTranscriptSnapshotCached } from './domains/sessionFork/forkedTranscriptSnapshot';
 import { insertForkDividersIntoTranscriptItems } from '@/components/sessions/transcript/forkContext/insertForkDividersIntoTranscriptItems';
@@ -149,6 +155,7 @@ describe('sync forked transcript paging', () => {
         getPersistenceStorage().clearAll();
         storage.setState(initialStorageState, true);
         requestMock.mockReset();
+        agentTranscriptPage.mockReset();
         await restoreTestHome();
 
         const { sync } = await import('./syncEngine');
@@ -402,6 +409,95 @@ describe('sync forked transcript paging', () => {
         expect(reached.combinedMessageIdsOldestFirst.map((id) => reached.combinedMessagesById[id]!.seq))
             .toEqual([2, 1, 3]);
         expect(storage.getState().sessionMessages.root!.messageIdsOldestFirst).toHaveLength(1);
+    });
+
+    it.each(['tail', 'retained window'] as const)('starts paging a cold live Agent parent from a fork opened in %s mode', async (opening) => {
+        const { sync } = await import('./sync');
+        const syncForTest = sync as unknown as SyncForkPagingTestAccess;
+        storage.getState().applySessions([createSession('child', forkMetadata('parent', 3))]);
+        const machineId = 'machine-fork-parent';
+        storage.getState().applyMachines([createMachineFixture({ id: machineId, activeAt: Date.now() })], false);
+        requestMock.mockImplementation(async (path: string) => {
+            const url = new URL(path, 'https://test.invalid');
+            if (url.pathname === '/v2/sessions/parent') {
+                return Response.json({ session: {
+                    ...createPlainSessionCurrentProjectionRecordFixture({
+                        id: 'parent',
+                        seq: 3,
+                        metadata: {
+                            path: '/repo', host: 'test', machineId,
+                            externalSessionV1: {
+                                v: 1, agentId: 'codex', machineId, remoteSessionId: 'agent-parent',
+                                source: { kind: 'codexHome', home: 'user' }, linkedAtMs: 1,
+                                qualifiedIdentity: {
+                                    v: 1, agent: { pluginId: 'happier.codex', localId: 'codex' },
+                                    source: { kind: 'codexHome', contractVersion: 1 },
+                                },
+                            },
+                        },
+                    }),
+                    currentStorageState: 'machine_only',
+                    agentState: JSON.stringify({ controlledByUser: true }),
+                } });
+            }
+            if (url.pathname === '/v1/sessions/child/messages') {
+                const before = url.searchParams.get('beforeSeq');
+                const after = url.searchParams.get('afterSeq');
+                const seqs = opening === 'retained window' && before === '3' ? [2, 1]
+                    : [before === '2' ? 1 : before === '3' ? 2 : 3];
+                const lastSeq = seqs[seqs.length - 1]!;
+                return Response.json({
+                    messages: seqs.map(seq => ({
+                        id: `child-${seq}`, seq, createdAt: seq, updatedAt: seq, messageRole: 'user',
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `child ${seq}` } } },
+                    })),
+                    hasMore: lastSeq > 1,
+                    ...(after === null ? { nextBeforeSeq: lastSeq } : { nextAfterSeq: lastSeq }),
+                });
+            }
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        agentTranscriptPage.mockImplementation(async ({ cursor }) => {
+            const latest = cursor === undefined;
+            if (!latest) expect(cursor).toBe('parent-older');
+            return {
+                ok: true,
+                items: [{
+                    id: latest ? 'parent-latest' : 'parent-first',
+                    createdAtMs: latest ? 3 : 1,
+                    raw: { role: 'user', content: { type: 'text', text: latest ? 'parent latest' : 'parent first' } },
+                }],
+                nextCursor: latest ? 'parent-older' : null,
+                tailCursor: 'happier_external_cursor_v1:cGFyZW50',
+                hasMore: latest,
+            };
+        });
+
+        if (opening === 'tail') {
+            await syncForTest.fetchMessages('child');
+            await sync.prefetchForkedTranscriptContext('child');
+            await expect(sync.loadOlderMessagesForkAware('child')).resolves.toMatchObject({ loaded: 1, hasMore: true });
+            await expect(sync.loadOlderMessagesForkAware('child')).resolves.toMatchObject({ loaded: 1, hasMore: true });
+        } else {
+            await expect(sync.loadTargetWindowMessages('child', { kind: 'seq', seq: 2 })).resolves.toMatchObject({
+                status: 'loaded', hasMoreOlder: false, hasMoreNewer: true,
+            });
+        }
+        expect(storage.getState().sessions.parent).toBeUndefined();
+        expect(agentTranscriptPage).not.toHaveBeenCalled();
+
+        const result = await sync.loadOlderMessagesForkAware('child');
+        expect(storage.getState().sessions.parent?.currentStorageState).toBe('machine_only');
+        expect(storage.getState().getSessionTranscriptLoadIssue('parent')).toBeNull();
+        expect(agentTranscriptPage.mock.calls.map(([request]) => request.cursor)).toEqual([undefined, 'parent-older']);
+        expect(result).toMatchObject({ loaded: 1, hasMore: false, status: 'no_more' });
+        const window = sync.getSessionTargetWindowState('child');
+        const fork = getForkedTranscriptSnapshotCached(storage.getState(), 'child', {
+            childWindowHasMoreOlder: window.isWindowMode ? window.hasMoreOlder : undefined,
+        });
+        expect(window.hasMoreNewer).toBe(opening === 'retained window' ? true : null);
+        const inheritedMessages = fork?.segments[0]?.messageIdsOldestFirst.map(id => fork.combinedMessagesById[id]);
+        expect(inheritedMessages).toMatchObject([{ text: 'parent first' }, { text: 'parent latest' }]);
     });
 
     it('hydrates an unknown parent before loading ancestor context after child pages are exhausted', async () => {

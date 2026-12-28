@@ -85,6 +85,7 @@ function buildContiguousGroups<TItem extends TranscriptTargetWindowDisplayItem>(
 export function resolveTranscriptTargetWindowDisplay<TItem extends TranscriptTargetWindowDisplayItem>(params: Readonly<{
     items: readonly TItem[];
     windowState: TranscriptTargetWindowState;
+    isInheritedBoundary?: (item: TItem) => boolean;
     resolveSeq?: (item: TItem) => number | null | undefined;
     isSeqLoaded?: (seq: number) => boolean;
     isSeqRangeLoaded?: (fromInclusive: number, toInclusive: number) => boolean;
@@ -106,10 +107,13 @@ export function resolveTranscriptTargetWindowDisplay<TItem extends TranscriptTar
     const targetSeq = params.windowState.targetSeq;
     const indexedWindowItems: IndexedDisplayItem<TItem>[] = [];
 
+    let firstSequencedIndex: number | null = null;
     for (let index = 0; index < params.items.length; index++) {
         const item = params.items[index]!;
         const seq = normalizeSeq(params.resolveSeq ? params.resolveSeq(item) : item.seq);
-        if (seq == null || seq < minSeq || seq > maxSeq) continue;
+        if (seq == null) continue;
+        firstSequencedIndex ??= index;
+        if (seq < minSeq || seq > maxSeq) continue;
         indexedWindowItems.push({ item, index, seq });
     }
 
@@ -151,13 +155,20 @@ export function resolveTranscriptTargetWindowDisplay<TItem extends TranscriptTar
 
     const firstIndex = targetGroup[0]?.index ?? 0;
     const lastIndex = targetGroup[targetGroup.length - 1]?.index ?? -1;
+    // Inherited rows have their own seq axis. Keep the fork prefix when the
+    // displayed child group reaches its start, without using it to bridge child gaps.
+    const hasInheritedPrefix = params.windowState.hasMoreOlder === false
+        && firstIndex === firstSequencedIndex
+        && params.isInheritedBoundary !== undefined
+        && params.items.slice(0, firstIndex).some(params.isInheritedBoundary);
+    const windowItems = targetGroup.map(entry => entry.item);
     return {
         mode: 'window',
-        items: targetGroup.map((entry) => entry.item),
+        items: hasInheritedPrefix ? [...params.items.slice(0, firstIndex), ...windowItems] : windowItems,
         windowId: params.windowState.windowId,
         targetSeq,
         targetPresent: true,
-        omittedBeforeCount: targetGroup.length > 0 ? firstIndex : params.items.length,
+        omittedBeforeCount: hasInheritedPrefix ? 0 : firstIndex,
         omittedAfterCount: targetGroup.length > 0 ? params.items.length - lastIndex - 1 : 0,
     };
 }

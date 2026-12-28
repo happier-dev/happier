@@ -2462,7 +2462,10 @@ export function useSessionTranscriptCommittedPresence(sessionId: string): Readon
   );
 }
 
-export function useForkedTranscriptSnapshot(sessionId: string, options?: Readonly<{ textUpdates?: boolean }>): ForkedTranscriptSnapshot | null {
+export function useForkedTranscriptSnapshot(
+  sessionId: string,
+  options?: Parameters<typeof getForkedTranscriptSnapshotCached>[2],
+): ForkedTranscriptSnapshot | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
   return useStorage(
     useShallow((state) => getForkedTranscriptSnapshotCached(state, normalizedSessionId, options))

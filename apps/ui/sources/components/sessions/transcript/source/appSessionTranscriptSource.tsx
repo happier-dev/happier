@@ -14,7 +14,7 @@ import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { readWaitingSessionAnswer } from '@/sync/engine/pending/readWaitingSessionAnswer';
 import { EMPTY_TRANSCRIPT_EVENT_EMPHASIS } from '@/sync/domains/session/input/transcriptEventEmphasis';
 import { areSessionValuesDeepEqual } from '@/sync/store/domains/areStoredSessionsEqual';
-import { getForkedTranscriptSnapshotCached, readForkedTranscriptLineage } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
+import { readForkedTranscriptLineage } from '@/sync/domains/sessionFork/forkedTranscriptSnapshot';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { resolveTranscriptMessageServerId } from './resolveTranscriptMessageServerId';
@@ -22,7 +22,7 @@ import { getAppliedActiveServerId, subscribeAppliedActiveServer } from '@/sync/r
 import { sync } from '@/sync/sync';
 import { readSessionToolOutput } from '@/sync/api/session/sessionToolOutput';
 import {
-    useStorage, storage, useForkedTranscriptSnapshot, useMessagesByRefs, useSessionReviewFollowUps,
+    useStorage, storage, useMessagesByRefs, useSessionReviewFollowUps,
     readSessionMessagesSnapshot,
     useSessionForkSupportSource, useSessionInteractionSource,
     useSessionMessages, useSessionMessagesById, useSessionMessagesReducerState,
@@ -59,14 +59,18 @@ function useSourceTargetWindow(sessionId: string, enabled = true): SessionMessag
     return React.useSyncExternalStore(subscribe, read, read);
 }
 
+function useSourceForkPresence(sessionId: string, enabled: boolean): boolean {
+    return useStorage(
+        (state) => enabled && readForkedTranscriptLineage(state, sessionId) !== null,
+        { sessions: enabled ? [sessionId] : EMPTY_IDS },
+    );
+}
+
 function useSourceOlderHistoryAvailability(id: string, enabled = true): boolean | null {
     const sessionId = normalizeSessionId(id);
     // Only forks need to react to possible changes anywhere along the Session lineage.
     // Transcript and history events themselves are scoped to the currently known members.
-    const forked = useStorage(
-        (state) => enabled && readForkedTranscriptLineage(state, sessionId) !== null,
-        { sessions: enabled ? [sessionId] : EMPTY_IDS },
-    );
+    const forked = useSourceForkPresence(sessionId, enabled);
     const forkIds = useStorage(useShallow((state) => forked
         ? readForkedTranscriptLineage(state, sessionId)?.map(segment => segment.sessionId) ?? EMPTY_IDS
         : EMPTY_IDS), { sessions: forked ? true : EMPTY_IDS });
@@ -84,9 +88,15 @@ function projectHistoryFrontiers(state: TranscriptHistoryState, window: SessionM
     if (!window?.isWindowMode || window.windowId === null || window.targetSeq === null) return { ...state, hasNewer: false, targetWindow: null };
     return {
         ...state,
-        hasOlder: window.hasMoreOlder !== false,
+        isLoaded: true,
         hasNewer: window.hasMoreNewer !== false,
-        targetWindow: { windowId: window.windowId, targetSeq: window.targetSeq, olderCursor: window.olderCursor, newerCursor: window.newerCursor },
+        targetWindow: {
+            windowId: window.windowId,
+            targetSeq: window.targetSeq,
+            olderCursor: window.olderCursor,
+            newerCursor: window.newerCursor,
+            hasMoreOlder: window.hasMoreOlder,
+        },
     };
 }
 
@@ -240,19 +250,19 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         useMessageIdsOldestFirst: () => {
             const scoped = useMessageScope();
             const { ids } = useSessionTranscriptIds(sessionId, scoped);
-            const fork = useForkedTranscriptSnapshot(sessionId, { textUpdates: false });
-            const { messages } = useSessionMessages(sessionId, { enabled: scoped && !fork && ids.length === 0 });
-            return React.useMemo(() => !scoped ? EMPTY_IDS : !fork && ids.length === 0 && messages.length > 0
-                ? messages.map((message) => message.id) : ids, [fork, ids, messages, scoped]);
+            const forked = useSourceForkPresence(normalizeSessionId(sessionId), scoped);
+            const { messages } = useSessionMessages(sessionId, { enabled: scoped && !forked && ids.length === 0 });
+            return React.useMemo(() => !scoped ? EMPTY_IDS : !forked && ids.length === 0 && messages.length > 0
+                ? messages.map((message) => message.id) : ids, [forked, ids, messages, scoped]);
         },
         useMessagesById: (options?: Readonly<{ textUpdates?: boolean }>) => {
             const scoped = useMessageScope();
             const { ids } = useSessionTranscriptIds(sessionId, scoped);
             const byId = useSessionMessagesById(sessionId, scoped, options);
-            const fork = useForkedTranscriptSnapshot(sessionId, { textUpdates: false });
-            const { messages } = useSessionMessages(sessionId, { enabled: scoped && !fork && ids.length === 0 });
-            return React.useMemo(() => scoped && !fork && ids.length === 0 && messages.length > 0
-                ? Object.fromEntries(messages.map((message) => [message.id, message])) : byId, [byId, fork, ids, messages, scoped]);
+            const forked = useSourceForkPresence(normalizeSessionId(sessionId), scoped);
+            const { messages } = useSessionMessages(sessionId, { enabled: scoped && !forked && ids.length === 0 });
+            return React.useMemo(() => scoped && !forked && ids.length === 0 && messages.length > 0
+                ? Object.fromEntries(messages.map((message) => [message.id, message])) : byId, [byId, forked, ids, messages, scoped]);
         },
         useEventEmphasis: (ids, active) => {
             const scoped = useMessageScope();
@@ -612,13 +622,14 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
                     notify();
                     try {
                         const state = storage.getState();
-                        const forked = getForkedTranscriptSnapshotCached(state, sessionId) !== null;
+                        const forked = readForkedTranscriptLineage(state, sessionId) !== null;
                         // Older-page cursors only exist after initial hydration.
                         // Every app transcript consumer uses this one history owner,
                         // including a Run route opened before its Session transcript.
                         // Fork ancestry and supplied sidechain histories retain their
                         // own initial-load owner rather than hydrating the parent tail.
-                        if (!loadOlderOverride && !forked && state.sessionMessages[sessionId]?.isLoaded !== true) {
+                        const hasTargetWindow = sync.getSessionTargetWindowState(sessionId).isWindowMode;
+                        if (!loadOlderOverride && !forked && !hasTargetWindow && state.sessionMessages[sessionId]?.isLoaded !== true) {
                             const hydration = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
                                 serverId: serverId ?? undefined,
                                 forceRefresh: true,
@@ -626,26 +637,29 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
                             });
                             if (hydration.kind !== 'available') return { loaded: 0, hasMore: true, status: 'not_ready' };
                         }
-                        const result = loadOlderOverride ? await loadOlderOverride(options) : forked ? await sync.loadOlderMessagesForkAware(sessionId, options) : await sync.loadOlderMessages(sessionId, options);
+                        const result = loadOlderOverride
+                            ? await loadOlderOverride(options)
+                            : forked || hasTargetWindow
+                                ? await sync.loadOlderMessagesForkAware(sessionId, options)
+                                : await sync.loadOlderMessages(sessionId, options);
                         if (loadOlderOverride && (result.status === 'loaded' || result.status === 'no_more')) overrideHasOlder = result.hasMore;
                         return result;
                     } finally { olderLoadCount -= 1; notify(); }
                 },
                 loadTargetWindow: props.readOnly === true ? null : (target, options) => sync.loadTargetWindowMessages(sessionId, target, options),
                 loadFindPage: props.readOnly === true ? null : async (direction, options) => {
+                    if (direction === 'older') return source.history.loadOlder!(options);
                     const window = loadOlderOverride == null ? sync.getSessionTargetWindowState(sessionId) : null;
                     if (!window?.isWindowMode || window.windowId === null || window.targetSeq === null) {
-                        return direction === 'older' && source.history.loadOlder
-                            ? source.history.loadOlder(options)
-                            : { loaded: 0, hasMore: false, status: 'no_more' };
+                        return { loaded: 0, hasMore: false, status: 'no_more' };
                     }
-                    if (direction === 'older') olderLoadCount += 1; else newerLoadCount += 1;
+                    newerLoadCount += 1;
                     notify();
                     try {
                         const result = await sync.loadTargetWindowMessages(sessionId, { kind: 'seq', seq: window.targetSeq }, {
                             direction, limit: options?.limit, continuationWindowId: window.windowId,
                         });
-                        const hasMore = (direction === 'older' ? result.hasMoreOlder : result.hasMoreNewer) !== false;
+                        const hasMore = result.hasMoreNewer !== false;
                         return {
                             loaded: result.appliedSeqs.length,
                             hasMore,
@@ -653,7 +667,7 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
                                 : result.status === 'retryable_error' ? 'retryable_error' : 'not_ready',
                         };
                     } finally {
-                        if (direction === 'older') olderLoadCount -= 1; else newerLoadCount -= 1;
+                        newerLoadCount -= 1;
                         notify();
                     }
                 },

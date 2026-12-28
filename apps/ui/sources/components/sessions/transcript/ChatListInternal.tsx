@@ -1777,6 +1777,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         spinnerDelayMs: sync.getSyncTuning().transcriptOlderLoadSpinnerDelayMs,
         isFillDone: () => sessionOpenLatch.initialFillStatus() === 'done',
         isTransactionOpen: () => viewportCommandController.activeOwner() !== 'follow',
+        sourceWindowId: targetWindowHostFacts.activeWindowState?.windowId ?? null,
         readHasMore: transcriptSource.kind === 'app'
             ? () => sync.getSessionOlderMessagesAvailability(props.sessionId)
             : undefined,

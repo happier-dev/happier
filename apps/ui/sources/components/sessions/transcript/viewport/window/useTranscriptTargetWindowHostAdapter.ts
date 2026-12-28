@@ -73,6 +73,7 @@ function hasOmittedSequenceItem<TItem extends TranscriptTargetWindowDisplayItem>
 export function resolveTranscriptTargetWindowHostFacts<TItem extends TranscriptTargetWindowDisplayItem>(params: Readonly<{
     items: readonly TItem[];
     isSeqLoaded?: (seq: number) => boolean;
+    isInheritedBoundary?: (item: TItem) => boolean;
     isSeqRangeLoaded?: (fromInclusive: number, toInclusive: number) => boolean;
     resolveSeq?: (item: TItem) => number | null | undefined;
     tailContiguousBoundary?: SessionMessagesTailBoundary | null;
@@ -84,6 +85,7 @@ export function resolveTranscriptTargetWindowHostFacts<TItem extends TranscriptT
         ? resolveTranscriptTargetWindowDisplay({
             items: params.items,
             windowState: activeWindowState,
+            isInheritedBoundary: params.isInheritedBoundary,
             resolveSeq: params.resolveSeq,
             isSeqLoaded: params.isSeqLoaded,
             isSeqRangeLoaded: params.isSeqRangeLoaded,
