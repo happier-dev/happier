@@ -18,7 +18,7 @@ import { createPublicShareAccessLogRetentionRule } from '@/app/retention/rules/p
 import { createRepeatKeyRetentionRule } from '@/app/retention/rules/repeatKeyRetentionRule';
 import {
     runSessionSidechainMessageRetentionRule,
-    type SidechainPreviewCursor,
+    type SidechainRetentionCursor,
 } from '@/app/retention/rules/sessionSidechainMessageRetentionRule';
 import { createSessionToolOutputRetentionRule } from '@/app/retention/rules/sessionToolOutputRetentionRule';
 import { runSessionRetentionRule } from '@/app/retention/rules/sessionRetentionRule';
@@ -36,6 +36,7 @@ export type RetentionRuleResult = Readonly<{
     deleted: number;
     candidatesExamined?: number;
     hasMore?: boolean;
+    stopReason?: 'row_budget';
 }>;
 
 export type RetentionRule = Readonly<{
@@ -48,6 +49,8 @@ export type RetentionRule = Readonly<{
         batchSize: number;
         dryRun: boolean;
         maxDeletesPerRulePerRun: number;
+        /** Rows left in the sweep. The batch limit above still bounds ordinary rules. */
+        remainingDeletes?: number;
         maxCandidatesPerRulePerRun?: number;
         shouldContinue?: () => boolean;
         now: Date;
@@ -83,10 +86,11 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
         const domain = resolveEffectiveRetentionDomains(policy).sessionSidechainMessages;
         return domain.mode === 'delete_older_than' ? domain.days : null;
     }, ({ days, key, sessionRetentionDays, sessionWhere }) => {
-        let dryRunCursor: SidechainPreviewCursor | null | undefined;
-        return async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, shouldContinue, now }) => {
-            const preview = dryRun || (table !== undefined && !isSessionRetentionEnforcing(policy, now));
-            const cloudEnforcing = !preview && table?.ok === true && table.cloudCatalog;
+        let dryRunCursor: SidechainRetentionCursor | null | undefined;
+        return async ({ policy, batchSize, dryRun, remainingDeletes, maxCandidatesPerRulePerRun, shouldContinue, now }) => {
+            const enforcing = isSessionRetentionEnforcing({ ...policy, dryRun: false }, now);
+            const preview = dryRun || (table !== undefined && !enforcing);
+            const cloudEnforcing = enforcing && table?.ok === true && table.cloudCatalog;
             const notice = cloudEnforcing && sessionRetentionDays != null
                 ? resolveSessionRetentionNoticeIdentity(policy, sessionRetentionDays)
                 : null;
@@ -96,13 +100,14 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
                 cutoff,
                 batchSize,
                 dryRun: preview,
-                maxDeletesPerRulePerRun,
+                maxDeletesPerRulePerRun: policy.maxDeletesPerRulePerRun,
+                remainingDeletes,
                 maxCandidatesPerRulePerRun,
                 shouldContinue,
                 sessionWhere,
                 ...(notice ? { notice: { identity: notice, now } } : {}),
                 ...(key === 'legacy' ? {} : { tierKey: key }),
-                ...(preview ? { startCursor: dryRunCursor ?? null, persistCursor: false } : null),
+                ...(preview && dryRunCursor !== undefined ? { startCursor: dryRunCursor } : {}),
             });
             if (preview) dryRunCursor = result.nextCursor;
             return { id: 'sessionSidechainMessages', ...result };

@@ -67,11 +67,12 @@ HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__MODE=delete_older_than
 HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__DAYS=7
 ```
 
-The server deletes a sidechain only when its newest stored message is older than the cutoff. A
-sidechain with any newer message is preserved in full. Main transcript messages, whose `sidechainId`
-is empty, are never selected by this rule. The worker scans and deletes in bounded batches using the
-existing transcript index, so it does not need to inspect or decrypt message content or monopolize the
-database for one unbounded scan.
+Before each deletion, the server checks that the newest stored message is older than the cutoff. A
+sidechain with a newer message keeps all of its remaining messages. A sidechain that fits within both
+10,000 messages and the full sweep limit is deleted in one transaction. If such a sidechain exceeds
+the remaining budget, it waits for the next sweep. Sidechains larger than 10,000 messages or the full
+sweep limit are deleted oldest first in transactions of up to 10,000 messages and may take multiple
+sweeps. Main transcript messages, whose `sidechainId` is empty, are never selected by this rule.
 
 ## How tool output retention works
 

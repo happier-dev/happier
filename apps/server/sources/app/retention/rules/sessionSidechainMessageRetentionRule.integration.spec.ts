@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { makeExternalSessionHistoricalImportBatchIdV1 } from '@happier-dev/protocol';
 
-import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { registerSessionTranscriptMutationObserver, type SessionTranscriptMutation } from '@/app/session/sessionTranscriptMutationObserver';
 import { executeExternalSessionHistoricalImportCommand } from '@/app/session/externalSessionHistoricalImportCommand';
 import { db } from '@/storage/db';
@@ -71,7 +70,7 @@ describe('sessionSidechainMessageRetentionRule', () => {
         });
     }
 
-    it.each([false, true])('prunes expired sidechains and invalidates only removed messages (partial deletion: %s)', async partial => {
+    it('prunes a whole expired sidechain and invalidates only its removed messages', async () => {
         await createSession('a-empty', 1);
         await createMessage({ sessionId: 'a-empty', seq: 1, sidechainId: null, createdAt: old });
 
@@ -93,30 +92,18 @@ describe('sessionSidechainMessageRetentionRule', () => {
         })) });
 
         const { runSessionSidechainMessageRetentionRule } = await import('./sessionSidechainMessageRetentionRule');
-        // Simulate a database-side partial delete while keeping the real
-        // deletion count, surviving rows, and transaction callbacks.
-        if (partial) await db.$executeRaw`
-            CREATE TRIGGER keep_sidechain_message BEFORE DELETE ON SessionMessage
-            WHEN OLD.sessionId = 'z-target' AND OLD.seq = 3
-            BEGIN SELECT RAISE(IGNORE); END`;
         const changes: SessionTranscriptMutation[] = [];
         const unsubscribe = registerSessionTranscriptMutationObserver(change => changes.push(change));
-        let survivorReads = 0;
-        const stopObserving = observeSqliteRequests({ before: ({ model, action, args }) => {
-            if (model === 'SessionMessage' && action === 'findMany' &&
-                (args as { where?: { id?: { in?: readonly string[] } } })?.where?.id?.in) survivorReads++;
-        } });
         try {
             await expect(runSessionSidechainMessageRetentionRule({
                 cutoff,
-                batchSize: 2,
+                batchSize: 1,
+                maxCandidatesPerRulePerRun: 10,
                 dryRun: false,
                 maxDeletesPerRulePerRun: 10,
-            })).resolves.toMatchObject({ deleted: partial ? 1 : 2 });
+            })).resolves.toMatchObject({ deleted: 2 });
         } finally {
-            stopObserving();
             unsubscribe();
-            if (partial) await db.$executeRaw`DROP TRIGGER keep_sidechain_message`;
         }
 
         await expect(db.sessionMessage.findMany({
@@ -125,41 +112,40 @@ describe('sessionSidechainMessageRetentionRule', () => {
         })).resolves.toEqual([
             { sessionId: 'a-empty', seq: 1, sidechainId: null },
             { sessionId: 'z-target', seq: 1, sidechainId: null },
-            ...(partial ? [{ sessionId: 'z-target', seq: 3, sidechainId: 'expired' }] : []),
             { sessionId: 'z-target', seq: 4, sidechainId: 'mixed' },
             { sessionId: 'z-target', seq: 5, sidechainId: 'mixed' },
             { sessionId: 'z-target', seq: 6, sidechainId: 'recent' },
         ]);
         const reactions = await db.messageReaction.findMany({ select: { targetId: true } });
-        const removed = messages.filter(message => message.sidechainId === 'expired' && (!partial || message.seq !== 3));
+        const removed = messages.filter(message => message.sidechainId === 'expired');
         expect(new Set(reactions.map(row => row.targetId)))
             .toEqual(new Set(messages.filter(message => !removed.includes(message)).map(message => message.id)));
         expect(changes).toEqual([{ kind: 'remove-messages', messageIds: removed.map(message => message.id) }]);
-        expect(survivorReads).toBe(partial ? 1 : 0);
     });
 
-    it('honors dry-run and the per-rule delete cap across short database batches', async () => {
-        await createSession('target', 3);
-        for (const seq of [1, 2, 3]) {
+    it('prunes an oversized sidechain oldest first across sweeps, with equal preview counts', async () => {
+        await createSession('target', 5);
+        for (const seq of [1, 2, 3, 4, 5]) {
             await createMessage({ sessionId: 'target', seq, sidechainId: 'expired', createdAt: old });
         }
 
         const { runSessionSidechainMessageRetentionRule } = await import('./sessionSidechainMessageRetentionRule');
-        await expect(runSessionSidechainMessageRetentionRule({
-            cutoff,
-            batchSize: 1,
-            dryRun: true,
-            maxDeletesPerRulePerRun: 2,
-        })).resolves.toMatchObject({ deleted: 2 });
-        await expect(db.sessionMessage.count()).resolves.toBe(3);
+        const options = { cutoff, batchSize: 1, maxDeletesPerRulePerRun: 2 };
+        const remaining = () => db.sessionMessage.findMany({ orderBy: { seq: 'asc' }, select: { seq: true } });
 
-        await expect(runSessionSidechainMessageRetentionRule({
-            cutoff,
-            batchSize: 1,
-            dryRun: false,
-            maxDeletesPerRulePerRun: 2,
-        })).resolves.toMatchObject({ deleted: 2 });
-        await expect(db.sessionMessage.count()).resolves.toBe(1);
+        for (const { before, after } of [
+            { before: [1, 2, 3, 4, 5], after: [3, 4, 5] },
+            { before: [3, 4, 5], after: [5] },
+            { before: [5], after: [] },
+        ]) {
+            const deleted = before.length - after.length;
+            await expect(runSessionSidechainMessageRetentionRule({ ...options, dryRun: true }))
+                .resolves.toMatchObject({ deleted });
+            await expect(remaining()).resolves.toEqual(before.map(seq => ({ seq })));
+            await expect(runSessionSidechainMessageRetentionRule({ ...options, dryRun: false }))
+                .resolves.toMatchObject({ deleted });
+            await expect(remaining()).resolves.toEqual(after.map(seq => ({ seq })));
+        }
     });
 
     it('continues from its persisted sidechain cursor instead of rescanning the first candidate', async () => {
@@ -205,6 +191,66 @@ describe('sessionSidechainMessageRetentionRule', () => {
 
         expect(result).toMatchObject({ deleted: 0, candidatesExamined: 1, hasMore: true });
         await expect(db.sessionMessage.count()).resolves.toBe(2);
+    });
+
+    it('yields between portions and resumes the same large sidechain from its saved cursor', async () => {
+        const sessionId = 'target';
+        const size = 10_003;
+        const sidechainId = 'b-expired';
+        await createSession(sessionId, size + 1);
+        const previous = { sessionId, sidechainId: 'a-recent' };
+        await createMessage({ ...previous, seq: 1, createdAt: recent });
+        for (let offset = 0; offset < size; offset += 500) {
+            await db.sessionMessage.createMany({
+                data: Array.from({ length: Math.min(500, size - offset) }, (_, index) => ({
+                    sessionId,
+                    sidechainId,
+                    seq: offset + index + 2,
+                    createdAt: old,
+                    content: { t: 'plain', v: { text: 'x'.repeat(1_000) } },
+                })),
+            });
+        }
+
+        const { runSessionSidechainMessageRetentionRule } = await import('./sessionSidechainMessageRetentionRule');
+        const options = { cutoff, batchSize: 1, maxDeletesPerRulePerRun: 20_000 };
+        await runSessionSidechainMessageRetentionRule({ ...options, dryRun: false });
+        let previewChecks = 0;
+        await expect(runSessionSidechainMessageRetentionRule({
+            ...options, dryRun: true, shouldContinue: () => previewChecks++ === 0,
+        })).resolves.toMatchObject({ deleted: 10_000, hasMore: true, nextCursor: previous });
+        await expect(db.sessionMessage.count({ where: { sidechainId } })).resolves.toBe(size);
+
+        const transactionMs: number[] = [];
+        const original = db.$transaction;
+        db.$transaction = (async (...args: Parameters<typeof original>) => {
+            const startedAt = performance.now();
+            const result = await Reflect.apply(original, db, args);
+            transactionMs.push(performance.now() - startedAt);
+            return result;
+        }) as typeof original;
+        let shouldContinue = true;
+        const unsubscribe = registerSessionTranscriptMutationObserver(change => {
+            if (change.kind === 'remove-messages') shouldContinue = false;
+        });
+        try {
+            const stopped = await runSessionSidechainMessageRetentionRule({
+                ...options, dryRun: false, shouldContinue: () => shouldContinue,
+            });
+            expect(stopped).toMatchObject({ deleted: 10_000, hasMore: true, nextCursor: previous });
+            expect(stopped.stopReason).toBeUndefined();
+        } finally {
+            unsubscribe();
+            db.$transaction = original;
+        }
+        expect(transactionMs).toHaveLength(1);
+        console.info(`sidechain-retention sqlite ${size} rows: longest transaction ${Math.max(...transactionMs).toFixed(1)} ms`);
+        await expect(db.sessionMessage.findMany({
+            where: { sidechainId }, orderBy: { seq: 'asc' }, select: { seq: true },
+        })).resolves.toEqual([10_002, 10_003, 10_004].map(seq => ({ seq })));
+        await expect(runSessionSidechainMessageRetentionRule({ ...options, dryRun: false }))
+            .resolves.toMatchObject({ deleted: 3, nextCursor: { sessionId, sidechainId } });
+        await expect(db.sessionMessage.count({ where: { sidechainId } })).resolves.toBe(0);
     });
 
     it('preserves an expired sidechain while a recoverable historical-import job owns it, while continuing unrelated retention', async () => {

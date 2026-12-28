@@ -147,27 +147,36 @@ describe("Home retention", () => {
         expect(await observe()).toEqual(first);
     });
 
-    it("previews as many side chat messages and Voice leases as it then deletes, page by page", async () => {
+    it("defers a whole sidechat that only fits a fresh sweep and previews the same deletion counts", async () => {
         const now = new Date();
         const old = new Date(now.getTime() - 40 * DAY_MS);
+        const { env: retentionEnv, deliver } = elapsedSessionRetention(now);
         const env: NodeJS.ProcessEnv = {
-            HAPPIER_SERVER_RETENTION__ENABLED: "true",
-            HAPPIER_SERVER_RETENTION__DRY_RUN: "false",
-            HAPPIER_SERVER_RETENTION__STARTS_AT: new Date(now.getTime() - 3 * DAY_MS).toISOString(),
-            HAPPIER_SERVER_RETENTION__NOTICE_DAYS: "1",
+            ...retentionEnv,
+            HAPPIER_PLANS__CONFIG: "cloud",
             HAPPIER_SERVER_RETENTION__BATCH_SIZE: "2",
+            HAPPIER_SERVER_RETENTION__MAX_DELETES_PER_RULE_PER_RUN: "4",
             HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__MODE: "delete_older_than",
             HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__DAYS: "7",
             HAPPIER_SERVER_RETENTION__VOICE_SESSION_LEASES__MODE: "delete_older_than",
             HAPPIER_SERVER_RETENTION__VOICE_SESSION_LEASES__DAYS: "7",
         };
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
-        await db.session.create({ data: {
+        const parent = await db.session.create({ data: {
             accountId: owner.id, tag: "side-chats", encryptionMode: "plain", metadata: "{}", seq: 5,
             messages: { create: ["first", "first", "first", "second", "second"].map((sidechainId, index) => ({
                 seq: index + 1, sidechainId, createdAt: old, content: { t: "plain", v: { text: sidechainId } },
             })) },
         } });
+        await db.sessionPin.create({ data: { accountId: owner.id, sessionId: parent.id } });
+
+        expect(await runRetentionDryRun({ env, now })).toMatchObject({ status: "ok", result: { byDomain: {
+            sessionSidechainMessages: { wouldDelete: 0 },
+        } } });
+        expect((await runRetentionSweep({ env, policy: readRetentionPolicyFromEnv(env), now })).byRule)
+            .toMatchObject({ sessionSidechainMessages: 0 });
+        expect(await db.sessionMessage.count()).toBe(5);
+        await deliver(owner.id);
         await db.voiceSessionLease.createMany({ data: [0, 1, 2].map(() => ({
             accountId: owner.id, periodKey: "2020-01", grantedBy: "free", reservedSeconds: 60, createdAt: old, expiresAt: old,
         })) });
@@ -176,13 +185,21 @@ describe("Home retention", () => {
         const preview = await runRetentionDryRun({ env, now });
 
         expect(preview).toMatchObject({ status: "ok", result: { byDomain: {
-            sessionSidechainMessages: { wouldDelete: 5, stopReason: "exhausted" },
+            sessionSidechainMessages: { wouldDelete: 3, stopReason: "row_budget" },
             voiceSessionLeases: { wouldDelete: 3, candidatesExamined: 3, stopReason: "exhausted" },
         } } });
         expect(await rows()).toEqual([5, 3]);
 
         expect((await runRetentionSweep({ env, policy: readRetentionPolicyFromEnv(env), now })).byRule)
-            .toMatchObject({ sessionSidechainMessages: 5, voiceSessionLeases: 3 });
+            .toMatchObject({ sessionSidechainMessages: 3, voiceSessionLeases: 3 });
+        await expect(db.sessionMessage.findMany({ orderBy: { seq: "asc" }, select: { seq: true } }))
+            .resolves.toEqual([{ seq: 4 }, { seq: 5 }]);
+
+        expect(await runRetentionDryRun({ env, now })).toMatchObject({ status: "ok", result: { byDomain: {
+            sessionSidechainMessages: { wouldDelete: 2, stopReason: "exhausted" },
+        } } });
+        expect((await runRetentionSweep({ env, policy: readRetentionPolicyFromEnv(env), now })).byRule)
+            .toMatchObject({ sessionSidechainMessages: 2, voiceSessionLeases: 0 });
         expect(await rows()).toEqual([0, 0]);
     });
 
