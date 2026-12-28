@@ -137,8 +137,10 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
             await expect(getCurrentAuth()!.loginWithCredentials(credentials, { signInMethodId: 'email_password' })).resolves.toEqual({ kind: 'completed' });
         });
         await vi.waitFor(() => expect(storage.getState().profileScope).toEqual(a));
-        await act(async () => pane!.dispatch({ type: 'openDetailsTab', scopeId, openAs: 'pinned',
-            tab: { key: `file:${file}`, kind: 'file', title: file, resource: { kind: 'file', path: file } } }));
+        await act(async () => {
+            pane!.dispatch({ type: 'openDetailsTab', scopeId, openAs: 'pinned',
+                tab: { key: `file:${file}`, kind: 'file', title: file, resource: { kind: 'file', path: file } } });
+        });
         await act(async () => { await pane!.flushPersistence?.(); });
         expect(paneFiles()).toEqual([file]);
 

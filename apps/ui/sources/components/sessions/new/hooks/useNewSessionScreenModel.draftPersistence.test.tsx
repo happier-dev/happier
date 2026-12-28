@@ -1868,11 +1868,11 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         const controls = React.isValidElement<{ newSessionAutomation?: NewSessionAutomationControls }>(popover)
             ? popover.props.newSessionAutomation : null;
         if (!controls?.replaceTriggers) throw new Error('Expected the active Automations controls');
-        await act(async () => controls.replaceTriggers?.([{
+        await act(async () => { controls.replaceTriggers!([{
             clientId: 'weekdays-1042',
             definition: { kind: 'schedule', enabled: true,
                 schedule: { kind: 'cron', scheduleExpr: '42 10 * * 1-5', everyMs: null, timezone: 'Europe/Zurich' } },
-        }]));
+        }]); });
         expect(composer().automationSubmit?.disabled).toBe(true);
         expect(composer().automationStatus?.status).toEqual({ kind: 'needs', missing: 'placement_required' });
         await act(async () => composer().automationStatus?.onChoosePlacement?.('machine'));

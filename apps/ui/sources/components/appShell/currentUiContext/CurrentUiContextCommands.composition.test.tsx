@@ -646,7 +646,7 @@ describe('mounted current-context descendant commands', () => {
             return useSessionListActionCommands({
                 focused: true, entries, items, selection, pinnedKeys, navigate,
                 visibleEntries: present ? entries : entries.slice(0, 1),
-                currentKey: entries[1]!.occurrenceKey, currentUserId: 'account-a', hideInactiveSessions: false,
+                currentKey: entries[1]!.occurrenceKey ?? null, currentUserId: 'account-a', hideInactiveSessions: false,
             });
         }
         const tree = (present: boolean) => <SideChatContext.Provider value={sideChat}><List present={present} /></SideChatContext.Provider>;

@@ -745,7 +745,7 @@ it('looks up a manually entered Neon project and its branches only after the pro
     }));
     await waitForHomeGovernance(() => expect(vendorReads).toEqual(['/projects?org_id=organization']));
     const choice = field('projectId')!.findByType(HappierChoiceField);
-    await act(async () => choice.findAllByType(HappierPressable)[0]!.props.onPress());
+    await act(async () => { choice.findAllByType(HappierPressable)[0]!.props.onPress!(); });
     const input = () => screen.findAllByType(HappierTextField).find(node => node.props.testID === 'managed-data.field:projectId')!;
     for (const prefix of ['p', 'project-', projectId]) {
       await act(async () => input().props.onChangeText(prefix));
@@ -757,8 +757,8 @@ it('looks up a manually entered Neon project and its branches only after the pro
       await act(async () => {});
       expect(field('branchId')!.props.resolveFieldOptions(field('branchId')!.props.fields[0])).toEqual([{ value: 'main', label: 'Main' }]);
     });
-    expect(vendorReads.toSorted()).toEqual(['/projects?org_id=organization', `/projects/${projectId}`, `/projects/${projectId}`,
-      `/projects/${projectId}/branches`].toSorted());
+    expect([...vendorReads].sort()).toEqual(['/projects?org_id=organization', `/projects/${projectId}`, `/projects/${projectId}`,
+      `/projects/${projectId}/branches`].sort());
   } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
 });
 

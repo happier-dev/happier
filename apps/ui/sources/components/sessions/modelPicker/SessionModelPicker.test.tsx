@@ -120,7 +120,7 @@ describe('SessionModelPicker', () => {
     ] as const)('uses the %s model catalog in the %s picker', async (region, agent, protocol) => {
         const contribution = BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS[`happier.provider.minimax/${region}`].definition;
         const { rows, staleRows } = mergeProviderCatalogV1({
-            staticModels: contribution.catalog.staticModels ?? [], manualModels: [],
+            staticModels: 'staticModels' in contribution.catalog ? contribution.catalog.staticModels ?? [] : [], manualModels: [],
             probeState: { snapshot: null, staleProbeModels: [] },
         });
         const { providerGroups: [fixture], connectionId } = experimentalProviderGroup(`pc_${region}`);

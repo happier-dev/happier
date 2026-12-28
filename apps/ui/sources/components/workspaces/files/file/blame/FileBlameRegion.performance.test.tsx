@@ -119,11 +119,11 @@ describe('useFileBlameRegion performance & hook safety (L6)', () => {
 
     it('causes 0 host re-renders on session turn updates while Blame is OFF and transitions OFF -> ON -> OFF cleanly', async () => {
         let hostRenders = 0;
-        let latestRegion: FileBlameRegion | null = null;
+        const latestRegion: { current: FileBlameRegion | null } = { current: null };
 
         function Host(props: Readonly<{ enabled: boolean }>) {
             hostRenders += 1;
-            latestRegion = useFileBlameRegion({ ...baseInput, enabled: props.enabled });
+            latestRegion.current = useFileBlameRegion({ ...baseInput, enabled: props.enabled });
             return null;
         }
 
@@ -157,7 +157,7 @@ describe('useFileBlameRegion performance & hook safety (L6)', () => {
             screen.update(<Host enabled={true} />);
         });
         expect(blameMock).toHaveBeenCalledTimes(1);
-        expect(latestRegion?.runs.length).toBe(2);
+        expect(latestRegion.current?.runs.length).toBe(2);
 
         await act(async () => {
             screen.update(<Host enabled={false} />);

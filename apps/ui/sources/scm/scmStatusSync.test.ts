@@ -388,8 +388,8 @@ describe('repository scope snapshot publication and reuse', () => {
             // Changes applies its loaded Sessions by bare ID, including those opened by exact Home.
             for (const { id } of members) syncer.invalidate(id);
             await Promise.all(members.map(({ id }) => syncer.getSync(id).awaitQueue()));
-            expect({ opened: opened.toSorted(), afterChanges: requestedPaths() }).toEqual({
-                opened: [...new Set(folders)].toSorted(), afterChanges: [],
+            expect({ opened: [...opened].sort(), afterChanges: requestedPaths() }).toEqual({
+                opened: [...new Set(folders)].sort(), afterChanges: [],
             });
             for (const { id } of members) {
                 expect(storage.getState().getSessionProjectScmSnapshot(id, serverId)?.repo.rootPath).toBe(root);

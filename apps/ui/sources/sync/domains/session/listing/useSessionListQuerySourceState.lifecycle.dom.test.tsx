@@ -317,7 +317,7 @@ describe('useSessionListQuerySourceState committed controller lifecycle', () => 
     it('does not dispose committed Home state from an abandoned StrictMode transition', async () => {
         const [homeA, homeB, homeC] = boundary.serverIds as [string, string, string];
         const screen = await mount(homes(homeA, homeB), { strict: true });
-        let pending: Promise<void> | undefined;
+        let pending: ReturnType<NonNullable<typeof screen.state.current>['loadNext']> | undefined;
         try {
             await screen.ready(homeA, homeB);
             expect(screen.state.current?.statesByServerId[homeB]?.nextCursor).toBe('cursor:' + boundary.accountId(homeB));
