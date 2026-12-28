@@ -777,7 +777,7 @@ function buildProfileCaptureDaemonCliScript({ cliHomeDir, capturePath, serverSet
   const activeServerId = 'stack_dev__id_default';
   const statePath = join(cliHomeDir, 'servers', activeServerId, 'daemon.state.json');
   return `
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnDaemonLikeProcess } from ${JSON.stringify(DAEMON_TEST_PROCESS_HELPER_PATH)};
 
@@ -797,8 +797,9 @@ const sub = args[1] || '';
 if (sub === 'stop' || sub === 'status') process.exit(0);
 if (sub !== 'start') process.exit(0);
 
-const settings = JSON.parse(readFileSync(join(home, 'settings.json'), 'utf-8'));
-const activeServerId = String(settings.activeServerId || '');
+const settingsPath = join(home, 'settings.json');
+const settings = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf-8')) : {};
+const activeServerId = String(settings.activeServerId || process.env.HAPPIER_ACTIVE_SERVER_ID || '');
 writeFileSync(
   ${JSON.stringify(capturePath)},
   JSON.stringify({ activeServerId, profile: settings.servers?.[activeServerId] ?? null }) + '\\n',
@@ -1035,7 +1036,8 @@ try {
   }
 });
 
-test('startLocalDaemonWithAuth reconciles a stale active stack profile before spawning the daemon', async () => {
+for (const hasSavedProfile of [true, false]) {
+test(`startLocalDaemonWithAuth reconciles ${hasSavedProfile ? 'a stale active stack profile' : 'a retained sign-in without settings'} before spawning the daemon`, async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-profile-reconcile-'));
   let daemonPid = null;
   try {
@@ -1061,7 +1063,7 @@ test('startLocalDaemonWithAuth reconciles a stale active stack profile before sp
     // Runtime snapshots expose their dist for closure inspection alongside an admitted
     // launcher. Executing that inspection path must not replace the launch command.
     await writeFile(cliNodeEntrypoint, 'process.exit(88);\n', 'utf-8');
-    await writeFile(
+    if (hasSavedProfile) await writeFile(
       join(cliHomeDir, 'settings.json'),
       JSON.stringify({
         schemaVersion: 6,
@@ -1082,6 +1084,12 @@ test('startLocalDaemonWithAuth reconciles a stale active stack profile before sp
       }, null, 2) + '\n',
       'utf-8',
     );
+
+    if (!hasSavedProfile) {
+      await writeFile(join(cliHomeDir, 'server-profile-observations.json'), JSON.stringify({
+        [activeServerId]: { credentialHomeAddress: 'http://127.0.0.1:3012' },
+      }), 'utf-8');
+    }
 
     const env = {
       ...createFixtureStackEnv(tmp),
@@ -1128,14 +1136,14 @@ test('startLocalDaemonWithAuth reconciles a stale active stack profile before sp
     assert.equal(profileAtDaemonStart.profile?.serverUrl, publicServerUrl);
     assert.equal(profileAtDaemonStart.profile?.localServerUrl, internalServerUrl);
     assert.equal(profileAtDaemonStart.profile?.webappUrl, publicServerUrl);
-    assert.equal(profileAtDaemonStart.profile?.preservedProfileField, 'keep-me');
+    if (hasSavedProfile) assert.equal(profileAtDaemonStart.profile?.preservedProfileField, 'keep-me');
 
     const persistedSettings = JSON.parse(await readFile(join(cliHomeDir, 'settings.json'), 'utf-8'));
     assert.equal(persistedSettings.activeServerId, activeServerId);
     assert.equal(persistedSettings.servers[activeServerId].serverUrl, publicServerUrl);
     assert.equal(persistedSettings.servers[activeServerId].localServerUrl, internalServerUrl);
     assert.equal(persistedSettings.servers[activeServerId].webappUrl, publicServerUrl);
-    assert.equal(persistedSettings.servers[activeServerId].preservedProfileField, 'keep-me');
+    if (hasSavedProfile) assert.equal(persistedSettings.servers[activeServerId].preservedProfileField, 'keep-me');
     assert.equal(await readFile(credentialPaths.serverScopedPath, 'utf-8'), credentialContents);
   } finally {
     if (Number.isFinite(daemonPid) && daemonPid > 1) {
@@ -1144,6 +1152,7 @@ test('startLocalDaemonWithAuth reconciles a stale active stack profile before sp
     await rm(tmp, { recursive: true, force: true });
   }
 });
+}
 
 test('startLocalDaemonWithAuth bounds profile reconciliation by the daemon startup readiness budget', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'happy-stacks-daemon-profile-timeout-'));

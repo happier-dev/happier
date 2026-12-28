@@ -2358,8 +2358,9 @@ export async function startLocalDaemonWithAuth({
     }
   }
   const reconcileServerProfile = async () => {
-    if (existsSync(join(cliHomeDir, 'settings.json'))) {
-      const serverId = daemonEnv.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID;
+    const serverId = daemonEnv.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID;
+    const hasScopedCredential = serverId && existsSync(join(cliHomeDir, 'servers', serverId, 'access.key'));
+    if (hasScopedCredential || existsSync(join(cliHomeDir, 'settings.json'))) {
       if (serverId) {
         const profileSetTimeoutMs = Math.max(1, startVerifyTimeoutMs);
         const profileSetArgs = [
