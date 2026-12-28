@@ -194,6 +194,19 @@ function normalizeProfileId(value: string | null | undefined): string | null {
     return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+function readReplacementGeneration(
+    state: Pick<ConnectedServiceAuthGroupSwitchState, 'activeProfileId' | 'generation' | 'credentialRevision'>,
+    observedProfileId: string | null,
+): Extract<ConnectedServiceAuthGroupSwitchResult, { status: 'observed_generation' }> | null {
+    if (!state.activeProfileId || state.activeProfileId === observedProfileId) return null;
+    return {
+        status: 'observed_generation',
+        activeProfileId: state.activeProfileId,
+        generation: state.generation,
+        credentialRevision: state.credentialRevision ?? null,
+    };
+}
+
 function canRetryCurrentProfileForObservedProfile(input: Readonly<{
     reason: string;
     allowCurrentProfileRetry?: boolean;
@@ -1082,20 +1095,19 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             );
     }
 
-    private completeStaleFailureContext(
-        lease: Extract<
-            LeaseAcquireResult<TServiceIdentity>,
-            Readonly<{ kind: 'owner' }>
-        >,
+    private completeSupersededFailure(
+        lease: Extract<LeaseAcquireResult<TServiceIdentity>, Readonly<{ kind: 'owner' }>>,
+        request: ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity>,
         state: ConnectedServiceAuthGroupSwitchState<TServiceIdentity>,
-    ): Extract<
-        ConnectedServiceAuthGroupSwitchResult,
-        Readonly<{ status: 'stale_context' }>
-    > {
-        const result = {
-            status: 'stale_context',
-            generation: state.generation,
-        } as const;
+    ): ConnectedServiceAuthGroupSwitchResult {
+        const expected = request.expectedFailureSource;
+        // A live Run can rematerialize on the committed replacement. Its old refusal
+        // does not authorize recording a failure or choosing another account.
+        const replacement = !request.rejectedStart && expected?.isCurrent?.() === true
+            && state.generation > expected.groupGeneration
+            ? readReplacementGeneration(state, expected.profileId)
+            : null;
+        const result = replacement ?? { status: 'stale_context', generation: state.generation } as const;
         lease.completeResult(result, state);
         return result;
     }
@@ -1689,11 +1701,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         const startedAtMs = this.deps.nowMs();
         let initial = await this.deps.loadState(input);
         if (input.replacementOnly) {
-            if (!initial.activeProfileId || initial.activeProfileId === input.observedProfileId) {
-                return { status: 'stale_context', generation: initial.generation };
-            }
-            return { status: 'observed_generation', activeProfileId: initial.activeProfileId,
-                generation: initial.generation, credentialRevision: initial.credentialRevision ?? null };
+            return readReplacementGeneration(initial, input.observedProfileId)
+                ?? { status: 'stale_context', generation: initial.generation };
         }
         if (input.failure && !input.failure.allowUnprovenUsageLimitRetry && input.observedProfileId && this.deps.recordObservedFailureState) {
             await this.deps.recordObservedFailureState({ ...input, ...input.failure, loaded: initial });
@@ -1799,13 +1808,17 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 fromAuthoritativeReread: observedFromAuthoritativeReread,
             } = await this.waitForLeaseOwnerOrAuthoritativeState(input, lease);
             input.signal?.throwIfAborted();
+            if (isLeaseResultCompletion(observed)) {
+                lease = this.deps.leases.acquire({ ...input, accountScope: this.deps.accountScope });
+                preloaded = undefined;
+                continue;
+            }
             const expected = input.expectedFailureSource;
             if (expected && !observedFromAuthoritativeReread) {
                 const current = await this.deps.loadState(input);
                 // The exact source admits a new switch. A live Run can instead consume the
                 // Session's completed switch when the result still describes the pool.
                 const canJoinCompletedSwitch = expected.isCurrent?.() === true
-                    && !isLeaseResultCompletion(observed)
                     && observed.switchedFrom?.activeProfileId === expected.profileId
                     && observed.switchedFrom.generation === expected.groupGeneration
                     && (observed.switchedFrom.credentialRevision ?? null) === (expected.credentialRevision ?? null)
@@ -1820,9 +1833,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     };
                 }
             }
-            if (isLeaseResultCompletion(observed)
-                || (normalizeProfileId(input.observedProfileId)
-                    && normalizeProfileId(input.observedProfileId) === normalizeProfileId(observed.activeProfileId))) {
+            if (normalizeProfileId(input.observedProfileId)
+                && normalizeProfileId(input.observedProfileId) === normalizeProfileId(observed.activeProfileId)) {
                 // A peer refusal is request-specific; a failure on its selected member
                 // is a distinct failure. Acquire selection without replaying this request.
                 lease = this.deps.leases.acquire({ ...input, accountScope: this.deps.accountScope });
@@ -1894,7 +1906,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 }
             }
             if (!this.isExpectedFailureSourceCurrent(input, loaded)) {
-                return this.completeStaleFailureContext(lease, loaded);
+                return this.completeSupersededFailure(lease, input, loaded);
             }
             if (
                 input.reason === 'same_provider_account_exhausted'
@@ -1948,7 +1960,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             }
             loaded = observedFailureOutcome.state;
             if (!this.isExpectedFailureSourceCurrent(input, loaded)) {
-                return this.completeStaleFailureContext(lease, loaded);
+                return this.completeSupersededFailure(lease, input, loaded);
             }
             const observedProfileId = normalizeProfileId(input.observedProfileId);
             const loadedActiveProfileId = normalizeProfileId(loaded.activeProfileId);
@@ -1967,7 +1979,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                             : input.allowCurrentProfileRetry === true,
                     }));
                     if (!this.isExpectedFailureSourceCurrent(input, loaded)) {
-                        return this.completeStaleFailureContext(lease, loaded);
+                        return this.completeSupersededFailure(lease, input, loaded);
                     }
                     didProbeForSelection = true;
                 }
@@ -2062,7 +2074,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                         : input.allowCurrentProfileRetry === true,
                 }, refusedAccount ?? undefined));
                 if (!this.isExpectedFailureSourceCurrent(input, loaded)) {
-                    return this.completeStaleFailureContext(lease, loaded);
+                    return this.completeSupersededFailure(lease, input, loaded);
                 }
             }
             loaded = applyMemberStateOverrides({ loaded, overrides: input.memberStateOverridesByProfileId });
@@ -2214,10 +2226,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                             groupId: input.groupId,
                         });
                         if (!this.isExpectedFailureSourceCurrent(input, current)) {
-                            return this.completeStaleFailureContext(
-                                lease,
-                                current,
-                            );
+                            return this.completeSupersededFailure(lease, input, current);
                         }
                     }
                     committed = await this.deps.commitSwitch({
@@ -2261,10 +2270,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                             groupId: input.groupId,
                         });
                         if (!this.isExpectedFailureSourceCurrent(input, current)) {
-                            return this.completeStaleFailureContext(
-                                lease,
-                                current,
-                            );
+                            return this.completeSupersededFailure(lease, input, current);
                         }
                     }
                     const resolvedConflict = await this.resolveStateAfterGenerationConflict({

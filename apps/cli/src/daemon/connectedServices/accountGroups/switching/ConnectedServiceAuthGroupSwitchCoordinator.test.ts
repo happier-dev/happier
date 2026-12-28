@@ -512,6 +512,31 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     ]));
   });
 
+  it.each([true, false])('settles a refusal that arrives after the Session switched (live Run: %s)', async (runIsCurrent) => {
+    let current = stateWithCredential('primary', 1, failedCredentialRevision);
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: () => 1_000,
+      loadState: async () => current,
+      commitSwitch: async ({ toProfileId }) => current = stateWithCredential(toProfileId, current.generation + 1, replacementCredentialRevision),
+      applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+    });
+    const refusal = { serviceId: 'openai-codex', groupId: 'main', reason: 'usage_limit', observedProfileId: 'primary' };
+    await expect(coordinator.switchAfterClassifiedFailure({ ...refusal, sessionId: 'session' }))
+      .resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup', generation: 2 });
+
+    await expect(coordinator.switchAfterClassifiedFailure({
+      ...refusal,
+      expectedFailureSource: {
+        profileId: 'primary', groupGeneration: 1, credentialRevision: failedCredentialRevision,
+        isCurrent: () => runIsCurrent,
+      },
+    })).resolves.toMatchObject(runIsCurrent
+      ? { status: 'observed_generation', activeProfileId: 'backup', generation: 2, credentialRevision: replacementCredentialRevision }
+      : { status: 'stale_context', generation: 2 });
+    expect(current).toMatchObject({ activeProfileId: 'backup', generation: 2 });
+  });
+
   it('keeps same-named Account groups independent in the canonical lease owner', () => {
     const leases = new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry();
     const alice = leases.acquire({ serviceId: 'openai-codex', groupId: 'main',
