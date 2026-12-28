@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { VoiceModelPackContributionV1 } from '@happier-dev/protocol';
+import { VoiceModelPackManifestV1Schema } from '@happier-dev/protocol/modelPacks/contributionV1';
 
 import {
   admitVoiceModelPackContributionV1,
@@ -10,6 +11,7 @@ import {
   deriveVoiceModelPackManifestDigestV1,
   type InstalledPluginVoiceModelPackSourceV1,
 } from './publicCatalog.js';
+import { assertModelPackUrlAllowed } from './urlPolicy.js';
 
 function contribution(overrides: Partial<VoiceModelPackContributionV1> = {}): VoiceModelPackContributionV1 {
   return {
@@ -144,6 +146,18 @@ describe('public voice model-pack support artifacts', () => {
 });
 
 describe('public voice model-pack host admission', () => {
+  it.each(['models.example.test', '192.168.10.8'])('admits a declared HTTPS asset on %s through catalog and installation', hostname => {
+    const pack = contribution();
+    const url = `https://${hostname}/english-small/encoder.onnx`;
+    const files = pack.manifest.files.map((file, index) => index === 0 ? { ...file, url } : file);
+    const manifest = { ...pack.manifest, files };
+
+    expect(assertModelPackUrlAllowed(url).href).toBe(url);
+    expect.soft(VoiceModelPackManifestV1Schema.safeParse(manifest).success).toBe(true);
+    expect(admitVoiceModelPackContributionV1({ source: source(), contribution: { ...pack, manifest }, host: daemonHost }))
+      .toMatchObject({ status: 'available', contribution: { manifest: { files } } });
+  });
+
   it('admits a trusted compatible descriptor and preserves structured identity', () => {
     const result = admitVoiceModelPackContributionV1({ source: source(), contribution: contribution(), host: daemonHost });
     expect(result).toMatchObject({

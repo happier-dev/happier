@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { classifyProviderHostnameSyntax } from '../providers/safety/locality.js';
 import { normalizeProviderEndpointUrlSyntax } from '../providers/safety/url.js';
-import { ModelPackKindSchema, ModelPackTaskSchema, modelPackTaskMatchesKind } from './manifest.js';
+import { assertModelPackUrlAllowed, ModelPackKindSchema, ModelPackTaskSchema, modelPackTaskMatchesKind } from './manifest.js';
 import { assertManifestPathsSafe } from './pathSafety.js';
 import {
   BACKGROUND_REMOVAL_TRANSFORMERS_LAYOUT_V1,
@@ -152,7 +152,13 @@ export const VoiceModelPackManifestV1Schema = lazyZodSchema(() => z.strictObject
   defaultVoiceId: z.optional(VoiceModelPackLocalIdV1Schema),
   files: z.array(z.strictObject({
     path: z.string().check(z.minLength(1), z.maxLength(512)),
-    url: secureHttpsUrlSchema('Voice model-pack file URL'),
+    url: z.string().check(z.minLength(1), z.maxLength(2048), z.superRefine((raw, ctx) => {
+      try {
+        assertModelPackUrlAllowed(raw);
+      } catch {
+        ctx.addIssue({ code: 'custom', message: 'Voice model-pack file URL must be a safe HTTPS URL without credentials.' });
+      }
+    })),
     sha256: Sha256HexSchema,
     sizeBytes: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
   })).check(z.minLength(1), z.maxLength(VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1)),

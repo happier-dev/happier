@@ -1,4 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { normalizeProviderOriginRelativePathSyntax } from '../providers/safety/url.js';
+import { isLoopbackHostname } from '../server/urls/loopbackHostname.js';
 import { z } from '../zodRuntimePolicy.js';
 import { assertModelPackFilePathPortable } from './pathSafety.js';
 
@@ -112,4 +114,51 @@ export type ModelPackManifest = z.infer<typeof ModelPackManifestSchema>;
 
 export function parseModelPackManifest(input: unknown): ModelPackManifest {
   return ModelPackManifestSchema.parse(input);
+}
+
+export class ModelPackUrlPolicyError extends Error {
+  constructor(code: string) {
+    super(code);
+    this.name = 'ModelPackUrlPolicyError';
+  }
+}
+
+export type ModelPackUrlPolicy = Readonly<{
+  /** Allow HTTP on loopback for local development. Configured assets use HTTPS by default. */
+  allowInsecureLoopback?: boolean;
+}>;
+
+/** Validate a configured model-pack URL for both declaration and download. */
+export function assertModelPackUrlAllowed(rawUrl: string, policy: ModelPackUrlPolicy = {}): URL {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+    if (url.username || url.password) {
+      throw new ModelPackUrlPolicyError('model_pack_url_credentials_forbidden');
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+      throw new ModelPackUrlPolicyError('model_pack_url_insecure_scheme');
+    }
+    if (url.hash) throw new ModelPackUrlPolicyError('model_pack_url_invalid');
+    // Validate the path and query while allowing a plugin's self-hosted HTTPS mirror.
+    normalizeProviderOriginRelativePathSyntax(`${url.pathname}${url.search}`, { allowQuery: true });
+  } catch (error) {
+    if (error instanceof ModelPackUrlPolicyError) throw error;
+    const code = error && typeof error === 'object' && 'code' in error
+      ? String(error.code)
+      : '';
+    if (code === 'userinfo_forbidden' || code === 'secret_in_url') {
+      throw new ModelPackUrlPolicyError('model_pack_url_credentials_forbidden');
+    }
+    if (code === 'unsupported_scheme') {
+      throw new ModelPackUrlPolicyError('model_pack_url_insecure_scheme');
+    }
+    throw new ModelPackUrlPolicyError('model_pack_url_invalid');
+  }
+
+  const loopbackOk = policy.allowInsecureLoopback === true && isLoopbackHostname(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopbackOk)) {
+    throw new ModelPackUrlPolicyError('model_pack_url_insecure_scheme');
+  }
+  return url;
 }
