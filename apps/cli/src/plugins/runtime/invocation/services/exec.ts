@@ -11,7 +11,7 @@ import { transformAgentLaunchFrameEnvironment, type AgentLaunchNativeSocketDirec
 import { configuration } from '@/configuration';
 import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
-import type { AgentCliReadinessService as PluginAgentCliReadinessService, ExecService, PluginExecSpawnRequest, PluginProcessHandle, PluginProcessResult, SystemToolsService as PluginSystemToolsService } from '@happier-dev/plugin-sdk/exec';
+import type { AgentCliReadinessService as PluginAgentCliReadinessService, ExecService, PluginExecSpawnRequest, PluginProcessHandle, SystemToolsService as PluginSystemToolsService } from '@happier-dev/plugin-sdk/exec';
 import type { PluginFramedBytesClient, PluginJsonRpcClient, PluginJsonRpcConnection, PluginJsonRpcConnectionSpec, PluginJsonStreamClient, PluginLoopbackWebSocketJsonClient, PluginProtocolClientHandle, PluginProtocolClientSpec, PluginProtocolClientSpecByKind, ProtocolClientsService } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { PluginPath } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -1522,6 +1522,22 @@ export function createNativeProcessCustodyForHost() {
     };
 }
 
+async function disposeFiniteProcess(
+    dispose: () => Promise<void>,
+    waitForSettlement?: () => Promise<unknown>,
+): Promise<void> {
+    try {
+        await dispose();
+    } catch (error) {
+        logger.infoFile('[PluginExec] Could not confirm finite process cleanup');
+        if (waitForSettlement) {
+            // Scoped effects cannot continue while the process tree is still owned.
+            if (!isPluginError(error) || error.code !== 'plugin_exec_termination_incomplete') throw error;
+            await waitForSettlement();
+        }
+    }
+}
+
 export function createProjectNativeToolchainIoForHost(input: Readonly<{
     ownerRemainder?: OwnerRemainderPort;
     agentIsolation?: HostAgentIsolationLaunchContext;
@@ -1584,36 +1600,28 @@ export function createProjectNativeToolchainIoForHost(input: Readonly<{
                 const outputSubscription = request.output ? supervised.handle.onOutput(chunk => {
                     request.output!.onChunk(chunk.stream, chunk.data);
                 }) : undefined;
-                const settle = async () => {
-                    try { await supervised.dispose(); }
-                    catch (error) {
-                        if (!invocation || !isPluginError(error) || error.code !== 'plugin_exec_termination_incomplete') throw error;
-                        await supervised.waitForSettlement();
+                const result = await supervised.handle.wait().finally(async () => {
+                    try {
+                        await disposeFiniteProcess(supervised.dispose, invocation ? supervised.waitForSettlement : undefined);
+                    } finally {
+                        outputSubscription?.dispose();
                     }
-                };
-                try {
-                    const result = await supervised.handle.wait();
-                    // Root exit alone is not completed requested tree cleanup.
-                    await settle();
-                    if (signal?.aborted || result.termination.requestedBy.kind === 'abort') {
-                        fail('plugin_exec_aborted', 'Process operation was aborted');
-                    }
-                    if (result.termination.observed.kind === 'failed') {
-                        fail('project_native_toolchain_process_failed', 'Native environment process failed');
-                    }
-                    if (result.stdoutTruncated && request.allowTruncatedStdout !== true) {
-                        fail('project_native_toolchain_output_incomplete', 'Native environment output was incomplete');
-                    }
-                    return Object.freeze({
-                        exitCode: result.termination.observed.kind === 'exit' ? result.termination.observed.exitCode : 1,
-                        stdout: Buffer.from(result.stdout).toString('utf8'),
-                        stderr: Buffer.from(result.stderr).toString('utf8'),
-                        ...(request.allowTruncatedStdout ? { stdoutTruncated: result.stdoutTruncated } : {}),
-                    });
-                } finally {
-                    try { await settle(); }
-                    finally { await outputSubscription?.dispose(); }
+                });
+                if (signal?.aborted || result.termination.requestedBy.kind === 'abort') {
+                    fail('plugin_exec_aborted', 'Process operation was aborted');
                 }
+                if (result.termination.observed.kind === 'failed') {
+                    fail('project_native_toolchain_process_failed', 'Native environment process failed');
+                }
+                if (result.stdoutTruncated && request.allowTruncatedStdout !== true) {
+                    fail('project_native_toolchain_output_incomplete', 'Native environment output was incomplete');
+                }
+                return Object.freeze({
+                    exitCode: result.termination.observed.kind === 'exit' ? result.termination.observed.exitCode : 1,
+                    stdout: Buffer.from(result.stdout).toString('utf8'),
+                    stderr: Buffer.from(result.stderr).toString('utf8'),
+                    ...(request.allowTruncatedStdout ? { stdoutTruncated: result.stdoutTruncated } : {}),
+                });
             },
         });
         return io;
@@ -2843,21 +2851,7 @@ export function createStablePluginExecService(params: Readonly<{
                 : selectedRequest,
             options,
         )).handle;
-        let result: PluginProcessResult | undefined;
-        try {
-            result = await handle.wait();
-            return result;
-        } finally {
-            try { await handle.dispose(); }
-            catch (error) {
-                // A native launcher can report a completed failure while the
-                // supervisor still holds unverified descendant custody.
-                const termination = result?.termination;
-                if (options?.descendantDisposition !== 'preserve-on-success'
-                    || termination?.requestedBy.kind !== 'none' || termination.observed.kind !== 'exit' || termination.observed.exitCode === 0
-                    || !isPluginError(error) || error.code !== 'plugin_exec_termination_incomplete') throw error;
-            }
-        }
+        return await handle.wait().finally(() => disposeFiniteProcess(handle.dispose));
     }
 
     function withSpawnAdmission<TResult>(

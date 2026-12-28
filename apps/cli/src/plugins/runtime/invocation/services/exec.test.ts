@@ -786,6 +786,27 @@ describe('createStablePluginExecService', () => {
         expect(output.stdout).toBe(('value\n' + ('q'.repeat(1023) + '\n').repeat(9 * 1024)).slice(0, 8 * 1024 * 1024));
     });
 
+    it.each([undefined, 1])('preserves the unscoped native result or output refusal when cleanup is unconfirmed (stdout cap %s)', async maxStdoutBytes => {
+        const io = createProjectNativeToolchainIoForHost({ resolveTool: async () => null });
+        const join = vi.spyOn(processTreeBoundary, 'terminateProcessTree')
+            .mockRejectedValue(new PluginError({ code: 'plugin_exec_termination_incomplete' }));
+        try {
+            const result = io.run({
+                command: process.execPath, cwd: process.cwd(), env: {}, maxStdoutBytes,
+                // Leave the native process live during the first-output capture.
+                args: ['-e', 'process.stdout.write("diagnostics");setTimeout(()=>{process.exitCode=23},300)'],
+            });
+            if (maxStdoutBytes === undefined) {
+                await expect(result).resolves.toMatchObject({ exitCode: 23, stdout: 'diagnostics' });
+            } else {
+                await expect(result).rejects.toMatchObject({ code: 'project_native_toolchain_output_incomplete' });
+            }
+            expect(join).toHaveBeenCalledOnce();
+        } finally {
+            join.mockRestore();
+        }
+    });
+
     it('streams native diagnostics without retaining a second result buffer when the reader owns projection', async () => {
         await withTempDir('happier-native-stream-projection-', async cwd => {
             const io = createProjectNativeToolchainIoForHost({ resolveTool: async () => null });
@@ -2212,18 +2233,24 @@ describe('createStablePluginExecService', () => {
         })).rejects.toMatchObject({ code: 'plugin_exec_spawn_failed' });
     });
 
-    it('reports a completed native tool failure while Exec retains unverified descendant cleanup', async () => {
+    it.each([undefined, 'preserve-on-success'] as const)('reports a completed tool failure while Exec retains unverified descendant cleanup (%s)', async descendantDisposition => {
         const service = bindPluginExecProcessOwnerForHost(createService(), { kind: 'run', runId: 'native-tool-failure' });
         const custody = readPluginExecProcessCustodyForHost(service);
         const join = vi.spyOn(processTreeBoundary, 'terminateProcessTree')
             .mockRejectedValueOnce(new PluginError({ code: 'plugin_exec_termination_incomplete' }));
+        const reportUncertainty = vi.fn();
+        const unsubscribe = custody.onOutcomeUncertain(reportUncertainty);
         try {
-            const result = await service.run({ executable, args: ['-e', 'process.exit(23)'] },
-                { descendantDisposition: 'preserve-on-success' });
+            const result = await service.run({
+                executable,
+                args: ['-e', 'process.stdout.write("completed diagnostics");process.exitCode=23'],
+            }, descendantDisposition ? { descendantDisposition } : undefined);
             expect(result.termination).toEqual({ observed: { kind: 'exit', exitCode: 23 }, requestedBy: { kind: 'none' } });
-            expect(join).toHaveBeenCalled();
+            expect(Buffer.from(result.stdout).toString('utf8')).toBe('completed diagnostics');
+            expect(reportUncertainty).toHaveBeenCalledWith(expect.objectContaining({ code: 'plugin_exec_termination_incomplete' }));
             expect(custody.hasUnsettledProcesses()).toBe(true);
         } finally {
+            unsubscribe();
             join.mockRestore();
             await custody.requestStop();
             await custody.waitForSettlement();
