@@ -360,7 +360,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                         <Switch
                             testID="board-settings.snap"
                             value={board.snap}
-                            onValueChange={(snap) => dispatch({ kind: 'update', boardId: board.id, patch: { snap } })}
+                            onValueChange={(snap) => { void dispatch({ kind: 'update', boardId: board.id, patch: { snap } }); }}
                         />
                     )}
                 />
@@ -373,7 +373,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                         <Switch
                             testID="board-settings.pin"
                             value={board.pinnedInSessions}
-                            onValueChange={(pinnedInSessions) => dispatch({ kind: 'update', boardId: board.id, patch: { pinnedInSessions } })}
+                            onValueChange={(pinnedInSessions) => { void dispatch({ kind: 'update', boardId: board.id, patch: { pinnedInSessions } }); }}
                         />
                     )}
                 />

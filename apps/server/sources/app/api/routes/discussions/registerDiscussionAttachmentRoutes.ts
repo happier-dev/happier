@@ -251,7 +251,7 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                         const target = destination;
                         const segment = target?.attachments[index];
                         if (!target || !segment || canceled) throw new DiscussionUploadRefusal('discussion_invalid_content');
-                        const opened = await lifecycle.openUploadTransferSession({ target: {
+                        const opened = await lifecycle.openUploadTransferSession<unknown>({ target: {
                             destPath: ownerAccountId, destDisplayPath: segment.blobId, overwrite: false,
                             expectedSizeBytes: segment.storedSizeBytes,
                             finalizeUpload: async ({ tempPath, sizeBytes, sha256 }) => {

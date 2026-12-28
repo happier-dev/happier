@@ -7,6 +7,7 @@ import { readSessionProviderBindingMetadataStateV1, sessionProviderBindingMetada
 import type { ProviderBoundModelRef, SessionModelSelectionIntentV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionActiveModelSelection, SessionModelRefV2, SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { areConnectedAccountSessionModelRefsEqual, projectSessionModelSelectionV2ToV1 } from '@happier-dev/protocol/providers/selection/v2';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 
@@ -144,7 +145,8 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
         && resolveRetainedTeamProviderBindingRevisionV1(teamIntent, appliedTeamModel) !== null;
     // Before readback, the unchanged birth choice is the launch route. This
     // settles presentation only, and cannot settle a choice saved after launch.
-    const birthSelection = params.metadata?.sessionCreationCorrespondenceV1?.recipe.modelSelection;
+    const birthSelection = teamIntent !== null && lastAppliedFact === null
+        ? readSessionCreationCorrespondence(params.metadata)?.recipe.modelSelection : undefined;
     const birthTeamModel = birthSelection?.v === 2 && birthSelection.ref.source === 'team_resource' ? birthSelection.ref : null;
     const unchangedTeamLaunch = lastAppliedFact === null && teamIntent !== null && birthTeamModel !== null
         && proposedSelectionV2?.updatedAt === birthSelection?.updatedAt

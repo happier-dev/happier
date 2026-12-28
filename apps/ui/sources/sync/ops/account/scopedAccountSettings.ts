@@ -1,4 +1,5 @@
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
+import { readHeldAccountSettings } from '@/sync/domains/settings/actionsSettings';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { loadAccountSettings, subscribeAccountSettingsPersistenceMutations } from '@/sync/domains/state/accountSettingsPersistence';
@@ -9,11 +10,12 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 type Listener = (settings: Settings | null) => void;
+type Keys = readonly (keyof Settings)[] | null;
 const observations = new WeakMap<ServerAccountScopeLifetime, ReturnType<typeof createObservation>>();
 
 /** One remote read projection per demanded Account; focused Sync already materializes local keys. */
 function createObservation(lifetime: ServerAccountScopeLifetime, remove: () => void) {
-    const consumers = new Map<Listener, readonly (keyof Settings)[]>();
+    const consumers = new Map<Listener, Keys>();
     let settings: Settings | undefined;
     let failed = false;
     let abort: AbortController | undefined;
@@ -26,13 +28,16 @@ function createObservation(lifetime: ServerAccountScopeLifetime, remove: () => v
             const account = await captureLazyActionAccountContext(lifetime.scope.serverId, cancellation.signal);
             try {
                 if (account.accountId !== lifetime.scope.accountId) throw new Error('action_account_scope_changed');
-                const next = retainDeep(settings, remote ? settingsParse((await account.readRawSettingsSnapshot()).raw) : await account.readSettings());
+                const held = remote ? null : readHeldAccountSettings(lifetime.scope);
+                const next = retainDeep(settings, held ?? settingsParse((await account.readRawSettingsSnapshot()).raw));
                 account.assertCurrent();
                 if (cancellation.signal.aborted) return;
                 const previous = failed ? undefined : settings;
                 settings = next;
                 failed = false;
-                for (const [listener, keys] of consumers) if (accountSettingsKeysChanged(previous, next, keys)) listener(next);
+                for (const [listener, keys] of consumers) {
+                    if (keys ? accountSettingsKeysChanged(previous, next, keys) : previous !== next) listener(next);
+                }
             } finally { account.dispose(); }
         })().catch(() => {
             if (cancellation.signal.aborted || !lifetime.isCurrent() || failed) return;
@@ -50,7 +55,7 @@ function createObservation(lifetime: ServerAccountScopeLifetime, remove: () => v
     const retirement = lifetime.onRetire(() => abort?.abort());
     return {
         refresh,
-        subscribe(keys: readonly (keyof Settings)[], listener: Listener) {
+        subscribe(keys: Keys, listener: Listener) {
             consumers.set(listener, keys);
             const unsubscribeKeys = subscribeAccountSettingsPersistenceMutations(() => {
                 if (!lifetime.isCurrent()) return;
@@ -58,7 +63,7 @@ function createObservation(lifetime: ServerAccountScopeLifetime, remove: () => v
                 settings = retainDeep(settings, settingsParse(loadAccountSettings(lifetime.scope).settings));
                 failed = false;
                 listener(settings);
-            }, { scope: lifetime.scope, keys });
+            }, { scope: lifetime.scope, ...(keys ? { keys } : {}) });
             if (failed) listener(null);
             else if (settings) listener(settings);
             else if (!abort) refresh(false);
@@ -71,9 +76,9 @@ function createObservation(lifetime: ServerAccountScopeLifetime, remove: () => v
     };
 }
 
-/** Consumers subscribe once by key; Account hydration and recovery belong to this shared reader. */
+/** An absent key list observes discovered roots in this Account only, for forward-compatible document readers. */
 export function subscribeScopedAccountSettings(binding: ServerAccountScopeLifetime,
-    keys: readonly (keyof Settings)[], listener: Listener): () => void {
+    keys: Keys, listener: Listener): () => void {
     const lifetime = readServerAccountScopeOwnerLifetime(binding);
     let observation = observations.get(lifetime);
     if (!observation) {
