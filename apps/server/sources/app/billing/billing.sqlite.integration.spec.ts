@@ -2835,8 +2835,11 @@ describe("RevenueCat billing on SQLite", () => {
                 method: "POST", url: "/v1/billing/revenuecat", headers: { authorization }, payload: { event },
             });
             vi.useFakeTimers({ toFake: ["Date"] });
-            const analysis = () => readOperatorEconomicsAnalysis(
-                { view: "byPlan", fromDay: "2026-02-01", toDay: "2026-04-01" }, env);
+            const analysis = async () => {
+                const result = await readOperatorEconomicsAnalysis({ view: "byPlan", fromDay: "2026-02-01", toDay: "2026-04-01" }, env);
+                if (result.view !== "byPlan") throw new Error("Expected the analysis by plan");
+                return result;
+            };
             const plusPayers = (result: Awaited<ReturnType<typeof analysis>>, month: string) =>
                 result.subscriptions?.months.find(row => row.month === month)?.plans
                     .find(row => row.subject === "account" && row.planId === "plus")?.paying ?? 0;
