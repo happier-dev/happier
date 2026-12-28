@@ -199,17 +199,45 @@ it('copies a Work subtree and its media into a System, then inserts remapped lay
     expect(readWork('target')).toEqual(inserted);
 });
 
-it('places a part beside the layer it was saved from, not exactly over it', async () => {
-    const { rows, seed, invoke, readWork } = setup();
+it('places copies beside the source and keeps their positions when resetting overrides', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
     const source = makeWork('<button style="position:absolute;left:40px;top:60px">Try it</button>');
     seed('source', source);
     await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'button', title: 'Button',
         fromWork: { ref: ref('source'), frameId: 'frame', nodeId: source.frames.frame!.layerTree.roots[0]! } });
     for (let times = 0; times < 2; times++) await invoke(ids.insert, { ref: ref('source'),
         expectedRevision: rows.get('source')!.revision, frameId: 'frame', systemRef: ref('system'), blockId: 'button' });
-    const { roots, nodes } = readWork('source').frames.frame!.layerTree;
-    expect(roots.map(id => { const layer = nodes[id]!; return layer.kind === 'element' && [layer.styles.left, layer.styles.top]; }))
-        .toEqual([['40px', '60px'], ['64px', '84px'], ['88px', '108px']]);
+    const tree = () => readWork('source').frames.frame!.layerTree;
+    const positions = () => {
+        const { roots, nodes } = tree();
+        return roots.map(id => {
+            const layer = nodes[id]!;
+            return layer.kind === 'element' && [layer.styles.left, layer.styles.top];
+        });
+    };
+    const separatePositions = [['40px', '60px'], ['64px', '84px'], ['88px', '108px']];
+    expect(positions()).toEqual(separatePositions);
+
+    const rootId = tree().roots[2]!;
+    const copy = tree().nodes[rootId]!;
+    if (copy.kind !== 'element') throw new Error('Expected the second Button placement');
+    await designActions[DESIGN_ACTION_IDS.edit].run({
+        ref: ref('source'), expectedRevision: rows.get('source')!.revision, mutationId: 'edit-copy',
+        edits: [{ frameId: 'frame', operations: [
+            { op: 'set_text', nodeId: copy.children[0]!, text: 'Local button' },
+            { op: 'set_styles', nodeId: rootId, styles: { color: 'red' } },
+        ] }],
+    }, context);
+    expect(tree().nodes[copy.children[0]!]).toMatchObject({ text: 'Local button' });
+    expect(tree().nodes[rootId]).toMatchObject({ styles: { color: 'red' } });
+
+    await invoke(ids.refresh, { ref: ref('source'), expectedRevision: rows.get('source')!.revision,
+        frameId: 'frame', systemRef: ref('system'), nodeId: rootId, mode: 'reset' });
+    expect(positions()).toEqual(separatePositions);
+    const reset = tree().nodes[tree().roots[2]!]!;
+    if (reset.kind !== 'element') throw new Error('Expected the reset Button placement');
+    expect(tree().nodes[reset.children[0]!]).toMatchObject({ text: 'Try it' });
+    expect(reset.styles.color).toBeUndefined();
 });
 
 it('saves an HTML layer masked in a CSS-sized SVG, then updates and undoes its Library placement', async () => {

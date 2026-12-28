@@ -628,7 +628,7 @@ export function refreshDesignBlockInstance(
         }
         for (const [id, text] of textChanges) replacement.nodes[id] = { kind: 'text', text };
     }
-    if (!base && oldRoot.kind === 'element' && newRoot.kind === 'element') {
+    if ((!base || !preserveParameters) && oldRoot.kind === 'element' && newRoot.kind === 'element') {
         for (const key of Object.keys(newRoot.styles).filter(placement)) delete newRoot.styles[key];
         for (const [key, value] of Object.entries(oldRoot.styles)) if (placement(key)) newRoot.styles[key] = value;
     }
