@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  accountDisplayProfileFixture,
   collectRenderedTestIds,
   renderScreen,
   standardCleanup,
@@ -174,6 +175,31 @@ describe('People page teammates (owner ruling Q6)', () => {
     expect(routerPush).toHaveBeenLastCalledWith(
       `/settings/teams/${encodeURIComponent(home)}/team-1/members`,
     );
+  });
+
+  it('finds teammates through the Home query and continues past the viewer', async () => {
+    const home = await memberHome(teamSummaryFixture({
+      id: 'team-1',
+      capabilities: teamCapabilitiesFixture({ viewRoster: true }),
+    }));
+    const first = teamMembershipFixture({ id: 'later-match', accountId: 'alba', account: accountDisplayProfileFixture('Alba') });
+    const second = teamMembershipFixture({ id: 'final-match', accountId: 'alex', account: accountDisplayProfileFixture('Alex') });
+    harness.answer(home, MEMBERS_LIST_PATH, { select: input => {
+      const { query, cursor } = input as { query?: string; cursor?: string };
+      return { body: query === 'al'
+        ? cursor === 'next-match' ? { items: [second], nextCursor: null }
+          : { items: [teamMembershipFixture({ accountId: 'member-a', account: accountDisplayProfileFixture('Ally') }), first], nextCursor: 'next-match' }
+        : { items: [teamMembershipFixture({ accountId: 'account-ada' })], nextCursor: 'unfiltered-next' } };
+    } });
+    const { ItemList } = await import('@/components/ui/lists/ItemList');
+    const screen = await renderScreen(<ItemList><TeamPeopleSections query="al" /></ItemList>);
+    const ids = () => collectRenderedTestIds(screen.tree.toJSON());
+    await vi.waitFor(() => expect(ids()).toContain('team-members-row:later-match'));
+    expect(ids()).not.toContain('team-members-row:membership-1');
+    await screen.pressByTestIdAsync(`people-team-load-more:${home}:team-1`);
+    await vi.waitFor(() => expect(ids()).toContain('team-members-row:final-match'));
+    expect(ids()).toContain('team-members-row:later-match');
+    expect(ids()).not.toContain(`people-team-load-more:${home}:team-1`);
   });
 
   it('says a roster it may not read is denied instead of showing an empty Team', async () => {
