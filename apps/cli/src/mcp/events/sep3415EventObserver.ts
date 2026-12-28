@@ -324,7 +324,8 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         for (const listener of candidates) listener.onTruncated?.();
         return;
       }
-      for (const listener of candidates) await listener.onEvent(event);
+      // Each source queues the event now, so a slow one never lets a later position overtake it in another.
+      await Promise.all(candidates.map(listener => listener.onEvent(event)));
     });
     client.setNotificationHandler(McpEventsActiveNotificationSchema.shape.method.value, { params: McpEventsActiveNotificationSchema.shape.params }, async (params) => {
       const { stream } = findCorrelatedStream(params);
@@ -1011,7 +1012,8 @@ export function createSep3415EventObserverManager(
       // never overwrites an existing valid checkpoint, and a halted push stream
       // never advances past an unsettled occurrence.
       if (
-        !processOptions?.haltCursorAdvance
+        !signal.aborted
+        && !processOptions?.haltCursorAdvance
         && !processOptions?.deferCursorSave
         && event.cursor !== undefined
         && event.cursor !== null
@@ -1244,6 +1246,8 @@ export function createSep3415EventObserverManager(
           void reportObservationFailure(refusal, retryingAdmission || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE);
           await abortableDelay(backoffMs, signal);
           backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
+          // Work accepted before the stream ended still moves the position the next one starts from.
+          if (pendingStreamWork) await raceWithAbort(pendingStreamWork, signal).catch(() => undefined);
         }
       })();
 

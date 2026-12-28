@@ -2757,6 +2757,150 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it.each(['reconnects', 'is set up again'] as const)('never moves the saved position back when the source %s during a slow admission', async (change) => {
+    const events = [1, 2].map(n => ({
+      eventId: `evt-${n}`,
+      name: 'issue.created',
+      timestamp: '2026-12-28T06:00:00.000Z',
+      data: { n },
+      cursor: `cur-${n}`,
+    }));
+    const checkpointStore = createInMemoryCheckpointStore();
+    await checkpointStore.saveCursor('sub-slow', 'cur-0');
+    const saved: string[] = [];
+    const saveCursor = checkpointStore.saveCursor.bind(checkpointStore);
+    checkpointStore.saveCursor = async (subscriptionId, cursor) => {
+      saved.push(cursor);
+      await saveCursor(subscriptionId, cursor);
+    };
+    const streams: Sep3415EventStreamHandlers[] = [];
+    // The peer keeps its events. The second one happens while the source is away.
+    const transport: Sep3415ClientTransport = {
+      listEvents: async () => ({ events: [] }),
+      openEventStream: async ({ cursor }, handlers) => {
+        streams.push(handlers);
+        const available = streams.length === 1 ? events.slice(0, 1) : events;
+        for (const event of available.slice(cursor === 'cur-0' ? 0 : Number(cursor?.slice(4)))) void handlers.onEvent(event);
+        return { close: async () => {} };
+      },
+    };
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    let admissions = 0;
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async () => {
+        admissions += 1;
+        if (admissions === 1) await slow;
+        return { kind: 'checkpointSafe' };
+      },
+    });
+    const spec = {
+      subscriptionId: 'sub-slow',
+      serverId: 'srv-slow',
+      eventName: 'issue.created',
+      mode: 'stream',
+      initialBackoffMs: 1,
+    } as const;
+
+    try {
+      await manager.reconcileSubscriptions([spec]);
+      await vi.waitFor(() => expect(admissions).toBe(1));
+      if (change === 'reconnects') {
+        streams[0]!.onTerminated?.();
+      } else {
+        await manager.reconcileSubscriptions([]);
+        await manager.reconcileSubscriptions([spec]);
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+      release();
+      await vi.waitFor(() => expect(saved).toContain('cur-2'));
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(saved).toEqual(['cur-1', 'cur-2']);
+      if (change === 'reconnects') expect(admissions).toBe(2);
+    } finally {
+      release();
+      await manager.dispose();
+    }
+  });
+
+  it('stops a source at once while an admission before its reconnect is still open', async () => {
+    let handlers: Sep3415EventStreamHandlers | undefined;
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    const admitOccurrence = vi.fn(async () => { await slow; });
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => ({
+        listEvents: async () => ({ events: [] }),
+        openEventStream: async (_request, current) => {
+          handlers = current;
+          return { close: async () => {} };
+        },
+      }),
+      checkpointStore: createInMemoryCheckpointStore(),
+      admitOccurrence,
+    });
+    try {
+      await manager.reconcileSubscriptions([{ subscriptionId: 'sub-stop', serverId: 'srv-stop', eventName: 'issue.created', mode: 'stream' }]);
+      void handlers!.onEvent({ eventId: 'evt-1', name: 'issue.created', timestamp: '2026-12-28T06:00:00.000Z', data: {}, cursor: 'cur-1' });
+      await vi.waitFor(() => expect(admitOccurrence).toHaveBeenCalledOnce());
+      handlers!.onTerminated?.();
+      await new Promise(resolve => setTimeout(resolve, 10));
+      await manager.reconcileSubscriptions([]);
+      expect(manager.getOpenConnectionCount()).toBe(0);
+    } finally {
+      release();
+      await manager.dispose();
+    }
+  });
+
+  it('keeps the order of a source while another one with the same event is still admitting', async () => {
+    const requestIds: Array<string | number> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: 'issues.opened', delivery: ['push'] }],
+      onStreamRequest: (_params, requestId) => { requestIds.push(requestId); },
+    });
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const checkpointStore = createInMemoryCheckpointStore();
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    let slowSubscriptionId: string | undefined;
+    const admitted: Sep3415AdmittedOccurrenceInput[] = [];
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async (occurrence) => {
+        admitted.push(occurrence);
+        slowSubscriptionId ??= occurrence.subscriptionId;
+        if (occurrence.subscriptionId === slowSubscriptionId) await slow;
+      },
+    });
+    const event = (n: number) => ({
+      eventId: `evt-${n}`, name: 'issues.opened', timestamp: '2026-12-28T06:00:00.000Z', data: { n }, cursor: `cur-${n}`,
+    });
+    try {
+      await manager.reconcileSubscriptions(['sub-A', 'sub-B'].map(subscriptionId => ({
+        subscriptionId, serverId: 'linear-mcp', eventName: 'issues.opened', mode: 'stream' as const,
+      })));
+      await vi.waitFor(() => expect(requestIds).toHaveLength(2));
+      await pair.emitEventNotification(event(1));
+      await vi.waitFor(() => expect(slowSubscriptionId).toBeDefined());
+      await pair.emitEventNotification(event(2), { relatedRequestId: requestIds[1]! });
+      const waiting = () => admitted.filter(item => item.subscriptionId !== slowSubscriptionId).map(item => item.eventId);
+      await vi.waitFor(() => expect(waiting()).toContain('evt-2'));
+      release();
+      await vi.waitFor(() => expect(waiting()).toHaveLength(2));
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(waiting()).toEqual(['evt-1', 'evt-2']);
+      expect(checkpointStore.cursors.get(slowSubscriptionId === 'sub-A' ? 'sub-B' : 'sub-A')).toBe('cur-2');
+    } finally {
+      release();
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
   it('AUDIT-W8B-W3B: aligns events/subscribe, events/unsubscribe, nullable refreshBefore, and nested error/terminated envelopes with published Events Beta', async () => {
     const {
       McpEventsErrorNotificationSchema,
