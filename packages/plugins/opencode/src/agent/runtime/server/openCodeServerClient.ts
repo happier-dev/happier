@@ -1548,6 +1548,7 @@ export function createOpenCodeServerClient(input: Readonly<{
         fetch: params.fetch,
         method: 'POST',
         path: `/permission/${encodeURIComponent(requestId)}/reply`,
+        query: directoryQuery(),
         expectJson: false,
         body,
       });

@@ -435,6 +435,34 @@ it('releases the idle OpenCode service after its own Workflow ends', () => withO
   }
 }));
 
+it.each([['Session', openSession], ['Run', startRun]] as const)(
+  'settles an OpenCode 1 external-directory request in the %s workspace',
+  (_surface, start) => withOpenCodeEngine(async engine => {
+    const conversation = await start(engine, 'Read a synthetic file outside the workspace.');
+    const { vendor } = engine;
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      // OpenCode 1.19.0 asks for external_directory before its read of the file.
+      await vendor.replay!([{ type: 'permission.asked', properties: {
+        id: 'per_external_read', sessionID: '$conversation', permission: 'external_directory',
+        patterns: ['/fixture-outside/*'], always: ['/fixture-outside/*'],
+        metadata: { filepath: '/fixture-outside/fixture.txt', parentDir: '/fixture-outside' },
+        tool: { messageID: '$assistant', callID: 'call_outside_read' },
+      } }]);
+      await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+      await conversation.answer('approved');
+      const settled = vi.fn();
+      void vendor.replay!([]).then(() => settled('once'), settled);
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith('once'));
+      await vendor.say('The requested read finished.');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+    } finally {
+      await conversation.dispose();
+    }
+  }, 'managed'),
+);
+
 it.each([
   ['a command', { name: 'Bash', input: { command: 'touch notes.txt' } }, { command: 'touch notes.txt' }],
   ['a new file', { name: 'Write', input: { filePath: 'notes.txt', content: 'Buy milk' } }, { file_path: 'notes.txt', content: 'Buy milk' }],

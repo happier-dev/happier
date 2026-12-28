@@ -475,8 +475,14 @@ export const withOpenCodeEngine = (
       }
       if (area === 'session' && !action) return answer({ id, directory: cwd });
       if (area === 'permission' && action === 'reply') {
+        // OpenCode 1 selects the instance before looking up its pending request.
+        const directory = new URL(pathAndQuery, baseUrl).searchParams.get('directory');
+        const pending = directory === cwd ? answers.get(id!) : undefined;
+        if (!pending) {
+          return answer({ _tag: 'PermissionNotFoundError', requestID: id, message: `Permission request not found: ${id}` }, 404);
+        }
         const { reply, message } = read<{ reply: string; message?: string }>();
-        answers.get(id!)?.reply(reply, message);
+        pending.reply(reply, message);
         return answer(true);
       }
       if (area === 'question' && action) {
