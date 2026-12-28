@@ -6459,6 +6459,7 @@ export const zhHans: TranslationStructure = {
       footnotes: '由于此文件包含脚注，正在以源码文本编辑。',
       pipeTables: '此文件包含 Markdown 表格，因此以源码文本编辑。',
       images: '此文件包含 Markdown 图片，因此以源码文本编辑。',
+      unsupportedFormatting: '由于富文本编辑器会更改部分格式，正在以原始文本编辑。',
       htmlOrJsx: '由于此文件包含 HTML 或 JSX，正在以源码文本编辑。',
     },
   },

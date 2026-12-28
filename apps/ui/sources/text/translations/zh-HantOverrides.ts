@@ -5826,6 +5826,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 footnotes: '由於此檔案包含註腳，正在以原始文字編輯。',
                 pipeTables: '此檔案包含 Markdown 表格，因此以原始文字編輯。',
                 images: '此檔案包含 Markdown 圖片，因此以原始文字編輯。',
+                unsupportedFormatting: '由於豐富編輯器會變更部分格式，正在以原始文字編輯。',
                 htmlOrJsx: '由於此檔案包含 HTML 或 JSX，正在以原始文字編輯。',
             },
         },

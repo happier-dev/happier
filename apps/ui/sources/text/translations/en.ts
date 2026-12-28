@@ -6322,6 +6322,7 @@ const enSettingsSourceControl = {
       footnotes: 'Editing as raw text because this file contains footnotes.',
       pipeTables: 'Editing as raw text because this file contains a Markdown table.',
       images: 'Editing as raw text because this file contains a Markdown image.',
+      unsupportedFormatting: 'Editing as raw text because the Rich editor would change some formatting.',
       htmlOrJsx: 'Editing as raw text because this file contains HTML or JSX.',
     },
   },
