@@ -293,11 +293,16 @@ describe('cockpit tab bars', () => {
             // Open files kept on the bar is a page, so Top draws a strip (Chat alone keeps its bottom slot).
             navigationSurfacePlacementsV1: { pageTabs: { session: 'top' }, sessionTabBar: { orderedIds: [], placements: { tabs: 'pinned' } } },
         } }));
-        const screen = await renderRealScreen(<InjectedAuthProvider credentials={null}>
-            <SystemMobileBottomChrome model={{ kind: 'sessionCockpit', props }} hidden={false} />
-        </InjectedAuthProvider>);
+        const content = (activeSurface: 'chat' | 'browse') => <InjectedAuthProvider credentials={null}>
+            <SessionPhonePageStrip {...props} activeSurface={activeSurface} />
+            <SystemMobileBottomChrome model={{ kind: 'sessionCockpit', props: { ...props, activeSurface } }} hidden={false} />
+        </InjectedAuthProvider>;
+        const screen = await renderRealScreen(content('chat'));
         const native = screen.findByType(SystemTabBar);
         expect(native.props.items.map((item: { id: string }) => item.id)).toEqual(['browse', 'git', 'companion', 'terminal', 'more']);
+        expect(native.props.selectedId).toBe('more');
+        const chatSelected = () => screen.findHostByTestId('session-phone-page-strip:chat')?.props.accessibilityState?.selected;
+        expect(chatSelected()).toBe(true);
         await act(async () => native.props.onPress('more'));
         expect(screen.findByType(DropdownMenu).props.open).toBe(true);
         // Open files is on the top strip, so the one bottom More does not repeat it.
@@ -305,6 +310,12 @@ describe('cockpit tab bars', () => {
         expect(screen.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'customize' })]));
         await act(async () => native.props.onPress('browse'));
         expect(onSurfacePress).toHaveBeenCalledWith('browse');
+        await screen.update(content('browse'));
+        expect(screen.findByType(SystemTabBar).props.selectedId).toBe('browse');
+        expect(chatSelected()).toBe(false);
+        await screen.update(content('chat'));
+        expect(screen.findByType(SystemTabBar).props.selectedId).toBe('more');
+        expect(chatSelected()).toBe(true);
     });
 
     it('publishes no Session chrome commit for an unrelated Session arrival', async () => {

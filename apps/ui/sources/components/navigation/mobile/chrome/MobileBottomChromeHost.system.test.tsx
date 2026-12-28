@@ -481,7 +481,7 @@ describe('system bottom chrome through the real host', () => {
 });
 
 
-it('presents the mounted Project through native chrome, shares Action identities and keeps top mode to one bottom More', async () => {
+it.each([false, true])('presents the mounted Project through native chrome with top mode on first mount=%s', async (startAtTop) => {
     await connect();
     const serverId = connection!.home.id;
     const target = { kind: 'project' as const, workspaceRefId: 'mounted-project', serverId };
@@ -492,29 +492,36 @@ it('presents the mounted Project through native chrome, shares Action identities
         authority: captureActiveServerAccountScopeLifetime(),
         onSelect: (column, id) => effects.push(`${column}:${id}`),
     };
+    const placePagesAtTop = () => storage.setState({ localSettings: { ...storage.getState().localSettings,
+        navigationSurfacePlacementsV1: { pageTabs: { project: 'top' }, detailPages: { project: { phone: { items: {
+            orderedIds: ['overview', 'changes', 'terminal'], placements: { terminal: 'pinned', tabs: 'overflow' },
+        } } } } },
+    } });
+    if (startAtTop) placePagesAtTop();
     // Expo still names another route. The visible Project supplies identity and restored selection.
     route.pathname = '/projects/stale/overview';
     const h = await createHarness();
     await h.setEdge('trailing');
     const bar = () => h.bars()[0]!;
     expect(h.bars()).toHaveLength(1);
-    expect(bar().props.selectedId).toBe('changes');
-    await act(async () => { bar().props.onTabPress({ nativeEvent: { id: 'overview' } }); });
-    await vi.waitFor(() => expect(effects).toEqual(['main:overview']));
     const before = native.mounts;
-    await act(async () => { storage.setState({ localSettings: { ...storage.getState().localSettings,
-        navigationSurfacePlacementsV1: { pageTabs: { project: 'top' }, detailPages: { project: { phone: { items: {
-            orderedIds: ['overview', 'changes', 'terminal'], placements: { terminal: 'pinned', tabs: 'overflow' },
-        } } } } },
-    } }); });
+    if (!startAtTop) {
+        expect(bar().props.selectedId).toBe('changes');
+        await act(async () => bar().props.onTabPress({ nativeEvent: { id: 'overview' } }));
+        await vi.waitFor(() => expect(effects).toEqual(['main:overview']));
+        await act(async () => { placePagesAtTop(); });
+    }
     expect(h.bars()).toHaveLength(1);
     expect(native.mounts).toBe(before);
     const ids = bar().props.items.map((item: { id: string }) => item.id);
     expect(ids.filter((id: string) => id === 'more')).toHaveLength(1);
     expect(ids).toContain('terminal');
     expect(ids).not.toContain('changes');
-    await act(async () => { bar().props.onTabPress({ nativeEvent: { id: 'terminal' } }); });
-    await vi.waitFor(() => expect(effects).toEqual(['main:overview', 'side:terminal']));
+    expect(bar().props.selectedId).toBe('more');
+    await act(async () => bar().props.onTabPress({ nativeEvent: { id: 'more' } }));
+    expect(h.screen.findAllByType(DropdownMenu).some(menu => menu.props.open)).toBe(true);
+    await act(async () => bar().props.onTabPress({ nativeEvent: { id: 'terminal' } }));
+    await vi.waitFor(() => expect(effects).toEqual(startAtTop ? ['side:terminal'] : ['main:overview', 'side:terminal']));
     await act(async () => { storage.setState({ settings: { ...storage.getState().settings, mobileWorkspaceExperienceV1: 'classic' } }); });
     await h.update();
     expect(bar().props.hidden).toBe(true);
