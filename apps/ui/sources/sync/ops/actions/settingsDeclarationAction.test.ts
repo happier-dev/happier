@@ -3407,11 +3407,11 @@ describe('declared settings owner', () => {
                 expect.objectContaining({ anchor: 'delegation.approvalReviewerEnabled', storageScope: 'account', readable: true, writable: true }),
             ]) });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'delegation.workDepthLimit' } }))
-            .toEqual({ anchor: 'delegation.workDepthLimit', value: 4 });
+            .toEqual({ anchor: 'delegation.workDepthLimit', value: null });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'delegation.approvalReviewerEnabled' } }))
             .toEqual({ anchor: 'delegation.approvalReviewerEnabled', value: false });
 
-        for (const value of [0, 8]) {
+        for (const value of [0, null, 8]) {
             expect(await owner.action({ actionId: 'settings.set', input: { anchor: 'delegation.workDepthLimit', value } }))
                 .toEqual({ anchor: 'delegation.workDepthLimit', value });
             expect(owner.account().workDepthLimit).toBe(value);
