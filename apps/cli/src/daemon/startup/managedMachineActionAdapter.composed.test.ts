@@ -167,9 +167,18 @@ const approvalWire = vi.hoisted(() => ({ sockets: [] as Array<{ update(value: un
 }));
 vi.mock('node:child_process', async original => {
     const actual = await original<typeof import('node:child_process')>();
-    return { ...actual, spawn: (command: string, argv: readonly string[], options: import('node:child_process').SpawnOptions) => command === 'ssh-keyscan'
-        ? actual.spawn(process.execPath, ['-e', 'console.log("192.168.64.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")'], options)
-        : actual.spawn(command, argv, options) };
+    return {
+        ...actual,
+        spawn: (command: string, argv: readonly string[], options: import('node:child_process').SpawnOptions) => {
+            if (command === 'ssh' && argv[0] === '-G') {
+                return actual.spawn(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', 'hostname 192.168.64.7\nport 22\n'], options);
+            }
+            if (command === 'ssh-keyscan') {
+                return actual.spawn(process.execPath, ['-e', 'console.log("192.168.64.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")'], options);
+            }
+            return actual.spawn(command, argv, options);
+        },
+    };
 });
 vi.mock('socket.io-client', async importOriginal => (
     await import('../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')
