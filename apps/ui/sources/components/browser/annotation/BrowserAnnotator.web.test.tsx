@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ImageMarksDocumentV1 } from '@happier-dev/protocol';
 
@@ -18,7 +18,7 @@ vi.mock('@/components/ui/media/annotation/AnnotatorCanvas', () => ({
 }));
 webCanvas.Canvas = (await import('@/components/ui/media/annotation/AnnotatorCanvas.web')).AnnotatorCanvas;
 
-const { BrowserAnnotatorBar, BrowserAnnotatorMount, BrowserAnnotatorStage, useBrowserAnnotatorStageControl } = await import('./BrowserAnnotator');
+const { BrowserAnnotatorBar, BrowserAnnotatorMount, BrowserAnnotatorStage, useBrowserAnnotatorHost } = await import('./BrowserAnnotator');
 import type { BrowserAnnotatorSession } from './BrowserAnnotator';
 import type { ImageAnnotator } from '@/components/ui/media/annotation';
 
@@ -26,12 +26,28 @@ const source = { uri: 'data:image/png;base64,AA', width: 800, height: 600, scale
 const blank: ImageMarksDocumentV1 = { v: 1, image: { width: 800, height: 600, scale: 2 }, marks: [] };
 const marked: ImageMarksDocumentV1 = { ...blank, marks: [{ id: 'e', kind: 'element', rect: { x: 10, y: 10, width: 40, height: 40 }, label: 'TotalRow', color: 'red' }] };
 
-function Host(props: Readonly<{ session: BrowserAnnotatorSession }>) {
-    const [annotator, setAnnotator] = React.useState<ImageAnnotator | null>(null);
-    const control = useBrowserAnnotatorStageControl({ annotator, session: props.session });
+/** The browser's side of a picture: it is up once the test says so. */
+const pictureLoads = new Map<string, () => void>();
+class LoadedOnDemand {
+    onload: ((event: unknown) => void) | null = null;
+    onerror: (() => void) | null = null;
+    naturalWidth = 800;
+    naturalHeight = 600;
+    decode = async () => {};
+    set src(uri: string) { pictureLoads.set(uri, () => this.onload?.({ target: this })); }
+}
+const load = (uri: string) => act(async () => { pictureLoads.get(uri)?.(); await Promise.resolve(); });
+
+const held = (id: string, uri: string): BrowserAnnotatorSession => ({
+    source: { ...source, uri }, document: blank, comment: '', pageLabel: '', heldPictureId: id, onCancel: () => {},
+    guidance: { ...blank, marks: [{ id: `mark-${id}`, kind: 'arrow', from: { x: 0, y: 0 }, to: { x: 80, y: 60 }, color: 'red', size: 'm' }] },
+});
+
+function Host(props: Readonly<{ session: BrowserAnnotatorSession; pageRect?: Parameters<typeof useBrowserAnnotatorHost>[1] }>) {
+    const { annotator, onAnnotator, control } = useBrowserAnnotatorHost(props.session, props.pageRect ?? null);
     return (
         <>
-            <BrowserAnnotatorMount session={props.session} onAnnotator={setAnnotator} />
+            <BrowserAnnotatorMount key={props.session.heldPictureId ?? props.session.draftId} session={props.session} onAnnotator={onAnnotator} />
             {annotator ? <BrowserAnnotatorBar annotator={annotator} phone={false} onClose={control.close} attach={control.attach} escapeScope={control.escapeScope} /> : null}
             {annotator ? <BrowserAnnotatorStage annotator={annotator} session={props.session} phone={false} control={control} /> : null}
         </>
@@ -86,5 +102,113 @@ describe('BrowserAnnotator', () => {
         await press(byTestId(dirty.container, 'browser-annotator-close'));
         await press(byTestId(dirty.container, 'browser-annotator-discard'));
         expect(dirty.calls).toEqual(['cancel']);
+    });
+
+    describe('pictures Voice marked', () => {
+        const region = { left: 0, top: 0, width: 640, height: 800 };
+        // React Native Web keeps one observer for the whole module.
+        const layouts = new Set<() => void>();
+        const layOut = () => act(async () => { for (const notify of [...layouts]) notify(); await new Promise(resolve => setTimeout(resolve, 0)); });
+        const flights: Keyframe[][] = [];
+        beforeEach(() => {
+            vi.stubGlobal('Image', LoadedOnDemand);
+            pictureLoads.clear();
+            flights.length = 0;
+            vi.stubGlobal('ResizeObserver', class {
+                private readonly nodes = new Set<Element>();
+                private readonly notify = () => { for (const target of this.nodes) this.callback([{ target }]); };
+                constructor(private readonly callback: (entries: readonly { target: Element }[]) => void) { layouts.add(this.notify); }
+                observe(node: Element) { this.nodes.add(node); }
+                unobserve(node: Element) { this.nodes.delete(node); }
+                disconnect() { layouts.delete(this.notify); }
+            });
+            // jsdom lays nothing out: every box is the pane, except the picture, which has the size it was given.
+            vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(608);
+            vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(768);
+            vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+                return (this.dataset.testid === 'browser-annotator-picture'
+                    ? { left: 16, top: 172, width: Number.parseFloat(this.style.width), height: Number.parseFloat(this.style.height) }
+                    : region) as DOMRect;
+            });
+            HTMLElement.prototype.animate = function (frames: Keyframe[]) { flights.push(frames); return {} as Animation; } as never;
+        });
+        afterEach(() => {
+            vi.unstubAllGlobals();
+            vi.restoreAllMocks();
+            delete (HTMLElement.prototype as Partial<HTMLElement>).animate;
+        });
+
+        const open = async (session: BrowserAnnotatorSession, pageRect?: React.ComponentProps<typeof Host>['pageRect']) => {
+            const container = document.createElement('div');
+            document.body.appendChild(container);
+            const root = createRoot(container);
+            const show = (next: BrowserAnnotatorSession) => act(async () => { root.render(<Host session={next} pageRect={pageRect} />); });
+            await show(session);
+            return { container, show };
+        };
+        /** Only what a person can see: nothing inside a transparent box. */
+        const seen = (container: Element, uri: string) => [...container.querySelectorAll<HTMLElement>('img')].some((picture) => {
+            for (let node: HTMLElement | null = picture; node && node !== container; node = node.parentElement) {
+                if (node !== picture && getComputedStyle(node).opacity === '0') return false;
+            }
+            return picture.getAttribute('src') === uri;
+        });
+        const top = (container: Element) => [...container.querySelectorAll('img')].at(-1)?.getAttribute('src');
+        const A = 'data:image/png;base64,AAAA';
+        const B = 'data:image/png;base64,BBBB';
+
+        it('leaves the live page in view until the first picture is loaded and has its size', async () => {
+            const { container } = await open(held('a', A));
+            const stage = byTestId(container, 'browser-annotator-stage')!;
+            expect(getComputedStyle(stage).opacity).toBe('0');
+            await layOut();
+            expect(getComputedStyle(stage).opacity).toBe('0');
+            const picture = byTestId(container, 'browser-annotator-picture')!;
+            expect([picture.style.width, picture.style.height]).toEqual(['608px', '456px']);
+            await load(A);
+            expect(getComputedStyle(stage).opacity).not.toBe('0');
+            expect(seen(container, A)).toBe(true);
+        });
+
+        it('starts the still where the page stood, in its own proportions', async () => {
+            await open(held('a', A), { x: 0, y: 0, width: 640, height: 480 });
+            await layOut();
+            expect(flights).toEqual([]);
+            await load(A);
+            expect(flights).toHaveLength(1);
+            const [, scaleX, scaleY] = /scale\(([\d.]+), ([\d.]+)\)/.exec(String(flights[0]![0]!.transform))!;
+            expect(Number(scaleX)).toBeCloseTo(Number(scaleY), 2);
+        });
+
+        it('keeps the old picture up until the next one is loaded, then changes once', async () => {
+            const { container, show } = await open(held('a', A));
+            await layOut();
+            await load(A);
+            flights.length = 0;
+            const stage = byTestId(container, 'browser-annotator-stage')!;
+            await show(held('b', B));
+            expect(byTestId(container, 'browser-annotator-stage')).toBe(stage);
+            expect(seen(container, A)).toBe(true);
+            expect(top(container)).toBe(A);
+            const picture = byTestId(container, 'browser-annotator-picture')!;
+            expect([picture.style.width, picture.style.height]).toEqual(['608px', '456px']);
+            await load(B);
+            expect(seen(container, A)).toBe(false);
+            expect(seen(container, B)).toBe(true);
+            expect(byTestId(container, 'browser-annotator-picture')).toBe(picture);
+            expect(flights).toEqual([]);
+        });
+
+        it('shows a picture that fails to load as it is, so the person can still leave it', async () => {
+            const { container } = await open(held('a', A));
+            await layOut();
+            expect(getComputedStyle(byTestId(container, 'browser-annotator-stage')!).opacity).toBe('0');
+            pictureLoads.clear();
+            vi.stubGlobal('Image', class { onerror: (() => void) | null = null; set src(uri: string) { pictureLoads.set(uri, () => this.onerror?.()); } });
+            const failing = await open(held('b', B));
+            await layOut();
+            await load(B);
+            expect(getComputedStyle(byTestId(failing.container, 'browser-annotator-stage')!).opacity).not.toBe('0');
+        });
     });
 });
