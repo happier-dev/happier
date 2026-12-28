@@ -19,11 +19,13 @@ const designSystemBrowser: ArtifactReadOnlyViewerV1 = {
         root.replaceChildren(mount);
         const reactRoot = createRoot(mount);
         let compact: boolean | undefined;
+        let hostMode: 'light' | 'dark' | undefined;
         const render = () => {
             const phone = isDesignPhoneWidth(mount.clientWidth || view.innerWidth);
-            if (phone === compact) return;
-            compact = phone;
             const initialMode = view.getComputedStyle(root).colorScheme === 'dark' ? 'dark' : 'light';
+            if (phone === compact && initialMode === hostMode) return;
+            compact = phone;
+            hostMode = initialMode;
             reactRoot.render(<DesignSystemsSurface phone={phone}>
                 <SavedDesignSystemPreview document={document} title={title} signal={signal} phone={phone} initialMode={initialMode} />
             </DesignSystemsSurface>);
@@ -31,8 +33,12 @@ const designSystemBrowser: ArtifactReadOnlyViewerV1 = {
         render();
         const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(render);
         resize?.observe(mount);
+        // The app host updates the viewer's inline color scheme without remounting it.
+        const appearance = new MutationObserver(render);
+        appearance.observe(root, { attributes: true, attributeFilter: ['style'] });
 
         return () => {
+            appearance.disconnect();
             resize?.disconnect();
             reactRoot.unmount();
             mount.remove();

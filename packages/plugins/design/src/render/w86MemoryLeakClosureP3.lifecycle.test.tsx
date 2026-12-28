@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { ArtifactReviewPinV1 } from '@happier-dev/plugin-sdk/ui';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev/plugin-sdk/testing';
 import type { DesignAppearanceSource } from '../ui/designAppearance.js';
 import { mountDesignStudioView } from '../ui/systems/mountDesignStudioViews.js';
 import designPreviewBrowser from './designPreviewBrowser.js';
+import designSystemBrowser from './designSystemBrowser.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 
 const DESKTOP_LIGHT_APPEARANCE = { phone: false, mode: 'light', sideChatDocked: false, theme: SURFACE_CONTEXT_THEME_FIXTURE } as const;
@@ -66,6 +67,43 @@ beforeAll(() => {
 afterEach(() => {
   document.body.innerHTML = '';
   vi.restoreAllMocks();
+});
+
+it('follows the host theme at fixed width in an open Design System preview', async () => {
+    const root = document.createElement('div');
+    root.style.colorScheme = 'light';
+    document.body.append(root);
+    const system = {
+        v: 1,
+        kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+        designMarkdown: '# Northstar',
+        tokenModes: [
+            { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-paper': '#F6F7EE' } },
+            { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-paper': '#172820' } },
+        ],
+        provenance: [], specimens: [], assets: [],
+    };
+    let dispose: (() => void) | null;
+    onTestFinished(async () => { await act(async () => dispose?.()); });
+    await act(async () => {
+        dispose = designSystemBrowser.mount(root, {
+            title: 'Northstar',
+            header: { kind: system.kind },
+            body: { kind: 'text', text: JSON.stringify(system) },
+            networkOff: true,
+            signal: new AbortController().signal,
+        });
+    });
+
+    const selectedMode = () => root.querySelector('[aria-label="Specimen mode"] [aria-selected="true"]')?.textContent?.trim();
+    const paper = () => root.querySelector<HTMLElement>('.xs-app')?.style.getPropertyValue('--x-bg');
+    expect(selectedMode()).toBe('Light');
+    expect(paper()).toBe('#F6F7EE');
+
+    await act(async () => { root.style.colorScheme = 'dark'; });
+
+    expect(selectedMode()).toBe('Dark');
+    expect(paper()).toBe('#172820');
 });
 
 describe('w86 Design plugin lifecycle memory leak closure pass #3', () => {
