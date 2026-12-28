@@ -1,4 +1,3 @@
-use crate::endpoint::log_negotiated_key_exchange;
 use crate::{verified_remote_endpoint_id, IrohAlpn, IrohCapProfile, IrohError, Result};
 use std::sync::Mutex;
 
@@ -86,6 +85,5 @@ async fn dial_connection(
         .map_err(IrohError::from)?;
     let connection = connecting.await.map_err(IrohError::from)?;
     verified_remote_endpoint_id(connection.remote_id(), remote_id)?;
-    log_negotiated_key_exchange(&connection);
     Ok(connection)
 }
