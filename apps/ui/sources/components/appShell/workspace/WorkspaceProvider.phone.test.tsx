@@ -170,7 +170,12 @@ describe('workspace owner on a phone', () => {
         const { useSetting } = await import('@/sync/domains/state/storage');
         const { useDeviceType } = await import('@/utils/platform/responsive');
         const { usePathname } = await import('./destinationRoute');
-        const { AppPaneProvider } = await import('../panes/AppPaneProvider');
+        const { AppPaneProvider, useAppPaneContext } = await import('../panes/AppPaneProvider');
+        const { useActiveDetailsPaneOpen, useActiveTerminalsOpen } = await import('../panes/details/useFileTabFront');
+        const { qualifyPaneScopeId } = await import('../panes/paneScopeIdentity');
+        const { buildProjectPaneScopeId } = await import('@/components/projects/detail/projectPaneScope');
+        const { EMPTY_TERMINAL_WORKSPACE } = await import('@/components/sessions/terminal/sessionTerminalWorkspace');
+        const { workspaceAddressFromRefV2 } = await import('@happier-dev/protocol/workspaces');
         const { AppShellPluginUiProjectionProvider } = await import('../plugins/AppShellPluginUiProjection');
         const { DestinationInstanceHost } = await import('./DestinationInstanceHost');
         const { ProjectPageCatalogProvider } = await import('@/components/projects/navigation/useProjectPageCatalog');
@@ -178,10 +183,18 @@ describe('workspace owner on a phone', () => {
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const project = { id: 'wr_1', serverId, machineId: 'project-machine', rootPath: '/repo', projectKey: 'phone-project', createdAtMs: 1 };
         applyProjectAccountRowsFixture(storage, { workspaceRefs: [project] });
+        const projectScope = buildProjectPaneScopeId(project.id, serverId);
+        const firstScope = qualifyPaneScopeId(projectScope, 'shell-pane');
+        const secondScope = qualifyPaneScopeId(projectScope, 'other-pane');
         function ChromeFacts() {
+            const dispatch = useAppPaneContext(value => value.dispatch);
+            const resourceDetails = useActiveDetailsPaneOpen(projectScope);
+            const resourceTerminals = useActiveTerminalsOpen(projectScope);
+            const siblingDetails = useActiveDetailsPaneOpen(secondScope);
+            const siblingTerminals = useActiveTerminalsOpen(secondScope);
             const { binding } = useServerCredentialAccountScopeBinding(serverId);
             return React.createElement('ChromeFixtureFacts', { experience: useSetting('mobileWorkspaceExperienceV1'), deviceType: useDeviceType(), pathname: usePathname(),
-                actionReady: binding?.isCurrent() === true });
+                actionReady: binding?.isCurrent() === true, dispatch, resourceDetails, resourceTerminals, siblingDetails, siblingTerminals });
         }
         const mount = () => renderScreen(<InjectedAuthProvider credentials={credentials}>
             <AppPaneProvider><AppShellPluginUiProjectionProvider><MainAppTabStateProvider><WorkspaceProvider enabled={false} phone catalog={catalog}>
@@ -221,6 +234,27 @@ describe('workspace owner on a phone', () => {
                 pageId: 'overview', mobileSurface: 'terminal',
             }));
             expect(Object.keys(current().tabs)).toEqual(['shell-pane']);
+
+            const facts = () => screen.root.findByType('ChromeFixtureFacts').props;
+            const dispatch = facts().dispatch as ReturnType<typeof useAppPaneContext>['dispatch'];
+            await act(async () => {
+                dispatch({ type: 'activateScope', scopeId: firstScope });
+                dispatch({ type: 'setBottomTabState', scopeId: firstScope, tabId: 'terminal',
+                    nextState: { ...EMPTY_TERMINAL_WORKSPACE, ownerScope: { serverId, accountId: 'alice' } } });
+                dispatch({ type: 'terminalWorkspace', scopeId: firstScope,
+                    command: { type: 'open', terminal: { id: 'shell', target: { kind: 'workspace_shell', workspace: workspaceAddressFromRefV2(project) } } } });
+            });
+            expect(facts()).toMatchObject({ resourceTerminals: true, siblingTerminals: false });
+            expect(projectChrome().props.terminalsOpen).toBe(true);
+            await act(async () => {
+                dispatch({ type: 'openDetailsTab', scopeId: firstScope, openAs: 'pinned',
+                    tab: { key: 'file:/repo/a.ts', kind: 'file', title: 'a.ts', resource: { kind: 'file', path: '/repo/a.ts' } } });
+            });
+            expect(facts()).toMatchObject({ resourceDetails: true, siblingDetails: false });
+            expect(projectChrome()).toBeUndefined();
+            await act(async () => { dispatch({ type: 'activateScope', scopeId: secondScope }); });
+            expect(facts()).toMatchObject({ resourceDetails: false, resourceTerminals: false });
+            expect(projectChrome().props.terminalsOpen).toBe(false);
         } finally {
             await screen.unmount();
             await connection.dispose();
