@@ -21427,6 +21427,7 @@ settingsSession: {
             subfolderMissingHint: ({ subfolder }: { subfolder: string }) => `${subfolder} wurde nach dem Klonen nicht gefunden. Der Klon bleibt erhalten: Öffne den richtigen Ordner darin über „Ein Ordner auf einem Rechner…“.`,
             destinationExists: 'Dort gibt es bereits einen Ordner mit diesem Namen',
             destinationExistsHint: 'Es wurde nichts geklont. Wähle einen anderen Ordnernamen oder öffne den Ordner unverändert über „Ein Ordner auf einem Rechner…“.',
+            copyDestinationOccupied: 'Dieser Ordner ist nicht leer, deshalb wurde nichts kopiert. Wähle einen anderen Ordner.',
             privateDestinationTitle: 'Deine Kopie braucht einen eigenen Ordner',
             privateDestinationReview: ({ folder }: { folder: string }) => `Dieser Rechner hält die Arbeit jeder Person getrennt, deshalb kommt deine Kopie nach ${folder}. Verwende diesen Ordner und bestätige dann mit Projekt öffnen.`,
             privateDestinationUse: 'Diesen Ordner verwenden',

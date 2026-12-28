@@ -21230,6 +21230,7 @@ settingsSession: {
         subfolderMissingHint: ({ subfolder }: { subfolder: string }) => `${subfolder} はクローン後に見つかりませんでした。クローンは残しています。「マシン上のフォルダー…」でその中の正しいフォルダーを開いてください。`,
         destinationExists: 'その名前のフォルダーはすでにあります',
         destinationExistsHint: 'クローンは行われていません。別のフォルダー名を選ぶか、「マシン上のフォルダー…」でそのフォルダーをそのまま開いてください。',
+        copyDestinationOccupied: 'このフォルダーは空ではないため、何もコピーされていません。別のフォルダーを選んでください。',
         privateDestinationTitle: 'コピーには専用のフォルダーが必要です',
         privateDestinationReview: ({ folder }: { folder: string }) => `このマシンでは各ユーザーの作業を分けて保管するため、あなたのコピーは ${folder} に置かれます。このフォルダーを使い、「プロジェクトを開く」で確定してください。`,
         privateDestinationUse: 'このフォルダーを使う',

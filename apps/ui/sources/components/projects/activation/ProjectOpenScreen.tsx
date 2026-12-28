@@ -395,7 +395,14 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
     await open.submit();
     setSettledPress({});
   };
-  const submitDisabled = !effectiveDraft || (!(open.result && 'kind' in open.result && open.result.kind === 'opened')
+  const result = open.result;
+  const destinationError = effectiveUse === 'copy' && choiceBase.materialization?.kind === 'sync'
+    && choiceBase.materialization.workspaceAction.kind === 'copy_once'
+    && result && 'kind' in result && result.kind === 'refused' && result.effectAttempted === false
+    && result.code === 'approval_stale' && result.failureCause?.phase === 'workspace_sync.target_bootstrap.approval'
+    && result.failureCause.nativeErrorReason === 'approval_absent'
+    ? t('projects.open.copyDestinationOccupied') : undefined;
+  const submitDisabled = !effectiveDraft || (!(result && 'kind' in result && result.kind === 'opened')
       && !buildProjectOpenInput(effectiveDraft, checkouts, machineHomeDir)) || open.pending
     || (open.result && 'kind' in open.result && open.result.kind === 'outcomeUnknown') === true;
   const actionsRef = React.useRef({ cancel, submit });
@@ -623,6 +630,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             selected={effectiveUse}
             destination={effectiveDestination}
             destinationPlaceholder={suggestProjectOpenDestination(choiceBase)}
+            destinationError={destinationError}
             branch={branch}
             onSelect={setUse}
             onChangeDestination={setDestination}
@@ -638,7 +646,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             /> : null}
           />
           <ProjectOpenSubfolderRow subject={subject} subdir={choiceBase.subdir ?? ''} onChangeSubdir={setSubdir} />
-          <ProjectOpenOutcome open={open} settledPress={settledPress} gitRef={ref} repository={refusalRepository} subfolder={choiceBase.subdir ?? null}
+          {destinationError === undefined && <ProjectOpenOutcome open={open} settledPress={settledPress} gitRef={ref} repository={refusalRepository} subfolder={choiceBase.subdir ?? null}
             place={{ serverId: props.scope.serverId, machineId, machineHomeDir }}
             destination={effectiveDestination}
             onUseDestination={setDestination}
@@ -651,7 +659,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             open.setDraft({ ...open.draft, source: open.draft.source?.kind === 'source'
                 ? open.draft.source : { kind: 'workspace', workspaceId: checkout.workspaceId },
               editing: { ...open.draft.editing, checkout } });
-          }} />
+          }} />}
         </ItemList>
         </PopoverBoundaryProvider>
         </View>

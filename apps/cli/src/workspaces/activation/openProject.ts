@@ -779,6 +779,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         // A definite refusal can retire this Open's new row. An unconfirmed
         // transfer may still be using it, so a retry adopts that same identity.
         if (materialized.data.kind === 'refused') {
+          // A copy's Source returns a refusal only when it can rule out a copy effect.
+          if (copy) effectsIssued = effectsBeforeSource;
           confirmedSyncRefusal = true;
           await discardRefusedCopyTarget();
           return { ...refused(materialized.data.code, materialized.data.failureCause
@@ -935,7 +937,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
     if (isPluginError(error) && error.data.failureCause?.phase === 'project_open.checkout_ref') return refused(error.code, error);
     if (error instanceof WorkspaceSyncPreparationRefusal && !context.signal.aborted) {
       confirmedSyncRefusal = true;
-      return refused(error.code, error.cause);
+      return { ...refused(error.code, error.cause),
+        ...('effectAttempted' in error && error.effectAttempted === false ? { effectAttempted: false } : {}) };
     }
     // Raised while materializing, before any Account row is submitted: the checkout is kept and nothing else
     // happened, so the outcome is known even though the clone ran.

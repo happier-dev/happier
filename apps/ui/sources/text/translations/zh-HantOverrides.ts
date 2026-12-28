@@ -16851,6 +16851,7 @@ settingsSession: {
             subfolderMissingHint: ({ subfolder }: { subfolder: string }) => `${subfolder} 複製後找不到。複製內容已保留：請透過「機器上的資料夾…」開啟其中正確的資料夾。`,
             destinationExists: '那裡已有同名資料夾',
             destinationExistsHint: '沒有複製任何內容。請換一個資料夾名稱，或透過「機器上的資料夾…」按原樣開啟該資料夾。',
+            copyDestinationOccupied: '此資料夾不是空的，因此未複製任何內容。請選擇其他資料夾。',
             privateDestinationTitle: '你的副本需要單獨的資料夾',
             privateDestinationReview: ({ folder }: { folder: string }) => `這台機器會將每個人的工作分開存放，因此你的副本位於 ${folder}。使用此資料夾，然後點選「開啟專案」確認。`,
             privateDestinationUse: '使用此資料夾',

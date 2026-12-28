@@ -23737,6 +23737,7 @@ const enProjects = {
       subfolderMissingHint: ({ subfolder }: { subfolder: string }) => `${subfolder} wasn't found after cloning. The clone is kept: open the right folder in it with “A folder on a machine…”.`,
       destinationExists: 'A folder with that name is already there',
       destinationExistsHint: 'Nothing was cloned. Choose another folder name, or open that folder as it is with “A folder on a machine…”.',
+      copyDestinationOccupied: 'This folder isn’t empty, so nothing was copied. Choose another folder.',
       privateDestinationTitle: 'Your copy needs its own folder',
       privateDestinationReview: ({ folder }: { folder: string }) => `This machine keeps each person’s work separate, so your copy goes in ${folder}. Use this folder, then confirm with Open project.`,
       privateDestinationUse: 'Use this folder',

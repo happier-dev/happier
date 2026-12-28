@@ -2307,7 +2307,7 @@ describe('Project Open RPC', () => {
     expect(native.commands.some(command => command.t === 'terminate')).toBe(true);
   });
 
-  it.each(['source-checkout', 'workspace-only', 'managed-workspace'] as const)('finishes an admitted Source copy to a new destination after revocation and refuses the next Open before effects (%s)', async sourceShape => {
+  it.each(['source-checkout', 'workspace-only', 'managed-workspace', 'remote-existing-checkout', 'unattended-existing-checkout'] as const)('settles an admitted Project Open Copy once (%s)', async sourceShape => {
     const diagnostic = vi.spyOn(logger, 'warnLocalFile');
     const fixture = await mkdtemp(join(tmpdir(), 'OPEN-TESTS-source-copy-'));
     const root = join(fixture, 'source');
@@ -2457,6 +2457,69 @@ describe('Project Open RPC', () => {
         contentPolicy: { ...fields, policyDigest: computeWorkspaceSyncPolicyDigest(fields) } } } };
     const handler = register(RPC_METHODS.PROJECTS_OPEN, runtime);
     try {
+      if (sourceShape === 'remote-existing-checkout' || sourceShape === 'unattended-existing-checkout') {
+        const unattended = sourceShape === 'unattended-existing-checkout';
+        const authority = unattended ? 'account_automation' : 'present_user';
+        await mkdir(targetPath);
+        const git = async (...args: string[]) => (await promisify(execFile)('git', [
+          '-c', 'user.name=Copy Fixture', '-c', 'user.email=copy@example.test', ...args,
+        ], { cwd: targetPath })).stdout;
+        await git('init', '-b', 'main');
+        await git('commit', '--allow-empty', '-m', 'base');
+        await git('switch', '-c', 'side');
+        await writeFile(join(targetPath, 'existing.txt'), 'existing destination bytes');
+        await git('add', 'existing.txt');
+        await git('commit', '-m', 'side');
+        await git('switch', 'main');
+        await git('merge', '--no-ff', '--no-commit', 'side');
+        await writeFile(join(targetPath, 'staged.txt'), 'staged destination bytes');
+        await git('add', 'staged.txt');
+        const statusBefore = await git('status', '--porcelain');
+        const mergeBefore = await git('rev-parse', 'MERGE_HEAD');
+
+        const destinationMachineId = 'destination';
+        const destination = { ...runtime, machineId: destinationMachineId };
+        const rpcContext = { ...context, callerAuthority: 'account_automation' as const, verifyMachineAdmissionCurrent: async () => true };
+        const destinationContext: RpcHandlerContext = { ...rpcContext, callerAuthority: authority,
+          ...(unattended ? { sessionProjectOpenRows: { ...accountRows, sessionCustody: {
+            serverId: runtime.serverId, accountId: runtime.accountId, serverHttpBaseUrl: runtime.serverHttpBaseUrl,
+            isCurrent: async () => true,
+          } } } : {}),
+          machineAdmission: { ...context.machineAdmission!, machineId: destinationMachineId },
+        };
+        const sourceHandler = register(RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN, runtime);
+        const destinationHandler = register(RPC_METHODS.PROJECTS_OPEN, destination);
+        let sourceAnswer: unknown;
+        socketIo.mockImplementation(() => createApiSessionSocketStub({ emitWithAck: async (_event, payload) => {
+          if (!payload || typeof payload !== 'object' || !('method' in payload) || !('params' in payload)
+            || payload.method !== `machine:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`) {
+            throw new Error('Expected the destination to call the selected Source Computer');
+          }
+          const content = { mode: 'plain' as const };
+          const decoded = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
+          sourceAnswer = await sourceHandler(decoded.params, rpcContext);
+          return { ok: true, result: await socketRpcCodec.encodeResponse(content, sourceAnswer, decoded.callId) };
+        } }));
+        const press: ActionExecutorContext = { surface: unattended ? 'cli' : 'ui', authority, actionCaller: { kind: 'host' },
+          serverId: runtime.serverId, runtimeAccountId: 'account', actionRequestId: 'copy-occupied-folder' };
+        const deps = { projectsOpen: async (next: OpenProjectInputV1) =>
+          OpenProjectResultV1Schema.parse(await destinationHandler(next, destinationContext)) } satisfies ActionExecutorDeps;
+        const result = await dispatchProjectsDispatch2({ actionId: 'projects.open',
+          data: { ...input, machineId: destinationMachineId }, deps, ctx: press });
+
+        expect(await git('status', '--porcelain')).toBe(statusBefore);
+        expect(await git('rev-parse', 'MERGE_HEAD')).toBe(mergeBefore);
+        expect(await readFile(join(targetPath, 'existing.txt'), 'utf8')).toBe('existing destination bytes');
+        expect(await readFile(join(targetPath, 'staged.txt'), 'utf8')).toBe('staged destination bytes');
+        expect(copies).toBe(0);
+        const failureCause = { phase: 'workspace_sync.target_bootstrap.approval', errorClass: 'Error',
+          errorCode: 'approval_stale', httpStatus: null, nativeErrorReason: 'approval_absent' };
+        expect(result, JSON.stringify({ sourceAnswer })).toMatchObject({
+          ok: true, result: { kind: 'refused', code: 'approval_stale', effectAttempted: false, failureCause },
+        });
+        expect(sourceAnswer).toMatchObject({ kind: 'refused', code: 'approval_stale', failureCause });
+        return;
+      }
       expect(projectWorkspaceSyncAdmissionInputV1('projects.open', input)).toEqual({
         sourceMachineId: workspace.machineId,
         sourceWorkspaceRefId: sourceShape === 'managed-workspace' ? managedAddress.workspaceId : workspace.id,

@@ -614,6 +614,59 @@ describe('Project Open rendered choices', () => {
         expect(seeded.read().selection.value?.machineId).toBe(first.id);
     });
 
+    it('keeps the Copy once sheet editable after the selected folder is refused', async () => {
+        const { serverId } = await addProjectOpenHome();
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const scope = { serverId, accountId: 'account' };
+        const seeded = await seedOpenDraft(draftId, scope);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { computeWorkspaceSyncPolicyDigest } = await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas');
+        const source = seeded.read().selection.value!.source!;
+        if (source.kind !== 'source') throw new Error('Expected Source');
+        const checkout = { serverId, machineId: 'source-machine', workspaceId: 'source-checkout', rootPath: '/source' };
+        storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [{ id: checkout.workspaceId, serverId, machineId: checkout.machineId, rootPath: checkout.rootPath,
+                createdAtMs: 1, source: { sourceId: source.id, revision: source.revision } }],
+            relationships: [], organizations: [], revisionsByPhysicalKey: {} });
+        const policy = { v: 1, selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] } as const;
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId, machineId: seeded.machine.id,
+            source: { ...source, checkout }, materialization: { kind: 'sync', targetPath: '/occupied',
+                workspaceAction: { kind: 'copy_once', contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } } } });
+
+        function Sheet() {
+            const [footer, setFooter] = React.useState<React.ReactNode>(null);
+            const setChrome = React.useCallback<NonNullable<React.ComponentProps<typeof ProjectOpenScreen>['setChrome']>>(
+                chrome => setFooter(chrome?.kind === 'card' ? chrome.footer : null), []);
+            return <><ProjectOpenScreen routeParams={{ draftId, serverId }} setChrome={setChrome} onClose={() => {}} />{footer}</>;
+        }
+        projectOpenAccountActionBoundary.capture = true;
+        projectOpenAccountActionBoundary.opened = { kind: 'refused', code: 'approval_stale', effectAttempted: false,
+            failureCause: { phase: 'workspace_sync.target_bootstrap.approval', errorClass: 'Error',
+                errorCode: 'approval_stale', httpStatus: null, nativeErrorReason: 'approval_absent' } };
+        const screen = await renderScreen(<Sheet />);
+        const submit = () => screen.findByTestId('projects.open.submit');
+        await vi.waitFor(() => expect(submit()?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('projects.open.submit');
+        expect(projectOpenAccountActionBoundary.calls).toHaveLength(1);
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+        const folder = () => screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'projects.open.destination');
+        await vi.waitFor(() => expect(folder()?.props.error)
+            .toBe('This folder isn’t empty, so nothing was copied. Choose another folder.'));
+        expect(screen.findByTestId('projects.open.unknown')).toBeNull();
+        expect(screen.findByTestId('projects.open.refused')).toBeNull();
+        // Whoever empties that folder can press again without touching the path.
+        expect(submit()?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('projects.open.submit');
+        expect(projectOpenAccountActionBoundary.calls).toHaveLength(2);
+        await vi.waitFor(() => expect(folder()?.props.error).toBeTruthy());
+
+        await act(async () => { folder()!.props.onDraftChange('/another-folder'); });
+        expect(folder()?.props.value).toBe('/another-folder');
+        expect(folder()?.props.error).toBeFalsy();
+        expect(submit()?.props.disabled).toBe(false);
+    });
+
     it('edits Source subdirectory and Sync policy without replacing a retained link or saved Source defaults', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const seeded = await seedOpenDraft(draftId);

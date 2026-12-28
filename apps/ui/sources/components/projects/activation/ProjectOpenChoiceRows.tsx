@@ -163,6 +163,7 @@ export const ProjectOpenUseSection = React.memo(function ProjectOpenUseSection(
     selected: ProjectOpenUse | null;
     destination: string;
     destinationPlaceholder: string;
+    destinationError?: string;
     branch: string;
     onSelect: (use: ProjectOpenUse) => void;
     onChangeDestination: (path: string) => void;
@@ -249,6 +250,7 @@ export const ProjectOpenUseSection = React.memo(function ProjectOpenUseSection(
               title={t(row.use === 'clone' ? 'projects.open.cloneInto' : 'projects.open.copyInto')}
               value={props.destination}
               placeholder={props.destinationPlaceholder}
+              error={props.destinationError}
               autoCapitalize="none"
               monospace
               autoFocus={editingDestination}

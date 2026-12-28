@@ -204,6 +204,7 @@ function copyPreparationRefusal(request: PrepareWorkspaceSyncHandoffInput, error
   if (!refusedBeforeEffect && !(request.action.contentPolicy.contentOnly && code === 'workspace_root_in_use')) return undefined;
   return new WorkspaceSyncPreparationRefusal(code, {
     ok: false, errorCode: code, error: readWorkspaceTransferUnsupportedMessage(error) ?? code,
+    ...(refusedBeforeEffect ? { effectAttempted: false } : {}),
     failureCause: projectActionFailureCauseV1(error, 'projects.open', { allowUnknownErrorCode: true }),
   });
 }

@@ -716,6 +716,7 @@ export async function workspaceSyncTargetBootstrap(
         }
         if (mismatch) {
           throw Object.assign(bootstrapError('approval_stale', 'Workspace target replacement approval is stale'), {
+            ...(interruptedCustody ? {} : { effectAttempted: false }),
             failureCause: { phase: 'workspace_sync.target_bootstrap.approval', errorClass: 'Error',
               errorCode: 'approval_stale', httpStatus: null, nativeErrorReason: mismatch },
           });

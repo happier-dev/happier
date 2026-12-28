@@ -21259,6 +21259,7 @@ settingsSession: {
         subfolderMissingHint: ({ subfolder }: { subfolder: string }) => `${subfolder} не найдена после клонирования. Клон сохранён: откройте в нём нужную папку через «Папка на машине…».`,
         destinationExists: 'Папка с таким именем уже есть',
         destinationExistsHint: 'Ничего не клонировано. Выберите другое имя папки или откройте эту папку как есть через «Папка на машине…».',
+        copyDestinationOccupied: 'Эта папка не пуста, поэтому ничего не скопировано. Выберите другую папку.',
         privateDestinationTitle: 'Вашей копии нужна отдельная папка',
         privateDestinationReview: ({ folder }: { folder: string }) => `На этой машине работа каждого человека хранится отдельно, поэтому ваша копия будет в ${folder}. Выберите эту папку и подтвердите кнопкой «Открыть проект».`,
         privateDestinationUse: 'Выбрать эту папку',

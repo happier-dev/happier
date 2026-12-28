@@ -21317,6 +21317,7 @@ settingsSession: {
         subfolderMissingHint: ({ subfolder }: { subfolder: string }) => `${subfolder} non è stata trovata dopo la clonazione. Il clone resta: apri la cartella giusta al suo interno con «Una cartella su una macchina…».`,
         destinationExists: 'Esiste già una cartella con quel nome',
         destinationExistsHint: 'Non è stato clonato nulla. Scegli un altro nome per la cartella oppure apri quella cartella così com’è con «Una cartella su una macchina…».',
+        copyDestinationOccupied: 'Questa cartella non è vuota, quindi non è stato copiato nulla. Scegli un’altra cartella.',
         privateDestinationTitle: 'La tua copia ha bisogno di una cartella propria',
         privateDestinationReview: ({ folder }: { folder: string }) => `Questa macchina tiene separato il lavoro di ogni persona, quindi la tua copia va in ${folder}. Usa questa cartella, poi conferma con Apri progetto.`,
         privateDestinationUse: 'Usa questa cartella',
