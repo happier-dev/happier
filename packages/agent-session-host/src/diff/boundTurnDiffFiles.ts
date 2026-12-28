@@ -120,68 +120,42 @@ export function boundTurnDiffFiles(params: Readonly<{
 
     for (const entry of params.files) {
         const allowed = Math.min(fileBudget, remainingTurnBudget);
-        const hasTextPair = typeof entry.oldText === 'string' && typeof entry.newText === 'string';
+        const { oldText, newText, unified_diff: unifiedDiff } = entry;
+        const oldTextBytes = typeof oldText === 'string' ? byteLength(oldText) : undefined;
+        const newTextBytes = typeof newText === 'string' ? byteLength(newText) : undefined;
+        const unifiedDiffBytes = typeof unifiedDiff === 'string' ? byteLength(unifiedDiff) : undefined;
+        const payloadBytes = (oldTextBytes ?? 0) + (newTextBytes ?? 0) + (unifiedDiffBytes ?? 0);
+        if (payloadBytes <= allowed) {
+            files.push(entry);
+            remainingTurnBudget -= payloadBytes;
+            continue;
+        }
 
-        if (hasTextPair) {
-            const oldText = entry.oldText!;
-            const newText = entry.newText!;
-            const oldTextBytes = byteLength(oldText);
-            const newTextBytes = byteLength(newText);
-            if (oldTextBytes + newTextBytes <= allowed) {
-                files.push(entry);
-                remainingTurnBudget -= oldTextBytes + newTextBytes;
-                continue;
-            }
-
-            const boundedDiff = buildBoundedTextDiff({ entry, oldText, newText, maxBytes: allowed });
-            if (boundedDiff !== null) {
-                const { oldText: _oldText, newText: _newText, ...metadata } = entry;
-                files.push({
-                    ...metadata,
-                    confidence: 'best_effort',
-                    unified_diff: boundedDiff,
-                    truncated: true,
-                    stats: { oldTextBytes, newTextBytes },
-                });
-                truncatedFileCount += 1;
-                remainingTurnBudget -= byteLength(boundedDiff);
-                continue;
-            }
-
+        const stats: TurnDiffFileStats = {
+            ...(oldTextBytes === undefined ? {} : { oldTextBytes }),
+            ...(newTextBytes === undefined ? {} : { newTextBytes }),
+            ...(unifiedDiffBytes === undefined ? {} : { unifiedDiffBytes }),
+        };
+        const boundedDiff = typeof oldText === 'string' && typeof newText === 'string'
+            ? buildBoundedTextDiff({ entry, oldText, newText, maxBytes: allowed })
+            : null;
+        if (boundedDiff !== null) {
+            const { oldText: _oldText, newText: _newText, ...metadata } = entry;
+            files.push({ ...metadata, confidence: 'best_effort', unified_diff: boundedDiff, truncated: true, stats });
+            remainingTurnBudget -= byteLength(boundedDiff);
+        } else {
             const truncated = buildTruncatedEntry({
                 entry,
-                stats: { oldTextBytes, newTextBytes },
+                stats: typeof unifiedDiff === 'string'
+                    && (typeof oldText !== 'string' || typeof newText !== 'string')
+                    ? { ...stats, ...countUnifiedDiffChangedLines(unifiedDiff) }
+                    : stats,
                 maxPayloadBytes: allowed,
             });
             files.push(truncated);
             remainingTurnBudget -= byteLength(truncated.unified_diff ?? '');
-            truncatedFileCount += 1;
-            continue;
         }
-
-        if (typeof entry.unified_diff === 'string') {
-            const unifiedDiffBytes = byteLength(entry.unified_diff);
-            if (unifiedDiffBytes <= allowed) {
-                files.push(entry);
-                remainingTurnBudget -= unifiedDiffBytes;
-                continue;
-            }
-
-            const truncated = buildTruncatedEntry({
-                entry,
-                stats: {
-                    unifiedDiffBytes,
-                    ...countUnifiedDiffChangedLines(entry.unified_diff),
-                },
-                maxPayloadBytes: allowed,
-            });
-            files.push(truncated);
-            remainingTurnBudget -= byteLength(truncated.unified_diff ?? '');
-            truncatedFileCount += 1;
-            continue;
-        }
-
-        files.push(entry);
+        truncatedFileCount += 1;
     }
 
     return { files, truncatedFileCount };

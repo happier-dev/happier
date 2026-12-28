@@ -135,6 +135,42 @@ describe('buildTurnChangeSetDiffInput', () => {
         expect(files.filter((file) => file.unified_diff === undefined).length).toBeGreaterThan(0);
     });
 
+    it.each([[220, 500], [500, 220]])('charges all retained text against file %i and turn %i byte budgets', (fileBudgetBytes, turnBudgetBytes) => {
+        const base = makeTurnChangeSet({
+            filePath: 'src/first.ts',
+            changeKind: 'modified',
+            oldText: 'old',
+            newText: 'new',
+            unifiedDiff: 'é'.repeat(75),
+            source: 'provider_tool',
+            confidence: 'exact',
+            provider: 'codex',
+        });
+        const first = base.files[0]!;
+        const input = buildTurnChangeSetDiffInput({
+            turnChangeSet: {
+                ...base,
+                files: [first, { ...first, filePath: 'src/second.ts', unifiedDiff: 'é'.repeat(125) }],
+            },
+            source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            rawToolName: 'apply_patch',
+            fileBudgetBytes,
+            turnBudgetBytes,
+        });
+
+        const files = input.files as Array<{ unified_diff?: string; oldText?: string; newText?: string }>;
+        const retainedBytes = files.map(file => Buffer.byteLength(
+            (file.unified_diff ?? '') + (file.oldText ?? '') + (file.newText ?? ''), 'utf8',
+        ));
+        expect(retainedBytes[0]).toBe(156);
+        expect(retainedBytes.every(bytes => bytes <= fileBudgetBytes)).toBe(true);
+        expect(retainedBytes.reduce((total, bytes) => total + bytes, 0)).toBeLessThanOrEqual(turnBudgetBytes);
+        expect(input).toMatchObject({
+            files: [{ confidence: 'exact' }, { truncated: true, confidence: 'best_effort' }],
+            _happier: { turnDiffTruncatedFileCount: 1 },
+        });
+    });
+
     it('marks a bounded partial text diff as truncated and no longer exact', () => {
         const input = buildTurnChangeSetDiffInput({
             turnChangeSet: makeTurnChangeSet({
