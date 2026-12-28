@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 
 import {
     AutomationEventTriggerDefinitionStoredPayloadV1Schema,
@@ -21,6 +21,30 @@ import { createReleaseLessDeclarationV1 } from "@/app/plugins/availability/curre
 import { createPluginAvailabilityOperations } from "@/app/plugins/availability/operations";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
+
+import { createActionExecuteFailureError, isActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
+import type { PluginInvocationContext } from "@happier-dev/plugin-sdk";
+
+import {
+    claimPluginWebhookDeliveryV1, completePluginWebhookDeliveryV1,
+    failPluginWebhookDeliveryV1, renewPluginWebhookDeliveryV1,
+} from "@/app/plugins/webhooks/claimStore";
+import { ingestPluginWebhookV1 } from "@/app/plugins/webhooks/ingest";
+
+import { admitAutomationEventV1 } from "./automationEventAdmissionService";
+import { reportAutomationEventSourceStatusV1 } from "./automationEventSourceStatusService";
+import { readAutomationEventStoredDefinitionsV1 } from "./automationEventStoredDefinitionService";
+import { receiveLinearAutomationWebhook } from "../../../../../packages/plugins/linear/src/webhook";
+
+import { readDeclaredPackageAssetsV1 } from "@happier-dev/protocol/plugins/availability/packageAssetV1";
+
+import {
+    LINEAR_AUTOMATION_EVENT_REF,
+    LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION,
+    LINEAR_AUTOMATION_WEBHOOK_ID,
+} from "../../../../../packages/plugins/linear/src/automationEvents";
+import { LINEAR_ACTIONS, LINEAR_SERVICE_ID } from "../../../../../packages/plugins/linear/src/contracts";
+import { PLUGIN_MANIFEST as LINEAR_MANIFEST } from "../../../../../packages/plugins/linear/src/manifest";
 
 import {
     createAutomation,
@@ -153,8 +177,12 @@ function releaseFacts(params: Readonly<{ supportsDurablePush: boolean }>) {
     });
 }
 
-async function seedAccount(options: Readonly<{ supportsDurablePush?: boolean }> = {}) {
-    const release = releaseFacts({ supportsDurablePush: options.supportsDurablePush !== false });
+async function seedAccount(options: Readonly<{
+    supportsDurablePush?: boolean;
+    release?: ReturnType<typeof releaseFacts>;
+}> = {}) {
+    const release = options.release ?? releaseFacts({ supportsDurablePush: options.supportsDurablePush !== false });
+    const { pluginId, version } = release.ref;
     const account = await db.account.create({
         data: { encryptionMode: "plain" },
         select: { id: true, seq: true },
@@ -173,8 +201,8 @@ async function seedAccount(options: Readonly<{ supportsDurablePush?: boolean }> 
     await db.accountPluginIntent.create({
         data: {
             accountId: account.id,
-            pluginId: PLUGIN_ID,
-            desiredVersion: PLUGIN_VERSION,
+            pluginId,
+            desiredVersion: version,
             enabled: true,
             writableCollections: [],
         },
@@ -182,8 +210,8 @@ async function seedAccount(options: Readonly<{ supportsDurablePush?: boolean }> 
     await db.accountPluginRelease.create({
         data: {
             accountId: account.id,
-            pluginId: PLUGIN_ID,
-            version: PLUGIN_VERSION,
+            pluginId,
+            version,
             archiveDigestSha256: release.archiveDigestSha256,
             normalizedManifest: release.normalizedManifest,
             collectionContracts: [],
@@ -197,8 +225,8 @@ async function seedAccount(options: Readonly<{ supportsDurablePush?: boolean }> 
             serverIdentityId: SERVER_IDENTITY_ID,
             machineId: MACHINE_ID,
             materializationId: MATERIALIZATION_ID,
-            pluginId: PLUGIN_ID,
-            version: PLUGIN_VERSION,
+            pluginId,
+            version,
             sourceClass: "registryPackage",
             portableRelease: true,
             archiveDigestSha256: release.archiveDigestSha256,
@@ -477,6 +505,173 @@ describe("Automation durable-push authoring", () => {
             expect(response.json()).toEqual({ error: "event_contribution_not_current" });
         });
         expect(await db.automation.findUnique({ where: { id: automationId } })).toBeNull();
+    });
+
+    it("requires an assignee on saved Linear assignments and admits a signed assignment once", async () => {
+        const { id: pluginId, version } = LINEAR_MANIFEST;
+        const baseRelease = releaseFacts({ supportsDurablePush: true });
+        const account = await seedAccount({
+            release: normalizePluginReleaseFactsV1({
+                ...baseRelease, ref: { pluginId, version }, normalizedManifest: LINEAR_MANIFEST,
+                packageAssetArchive: {
+                    ...baseRelease.packageAssetArchive,
+                    resources: readDeclaredPackageAssetsV1(LINEAR_MANIFEST)!.map(asset => ({
+                        ...asset, byteSize: 1, digestSha256: baseRelease.archiveDigestSha256,
+                    })),
+                },
+            }),
+        });
+        const materialization = { ...MATERIALIZATION_REF, pluginId };
+        const webhookContribution = { pluginId, localId: LINEAR_AUTOMATION_WEBHOOK_ID };
+        const teamId = randomUUID();
+        const assigneeId = randomUUID();
+        const allowedActorId = randomUUID();
+        const sourceConfig = {
+            v: 1, teamId, teamName: "Engineering", teamKey: "ENG", mentionHandle: "@happier",
+            credentialRef: { service: { pluginId, localId: LINEAR_SERVICE_ID }, accountId: "linear-account" },
+            webhookRoutingPolicy: { kind: "linearActorAllowListV1" as const, allowedSenderIds: [allowedActorId] },
+        };
+        async function save(kind: Parameters<typeof LINEAR_AUTOMATION_EVENT_REF>[0], assignee?: string) {
+            const sourceInstanceId = `linear:team:${teamId}:${randomUUID()}`;
+            const setup = { kind: "accountEndpointV1", credential: "serverGenerated",
+                routingPolicy: sourceConfig.webhookRoutingPolicy } as const;
+            const endpoint = await ensurePluginWebhookEndpointV1({
+                accountId: account.id,
+                input: PluginWebhookEndpointEnsureInputV1Schema.parse({
+                    webhookContribution, targetMaterialization: materialization,
+                    sourceInstanceId, setup, idempotencyKey: randomUUID(),
+                }),
+                contribution: { ...webhookContribution, handlerActionLocalId: LINEAR_ACTIONS.automationWebhook,
+                    verifierKind: "linear_hmac_sha256_v1", routingKind: "accountEndpoint" },
+                target: { ...RESOLVED_TARGET, materialization, pluginVersion: version },
+                publicBaseUrl: "https://happier.example",
+            });
+            const automationId = randomUUID();
+            const created = await createAutomation({
+                accountId: account.id,
+                input: {
+                    automationId, name: "Linear webhook", description: null, enabled: true,
+                    triggers: [triggerInput({
+                        ...pushTrigger({ webhookEndpointId: endpoint.webhookEndpointId }),
+                        eventRef: LINEAR_AUTOMATION_EVENT_REF(kind), sourceInstanceId,
+                        sourceContractVersion: LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION,
+                        sourceConfig: assignee === undefined ? sourceConfig : { ...sourceConfig, assigneeId: assignee },
+                        observationTransport: { kind: "durablePush", webhookEndpointId: endpoint.webhookEndpointId,
+                            endpointMaterializationRef: materialization, webhookRoutingSourceInstanceId: sourceInstanceId,
+                            setup },
+                    })],
+                    executionRecipe: executionRecipe(1),
+                    assignments: [{ machineId: MACHINE_ID }],
+                },
+            });
+            return { automationId, endpoint, triggers: created.triggers };
+        }
+
+        const assignment = await save("issueAssigned", assigneeId);
+        expect(assignment.triggers).toEqual([
+            expect.objectContaining({ eventLocalId: LINEAR_AUTOMATION_EVENT_REF("issueAssigned").localId }),
+        ]);
+        expect((await save("commentMentioned")).triggers).toEqual([
+            expect.objectContaining({ eventLocalId: LINEAR_AUTOMATION_EVENT_REF("commentMentioned").localId }),
+        ]);
+        await expect(save("issueAssigned")).rejects.toThrow(
+            new AutomationValidationError("Automation Event source configuration does not match its declaration"),
+        );
+
+        const signingSecret = assignment.endpoint.oneTimeGeneratedSecret;
+        if (!signingSecret) throw new Error("Missing Linear signing secret");
+        const rawBody = Buffer.from(JSON.stringify({
+            type: "Issue", action: "update", webhookTimestamp: Date.now(),
+            actor: { type: "user", id: allowedActorId },
+            data: { id: randomUUID(), identifier: "ENG-1", title: "Assigned issue",
+                url: "https://linear.app/example/issue/ENG-1", teamId, assigneeId },
+            updatedFrom: { assigneeId: null },
+        }));
+        const providerDeliveryId = randomUUID();
+        const deliver = () => ingestPluginWebhookV1({
+            opaqueRouteId: new URL(assignment.endpoint.publicUrl).pathname.split("/").at(-1)!,
+            rawBody,
+            headers: { "content-type": "application/json", "linear-event": "Issue",
+                "linear-delivery": providerDeliveryId,
+                "linear-signature": createHmac("sha256", signingSecret).update(rawBody).digest("hex") },
+        });
+        const delivered = await deliver();
+        expect(delivered).toMatchObject({ kind: "accepted", duplicate: false });
+        const machine = { machineId: MACHINE_ID, machineInstallationId: MACHINE_INSTALLATION_ID };
+        const claim = await claimPluginWebhookDeliveryV1({ accountId: account.id, machine });
+        if (claim.kind !== "delivery") throw new Error("Expected the signed Linear delivery");
+        expect(claim.endpoint.webhookEndpointId).toBe(assignment.endpoint.webhookEndpointId);
+
+        const [worker, definitions, event] = await Promise.all([
+            import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/webhooks/webhookDeliveryWorker.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/webhooks/webhookDeliveryWorker")>,
+            import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/automations/automationEventAdoptedDefinitionSetHost.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/automations/automationEventAdoptedDefinitionSetHost")>,
+            import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/automations/automationEventActionExecutor.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/automations/automationEventActionExecutor")>,
+        ]);
+        const credentials = { token: "composed-daemon", encryption: null };
+        const signal = new AbortController().signal;
+        const occurrenceId = "linear-composed-occurrence";
+        const sourceCustody = { kind: "account_release", pluginId, version, archiveDigestSha256: baseRelease.archiveDigestSha256 } as const;
+        const caller = { ...materialization, ...machine, sourceCustody };
+        const revalidateCaller = { revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true };
+        const adoptedEvents = definitions.createAutomationEventAdoptedDefinitionSetHostV1({
+            credentials, caller: materialization, occurrenceId, sourceCustody, transport: { kind: "durablePush" },
+            occurrenceSignal: signal, isOccurrenceCurrent: () => true, ...revalidateCaller,
+            resolveAccountEncryptionCurrentness: async () => {
+                const current = await db.account.findUniqueOrThrow({ where: { id: account.id } });
+                return { mode: "plain", version: current.seq, signingKeyFingerprint: null, contentKeyFingerprint: null,
+                    updatedAt: current.updatedAt.getTime(), recipientEnvelopeReadiness: { status: "available" } };
+            },
+            readStoredDefinitions: ({ input, webhookInvocationReference }) =>
+                readAutomationEventStoredDefinitionsV1({ accountId: account.id, caller, input, webhookInvocationReference }),
+        });
+        const executeEvent = event.createAutomationEventActionExecutor({
+            credentials, resolveAccountId: async () => account.id, ...revalidateCaller,
+            resolveAdoptedDefinitionSet: (_caller, _occurrence, transport) => transport.kind === "durablePush" ? adoptedEvents : null,
+            transport: { async execute(actionId, request) {
+                if (actionId === "automation.event.admit") {
+                    return await admitAutomationEventV1({ accountId: account.id, caller, request });
+                }
+                if (actionId === "automation.event.source.status.report" && "input" in request) {
+                    return await reportAutomationEventSourceStatusV1({ accountId: account.id, caller, input: request.input });
+                }
+                throw new Error(`Unexpected Automation Event transport Action ${actionId}`);
+            } },
+        });
+        const execute = async (actionId: string, input: unknown) => {
+            const result = await executeEvent({ actionId, input, caller: {
+                kind: "plugin", pluginId, contributionLocalId: LINEAR_ACTIONS.automationWebhook,
+                occurrenceId, sourceCustody, materialization,
+            } });
+            if (isActionExecuteFailure(result)) throw createActionExecuteFailureError(result);
+            return result;
+        };
+        let handled: Awaited<ReturnType<typeof receiveLinearAutomationWebhook>> | undefined;
+        const settled = await worker.processClaimedPluginWebhookDeliveryV1({
+            claim, credentials, signal,
+            transport: {
+                renew: input => renewPluginWebhookDeliveryV1({ accountId: account.id, ...input }),
+                complete: ({ result, ...input }) => completePluginWebhookDeliveryV1({
+                    accountId: account.id, ...input, disposition: result.disposition,
+                }),
+                fail: input => failPluginWebhookDeliveryV1({ accountId: account.id, ...input }),
+            },
+            execute: async (_actionId, input, options) => {
+                await options?.beforeHandlerInvocation();
+                handled = await receiveLinearAutomationWebhook(input, {
+                    plugin: { id: pluginId, version }, surface: "plugin", signal: options?.signal ?? signal,
+                    caller: { kind: "host", domain: "ingress", originSurface: "webhook",
+                        contribution: { id: webhookContribution.localId, qualifiedId: `${pluginId}/${webhookContribution.localId}` } },
+                    services: { actions: { execute } },
+                } as unknown as PluginInvocationContext);
+                return handled;
+            },
+        });
+        expect(handled).toEqual({ kind: "settled", disposition: "accepted" });
+        expect(settled).toMatchObject({ kind: "settled" });
+        await expect(deliver()).resolves.toMatchObject({ kind: "accepted", duplicate: true, deliveryId: claim.deliveryId });
+        await expect(db.automationRun.findMany({ where: { automationId: assignment.automationId } })).resolves.toEqual([
+            expect.objectContaining({ causeEventLocalId: LINEAR_AUTOMATION_EVENT_REF("issueAssigned").localId }),
+        ]);
     });
 
     it("persists a durable-push trigger only through the shared correspondence owner", async () => {

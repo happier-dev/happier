@@ -638,6 +638,40 @@ describe('Plugin Event Automation setup orchestration', () => {
         expect(params.dispatch).not.toHaveBeenCalled();
     });
 
+    it('marks the assignee required in the Linear assignment setup form', async () => {
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/linear/src/manifest');
+        const { LINEAR_AUTOMATION_EVENT_REF } = await import('../../../../../../packages/plugins/linear/src/automationEvents');
+        const eventRef = LINEAR_AUTOMATION_EVENT_REF('issueAssigned');
+        const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!admitted.ok) throw new Error('Invalid Linear plugin manifest');
+        const declared = admitted.manifest.contributes.events.find(candidate => candidate.id === eventRef.localId);
+        if (declared?.kind !== 'event' || !declared.automation) throw new Error('Expected the Linear assignment source');
+        const setupRef = declared.automation.source.setupActionRef;
+        const declaration = admitted.manifest.contributes.actions.find(action => action.id === setupRef.localId);
+        if (!declaration) throw new Error('Expected the Linear assignment setup Action');
+        const base = durablePushEligibleEvent();
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...base,
+            event: { ...base.event, id: `${eventRef.pluginId}/${eventRef.localId}`, identity: eventRef, automation: declared.automation },
+            setupAction: { ...base.setupAction, id: `${setupRef.pluginId}/${setupRef.localId}`, identity: setupRef,
+                inputSchema: declaration.inputSchema,
+                inputHints: normalizePluginActionInputHintsV2(declaration.inputHints, declaration.inputSchema) ?? null },
+        });
+        setupSchemas.set(event.setupAction.id, declaration.inputSchema);
+        const params = durablePushSetupParams(event);
+        let assigneeField: { required: boolean; visible: boolean } | undefined;
+        await expect(configurePluginEventAutomationSetup({
+            ...params,
+            observationTransport: 'durablePush',
+            resolveExecutionOrigin: () => executionOrigin(MATERIALIZATION_ID, eventRef.pluginId),
+            present: ({ form }) => {
+                assigneeField = form.getFields().find(field => field.path === 'assigneeId');
+                form.cancel();
+            },
+        })).resolves.toMatchObject({ kind: 'cancelled' });
+        expect(assigneeField).toMatchObject({ required: true, visible: true });
+    });
+
     it.each(['/srv/inbox', null])('chooses a watched folder in the Machine\'s own folder browser (%s)', async (chosen) => {
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/machine-services/src/manifest');
         const { FOLDER_FILE_ARRIVED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/plugins/events/machineServiceObservationV1');

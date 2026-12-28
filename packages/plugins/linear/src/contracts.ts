@@ -30,6 +30,7 @@ export const LINEAR_ACTIONS = {
   transition: 'linear/transition', comment: 'linear/comment',
   listScopeUnits: 'linear/list-scope-units',
   automationSetup: 'linear/automation-setup',
+  automationAssignmentSetup: 'linear/automation-assignment-setup',
   automationIssueRead: 'linear/automation-issue-read',
   automationWebhook: 'linear/automation-webhook',
 } as const;

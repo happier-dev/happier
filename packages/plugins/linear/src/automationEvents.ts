@@ -12,7 +12,7 @@ export const LINEAR_AUTOMATION_EVENT_IDS = Object.freeze({
 } as const);
 
 const uuid = defineProtocolString({ pattern: '^[0-9a-fA-F-]{36}$' });
-export const LinearAutomationSourceConfigSchema = defineProtocolObject({
+const linearAutomationSourceConfigFields = {
   v: defineProtocolLiteral(1),
   teamId: uuid,
   teamName: defineProtocolString({ minLength: 1 }),
@@ -21,15 +21,23 @@ export const LinearAutomationSourceConfigSchema = defineProtocolObject({
   mentionHandle: defineProtocolString({ minLength: 2, pattern: '^@[^\\s@]+$' }),
   assigneeId: uuid.optional(),
   webhookRoutingPolicy: defineProtocolJsonValue(),
+};
+export const LinearAutomationSourceConfigSchema = defineProtocolObject(linearAutomationSourceConfigFields, { policy: 'closed' });
+export const LinearAutomationAssignmentSourceConfigSchema = defineProtocolObject({
+  ...linearAutomationSourceConfigFields, assigneeId: uuid,
 }, { policy: 'closed' });
 export type LinearAutomationSourceConfig = ReturnType<typeof LinearAutomationSourceConfigSchema.parse>;
 
-export const LinearAutomationSetupInputSchema = defineProtocolObject({
+const linearAutomationSetupInputFields = {
   credentialRef: QualifiedConnectedAccountRefSchema,
   teamId: uuid,
   allowedActorIds: defineProtocolArray(uuid, { minItems: 1 }),
   mentionHandle: defineProtocolString({ minLength: 2, pattern: '^@[^\\s@]+$' }).optional(),
   assigneeId: uuid.optional(),
+};
+export const LinearAutomationSetupInputSchema = defineProtocolObject(linearAutomationSetupInputFields, { policy: 'closed' });
+export const LinearAutomationAssignmentSetupInputSchema = defineProtocolObject({
+  ...linearAutomationSetupInputFields, assigneeId: uuid,
 }, { policy: 'closed' });
 export const LinearWebhookIssueReadInputSchema = defineProtocolObject({
   credentialRef: QualifiedConnectedAccountRefSchema,
@@ -49,9 +57,11 @@ export const LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA = LinearWebhookIssueSchema.jsonSch
 const actor = { type: 'object', additionalProperties: false,
   properties: { id: nonempty, name: nonempty }, required: ['id'] } satisfies PluginJsonSchema;
 
+export const LINEAR_ISSUE_ASSIGNED_TITLE = { key: 'plugins.linear.text.linearIssueAssigned', fallback: 'Linear issue assigned' } as const;
+
 export const LINEAR_AUTOMATION_EVENT_CATALOG = Object.freeze([
   { kind: 'issueAssigned' as const, localId: LINEAR_AUTOMATION_EVENT_IDS.issueAssigned,
-    title: { key: 'plugins.linear.text.linearIssueAssigned', fallback: 'Linear issue assigned' }, description: { key: 'plugins.linear.text.anIssueWasAssignedToTheConfigured', fallback: 'An issue was assigned to the configured Linear user.' },
+    title: LINEAR_ISSUE_ASSIGNED_TITLE, description: { key: 'plugins.linear.text.anIssueWasAssignedToTheConfigured', fallback: 'An issue was assigned to the configured Linear user.' },
     payloadSchema: { type: 'object', additionalProperties: false, properties: { issue: LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA, actor },
       required: ['issue', 'actor'] } satisfies PluginJsonSchema },
   { kind: 'commentMentioned' as const, localId: LINEAR_AUTOMATION_EVENT_IDS.commentMentioned,
