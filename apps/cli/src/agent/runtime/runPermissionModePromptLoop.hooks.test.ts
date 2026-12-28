@@ -6,6 +6,10 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AgentSessionRuntimeEventSchema, type WorkerUpdateV1 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 
 import type { Metadata } from '@/api/types';
 import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -88,6 +92,61 @@ function createRuntime() {
     isProviderNativeCommand: vi.fn((_prompt: string) => false),
   };
 }
+
+it('returns a pending prompt with the no-eligible-member refusal when the daemon reports an empty pool', async () => {
+  const abort = new AbortController();
+  const startup = createDeferred<void>();
+  const queue = createModeQueue();
+  const runtime = createRuntime();
+  const localId = 'pending-after-key-removal';
+  let pending = true;
+  const observeProviderInputSettlement = vi.fn(async () => true);
+  const session = createMutableApiSessionClientFixture<Metadata>({
+    metadata: createTestMetadata(),
+    overrides: {
+      observeProviderInputSettlement,
+      materializeNextPendingMessageSafely: async () => {
+        if (!pending) return { type: 'no_pending' };
+        pending = false;
+        queue.pushImmediate({ text: 'Send this once the pool works', localId }, { permissionMode: 'default' });
+        return { type: 'materialized', localId, seq: null, content: null };
+      },
+    },
+  });
+  const consumer = createSessionProviderInputConsumer({
+    messageQueue: queue,
+    session: createSessionProviderInputConsumerSessionAdapter(session),
+  });
+  const rpc = new RpcHandlerManager({ scopePrefix: 'session', encryptionMode: 'plain', logger: () => {} });
+  registerSessionProviderInputAdmissionRpc({ consumer, rpcHandlerRegistrar: rpc });
+  await expect(rpc.handleRequest({
+    method: `session:${SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION}`,
+    params: { action: 'enforce', reason: 'group_unavailable', serviceId: 'cursor', groupId: 'pool' },
+  })).resolves.toMatchObject({ status: 'enforced' });
+  const loop = runPermissionModePromptLoop({
+    providerName: 'Cursor', agentMessageType: 'qwen', explicitPermissionMode: undefined,
+    session, messageQueue: queue, inputConsumer: consumer, runtime,
+    permissionHandler: { setPermissionMode() {}, reset() {} },
+    createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
+    messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted,
+    getAbortSignal: () => abort.signal, keepAlive() {}, setThinking() {}, sendReady() {},
+    currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
+    formatPromptErrorMessage: String, onStartupSettled: () => startup.resolve(), registerProviderAcceptedEffect() {},
+  });
+  try {
+    await startup.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+    expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'rejected_before_effect', localId, reason: 'provider_rejected_before_acceptance',
+      diagnostic: expect.objectContaining({ code: 'no_eligible_member' }),
+      retireLocalCustodyAfterDurableBlock: true,
+    }));
+  } finally {
+    abort.abort();
+    await loop;
+  }
+});
 
 function createPromptFailureObserver() {
   type OnPromptFailure = NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>;

@@ -40,10 +40,7 @@ import {
   initializePermissionModeStateSync,
 } from '@/agent/runtime/permissions/modeStateSync';
 import type { AdmittedPermissionModeMetadata } from '@/agent/runtime/permissions/modeFromMetadata';
-import {
-  createSessionProviderInputConsumerSessionAdapter,
-  waitForNextPermissionModeMessage,
-} from '@/agent/runtime/waitForNextPermissionModeMessage';
+import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import type {
   PermissionModeQueuedPrompt,
@@ -105,6 +102,7 @@ import { SESSION_MODEL_UNCONFIRMED_DIAGNOSTIC } from '@/providers/sessions/sessi
 import type { HostedSessionModelTransitionResult, RunPromptWithActiveModelSelection, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 export { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 export type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
@@ -296,6 +294,12 @@ type PreTurnFailure = Readonly<{
   reason?: SessionProviderInputRejectedBeforeEffectReason;
   diagnostic?: AgentRuntimeDiagnosticDataV1;
 }>;
+
+const emptyConnectedAccountPoolFailure: PreTurnFailure = {
+  code: 'no_eligible_member',
+  message: readSessionStartupFailurePreview('no_eligible_member') ?? 'no_eligible_member',
+  retryable: false,
+};
 
 class PreTurnPromptFailure extends Error {
   /** A closed Provider refusal, read by the runtime-issue owner for its recovery. */
@@ -1081,12 +1085,11 @@ export async function runPermissionModePromptLoop(opts: {
     const waitForNextQueuedPermissionModeMessage = async (): Promise<
       MessageBatch<QueuedPermissionModeMessage['mode'], PermissionModeQueuedPrompt> | null
     > => {
-      const next = await waitForNextPermissionModeMessage({
-        messageQueue: opts.messageQueue,
+      const next = await inputConsumer.waitForNextInput({
+        takeInputForGroupRefusal: true,
         readQueuedFollowWakeLocalIds: () => readFollowWakeQueuePrefix(opts.messageQueue.readDispatchableMessages())
           .map(follow => follow.localInputId),
         abortSignal: opts.getAbortSignal(),
-        session: opts.session,
         beforeCollectQueuedBatch: async () => {
           // The metadata wake is armed by the input consumer before this callback runs. Re-read
           // the already-projected snapshot here so an update that landed during post-turn
@@ -1105,8 +1108,6 @@ export async function runPermissionModePromptLoop(opts: {
           syncOverridesFromMetadata();
           await flushIdleOverrides();
         },
-        pendingQueueDeliveryTiming: opts.pendingQueueDeliveryTiming,
-        inputConsumer,
       });
       if (!next) return null;
       const companions = readFollowWakeQueuePrefix(opts.messageQueue.readDispatchableMessages(), next.message);
@@ -1179,6 +1180,12 @@ export async function runPermissionModePromptLoop(opts: {
     };
     if (inputAbortSignal.aborted) {
       await settleStoppedInput(message);
+      continue;
+    }
+    const admission = inputConsumer.readProviderInputAdmission();
+    if (admission.kind === 'action_required' && admission.reason === 'group_unavailable' && !message.message.hostContextOnly) {
+      await observePreTurnFailureSettlement({ session: opts.session, message: message.message, error: emptyConnectedAccountPoolFailure });
+      await opts.sendReady();
       continue;
     }
     turnInFlight = true;
@@ -1455,6 +1462,7 @@ export async function runPermissionModePromptLoop(opts: {
         return (
           await inputConsumer.runProviderInputDispatch({
             abortSignal: inputAbortSignal,
+            onGroupUnavailable: () => { throw new PreTurnPromptFailure(emptyConnectedAccountPoolFailure); },
             dispatch,
           })
         ).status;

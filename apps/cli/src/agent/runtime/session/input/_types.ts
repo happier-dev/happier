@@ -90,6 +90,8 @@ export type ActiveTurnPendingPumpOptions = Omit<DrainPendingOptions, 'abortSigna
 
 export type WaitForNextProviderInputOptions = Readonly<{
   abortSignal: AbortSignal;
+  /** The prompt loop can take user input to settle a refusal while the pool is unavailable. */
+  takeInputForGroupRefusal?: boolean;
   beforeCollectQueuedBatch?: (() => void | Promise<void>) | null;
   readQueuedFollowWakeLocalIds?: () => readonly string[];
   beforePendingMaterialize?: (() => boolean | Promise<boolean>) | null;
@@ -119,6 +121,7 @@ export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
   waitUntilProviderInputAdmitted: (opts: { abortSignal: AbortSignal }) => Promise<boolean>;
   runProviderInputDispatch: <Value>(opts: Readonly<{
     abortSignal: AbortSignal;
+    onGroupUnavailable?: () => never;
     dispatch: () => Promise<Value>;
   }>) => Promise<
     | Readonly<{ status: 'dispatched'; value: Value }>

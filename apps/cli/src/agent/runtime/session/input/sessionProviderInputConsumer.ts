@@ -107,7 +107,8 @@ export function createSessionProviderPendingDrainAdapter(
 
 type WaitForNextInputOptions<Mode, Message> = SessionProviderInputConsumerOptions<Mode, Message> & {
   abortSignal: AbortSignal;
-  waitUntilAdmitted: (abortSignal: AbortSignal) => Promise<boolean>;
+  waitUntilInputCanBeTaken: (abortSignal: AbortSignal) => Promise<boolean>;
+  canTakeInput: () => boolean;
   waitForAdmissionChange: (abortSignal: AbortSignal) => Promise<boolean>;
   takeReservedBatch: () => MessageBatch<Mode, Message> | null;
   takeDeferredContextOnlyBatch: () => MessageBatch<Mode, Message> | null;
@@ -369,8 +370,8 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     });
   };
 
-  const waitUntilAdmitted = async (abortSignal: AbortSignal): Promise<boolean> => {
-    while (readAdmission()) {
+  const waitUntil = async (isReady: () => boolean, abortSignal: AbortSignal): Promise<boolean> => {
+    while (!isReady()) {
       if (!await waitForAdmissionChange(abortSignal)) return false;
     }
     return true;
@@ -417,14 +418,17 @@ export function createSessionProviderInputConsumer<Mode, Message>(
 
   const runProviderInputDispatch = async <Value>(dispatchOpts: Readonly<{
     abortSignal: AbortSignal;
+    onGroupUnavailable?: () => never;
     dispatch: () => Promise<Value>;
   }>): Promise<Readonly<{ status: 'dispatched'; value: Value }> | Readonly<{ status: 'cancelled' }>> => {
     while (true) {
       if (dispatchOpts.abortSignal.aborted) {
         return { status: 'cancelled' };
       }
-      if (readAdmission()) {
-        if (!await waitUntilAdmitted(dispatchOpts.abortSignal)) {
+      const admission = readAdmission();
+      if (admission) {
+        if (admission.reason === 'group_unavailable') dispatchOpts.onGroupUnavailable?.();
+        if (!await waitForAdmissionChange(dispatchOpts.abortSignal)) {
           return { status: 'cancelled' };
         }
         continue;
@@ -662,7 +666,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       return readAdmission() ?? { kind: 'admitted' };
     },
     async waitUntilProviderInputAdmitted(waitOpts) {
-      return await waitUntilAdmitted(waitOpts.abortSignal);
+      return await waitUntil(() => readAdmission() === null, waitOpts.abortSignal);
     },
     runProviderInputDispatch,
     runProviderInputDispatchFromAdmission,
@@ -679,11 +683,16 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         if (!canStart || waitOpts.abortSignal.aborted) {
           return null;
         }
+        const canTakeInput = () => {
+          const admission = readAdmission();
+          return admission === null || (waitOpts.takeInputForGroupRefusal === true && admission.reason === 'group_unavailable');
+        };
         const batch = await waitForNextInput({
           ...opts,
           ...waitOpts,
           abortSignal: waitOpts.abortSignal,
-          waitUntilAdmitted,
+          canTakeInput,
+          waitUntilInputCanBeTaken: signal => waitUntil(canTakeInput, signal),
           waitForAdmissionChange,
           takeReservedBatch: () => {
             const batch = reservedBatch;
@@ -871,13 +880,14 @@ async function waitForNextInput<Mode, Message>(
         metadataWaitRetryBackoffMs,
       });
       const pendingInput = opts.session.hasPendingProviderInput?.();
+      const canTakeContext = !pendingInput && opts.isAdmitted();
       // Context changes retained behind Pending custody must be read once it drains.
-      if (pendingInput) contextOnlyNeedsRead = true;
+      if (!canTakeContext) contextOnlyNeedsRead = true;
       const contextOnlyWake =
         // Context sources can remain ready until taken. Pending custody prevents
         // taking them below, so arm only queue/metadata/admission wakes until
         // Pending changes; otherwise the same retained wake spins this runner.
-        pendingInput ? undefined
+        !canTakeContext ? undefined
           : opts.waitForContextOnlyInputChange?.(controller.signal)
             .then(changed => {
               if (changed) contextOnlyNeedsRead = true;
@@ -896,7 +906,7 @@ async function waitForNextInput<Mode, Message>(
       });
 
       if (opts.abortSignal.aborted) return null;
-      if (!await opts.waitUntilAdmitted(opts.abortSignal)) return null;
+      if (!await opts.waitUntilInputCanBeTaken(opts.abortSignal)) return null;
       const reservedBatch = opts.takeReservedBatch();
       if (reservedBatch) {
         controller.abort('sessionProviderInputConsumer-reserved');
@@ -921,11 +931,10 @@ async function waitForNextInput<Mode, Message>(
 
       // A taken context-only item is retained outside the user queue, after both
       // direct and Pending input have had the opportunity to run.
-      let contextOnlyBatch = opts.session.hasPendingProviderInput?.()
-        ? null
-        : opts.takeDeferredContextOnlyBatch();
+      const canTakeContextNow = opts.isAdmitted() && !opts.session.hasPendingProviderInput?.();
+      let contextOnlyBatch = canTakeContextNow ? opts.takeDeferredContextOnlyBatch() : null;
       if (!contextOnlyBatch
-        && !opts.session.hasPendingProviderInput?.()
+        && canTakeContextNow
         && !opts.hasDeferredContextOnlyBatch()
         && (contextOnlyNeedsRead || !opts.waitForContextOnlyInputChange)
         && opts.prepareContextOnlyInput) {
@@ -959,7 +968,7 @@ async function waitForNextInput<Mode, Message>(
       if (
         opts.messageQueue.size() > 0
         || opts.readPassSequence() !== passSequence
-        || !opts.isAdmitted()
+        || !opts.canTakeInput()
       ) {
         controller.abort('sessionProviderInputConsumer-dirty-pass');
         continue;
@@ -1035,7 +1044,7 @@ async function returnBatch<Mode, Message>(
   // Keep dequeued input in local custody across metadata and admission waits,
   // so concurrent Pending drains cannot overtake an interrupted batch.
   opts.reserveBatch(batch);
-  if (!await opts.waitUntilAdmitted(opts.abortSignal)) {
+  if (!await opts.waitUntilInputCanBeTaken(opts.abortSignal)) {
     return null;
   }
   if (refreshBeforeReturn) {
@@ -1044,7 +1053,7 @@ async function returnBatch<Mode, Message>(
   if (opts.abortSignal.aborted) {
     return null;
   }
-  if (!await opts.waitUntilAdmitted(opts.abortSignal)) {
+  if (!await opts.waitUntilInputCanBeTaken(opts.abortSignal)) {
     return null;
   }
   return opts.takeReservedBatch();
@@ -1103,12 +1112,12 @@ async function materializePendingMessage<Mode, Message>(
       const currentIds = opts.readQueuedFollowWakeLocalIds?.();
       return retainedFollowWakeLocalIds.some((localId, index) => currentIds?.[index] !== localId);
     };
-    if (opts.abortSignal.aborted || !opts.isAdmitted() || hasPredecessor()) return null;
+    if (opts.abortSignal.aborted || !opts.canTakeInput() || hasPredecessor()) return null;
     if (isSessionPendingDrainBlocked(opts.session)) return null;
     if ((await (opts.beforePendingMaterialize?.() ?? true)) !== true) return null;
-    if (!opts.isAdmitted() || hasPredecessor()) return null;
+    if (!opts.canTakeInput() || hasPredecessor()) return null;
     if ((await reconcilePendingProviderInputCustodyBeforeMaterialization(opts.session, retainedFollowWakeLocalIds)) !== true) return null;
-    if (opts.abortSignal.aborted || !opts.isAdmitted() || hasPredecessor()) return null;
+    if (opts.abortSignal.aborted || !opts.canTakeInput() || hasPredecessor()) return null;
 
     let result: MaterializeNextPendingResult;
     const reconcileWhenEmpty = opts.reconcileWhenEmpty ?? 'throttled';
