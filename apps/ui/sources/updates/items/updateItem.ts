@@ -72,11 +72,17 @@ export type UpdateItem = Readonly<{
     alreadyCurrent?: boolean;
 }>;
 
-/** Counted by the pill and included in "Update all": a supported, authorized update for a newer version. */
+/** Counted by the pill: a supported, authorized update for a newer version. */
 export function isUpdateItemActionable(item: UpdateItem): boolean {
     return (item.state === 'available' || item.state === 'required')
         && item.action.kind === 'run'
         && !item.skipped;
+}
+
+/** Included in "Update all". An app that opens its store or reloads stays on its own row: that is the person's step. */
+export function isUpdateItemBatchEligible(item: UpdateItem): boolean {
+    return isUpdateItemActionable(item)
+        && (item.subject.kind !== 'app' || (item.action.kind === 'run' && item.action.verb === 'update'));
 }
 
 /** A manual action can also be shown when there is no confirmed newer release. */

@@ -43,7 +43,7 @@ export function describeUpdatesHeader(
         };
     }
     if (facts.checking) return { ...base, title: t('updates.summary.checking'), meta: checked };
-    const showUpdateAll = summary.actionableCount >= 2;
+    const showUpdateAll = summary.batchCount >= 2;
     switch (summary.phase) {
         case 'required':
             return { ...base, title: t('updates.summary.required'), meta: checked, showUpdateAll };

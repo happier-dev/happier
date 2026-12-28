@@ -16,7 +16,7 @@ import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/dom
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { HappyError } from '@/utils/errors/errors';
 import type { UpdatesGroup } from './buildMachineUpdateGroups';
-import { isUpdateItemActionable, type UpdateItem } from './items/updateItem';
+import { isUpdateItemBatchEligible, type UpdateItem } from './items/updateItem';
 import { observeManagedCliUpdate, observeRemoteCliUpdate, readUpdateBatch, runUpdateBatch, stopUpdateBatch } from './machineUpdateRuns';
 
 export type UpdatesActionOwner = Readonly<{
@@ -154,7 +154,7 @@ export function createUpdatesAction(
                     itemId: item.id, title: item.title, subject: item.subject, state: item.state,
                     currentVersion: item.currentVersion, latestVersion: item.latestVersion,
                     managedBy: item.managedBy, action: item.action.kind === 'run' ? item.action.verb : null,
-                    batchEligible: isUpdateItemActionable(item),
+                    batchEligible: isUpdateItemBatchEligible(item),
                     capabilityId: item.subject.kind === 'installable' ? (() => {
                         const key = item.subject.key;
                         return installables.find(entry => entry.key === key)?.capabilityId ?? null;
@@ -190,7 +190,7 @@ export function createUpdatesAction(
             const items: UpdateItem[] = [];
             for (const itemId of request.itemIds) {
                 const candidate = candidates.get(itemId);
-                if (!candidate || !isUpdateItemActionable(candidate.item)) return unavailable();
+                if (!candidate || !isUpdateItemBatchEligible(candidate.item)) return unavailable();
                 items.push(candidate.item);
             }
             // Reuse the batch's custody, overlap checks, Stop intent and per-machine order.

@@ -17,7 +17,7 @@ import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachabilit
 import { useActiveSessionMachineIds } from '@/sync/store/sessionActiveMachineHooks';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { registerUpdatesActionOwner, type UpdatesActionOwner } from './updatesActionRuntime';
-import { isUpdateItemActionable } from './items/updateItem';
+import { isUpdateItemBatchEligible } from './items/updateItem';
 import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
@@ -187,11 +187,11 @@ export function useUpdatesContentModel(options: Readonly<{
 
     const { batch } = useUpdateBatch(updateScope, allItems, executeItem);
     const updateAll = React.useCallback(async () => {
-        const itemIds = allItems.filter(isUpdateItemActionable).map(item => item.id);
+        const itemIds = allItems.filter(isUpdateItemBatchEligible).map(item => item.id);
         if (itemIds.length) await executeAction('updates.batch.start', { groupId: null, itemIds });
     }, [allItems, executeAction]);
     const updateGroup = React.useCallback(async (group: UpdatesGroup) => {
-        const itemIds = group.items.filter(isUpdateItemActionable).map(item => item.id);
+        const itemIds = group.items.filter(isUpdateItemBatchEligible).map(item => item.id);
         if (itemIds.length) await executeAction('updates.batch.start', { groupId: group.id, itemIds });
     }, [executeAction]);
     const stopAfterCurrent = React.useCallback(() => { void executeAction('updates.batch.stop', {}); }, [executeAction]);

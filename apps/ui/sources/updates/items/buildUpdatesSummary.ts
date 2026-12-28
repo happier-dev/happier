@@ -1,4 +1,4 @@
-import { isManualUpdateItemAvailable, isUpdateItemActionable, type UpdateItem } from './updateItem';
+import { isManualUpdateItemAvailable, isUpdateItemActionable, isUpdateItemBatchEligible, type UpdateItem } from './updateItem';
 
 /**
  * What the always-mounted entries (sidebar pill, collapsed rail, phone header, Settings row, tray)
@@ -22,6 +22,8 @@ export type UpdatesSummaryStatus = UpdatesSummaryPhase | 'upToDate' | 'unknown' 
 
 export type UpdatesSummary = Readonly<{
     actionableCount: number;
+    /** Of those, what "Update all" runs. */
+    batchCount: number;
     /** Newer versions Happier can't install because the person installed the tool themselves. */
     manualCount: number;
     /** Rows whose last attempt did not finish (each offers Retry where its executor can). */
@@ -91,7 +93,7 @@ export function buildUpdatesSummary(
                     : offline
                         ? 'offline'
                         : 'upToDate';
-    return { actionableCount, manualCount, failedCount, runningCount, phase, status, visible: phase !== 'none' };
+    return { actionableCount, batchCount: planUpdateAll(items).total, manualCount, failedCount, runningCount, phase, status, visible: phase !== 'none' };
 }
 
 const SUBJECT_ORDER: Readonly<Record<UpdateItem['subject']['kind'], number>> = {
@@ -115,7 +117,7 @@ export function planUpdateAll(items: readonly UpdateItem[]): UpdateAllPlan {
     const byMachine = new Map<string, UpdateItem[]>();
     let appItemId: string | null = null;
     for (const item of items) {
-        if (!isUpdateItemActionable(item)) continue;
+        if (!isUpdateItemBatchEligible(item)) continue;
         if (item.subject.kind === 'app' || item.machineId == null) {
             appItemId = item.id;
             continue;

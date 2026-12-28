@@ -88,8 +88,8 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key: string) => key });
 });
 
-const NONE: UpdatesSummary = { actionableCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'none', status: 'upToDate', visible: false };
-const TWO: UpdatesSummary = { actionableCount: 2, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'available', status: 'available', visible: true };
+const NONE: UpdatesSummary = { actionableCount: 0, batchCount: 0, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'none', status: 'upToDate', visible: false };
+const TWO: UpdatesSummary = { actionableCount: 2, batchCount: 2, manualCount: 0, failedCount: 0, runningCount: 0, phase: 'available', status: 'available', visible: true };
 const initialStorageState = storage.getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
@@ -198,7 +198,7 @@ describe('UpdatesPopoverButton', () => {
     });
 
     it('the sidebar entry is a compact mark with a count; its sentence is the accessible name and the tooltip', async () => {
-        const FAILED: UpdatesSummary = { actionableCount: 0, manualCount: 0, failedCount: 3, runningCount: 0, phase: 'failed', status: 'failed', visible: true };
+        const FAILED: UpdatesSummary = { actionableCount: 0, batchCount: 0, manualCount: 0, failedCount: 3, runningCount: 0, phase: 'failed', status: 'failed', visible: true };
         const screen = await renderScreen(<UpdatesPopoverButton summary={FAILED} variant="pill" testID="pill" />);
         const pill = screen.findByTestId('pill');
         expect(pill?.props.accessibilityLabel).toBe('updates.a11y.pillFailed');
@@ -276,7 +276,7 @@ describe('UpdatesPopoverButton', () => {
             managedBy: 'happier', action: { kind: 'run', verb: 'update' }, failure: null, skipped: false,
         } as const;
         const model: UpdatesContentModel = {
-            summary: { ...TWO, actionableCount: 1 },
+            summary: { ...TWO, actionableCount: 1, batchCount: 1 },
             groups: [{ id: 'this-computer', kind: 'thisComputer', machineName: 'local', machineId: 'unrelated-group-id', online: true, lastSeenAt: null, items: [item] }],
             checkedAt: null, uncheckedMachineCount: 0, sessionsRunningOn: new Set(['local']),
             runItem: async () => {}, updateGroup: async () => {}, updateAll: async () => {}, stopAfterCurrent: () => {}, batch: null,

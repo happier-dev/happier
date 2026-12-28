@@ -4,6 +4,7 @@ import { isSameUpdatesSummary, type UpdatesSummary } from './items/buildUpdatesS
 
 export const NOTHING_TO_SHOW: UpdatesSummary = {
     actionableCount: 0,
+    batchCount: 0,
     manualCount: 0,
     failedCount: 0,
     runningCount: 0,

@@ -103,7 +103,7 @@ export async function runUpdateBatch(
             (async () => {
                 const appItem = plan.appItemId ? byId.get(plan.appItemId) : undefined;
                 if (!appItem || shouldStop()) return;
-                if (appItem.action.kind === 'run' && appItem.action.verb === 'update') await executeItem(appItem);
+                await executeItem(appItem);
                 settle();
             })(),
         ]);

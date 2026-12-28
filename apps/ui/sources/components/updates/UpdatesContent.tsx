@@ -240,7 +240,7 @@ export const UpdatesContent = React.memo(function UpdatesContent(props: Readonly
     const screenFocused = useOptionalScreenIsFocused() !== false;
     const compact = presentation === 'popover';
     // Only one filled button is the primary: when "Update all" shows, row buttons are secondary.
-    const secondaryActions = model.summary.actionableCount >= 2 && !model.batch;
+    const secondaryActions = model.summary.batchCount >= 2 && !model.batch;
     // The calm empty state only when every row proved it is current (the header's own decision).
     const pageGroups = React.useMemo(() => partitionUpdatesPageGroups(model.groups), [model.groups]);
     const storeHost = useStoreUpdateRowHost(model.storeRows);

@@ -1,7 +1,6 @@
 import { t } from '@/text';
 import { partitionMachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
 import { isStoreUpdateActionable } from '@/components/store/updates/storeUpdatesModel';
-import { planUpdateAll } from '@/updates/items/buildUpdatesSummary';
 import { isManualUpdateItemAvailable, isUpdateItemActionable, type UpdateItem } from '@/updates/items/updateItem';
 import type { UpdatesGroup } from '@/updates/useUpdatesContentModel';
 import { formatLastSeen as formatLastSeenDefault } from '@/utils/sessions/sessionUtils';
@@ -44,7 +43,7 @@ function runnableAction(item: UpdateItem): UpdatesGroupRowAction | null {
 /**
  * The Updates popover's one row per machine (and one for this app): its name, one status line and
  * at most one action. Every fact is the updates owner's (`UpdatesGroup`, `describeUpdateItem`,
- * `planUpdateAll`); this only chooses what one line says. Precedence follows what the person can do
+ * `isUpdateItemActionable`); this only chooses what one line says. Precedence follows what the person can do
  * next: offline (nothing), in flight (wait), failed (retry), waiting updates (update), ready
  * (restart), then quiet states.
  */
@@ -94,11 +93,10 @@ export function describeUpdatesGroupRow(
         };
     }
 
-    const plan = planUpdateAll(group.items);
+    const waiting = group.items.filter(isUpdateItemActionable);
     // Store items on this Machine wait too; each opens its owner's review, so they count here but Update all never runs them.
     const storeWaiting = group.storeItems?.filter(isStoreUpdateActionable).length ?? 0;
-    if (plan.total > 0 || storeWaiting > 0) {
-        const waiting = group.items.filter((item) => plan.appItemId === item.id || plan.machines.some((machine) => machine.itemIds.includes(item.id)));
+    if (waiting.length > 0 || storeWaiting > 0) {
         const required = waiting.some((item) => item.state === 'required');
         if (waiting.length === 0) {
             return { title, status: t('updates.summary.available', { count: storeWaiting }), tone: 'info', action: null };
