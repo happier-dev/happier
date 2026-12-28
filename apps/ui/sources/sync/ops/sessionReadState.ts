@@ -8,6 +8,7 @@ import { ownerMetadataForAttention } from '@/sync/domains/session/readState/sess
 import { getFocusedSessionAddress, getFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { hasUnreadActivityForSessionViewer } from '@/sync/domains/session/readState/sessionViewer';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import {
     clearManualUnreadHold,
     getCurrentSessionViewingActivationId,
@@ -102,42 +103,26 @@ function buildReadStateRenderablePatch(params: Readonly<{
     };
 }
 
+function readHydratedSessionOnHome(session: Session | undefined, serverId: string): Session | undefined {
+    return session && areServerProfileIdentifiersEquivalent(session.serverId ?? getActiveServerSnapshot().serverId, serverId)
+        ? session : undefined;
+}
+
 function applyReadStateToLocalState(params: Readonly<{
     sessionId: string;
     readState?: SessionManualReadState;
     lastViewedSessionSeq: number | null;
     ownerServerId: string;
+    startedOnActiveHome: boolean;
     viewer?: SessionViewerProjectionV1;
 }>): void {
-    const activeServerId = String(getActiveServerSnapshot().serverId ?? '').trim();
-    if (params.ownerServerId && activeServerId && !areServerProfileIdentifiersEquivalent(params.ownerServerId, activeServerId)) {
-        const state = storage.getState();
-        const previousRow = state.sessionListRowsByServerId?.[params.ownerServerId]?.[params.sessionId];
-        if (!previousRow) return;
-        const renderablePatch = buildReadStateRenderablePatch({
-            viewer: params.viewer,
-            readState: params.readState,
-            lastViewedSessionSeq: params.lastViewedSessionSeq,
-        });
-        if (
-            previousRow.hasUnreadMessages === renderablePatch.hasUnreadMessages
-            && (previousRow.lastViewedSessionSeq ?? null) === renderablePatch.lastViewedSessionSeq
-            && renderablePatch.viewer === undefined
-        ) {
-            return;
-        }
-        state.applyServerScopedSessionListRowPatches(params.ownerServerId, [{
-            sessionId: params.sessionId,
-            patch: {
-                ...renderablePatch,
-                updatedAt: Math.max(previousRow.updatedAt ?? 0, nowServerMs()),
-            },
-        }]);
-        return;
-    }
-
     const state = storage.getState();
-    const session = state.sessions[params.sessionId];
+    const activeServerId = getActiveServerSnapshot().serverId;
+    const isBackgroundHome = Boolean(activeServerId && !areServerProfileIdentifiersEquivalent(params.ownerServerId, activeServerId));
+    // The Inbox can use a retained Session from another Home. Publish through
+    // it unless the request started on a Home that has since lost focus.
+    const session = params.startedOnActiveHome && isBackgroundHome
+        ? undefined : readHydratedSessionOnHome(state.sessions[params.sessionId], params.ownerServerId);
     if (session) {
         const updatedAt = nowServerMs();
         const metadata = readSessionOwnerMetadataView(session);
@@ -164,19 +149,17 @@ function applyReadStateToLocalState(params: Readonly<{
         return;
     }
 
-    const renderable = state.sessionListRowsByServerId[params.ownerServerId]?.[params.sessionId];
-    if (renderable) {
-        state.applyServerScopedSessionListRowPatches(params.ownerServerId, [
-            {
-                sessionId: params.sessionId,
-                patch: buildReadStateRenderablePatch({
-                    viewer: params.viewer,
-                    readState: params.readState,
-                    lastViewedSessionSeq: params.lastViewedSessionSeq,
-                }),
-            },
-        ]);
-    }
+    const renderablePatch = buildReadStateRenderablePatch(params);
+    state.applyServerScopedSessionListRowPatches(params.ownerServerId, [{
+        sessionId: params.sessionId,
+        patch: previousRow => {
+            if (!isBackgroundHome) return renderablePatch;
+            if (previousRow.hasUnreadMessages === renderablePatch.hasUnreadMessages
+                && (previousRow.lastViewedSessionSeq ?? null) === renderablePatch.lastViewedSessionSeq
+                && renderablePatch.viewer === undefined) return null;
+            return { ...renderablePatch, updatedAt: Math.max(previousRow.updatedAt ?? 0, nowServerMs()) };
+        },
+    }]);
 }
 
 export async function sessionSetManualReadStateWithServerScope(
@@ -188,16 +171,17 @@ export async function sessionSetManualReadStateWithServerScope(
     const targetServerId = opts?.serverId ?? resolvePreferredServerIdForSessionId(sessionId) ?? activeServerId;
     const state = storage.getState();
     const sourceAccountId = state.profileScope?.accountId ?? null;
+    const startedOnActiveHome = areServerProfileIdentifiersEquivalent(targetServerId, activeServerId);
     const isCurrentAccount = () => (
-        !areServerProfileIdentifiersEquivalent(targetServerId, activeServerId)
+        !startedOnActiveHome
         || !areServerProfileIdentifiersEquivalent(targetServerId, getActiveServerSnapshot().serverId)
         || (storage.getState().profileScope?.accountId ?? null) === sourceAccountId
     );
     const readCachedSession = () => {
         const current = storage.getState();
-        return areServerProfileIdentifiersEquivalent(targetServerId, getActiveServerSnapshot().serverId)
-            ? current.sessions[sessionId] ?? current.sessionListRowsByServerId?.[targetServerId]?.[sessionId]
-            : current.sessionListRowsByServerId?.[targetServerId]?.[sessionId];
+        return readHydratedSessionOnHome(current.sessions[sessionId], targetServerId)
+            ?? readSessionListRowForServerId(current.sessionListRowsByServerId, targetServerId, sessionId)
+            ?? undefined;
     };
     // The Home admits an explicit mark-read/mark-unread from any reader of the
     // transcript and seeds the actor's own row when none exists, so a cached
@@ -220,6 +204,7 @@ export async function sessionSetManualReadStateWithServerScope(
                     applyReadStateToLocalState({
                         sessionId,
                         ownerServerId: targetServerId,
+                        startedOnActiveHome,
                         viewer: outcome.viewer,
                         lastViewedSessionSeq: outcome.viewer.readState.state === 'tracking'
                             ? outcome.viewer.readState.lastViewedSessionSeq
@@ -244,6 +229,7 @@ export async function sessionSetManualReadStateWithServerScope(
             readState: settledReadState,
             lastViewedSessionSeq: parsed.lastViewedSessionSeq,
             ownerServerId: targetServerId,
+            startedOnActiveHome,
             viewer: parsed.viewer,
         });
 

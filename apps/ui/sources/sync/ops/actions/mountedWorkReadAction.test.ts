@@ -24,6 +24,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/sessions/readState/actions';
+import { SessionReadStateRouteRequestBodyV1Schema, SessionReadStateRouteSuccessResponseV1Schema } from '@happier-dev/protocol/sessions/readState/api';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
@@ -114,6 +115,108 @@ it('marks only the calling Account’s Home for an Agent and marks both Homes fr
         ] } } });
         expect(readAfterAgent).toEqual(['agent-account']);
     } finally { await home.dispose(); }
+});
+
+it('clears a manually unread Session on an unfocused Home from the mounted Inbox', async () => {
+    installDisconnectedServerSocketBoundary();
+    const { buildInboxSessionPresentation } = await import('@/activity/presentation/buildInboxSessionPresentation');
+    const { useActivityOverview } = await import('@/activity/source/useActivityOverview');
+    const { useInboxSessionReadMarking } = await import('@/hooks/inbox/useInboxSessionReadMarking');
+    const { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionOwnerViewerFixture }
+        = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { sessionSetManualReadStateWithServerScope } = await import('@/sync/ops/sessionReadState');
+    const { sync } = await import('@/sync/syncEngine');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const now = Date.now();
+    const main = createSessionFixture({ id: 'main-session', seq: 12, latestReadyEventSeq: 12,
+        latestTurnStatus: 'completed', lastViewedSessionSeq: 11, unreadSince: now });
+    const other = createSessionFixture({ id: 'other-session', seq: 9, latestReadyEventSeq: 9,
+        latestTurnStatus: 'completed', lastViewedSessionSeq: 9, unreadSince: null });
+    const readResponses: Array<{ home: string; status: number; state: string; lastViewedSessionSeq: number; didChange: boolean }> = [];
+    const sessionReads: string[] = [];
+    const home = await serveSessionActionHome({
+        homes: [
+            { key: 'other', serverUrl: 'https://other-ready-inbox.test', accountId: 'other-account', accountMode: 'plain' },
+            { key: 'main', serverUrl: 'https://main-ready-inbox.test', accountId: 'main-account', accountMode: 'plain', currentAccount: true },
+        ],
+        route: request => {
+            if (request.path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }));
+            const session = request.home === 'main' ? main : other;
+            const path = `/v2/sessions/${session.id}`;
+            if (request.method === 'GET' && request.path === path) {
+                sessionReads.push(request.home);
+                const { session: record } = createPlainSessionByIdResponseFixture(session);
+                return Response.json({ session: { ...record, latestReadyEventSeq: session.latestReadyEventSeq,
+                    viewer: createSessionOwnerViewerFixture(session) } });
+            }
+            if (request.method !== 'POST' || request.path !== `${path}/read-state`) return undefined;
+            expect(request.accountId).toBe(`${request.home}-account`);
+            const { state } = SessionReadStateRouteRequestBodyV1Schema.parse(request.body);
+            const lastViewedSessionSeq = state === 'read' ? session.seq : session.seq - 1;
+            const didChange = session.lastViewedSessionSeq !== lastViewedSessionSeq;
+            session.lastViewedSessionSeq = lastViewedSessionSeq;
+            session.unreadSince = state === 'unread' ? now : null;
+            const response = Response.json(SessionReadStateRouteSuccessResponseV1Schema.parse({
+                success: true, state, lastViewedSessionSeq, didChange, viewer: createSessionOwnerViewerFixture(session),
+            }));
+            readResponses.push({ home: request.home, status: response.status, state, lastViewedSessionSeq, didChange });
+            return response;
+        },
+    });
+    const disconnect = await home.restoreActiveConnection();
+    try {
+        const mainAddress = { serverId: home.homes.main!.id, sessionId: main.id };
+        const otherAddress = { serverId: home.homes.other!.id, sessionId: other.id };
+        const reload = async (address: typeof mainAddress) => {
+            await sync.ensureSessionVisibleForMessageRoute(address.sessionId, {
+                serverId: address.serverId, fresh: true, hydrateMessages: false,
+            });
+            expect(storage.getState().sessions[address.sessionId]?.serverId).toBe(address.serverId);
+        };
+        await reload(mainAddress);
+        await reload(otherAddress);
+        expect(home.serverId).toBe(mainAddress.serverId);
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        for (const address of [mainAddress, otherAddress]) {
+            const state = storage.getState();
+            state.applyServerScopedSessionListRows(address.serverId,
+                [buildSessionListRenderableFromSession(state.sessions[address.sessionId]!)],
+                { source: 'ordinary', mode: 'replace' });
+        }
+        storage.getState().applyReady();
+
+        const inbox = await renderHook(() => {
+            const { overview, source } = useActivityOverview();
+            const { markAllReadTargets } = buildInboxSessionPresentation({ overview });
+            return { targets: markAllReadTargets, ...useInboxSessionReadMarking(markAllReadTargets, source) };
+        });
+        try {
+            const targetAddresses = () => inbox.getCurrent().targets.map(({ serverId, sessionId }) => ({ serverId, sessionId }));
+            expect(targetAddresses()).toEqual([mainAddress]);
+            await act(async () => {
+                expect(await sessionSetManualReadStateWithServerScope(other.id, 'unread', otherAddress))
+                    .toMatchObject({ success: true, readState: 'unread', lastViewedSessionSeq: 8, didChange: true });
+                // A background tab has also opened this exact Session's full snapshot.
+                await reload(otherAddress);
+            });
+            expect(targetAddresses()).toEqual(expect.arrayContaining([mainAddress, otherAddress]));
+
+            await act(async () => {
+                const { markRead, targets } = inbox.getCurrent();
+                expect(await markRead(targets)).toEqual(new Map(targets.map(({ key }) => [key, 'succeeded'])));
+            });
+            expect(readResponses.filter(({ state }) => state === 'read')).toHaveLength(2);
+            expect(readResponses).toEqual(expect.arrayContaining([
+                { home: 'main', status: 200, state: 'read', lastViewedSessionSeq: 12, didChange: true },
+                { home: 'other', status: 200, state: 'read', lastViewedSessionSeq: 9, didChange: true },
+            ]));
+            expect(targetAddresses()).toEqual([]);
+            sessionReads.length = 0;
+            await act(async () => reload(otherAddress));
+            expect(sessionReads).toContain('other');
+            expect(targetAddresses()).toEqual([]);
+        } finally { await inbox.unmount(); }
+    } finally { await disconnect(); await home.dispose(); }
 });
 
 it.each([false, true])('reads canonical Inbox rows with Voice approval delegation=%s without disclosing private content', async canApproveRequests => {
