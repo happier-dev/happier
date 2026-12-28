@@ -684,6 +684,43 @@ describe('MachinePoolEditorScreen', () => {
         await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[0]).toBe(t('machinePools.keepReadyStartFailed')));
     });
 
+    it('starts one computer on direct Save after resuming an empty preset with a retained keep-ready target', async () => {
+        const homeId = 'srv_pools_editor_keep_ready';
+        await setServerProfileIdentityForUrl('https://machine-pools-editor.test', homeId);
+        boundaries.serverId = homeId;
+        await getServerFeaturesSnapshot({ serverId: homeId, force: true });
+        boundaries.presets = [createPlainManagedMachinePresetFixture({
+            id: 'preset-home', homeId, revision: 1, name: 'Cloud box',
+            owner: { kind: 'account', accountId: 'account-a' },
+            launch: { provider: { pluginId: 'acme.compute', localId: 'acme' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            hostedProviderSecretRef: { resourceId: 'provider-key', resourceRevision: 1 },
+        })];
+        const paused = { presetId: 'preset-home', priorityTier: 0, enabled: false, maximumMachines: 3,
+            sessionsPerMachine: 1, keepReadyMachines: 1, machines: [] };
+        const pool = poolView(1);
+        boundaries.pools = [{ ...pool, pool: { ...pool.pool, members: [paused] } }];
+        await publishBoundaryState();
+        const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
+        Reflect.set(sync, 'credentials', credentials);
+        vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue(credentials);
+        boundaries.update.mockResolvedValue({ ...pool, pool: { ...pool.pool, revision: 2, members: [{ ...paused, enabled: true }] } });
+
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<ModalProvider><MachinePoolEditorScreen serverId={homeId} poolId={pool.pool.id} /></ModalProvider>);
+        await vi.waitFor(() => expect(boundaries.request.mock.calls.some(([url]) => url.endsWith('/v1/machines/presets/list'))).toBe(true));
+        await screen.pressByTestIdAsync('settings.machinePools.editor.member.preset-home');
+        await screen.pressByTestIdAsync('settings.machinePools.editor.presetSheet.resume');
+        await screen.pressByTestIdAsync('settings.machinePools.editor.save');
+
+        await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledOnce());
+        expect(boundaries.update.mock.calls[0]?.[1].members).toEqual([
+            expect.objectContaining({ presetId: 'preset-home', enabled: true, keepReadyMachines: 1 }),
+        ]);
+        const admissions = () => boundaries.request.mock.calls.filter(([url]) => url.endsWith('/v1/machines/managed/controller/admit'));
+        await vi.waitFor(() => expect(admissions()).toHaveLength(1));
+        expect(JSON.stringify(await readInput(admissions()[0]![1]))).toContain(`"poolId":"${pool.pool.id}"`);
+    });
+
     it('pauses a member for new sessions from its row menu', async () => {
         boundaries.pools = [twoTierPool(1)];
         boundaries.machines = [

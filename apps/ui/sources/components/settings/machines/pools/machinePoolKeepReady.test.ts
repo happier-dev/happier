@@ -7,6 +7,17 @@ import { hasOpenedManagedMachinePresetCreationV1 } from '@/sync/ops/machines/mac
 import { missingKeepReadyStarts } from './machinePoolKeepReady';
 
 describe('missingKeepReadyStarts', () => {
+    it('does not request another start when a resumed preset already meets its retained target', () => {
+        const { opened: preset } = createPlainManagedMachinePresetFixture({ id: 'preset-home', homeId: 'home', revision: 1, name: 'Cloud box',
+            owner: { kind: 'account', accountId: 'account-a' },
+            launch: { provider: { pluginId: 'acme.compute', localId: 'acme' }, schemaVersion: 1, name: 'Guest', choices: {} } });
+        if (!hasOpenedManagedMachinePresetCreationV1(preset)) throw new Error('Expected a preset that creates a machine');
+        const member = { presetId: preset.id, priorityTier: 0, enabled: true, maximumMachines: 3, sessionsPerMachine: 1, keepReadyMachines: 1 };
+        const saved = { ...member, enabled: false, machines: [{ machineId: 'stopped', state: 'offline' as const }] };
+
+        expect(missingKeepReadyStarts([member], [saved], new Map([[preset.id, preset]]), [])).toEqual([]);
+    });
+
     it('counts a stopped computer but not a restricted one, which takes no new work', () => {
         const { opened: preset } = createPlainManagedMachinePresetFixture({ id: 'preset-home', homeId: 'home', revision: 1, name: 'Cloud box',
             owner: { kind: 'account', accountId: 'account-a' },

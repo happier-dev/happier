@@ -42,7 +42,8 @@ export function missingKeepReadyStarts(members: readonly MachinePoolMemberInputV
         const known = before && isMachinePoolPresetMemberV1(before) ? before : undefined;
         const count = member.keepReadyMachines - (known?.machines.filter(({ machineId }) => !restricted.has(machineId)).length ?? 0);
         const preset = presets.get(member.presetId);
-        return preset && count > 0 && member.keepReadyMachines > (known?.keepReadyMachines ?? 0)
+        const previousTarget = known?.enabled ? (known.keepReadyMachines ?? 0) : 0;
+        return preset && count > 0 && member.keepReadyMachines > previousTarget
             ? [{ preset, count, keepReady: member.keepReadyMachines }] : [];
     });
 }
