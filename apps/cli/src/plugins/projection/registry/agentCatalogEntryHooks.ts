@@ -50,7 +50,7 @@ import type { DaemonSpawnHooks } from '@/daemon/spawnHooks';
 import { createStablePluginExecService, disposePluginProtocolClientGracefullyForHost, type ResolvedPluginExecutable } from '@/plugins/runtime/invocation/services/exec';
 import { projectPluginSystemToolContributions } from '@/plugins/runtime/exec/system/tools/definitions';
 import {
-    createAgentCliSystemToolService,
+    createDeclaredAgentCliSystemToolService,
     type AgentCliSystemToolBinding,
 } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { createPluginExecSystemToolResolver } from '@/plugins/runtime/exec/system/tools/resolveGrant';
@@ -1886,18 +1886,14 @@ function createProviderScopedSystemToolResolver(params: Readonly<{
         // legacy grant identity crosses this projection boundary.
         registerGrant() {},
     });
-    const boundDefinition = params.agentCliSystemTool
-        ? definitions.find((definition) => definition.toolId === params.agentCliSystemTool?.toolId)
-        : undefined;
-    return params.agentId
-        && params.runtimeSpec
-        && params.agentCliSystemTool
-        && boundDefinition
-        ? createAgentCliSystemToolService({
+    return params.agentId && params.runtimeSpec && params.agentCliSystemTool
+        && definitions.some((definition) => definition.toolId === params.agentCliSystemTool?.toolId)
+        ? createDeclaredAgentCliSystemToolService({
             agentId: params.agentId,
+            localAgentId: params.agentId,
             runtimeSpec: params.runtimeSpec,
             binding: params.agentCliSystemTool,
-            definition: boundDefinition,
+            definitions,
             processEnv: { ...params.environment },
             delegate: unboundSystemTools,
         })
