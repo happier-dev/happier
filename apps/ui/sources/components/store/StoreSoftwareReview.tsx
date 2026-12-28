@@ -157,7 +157,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     [machines.targets],
   );
   const [pending, setPending] = React.useState(false);
-  const [error, setError] = React.useState<string | ActionExecuteFailure | { plan: ActionExecuteFailure; retry?: () => void } | null>(null);
+  const [error, setError] = React.useState<string | ActionExecuteFailure | { plan: ActionExecuteFailure; retry: () => void } | null>(null);
   const approval = useActionApprovalContinuation({
     scopeKey: JSON.stringify([
       props.scope.serverId,
@@ -233,17 +233,27 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     }
     if (outcome.kind === 'completed') opened(outcome.result);
   }, [accountId, apply, opened, pending, pickingSetupMachine, prepared, props.intent, requestApproval, serverId, setupUnavailableReason]);
+  const failPlan = React.useCallback((plan: ActionExecuteFailure, retry: () => void) => {
+    setPrepared(null);
+    setError({ plan, retry });
+  }, []);
   const changeHost = React.useCallback(async (machineId: string) => {
     if (!prepareOn || replanning || (!retargetOnHostChange && hostUnavailableReason(machineId))) return;
     setReplanning(true);
     setError(null);
-    const next = await prepareOn(machineId);
-    setReplanning(false);
-    if (next.ok) setPrepared(next);
-    else setError({ plan: next });
-  }, [hostUnavailableReason, prepareOn, replanning, retargetOnHostChange]);
+    const retry = () => { void changeHost(machineId); };
+    try {
+      const next = await prepareOn(machineId);
+      if (next.ok) setPrepared(next);
+      else failPlan(next, retry);
+    } catch {
+      failPlan({ ok: false, errorCode: 'managed_request_failed', error: 'managed_request_failed' }, retry);
+    } finally {
+      setReplanning(false);
+    }
+  }, [failPlan, hostUnavailableReason, prepareOn, replanning, retargetOnHostChange]);
   const reviewSelection = React.useCallback(async (
-    machineId: string, removeItemKeys?: string[], selectedHost?: string,
+    machineId: string, removeItemKeys?: string[], selectedHost?: string, reviewedSetup?: MachineSetupV1,
   ): Promise<void> => {
     if ((!row && !pickingSetupMachine) || !binding?.isCurrent() || binding.accountId !== props.scope.accountId) return;
     const homeId = getServerProfileById(props.scope.serverId)?.serverIdentityId;
@@ -253,20 +263,24 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     preparation.current = controller;
     setReplanning(true);
     setError(null);
-    const retry = row || effectivePreset ? () => { void reviewSelection(machineId, removeItemKeys, selectedHost); } : undefined;
+    let draft = reviewedSetup ?? composedSetup;
+    const retry = () => { void reviewSelection(machineId, removeItemKeys, selectedHost, draft); };
     try {
       const request = { executeAction: execute,
         context: { surface: 'ui' as const, serverId: props.scope.serverId, expectedAccountId: props.scope.accountId, signal: controller.signal },
         homeId, machineId, ...(removeItemKeys === undefined ? {} : { removeItemKeys }),
         isCurrent: () => binding.isCurrent() && !controller.signal.aborted };
-      const setup = recipe ? await reviewMachineSetupRecipeInputs({ setup: { items: [recipe] },
-        context: request.context, isCurrent: request.isCurrent, target: { machineId, executeAction: execute } }) : null;
+      if (recipe && !draft) {
+        const setup = await reviewMachineSetupRecipeInputs({ setup: { items: [recipe] },
+          context: request.context, isCurrent: request.isCurrent, target: { machineId, executeAction: execute } });
+        draft = setup ?? undefined;
+      }
       const previousTargets = prepared && 'targets' in prepared.input ? prepared.input.targets : [];
       const next = effectivePreset ? await prepareMachineSetupPresetApplyInput({
           ...request,
           preset: effectivePreset,
-          draft: composedSetup,
-          onRecipeInputsReviewed: setComposedSetup,
+          draft,
+          onRecipeInputsReviewed: (setup) => { draft = setup; setComposedSetup(setup); },
           ...(selectedId !== undefined && selectedIds.size > 1 ? {
             machineId: selectedId,
             targets: [...selectedIds].map(id => ({
@@ -279,9 +293,9 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
             ...(selectedHost !== undefined || hasComposedApp ? { selectedMachineId: selectedHost ?? machineId } : {}),
           }),
         })
-        : recipe ? setup && await prepareMachineSetupSourcesAdditionApplyInput({
-          ...request, selectedMachineId: machineId, sources: [{ kind: 'direct', setup }],
-        })
+        : recipe ? draft ? await prepareMachineSetupSourcesAdditionApplyInput({
+          ...request, selectedMachineId: machineId, sources: [{ kind: 'direct', setup: draft }],
+        }) : null
         : await prepareMachineSetupSoftwareRemoveInput({ ...request, setup: { items: [{ kind: 'softwareRecipe', selection: row!.native }] } });
       if (controller.signal.aborted || !binding.isCurrent()) return;
       if (next === null) {
@@ -290,23 +304,15 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         return;
       }
       if (next.ok) setPrepared(next);
-      else {
-        // The plan on screen no longer matches the choice, so it can't be carried out.
-        if (retry) setPrepared(null);
-        setError({ plan: next, retry });
-      }
+      else failPlan(next, retry);
     } catch {
       if (!controller.signal.aborted && binding.isCurrent()) {
-        if (retry) setPrepared(null);
-        setError(retry ? {
-          plan: { ok: false, errorCode: 'managed_request_failed', error: 'managed_request_failed' },
-          retry,
-        } : 'managed_request_failed');
+        failPlan({ ok: false, errorCode: 'managed_request_failed', error: 'managed_request_failed' }, retry);
       }
     } finally {
       if (preparation.current === controller) { preparation.current = null; setReplanning(false); }
     }
-  }, [binding, composedSetup, effectivePreset, hasComposedApp, onClose, pickingSetupMachine, prepared,
+  }, [binding, composedSetup, effectivePreset, failPlan, hasComposedApp, onClose, pickingSetupMachine, prepared,
     props.scope.accountId, props.scope.serverId, recipe, recipeMachineId, row, selectedId, selectedIds]);
   React.useEffect(() => {
     if ((row || recipe) && selectedId) void reviewSelection(selectedId);
@@ -417,6 +423,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
                   preparation.current?.abort();
                   setComposedSetup(nextSetup);
                   setPrepared(null);
+                  setError(null);
                 },
               });
             }}
