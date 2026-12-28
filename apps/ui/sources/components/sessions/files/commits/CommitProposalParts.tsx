@@ -78,6 +78,7 @@ export const CommitChangeRow = React.memo(function CommitChangeRow(props: Readon
         setOpen(next);
         if (next) onFocus?.(change.key);
     }, [change.key, onFocus]);
+    const currentChoice = props.choices?.find(choice => choice.number === props.groupNumber);
     const items = React.useMemo<DropdownMenuItem[]>(() => {
         if (!props.choices) return [];
         const title = t('commitProposal.move.title', { file: fileName(change.path) });
@@ -88,13 +89,12 @@ export const CommitChangeRow = React.memo(function CommitChangeRow(props: Readon
             checked: choice.number === props.groupNumber,
             ...(choice.number <= 9 ? { shortcut: `⌥${choice.number}` } : {}),
         }));
-        const after = props.groupNumber ?? props.choices.length;
-        const afterGroup = props.choices[after - 1];
+        const afterGroup = props.groupNumber === null ? props.choices.at(-1) : currentChoice;
         return [
             ...groups,
             ...(afterGroup ? [{
                 id: `new:${afterGroup.groupId}`,
-                title: t('commitProposal.move.newCommitAfter', { number: after }),
+                title: t('commitProposal.move.newCommitAfter', { number: afterGroup.number }),
                 category: ' ',
                 icon: <Icon name="plus" size={15} color={theme.colors.text.secondary} />,
                 shortcut: '⌥N',
@@ -108,7 +108,7 @@ export const CommitChangeRow = React.memo(function CommitChangeRow(props: Readon
                 shortcut: '⌥0',
             }] : []),
         ];
-    }, [change.path, props.choices, props.groupNumber, theme.colors.text.secondary]);
+    }, [change.path, currentChoice, props.choices, props.groupNumber, theme.colors.text.secondary]);
     const onMove = props.onMove;
     const select = React.useCallback((id: string) => {
         if (!onMove) return;
@@ -136,7 +136,7 @@ export const CommitChangeRow = React.memo(function CommitChangeRow(props: Readon
                     open={open}
                     onOpenChange={onOpenChange}
                     items={items}
-                    selectedId={props.groupNumber !== null ? `group:${props.choices?.[props.groupNumber - 1]?.groupId ?? ''}` : null}
+                    selectedId={currentChoice ? `group:${currentChoice.groupId}` : null}
                     onSelect={select}
                     search={false}
                     showCategoryTitles
