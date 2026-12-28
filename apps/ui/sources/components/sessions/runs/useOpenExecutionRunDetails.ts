@@ -26,6 +26,7 @@ export function useOpenExecutionRunDetails() {
             }
             sessionRemoved = true;
         }
+        if (target.machineId === undefined) return;
         // Load the existing details surface on demand; collection rendering never loads its composer.
         const { SessionExecutionRunDetailsView } = await import('./details/SessionExecutionRunDetailsView');
         let modalId = '';

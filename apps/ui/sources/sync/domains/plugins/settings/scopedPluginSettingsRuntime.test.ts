@@ -241,7 +241,7 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
         const hook = await renderHook(() => useScopedPluginSettingsProjection({
             adapter: scopedPluginAccountSecretSettingsAdapter,
             pluginId: target.pluginId, scope: { kind: 'account' }, target: ACCOUNT_TARGET,
-            fields, enabled: true, accountLifetime,
+            perActiveServerIdentityId: null, fields, enabled: true, accountLifetime,
         }));
         try {
             await vi.waitFor(() => expect(hook.getCurrent().state.secretStates.token).toBe('configured'));

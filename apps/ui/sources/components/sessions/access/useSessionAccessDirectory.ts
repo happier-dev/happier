@@ -61,7 +61,7 @@ type Page = Readonly<{
     issue?: SessionAccessUiError;
     loadingMore?: boolean;
     query?: string;
-    scopeKey?: string;
+    scopeKey?: string | null;
 }>;
 
 type GroupTeamPage = Readonly<{

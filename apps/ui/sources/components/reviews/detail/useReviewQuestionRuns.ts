@@ -153,9 +153,9 @@ export function useReviewQuestionRuns(params: Readonly<{
                         const member: ReviewRunMember | null = normalized ? {
                             runId: reference.runId, backendId: normalized.runRef.backendId, reviewerContentKey: reference.runId,
                             reviewerLabel: resolveExecutionRunBackendLabel(response.run.backendTarget) ?? normalized.runRef.backendId,
-                            sessionId: reference.sessionId ?? null, machineId: reference.machineId,
+                            sessionId: reference.sessionId ?? null, machineId: reference.machineId ?? null,
                             followUp: resolveReviewFollowUpAvailability(normalized.runRef, {
-                                machineId: reference.machineId, lifecycle: response.run.lifecycle,
+                                machineId: reference.machineId ?? null, lifecycle: response.run.lifecycle,
                             }),
                             overviewMarkdown: normalized.overviewMarkdown,
                             questions: normalized.questions, assumptions: normalized.assumptions,
@@ -200,7 +200,7 @@ export function useReviewQuestionRuns(params: Readonly<{
         if (!reuseSettledRead) void load();
         const activity = references.map(reference => subscribeExecutionRunActivity(reference.sessionId !== undefined
             ? { serverId: lifetime.scope.serverId, sessionId: reference.sessionId }
-            : { serverId: lifetime.scope.serverId, machineId: reference.machineId }, event => {
+            : { serverId: lifetime.scope.serverId, machineId: reference.machineId ?? '' }, event => {
             if (event.runId === reference.runId || (running && event.runId === null)) {
                 const retained = snapshotRef.current;
                 const prior = retained.key === key ? retained.reads.find(read => read.key === referenceKey(reference)) : null;
