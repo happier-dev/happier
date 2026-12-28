@@ -58,7 +58,7 @@ export type SessionRightPanelGitCommitTabContentProps = Readonly<{
     commitBlockedMessageForComposer: string | null;
     commitWriteEnabled: boolean;
     commitSelectionUiEnabled: boolean;
-    commitDraftMessage: string;
+    commitDraftMessage: string | null;
     onCommitDraftMessageChange: (value: string) => void;
     /** Resolves with the commit's outcome, so a landed commit can fold into its line (lab GC). */
     onCommitFromMessage: (message: string) => Promise<Readonly<{ ok: boolean; errorCode?: string; commitSha?: string | null }>> | undefined;
