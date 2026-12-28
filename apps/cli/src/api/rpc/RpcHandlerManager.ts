@@ -2431,7 +2431,7 @@ export class RpcHandlerManager {
         if (!authorization.success) return false;
         const { binding: signedBinding } = authorization.data;
         return isRestrictedDeploymentCarrierCodecV1(signedBinding)
-            || (!followsResource && 'telemetryCollector' in read.data
+            || (!followsResource && 'telemetryCollector' in read.data && 'action' in read.data
                 && formatQualifiedPluginActionId(read.data.action) === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1
                 && signedBinding.telemetryCollectorCodec === true && signedBinding.deploymentTelemetryRead !== undefined);
     }
