@@ -19,6 +19,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { alertSessionSubagentCommandFailure } from '../actions/useSessionSubagentActions';
 import { SessionAgentNeedsYouItem } from './SessionAgentNeedsYouItem';
 import { SessionSubagentRow, type ReadParentRunPress } from './SessionSubagentRow';
 
@@ -136,9 +137,7 @@ export const SessionSubagentGroup = React.memo((props: SessionSubagentGroupProps
                 const result = await actionExecution.execute('session.message.send', {
                     sessionId, kind: 'sessionSubagentCommand', command: { kind: 'agent_team_delete', teamId: liveTeamId },
                 });
-                if (!result.ok && actionExecution.isCurrent()) {
-                    Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
-                }
+                if (actionExecution.isCurrent()) alertSessionSubagentCommandFailure(result);
             } catch (error) {
                 if (actionExecution.isCurrent()) {
                     Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('common.requestFailed')));

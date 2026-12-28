@@ -1,15 +1,34 @@
 import * as React from 'react';
 import { SESSION_SUBAGENTS_CONTROL_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+
+import { alertComposerActionResultFailure } from '@/components/sessions/composer/alertComposerFailure';
+import { readSessionComposerMessageAdmission } from '@/components/sessions/composer/readSessionComposerMessageAdmission';
 
 import type { ContextMenuItem } from '@/components/ui/forms/dropdown/ContextMenu';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
 type SessionSubagentActionId = 'open-full' | 'advanced' | 'stop' | 'delete';
+
+export function alertSessionSubagentCommandFailure(result: ActionExecuteResult): void {
+    if (!result.ok) {
+        Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
+        return;
+    }
+    const admission = readSessionComposerMessageAdmission(result.result);
+    if (admission.kind === 'accepted') return;
+    if (admission.receipt?.status === 'outcomeUnknown') {
+        alertActionFailure({ reason: t('errors.scmOutcomeUnknown'), code: admission.code });
+        return;
+    }
+    alertComposerActionResultFailure({ ...admission.receipt, type: 'rejected', code: admission.code });
+}
 
 /**
  * The operations a roster row offers on one unit of work, as menu items (right-click on web,
@@ -104,9 +123,7 @@ export function useSessionSubagentActions(params: Readonly<{
                         ...(teammate.memberLabel ? { memberLabel: teammate.memberLabel } : {}),
                     },
                 });
-                if (!result.ok && actionExecution.isCurrent()) {
-                    Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
-                }
+                if (actionExecution.isCurrent()) alertSessionSubagentCommandFailure(result);
             } catch (error) {
                 if (actionExecution.isCurrent()) {
                     Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('common.requestFailed')));
