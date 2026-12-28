@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildSessionOwnerMetadataUnavailableShell } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
+import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
 import { createSessionItemRowViewModel } from './sessionItemRowViewModelTestFixture';
 
@@ -101,6 +103,31 @@ describe('SessionItem locked-session identity', () => {
         expect(screen.findByTestId('session-list-title-loading-step-awaiting-route')).toBeNull();
         expect(screen.findByTestId('session-list-item-step-awaiting-route')?.props.accessibilityLabel)
             .toContain(t('session.access.lockedTitleFallback'));
+    });
+
+    it('names somebody else\'s locked Session instead of drawing it as still loading', async () => {
+        const { buildSessionListRowViewModels } = await import('./sessionListRowViewModels');
+        const { SessionItem } = await import('./SessionItem');
+        const session = buildSessionListRenderableFromSession(createSessionFixture({
+            id: 'session-settled-locked', encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadata: null,
+            // Somebody else's Session, shared with this viewer.
+            accessLevel: 'view', access: normalizeSessionAccessProjection({ share: { accessLevel: 'view', canApprovePermissions: false } }, { allowLegacy: true }),
+            encryptedContentAvailability: 'recipient_encryption_setup_required',
+        }));
+        const [rowViewModel] = buildSessionListRowViewModels({
+            listItems: [{ type: 'session', sessionId: session.id, serverId: 'server_a',
+                storageKind: 'persisted', groupKind: 'date', groupKey: 'date' }],
+            reachableSessionDisplayById: new Map(),
+            rowRenderableByKey: new Map([[sessionAddressKey({ serverId: 'server_a', sessionId: session.id }), session]]),
+            pinnedSessionKeys: new Set(), sessionTags: {}, selectedSessionId: null,
+            showServerBadge: false, showPinnedServerBadge: false,
+        });
+        if (!rowViewModel) throw new Error('Expected the projected Session row');
+        const screen = await renderScreen(<SessionItem session={session} rowViewModel={rowViewModel} serverId="server_a" />);
+
+        expect(screen.findByTestId('session-list-avatar-loading-session-settled-locked')).toBeNull();
+        expect(screen.findByTestId('session-list-title-loading-session-settled-locked')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('session.access.lockedTitleFallback'));
     });
 
     it('falls back to the locked name only when no safe cached name exists', async () => {
