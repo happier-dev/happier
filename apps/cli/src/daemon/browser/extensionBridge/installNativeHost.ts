@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
-import { access, chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, win32 } from 'node:path';
 import { promisify } from 'node:util';
+import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import {
   resolveInstalledFirstPartyComponentPaths,
   resolveManagedCliReleaseChannelSync,
@@ -300,12 +301,16 @@ export function resolveNativeHostWrapperPath(options?: Readonly<{
     options?.platform ??
     (process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux');
   const home = options?.homeDir ?? homedir();
-  const localAppData = options?.localAppDataDir ?? process.env.LOCALAPPDATA ?? join(home, 'AppData', 'Local');
+  // The helper belongs to the program's default release home, independent of custom state homes.
+  const homeEnv = { HOME: home, USERPROFILE: home };
+  const releaseHome = resolveHappyHomeDirFromEnvironment(homeEnv);
 
-  if (platform === 'win32') {
+  if (platform === 'win32' && releaseHome === resolveHappyHomeDirFromEnvironment(homeEnv, 'stable')) {
+    const localAppData = options?.localAppDataDir ?? process.env.LOCALAPPDATA ?? join(home, 'AppData', 'Local');
     return join(localAppData, 'Happier', 'NativeMessagingHosts', `${HAPPIER_NATIVE_HOST_NAME}-host.cmd`);
   }
-  return join(home, '.happier', 'native-messaging', `${HAPPIER_NATIVE_HOST_NAME}-host.sh`);
+  const extension = platform === 'win32' ? 'cmd' : 'sh';
+  return join(releaseHome, 'native-messaging', `${HAPPIER_NATIVE_HOST_NAME}-host.${extension}`);
 }
 
 export function buildNativeHostWrapperContent(input: Readonly<{
@@ -358,6 +363,16 @@ async function pointsRegistryAtManifest(target: NativeHostManifestTarget, readRe
   return Boolean(registeredPath) && win32.normalize(registeredPath!).toLowerCase() === win32.normalize(target.manifestPath).toLowerCase();
 }
 
+async function readNativeHostManifest(manifestPath: string): Promise<Record<string, unknown> | null> {
+  try {
+    const manifest: unknown = JSON.parse(await readFile(manifestPath, 'utf8'));
+    return typeof manifest === 'object' && manifest !== null ? manifest as Record<string, unknown> : null;
+  } catch (error) {
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 async function hasExistingChromiumRegistration(
   target: NativeHostManifestTarget,
   wrapperPath: string,
@@ -366,12 +381,12 @@ async function hasExistingChromiumRegistration(
   if (!await pointsRegistryAtManifest(target, readRegistry)) return false;
 
   try {
-    const manifest: unknown = JSON.parse(await readFile(target.manifestPath, 'utf8'));
-    return typeof manifest === 'object' && manifest !== null
-      && 'name' in manifest && manifest.name === HAPPIER_NATIVE_HOST_NAME
-      && 'type' in manifest && manifest.type === 'stdio'
-      && 'path' in manifest && manifest.path === wrapperPath
-      && 'allowed_origins' in manifest && Array.isArray(manifest.allowed_origins)
+    const manifest = await readNativeHostManifest(target.manifestPath);
+    return manifest !== null
+      && manifest.name === HAPPIER_NATIVE_HOST_NAME
+      && manifest.type === 'stdio'
+      && manifest.path === wrapperPath
+      && Array.isArray(manifest.allowed_origins)
       && manifest.allowed_origins.length > 0
       && manifest.allowed_origins.every(origin => typeof origin === 'string' && /^chrome-extension:\/\/[a-p]{32}\/$/.test(origin));
   } catch {
@@ -530,6 +545,7 @@ export async function uninstallNativeHostManifests(input?: Readonly<{
   homeDir?: string;
   localAppDataDir?: string;
   browsers?: readonly SupportedNativeHostBrowser[];
+  readWindowsRegistryKey?: ReadWindowsRegistryKey;
   deleteWindowsRegistryKey?: (registryKey: string) => Promise<void> | void;
 }>): Promise<Readonly<{ removed: readonly NativeHostManifestTarget[] }>> {
   const platform: NativeHostPlatform =
@@ -546,48 +562,34 @@ export async function uninstallNativeHostManifests(input?: Readonly<{
   const deleteRegistry =
     input?.deleteWindowsRegistryKey ??
     (platform === 'win32' && process.platform === 'win32' ? deleteWindowsRegistryKeyDefault : undefined);
-
-  const pathExists = async (targetPath: string): Promise<boolean> => {
-    try {
-      await access(targetPath);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  // Preserve exact semantics when multiple win32 targets share a manifestPath: only the first removes the file.
-  const uniquePaths = [...new Set(targets.map((target) => target.manifestPath))];
-  const existingPathSet = new Set<string>(
-    (await Promise.all(uniquePaths.map(async (p) => ((await pathExists(p)) ? p : null)))).filter(
-      (p): p is string => p !== null,
-    ),
-  );
-  const claimedPaths = new Set<string>();
-  const removed: NativeHostManifestTarget[] = [];
-  for (const target of targets) {
-    if (existingPathSet.has(target.manifestPath) && !claimedPaths.has(target.manifestPath)) {
-      claimedPaths.add(target.manifestPath);
-      removed.push(target);
-    }
-  }
-
+  const readRegistry = input?.readWindowsRegistryKey
+    ?? (deleteRegistry && process.platform === 'win32' ? readWindowsRegistryKeyDefault : undefined);
   const wrapperPath = resolveNativeHostWrapperPath({
     platform,
     homeDir: input?.homeDir,
     localAppDataDir: input?.localAppDataDir,
   });
-  const deleteTasks: Array<Promise<void> | void> = [
-    ...[...claimedPaths].map((manifestPath) => rm(manifestPath, { force: true })),
-    rm(wrapperPath, { force: true }),
-  ];
-  if (deleteRegistry) {
-    for (const target of targets) {
-      if (target.registryKey) {
-        deleteTasks.push(deleteRegistry(target.registryKey));
-      }
-    }
+
+  // An installer from another release can have replaced the shared registration.
+  const firstTargetByPath = new Map<string, NativeHostManifestTarget>();
+  for (const target of targets) {
+    if (!firstTargetByPath.has(target.manifestPath)) firstTargetByPath.set(target.manifestPath, target);
   }
-  await Promise.all(deleteTasks);
+  const removed = (await Promise.all([...firstTargetByPath.values()].map(async target =>
+    (await readNativeHostManifest(target.manifestPath))?.path === wrapperPath ? target : null,
+  ))).filter(target => target !== null);
+  const ownedPaths = new Set(removed.map(target => target.manifestPath));
+  const registryKeys = deleteRegistry
+    ? (await Promise.all(targets.map(async target =>
+        target.registryKey && ownedPaths.has(target.manifestPath) && await pointsRegistryAtManifest(target, readRegistry)
+          ? target.registryKey : null,
+      ))).filter(key => key !== null)
+    : [];
+
+  await Promise.all([
+    ...removed.map(target => rm(target.manifestPath, { force: true })),
+    rm(wrapperPath, { force: true }),
+    ...registryKeys.map(key => deleteRegistry?.(key)),
+  ]);
   return { removed };
 }
