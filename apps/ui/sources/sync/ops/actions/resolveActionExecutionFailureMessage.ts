@@ -368,7 +368,11 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     // A plugin page hears its host's coarse "denied"; the reason beside it says the person turned the Action off.
     const reason = asRecord(record.details)?.reason;
-    const code = isActionTurnedOffErrorCode(reason) ? reason : record.errorCode ?? record.code ?? record.rpcErrorCode;
+    const explicitCode = isActionTurnedOffErrorCode(reason) ? reason : record.errorCode ?? record.code ?? record.rpcErrorCode;
+    const adapterMessage = record instanceof Error ? record.message : record.errorMessage;
+    const code = (explicitCode == null || explicitCode === 'action_failed') && isHomeUnreachableFailureCode(adapterMessage)
+        ? adapterMessage
+        : explicitCode;
     // Surfaces that know the Agent and the Machine word this with their names before they ask here.
     if (isMachineAgentStartRefusalCode(code)) return t('machineAgents.agentNotReady');
     if (record.error === API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) return t('errors.apiTokenEncryptedContentRefusal');

@@ -919,13 +919,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 const result = await executeAction('session.delete', { machineId, runId: props.runId }, { ...runOperation, confirmed: true });
                 if (!actionScopeIsCurrent() || isExecutionRunMutationCancelled(result)) return;
                 if (!result.ok) {
-                    Modal.alert(t('common.error'), result.error || t('sessionInfo.failedToDeleteSession'));
+                    Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, result.error || t('sessionInfo.failedToDeleteSession')));
                     return;
                 }
                 await load();
             } catch (error) {
                 if (!actionScopeIsCurrent() || isExecutionRunMutationCancelled(error)) return;
-                Modal.alert(t('common.error'), error instanceof Error ? error.message : t('sessionInfo.failedToDeleteSession'));
+                Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, error instanceof Error ? error.message : t('sessionInfo.failedToDeleteSession')));
             } finally {
                 setIsDeleting(false);
             }

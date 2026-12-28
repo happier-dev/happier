@@ -929,6 +929,20 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             };
         }
 
+        it('keeps detached history and names the Home outage when Delete cannot reach it', async () => {
+            runState = liveRun({ status: 'cancelled' });
+            await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+            await loaded(); await menu();
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            await cutHome();
+            await screen.pressByTestIdAsync('session-run-details-delete');
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
+                'common.error', 'settingsPlugins.targetSelection.unreachableThisHome',
+            ));
+            expect(info().run).toEqual(runState);
+            expect(calls('session.delete')).toEqual([]);
+        });
+
         it.each(['detached', 'attached'] as const)('leaves the %s Run draft after two offline presses and sends once on manual retry', async scope => {
             const detached = scope === 'detached';
             runState = detached ? liveRun({ turnInFlight: true }) : createRun({

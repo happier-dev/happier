@@ -1011,7 +1011,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                             t('common.error'),
                             failureLabelKey
                                 ? t(failureLabelKey)
-                                : error instanceof Error ? error.message : t('errors.failedToSendMessage'),
+                                : resolveActionExecutionErrorMessage(error, error instanceof Error ? error.message : t('errors.failedToSendMessage')),
                         );
                         return { status: 'rejected' };
                     } finally {

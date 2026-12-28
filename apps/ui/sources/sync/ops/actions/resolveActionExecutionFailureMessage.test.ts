@@ -638,6 +638,12 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionErrorMessage(endpointOffline, 'fallback')).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
         expect(resolveActionExecutionErrorMessage(unconfirmed, 'fallback', options)).toBe(t('errors.scmOutcomeUnknown'));
     });
+    it('uses the Home outage copy when an adapter throws the bare Home refusal', () => {
+        expect(resolveActionExecutionErrorMessage(new Error('server_unreachable'), 'fallback'))
+            .toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+        expect(resolveActionExecutionErrorMessage({ errorCode: 'action_failed', errorMessage: 'server_unreachable' }, 'fallback'))
+            .toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+    });
     it('explains a carrier refusal for any Action and offers question-specific recovery when requested', () => {
         const refusal = new ServerScopedTransportUnavailableError();
         const options = { retryIntent: 'send-question-answer' } as const;
