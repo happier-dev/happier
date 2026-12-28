@@ -796,6 +796,7 @@ describe('handleMachineCommand', () => {
       createRunner: () => ({
         ...runner,
         start: ({ spec }) => runner.start({ taskId: 'task-3', kind: spec.kind, params: spec.params }),
+        poll: async (params) => await runner.poll(params) as Awaited<ReturnType<import('./systemTaskCliRunner').CliSystemTasksRunnerAdapter['poll']>>,
       }),
       readRelaySelection: () => ({
         relayUrl: 'https://active.example.test', webappUrl: 'https://active-app.example.test',
