@@ -153,8 +153,6 @@ describe('session.authoring.open: one owner reads and presents the result', () =
           return { inUse: false, disclosure: null };
         case 'desktop_capture_write_prepared_png':
           return capture;
-        case 'desktop_capture_retain_prepared_png':
-          return { ...capture, captureRef: 'retained-redesign' };
         case 'desktop_capture_read_source_png':
           return pixelBytes;
         default: throw new Error(`Unexpected desktop call: ${command}`);

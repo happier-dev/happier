@@ -74,15 +74,19 @@ describe('thin Capture window controls', () => {
         expect(hook.getCurrent().retry()).toBeNull();
     });
 
-    it.each([true, false])('does no native work while idle and uses the settled staging fact on Retry (staged=%s)', async staged => {
-        const hook = await renderHook(useCaptureWindowActions);
+    it.each([true, false])('does no native work while idle and uses the operation staging fact on Retry after reopening (staged=%s)', async staged => {
+        const original = new AbortController();
+        const hook = await renderHook(useCaptureWindowActions, { initialProps: original.signal });
         expect(host.calls).toHaveLength(0);
         expect(host.receive).toBeNull();
         const session = { sessionId: 'session', serverId: 'home', accountId: 'account' };
         let pending: Promise<unknown> | null = null;
         await act(async () => { pending = hook.getCurrent().send({ captureRef: 'capture', session, note: 'Look here' }); });
-        await act(async () => { settle({ ok: false, errorCode: 'upload_failed', details: { captureStaged: staged } }); await pending; });
+        await act(async () => { settle({ ok: false, errorCode: staged ? 'attachment_persistence_failed' : 'upload_failed', details: { captureStaged: staged } }); await pending; });
         expect(hook.getCurrent().state.status).toBe('settled');
+        original.abort();
+        await hook.rerender(new AbortController().signal);
+        expect(hook.getCurrent().state.status).toBe('idle');
         expect(host.receive).toBeNull();
         await act(async () => { pending = hook.getCurrent().retry(); });
         expect(host.calls.at(-1)).toMatchObject({ command: 'desktop_window_emit_action', args: { payload: {

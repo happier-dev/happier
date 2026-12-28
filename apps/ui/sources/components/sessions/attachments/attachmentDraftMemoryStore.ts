@@ -165,9 +165,23 @@ export async function loadAttachmentDraftsForKey(key: string): Promise<void> {
 }
 
 /** Delivery receipts wait for the same write that preserves ordinary paste/pick intake. */
-export async function flushAttachmentDraftsForKey(key: string): Promise<void> {
+export async function flushAttachmentDraftsForKey(key: string, retryFailedSave = false): Promise<void> {
     await loadAttachmentDraftsForKey(key);
-    await entryFor(key).saving;
+    const entry = entryFor(key);
+    const saving = entry.saving;
+    try {
+        await saving;
+    } catch (error) {
+        if (!retryFailedSave) throw error;
+        if (entry.saving === saving) save(key, entry);
+        await entry.saving;
+        if (entry.drafts.some(draft => draft.errorCode === 'attachment_persistence_failed')) {
+            entry.drafts = entry.drafts.map(draft => draft.errorCode === 'attachment_persistence_failed' ? {
+                ...draft, status: 'pending', errorCode: undefined, error: undefined,
+            } : draft);
+            notify(key, 'changed');
+        }
+    }
 }
 
 /** Same-owner occurrence rollover preserves hydrated sources and newer destination intake. */

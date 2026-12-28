@@ -964,8 +964,10 @@ const SessionNewSessionSeedFailureV1Schema = lazyZodSchema(() => z.discriminated
 ]));
 
 /** One settlement vocabulary for page and embedded New Session hosts. */
+export const SessionNewSessionSeedOpenedV1Schema = lazyZodSchema(() =>
+  z.strictObject({ kind: z.literal('opened'), dataId: z.nullable(z.string()), draftId: z.string().check(z.minLength(1)) }));
 export const SessionNewSessionSeedOutcomeSchema = lazyZodSchema(() => z.union([
-  z.strictObject({ kind: z.literal('opened'), dataId: z.nullable(z.string()), draftId: z.string().check(z.minLength(1)) }),
+  SessionNewSessionSeedOpenedV1Schema,
   SessionNewSessionSeedFailureV1Schema,
 ]));
 export type SessionNewSessionSeedOutcome = z.infer<typeof SessionNewSessionSeedOutcomeSchema>;

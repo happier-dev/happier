@@ -10,14 +10,13 @@ import { loadNativeRecordingDocument, prepareNativeRecording, readCaptureResult,
     readNativeCaptureWindowText, trimNativeRecording, type NativeCaptureResult, type NativeCaptureWindowText,
     type NativePreparedRecording } from '@/desktop/capture/nativeCapture';
 import { leafFolderName } from '@/utils/path/pathUtils';
-import type { SavedAttachmentFile } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 
 export type RecordingDeliverySource = Readonly<{
     result: NativeCaptureResult; document?: RecordingDocument; prepared?: NativePreparedRecording | null;
 }>;
 export type PreparedRecordingDelivery = Readonly<{
-    images: readonly Readonly<{ name: string; bytes: Uint8Array; note: string; savedFile: SavedAttachmentFile }>[];
-    video?: Readonly<{ name: string; bytes: Uint8Array; mimeType: string; savedFile: SavedAttachmentFile }>;
+    images: readonly Readonly<{ name: string; bytes: Uint8Array; note: string }>[];
+    video?: Readonly<{ name: string; bytes: Uint8Array; mimeType: string }>;
     windowText?: NativeCaptureWindowText;
     summary: Readonly<{ frameCount: number; durationMs: number; byteSize: number; includeVideo: boolean }>;
 }>;
@@ -108,13 +107,12 @@ export async function readPreparedRecordingDelivery(source: RecordingDeliverySou
     const document = source.document ?? await loadNativeRecordingDocument(source.result.captureRef);
     const imagesPromise = Promise.all(prepared.frames.map(async frame => ({
         name: `Frame-${frame.timeMs}.png`, bytes: await readPreparedCapturePng(frame.frameRef), note: frame.note ?? '',
-        savedFile: { kind: 'capture' as const, captureRef: frame.frameRef, content: 'prepared' as const },
     })));
     const videoPromise = (async (): Promise<PreparedRecordingDelivery['video']> => {
         if (!prepared.videoRef) return undefined;
         const video = prepared.videoRef === source.result.captureRef ? source.result : await readCaptureResult(prepared.videoRef);
         return { name: leafFolderName(video.path) ?? 'Recording.mp4', mimeType: video.mimeType,
-            bytes: await readCaptureSource(prepared.videoRef), savedFile: { kind: 'capture', captureRef: prepared.videoRef, content: 'source' } };
+            bytes: await readCaptureSource(prepared.videoRef) };
     })();
     const windowTextPromise = !options.imageOnly && document.windowTextDisclosure.included
         ? readNativeCaptureWindowText(source.result.captureRef) : undefined;

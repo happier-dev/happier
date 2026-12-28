@@ -27,15 +27,16 @@ export async function openCaptureNewSession(input: unknown): Promise<Outcome> {
                 ...(parsed.data.note === undefined ? {} : { note: parsed.data.note }),
                 ...(prepared.windowText ? { windowText: prepared.windowText } : {}) } });
         if (result.kind !== 'opened') return { ok: false, result, errorCode: result.reason, error: result.reason };
+        const delivered = { ...result, captureRef: parsed.data.captureRef };
         try {
             await showDesktopMainWindow();
             await settleNativeCapture(parsed.data.captureRef);
         }
         catch (error) {
             const errorCode = error instanceof NativeCaptureError ? error.code : 'operation_unavailable';
-            return { ok: false, errorCode, error: errorCode, details: { captureStaged: true, delivered: result } };
+            return { ok: false, errorCode, error: errorCode, details: { captureStaged: true, delivered } };
         }
-        return { ok: true, result };
+        return { ok: true, result: delivered };
     } catch (error) {
         if (error instanceof NativeCaptureError) return { ok: false, errorCode: error.code, error: error.code };
         throw error;

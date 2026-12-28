@@ -409,15 +409,14 @@ describe('submitSessionDraft', () => {
             if (command === 'desktop_capture_read_delivery_state') return { inUse: false,
                 disclosure: fresh ? null : { hasMarks: true, includeWindowText }, windowText: fresh ? null : windowText };
             if (command === 'desktop_capture_read_source_png') {
-                if (args?.captureRef === captured.captureRef) expect(fresh).toBe(true);
-                else expect(args?.captureRef).toBe('frontmost-retained');
+                expect(fresh).toBe(true);
+                expect(args?.captureRef).toBe(captured.captureRef);
                 return Array.from(bytes);
             }
-            if (command === 'desktop_capture_retain_prepared_png') {
+            if (command === 'desktop_capture_read_prepared_png') {
                 expect(prepared).toBe(true);
-                return { ...captured, captureRef: 'frontmost-retained' };
+                return Array.from(bytes);
             }
-            if (command === 'desktop_capture_read_prepared_png') return Array.from(bytes);
             if (command === 'desktop_capture_write_prepared_png') {
                 expect(args?.disclosure).toEqual({ hasMarks: false, includeWindowText });
                 expect(args?.bytes).toEqual(Array.from(bytes)); prepared = true;
@@ -472,8 +471,8 @@ describe('submitSessionDraft', () => {
             expect(nativeCommands.filter(command => command === 'desktop_capture_read_delivery_state')).toHaveLength(1);
             expect(nativeCommands).not.toContain('desktop_capture_read_result');
             expect(nativeCommands).not.toContain('desktop_capture_open');
-            expect(nativeCommands.filter(command => command === 'desktop_capture_retain_prepared_png')).toHaveLength(1);
-            expect(nativeCommands.filter(command => command === 'desktop_capture_read_source_png')).toHaveLength(fresh ? 2 : 1);
+            expect(nativeCommands.filter(command => command === 'desktop_capture_read_prepared_png')).toHaveLength(fresh ? 0 : 1);
+            expect(nativeCommands.filter(command => command === 'desktop_capture_read_source_png')).toHaveLength(fresh ? 1 : 0);
             if (!fresh) {
                 expect(nativeCommands).not.toContain('desktop_capture_window_text');
             } else {
@@ -483,38 +482,64 @@ describe('submitSessionDraft', () => {
         } finally { vi.unstubAllGlobals(); }
     });
 
-    it('uploads selected recording frames and video with clip-relative notes and sends their whole unmounted draft once', async () => {
-        const { appendToSessionDraft } = await import('./appendToSessionDraft');
+    it.each(['reopen', 'retry Send'] as const)('uploads the capture draft after %s', async journey => {
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { createRecordingDocument } = await import('@/components/screenCapture/recording/recordingDocument');
+        const { sessionAttachmentDraftKey } = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
+        const { loadAttachmentDraftsForKey, retainAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+        const { dispatchDesktopCaptureWindowAction } = await import('@/utils/platform/desktopWindowActionDispatch');
         const scope = target();
+        const draftScope = resolveSessionAttachmentDraftScope(scope);
+        const draftKey = sessionAttachmentDraftKey(draftScope);
+        let release = retainAttachmentDraftsForKey(draftKey);
         const owner = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId } });
-        const names = ['first.png', 'second.png', 'clip.mp4'];
+        const names = ['still.png', 'Frame-1250.png', 'clip.mp4'];
         const mimeTypes = ['image/png', 'image/png', 'video/mp4'];
         const imageBytes = [
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX7sAAAAASUVORK5CYII=',
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
         ].map(encoded => new Uint8Array(Buffer.from(encoded, 'base64')));
-        // This boundary proves exact transfer bytes, not codec validity or frame extraction.
-        const payloadBytes = [...imageBytes, new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109])];
+        const video = new Uint8Array(4 * 1024 * 1024).fill(127);
+        video.set([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109]);
+        const payloadBytes = [...imageBytes, video];
+        const expectedCount = journey === 'reopen' ? 3 : 1;
+        const pixelSize = { width: 1, height: 1 };
+        const frameNote = '0:01.250 — Inspect this moment';
+        const recorder = { captureRef: 'clip', path: '/Pictures/Happier/clip.mp4', kind: 'video', mimeType: 'video/mp4', byteSize: video.length,
+            pixelSize, scale: 1, origin: null, source: null, windowTextRef: null };
+        const still = { ...recorder, captureRef: 'still', path: '/Pictures/Happier/still.png', kind: 'still',
+            mimeType: 'image/png', byteSize: imageBytes[0]!.length };
+        const nativeReads: string[] = [];
+        let nativeRegistryAvailable = true;
+        const secureStorage = createDesktopSecureStorageBoundary();
+        let reply: unknown;
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Record<string, unknown>) => {
+            if (command.startsWith('desktop_secure_storage_')) return secureStorage.invoke(command, args);
+            if (command === 'desktop_window_emit_action_result') { reply = args?.payload; return; }
+            if (command === 'desktop_capture_settle') return { status: 'idle' };
+            nativeReads.push(command);
+            if (!nativeRegistryAvailable) throw 'capture_not_found';
+            const captureRef = args?.captureRef;
+            if (command === 'desktop_capture_read_result') return captureRef === 'clip' ? recorder : still;
+            if (command === 'desktop_capture_read_delivery_state') return { inUse: true, disclosure: { hasMarks: true, includeWindowText: false },
+                windowText: null, preparedRecording: captureRef === 'clip' ? { captureRef: 'clip', videoRef: 'clip',
+                    includeVideo: true, byteSize: video.length + imageBytes[1]!.length,
+                    frames: [{ frameRef: 'frame', timeMs: 1250, note: frameNote, pixelSize, byteSize: imageBytes[1]!.length }] } : null };
+            if (command === 'desktop_capture_read_prepared_png') return Array.from(imageBytes[captureRef === 'frame' ? 1 : 0]!);
+            if (command === 'desktop_capture_retain_prepared_png') return { ...still, captureRef: 'still-retained' };
+            if (command === 'desktop_capture_read_source_png') return Array.from(captureRef === 'clip' ? video : imageBytes[0]!);
+            if (command === 'desktop_recording_document_read') return createRecordingDocument({
+                sourceCaptureRef: 'clip', durationMs: 2500, frameDurationMs: 40, includeWindowText: false });
+            throw new Error(`Unexpected desktop command: ${command}`);
+        } });
+        const press = async (actionIdentifier: 'screenCapture.addToDraft' | 'screenCapture.send',
+            captureRef: string, note?: string, retry = false) => {
+            await dispatchDesktopCaptureWindowAction({ actionIdentifier, windowLabel: 'capture', requestId: 'capture-delivery',
+                data: { captureRef, session: scope, ...(note ? { note } : {}) } },
+            createDefaultActionExecutor({ screenCaptureWindowPress: true, screenCaptureSendDraftOnly: retry }));
+            return reply;
+        };
         owner.replaceDocument({ text: 'Existing words', composerAttachments: [], structuredInputMentions: [] });
-        const beforeAppend = owner.read();
-        const changed = vi.fn();
-        const unobserve = owner.observe(changed);
-        let appended;
-        try {
-            appended = await appendToSessionDraft({ sessionTarget: scope, items: [
-                { kind: 'image', source: { kind: 'memory', name: names[0]!, mimeType: mimeTypes[0]!, bytes: payloadBytes[0]! },
-                    note: '0:00.000 — First selected moment' },
-                { kind: 'image', source: { kind: 'memory', name: names[1]!, mimeType: mimeTypes[1]!, bytes: payloadBytes[1]! },
-                    note: '0:01.250 — Inspect this moment' },
-                { kind: 'video', source: { kind: 'memory', name: names[2]!, mimeType: mimeTypes[2]!, bytes: payloadBytes[2]! } },
-            ] });
-        } finally { unobserve(); }
-        expect(appended).toMatchObject({ status: 'applied', revision: beforeAppend.revision + 1, imageNumbers: [1, 2] });
-        expect(changed).toHaveBeenCalledOnce();
-        if (appended.status !== 'applied') throw new Error('Expected one recording batch append');
-        const ids = appended.attachmentIds;
-        expect(ids).toHaveLength(3);
-        const text = owner.read().document.text;
         const uploads = new Map<string, Readonly<{
             request: ReturnType<typeof SessionAttachmentUploadInitRequestV1Schema.parse>;
             bytes: number[];
@@ -525,7 +550,7 @@ describe('submitSessionDraft', () => {
                 const input = SessionAttachmentUploadInitRequestV1Schema.parse(request.params);
                 const uploadId = `fresh-upload-${uploads.size + 1}`;
                 uploads.set(uploadId, { request: input, bytes: [] });
-                return { success: true, uploadId, chunkSizeBytes: Math.max(...payloadBytes.map(bytes => bytes.length)) };
+                return { success: true, uploadId, chunkSizeBytes: 64 * 1024 };
             }
             if (!request.params || typeof request.params !== 'object' || !('uploadId' in request.params)
                 || typeof request.params.uploadId !== 'string') throw new Error('Expected upload transfer identity');
@@ -560,26 +585,69 @@ describe('submitSessionDraft', () => {
             return { body: { v: 1, actionId: 'session.message.send', requestId: request.envelope.requestId,
                 execution: { ok: true, result: SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: input.localId }) } } };
         } });
-        const result = await submitSessionDraft({ sessionTarget: scope });
-        expect(result).toMatchObject({ ok: true, result: { status: 'accepted' } });
-        expect(uploads.size).toBe(3);
-        expect(finalized).toEqual(['fresh-upload-1', 'fresh-upload-2', 'fresh-upload-3']);
-        expect(sent).toHaveLength(1);
-        expect(sent[0]).toMatchObject({ input: { message: text,
-            structuredInput: { sessionAttachments: finalized.map(id => ({ v: 1, sessionId, id })) } } });
-        expect(JSON.stringify(sent[0])).not.toContain('desktopPath');
-        for (const [index, upload] of [...uploads.values()].entries()) {
-            expect(upload.request).toMatchObject({ attachmentId: ids[index], fileName: names[index],
-                messageLocalId: result.ok ? result.result.localId : null });
-            expect(upload.bytes).toEqual([...payloadBytes[index]!]);
-        }
-        const descriptors = [...uploads.values()].map((upload, index) => buildUploadedAttachment({ id: String(upload.request.attachmentId),
-            name: String(upload.request.fileName), path: String(upload.request.fileName), sizeBytes: upload.bytes.length, mimeType: mimeTypes[index] }));
-        expect(projectSessionInputReferencesV1({ text, references: { uploads: descriptors,
-            imageInputs: descriptors.flatMap(upload => upload.structuredInput ? [StructuredImageInputV1Schema.parse(upload.structuredInput)] : []) } }).text.trimEnd())
-            .toBe('Existing words\n\n[Image #1] 0:00.000 — First selected moment\n\n[Image #2] 0:01.250 — Inspect this moment\n\n[File: clip.mp4]');
-        expect(owner.read().document.text).toBe('');
-        expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope))).toEqual([]);
+
+        try {
+            if (journey === 'reopen') {
+                expect(await press('screenCapture.addToDraft', 'still', 'Look here')).toMatchObject({ ok: true });
+                expect(await press('screenCapture.addToDraft', 'clip')).toMatchObject({ ok: true });
+            } else {
+                const put = IDBObjectStore.prototype.put;
+                const write = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, value, key) {
+                    if (typeof key === 'string' && key.includes('composer-attachment-sources-v1')) {
+                        throw new DOMException('Device storage is full', 'QuotaExceededError');
+                    }
+                    return put.call(this, value, key);
+                });
+                try {
+                    const refused = await press('screenCapture.send', 'still', 'Look here');
+                    expect(refused).toMatchObject({ ok: false, errorCode: 'attachment_persistence_failed', details: { captureStaged: true } });
+                    expect(uploads.size).toBe(0);
+                } finally { write.mockRestore(); }
+            }
+            const staged = readSessionAttachmentDrafts(draftScope);
+            const ids = staged.map(draft => draft.id);
+            expect(ids).toHaveLength(expectedCount);
+            const text = owner.read().document.text;
+            expect(text.match(/Look here/g)).toHaveLength(1);
+            const nativeReadCount = nativeReads.length;
+            nativeRegistryAvailable = false;
+            if (journey === 'reopen') {
+                release();
+                release = retainAttachmentDraftsForKey(draftKey);
+                await loadAttachmentDraftsForKey(draftKey);
+                const restored = readSessionAttachmentDrafts(draftScope);
+                expect(restored.map(draft => ({ id: draft.id, status: draft.status })))
+                    .toEqual(ids.map(id => ({ id, status: 'pending' })));
+                for (const [index, draft] of restored.entries()) {
+                    if (draft.source.kind !== 'memory') throw new Error('Expected restored attachment bytes');
+                    expect(Buffer.from(draft.source.bytes).equals(Buffer.from(payloadBytes[index]!))).toBe(true);
+                }
+                expect(await submitSessionDraft({ sessionTarget: scope })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            } else {
+                expect(await press('screenCapture.send', 'still', 'Look here', true))
+                    .toMatchObject({ ok: true, result: { captureRef: 'still', messageRef: expect.any(String) } });
+            }
+            expect(nativeReads).toHaveLength(nativeReadCount);
+            expect(uploads.size).toBe(expectedCount);
+            expect(finalized).toEqual(ids.map((_, index) => `fresh-upload-${index + 1}`));
+            expect(sent).toHaveLength(1);
+            expect(sent[0]).toMatchObject({ input: { message: text,
+                structuredInput: { sessionAttachments: finalized.map(id => ({ v: 1, sessionId, id })) } } });
+            expect(JSON.stringify(sent[0])).not.toContain('desktopPath');
+            for (const [index, upload] of [...uploads.values()].entries()) {
+                expect(upload.request).toMatchObject({ attachmentId: ids[index], fileName: names[index] });
+                expect(Buffer.from(upload.bytes).equals(Buffer.from(payloadBytes[index]!))).toBe(true);
+            }
+            const descriptors = [...uploads.values()].map((upload, index) => buildUploadedAttachment({ id: String(upload.request.attachmentId),
+                name: String(upload.request.fileName), path: String(upload.request.fileName), sizeBytes: upload.bytes.length, mimeType: mimeTypes[index] }));
+            const projected = projectSessionInputReferencesV1({ text, references: { uploads: descriptors,
+                imageInputs: descriptors.flatMap(upload => upload.structuredInput ? [StructuredImageInputV1Schema.parse(upload.structuredInput)] : []) } }).text.trimEnd();
+            expect(projected).toBe(journey === 'reopen'
+                ? 'Existing words\n\n[Image #1] Look here\n\n[Image #2] 0:01.250 — Inspect this moment\n\n[File: clip.mp4]'
+                : 'Existing words\n\n[Image #1] Look here');
+            expect(owner.read().document.text).toBe('');
+            expect(readSessionAttachmentDrafts(draftScope)).toEqual([]);
+        } finally { release(); vi.unstubAllGlobals(); }
     });
 
     it('sends a marked picture with its numbered notes after the person words, and the agent reads them beside the picture', async () => {

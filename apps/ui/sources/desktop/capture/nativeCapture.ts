@@ -163,8 +163,6 @@ export const readCaptureSource = readCaptureSourcePng;
 export const writePreparedCapturePng = (captureRef: string, bytes: Uint8Array, disclosure: NativeCaptureDisclosure,
     note: string | null = null): Promise<NativePreparedPng> =>
     invoke('desktop_capture_write_prepared_png', { captureRef, bytes: Array.from(bytes), disclosure, note });
-export const retainPreparedCapturePng = (captureRef: string): Promise<NativeCaptureResult> =>
-    invoke('desktop_capture_retain_prepared_png', { captureRef });
 export async function readPreparedCapturePng(captureRef: string): Promise<Uint8Array> {
     return new Uint8Array(await invoke<number[]>('desktop_capture_read_prepared_png', { captureRef }));
 }

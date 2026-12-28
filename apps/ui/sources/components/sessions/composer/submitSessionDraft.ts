@@ -83,6 +83,7 @@ export async function submitSessionDraft(input: Readonly<{
     sessionTarget: ExactSessionMachineTargetIdentity;
     sendOptions?: AgentInputSendOptions;
     signal?: AbortSignal;
+    retryFailedAttachmentSave?: boolean;
 }>): Promise<SessionDraftSubmitResult> {
     const key = sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope(input.sessionTarget));
     const release = retainAttachmentDraftsForKey(key);
@@ -94,7 +95,7 @@ export async function submitSessionDraft(input: Readonly<{
 async function submitRetainedSessionDraft(input: Parameters<typeof submitSessionDraft>[0], key: string): Promise<SessionDraftSubmitResult> {
     const { sessionTarget, signal } = input;
     try {
-        await flushAttachmentDraftsForKey(key);
+        await flushAttachmentDraftsForKey(key, input.retryFailedAttachmentSave);
     } catch (error) {
         if (!(error instanceof HappyError) || error.code !== 'attachment_persistence_failed') throw error;
         return { ok: false, errorCode: error.code, error: error.message,

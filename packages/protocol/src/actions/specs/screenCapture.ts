@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { actionInputServerId } from './definition.js';
 import { SessionImageMediaReferenceV1Schema } from '../../sessions/media/imageReferenceV1.js';
+import { SessionNewSessionSeedOpenedV1Schema } from '../../plugins/ui/hostApiRequests.js';
 
 const identifier = z.string().check(z.trim(), z.minLength(1));
 const capture = { captureRef: identifier };
@@ -207,12 +208,13 @@ export const SCREEN_CAPTURE_DELIVERY_ACTION_SPECS: ReturnType<typeof createScree
 function createScreenCaptureNativeActionSpecs() {
   return [
   { ...common, id: 'screenCapture.start', title: 'Start a screen capture',
-    description: 'Capture a screenshot or start recording on this desktop. An interactive agent request settles when the person Sends, Adds to draft or discards. A frontmost screenshot returns uploaded image media and any window text allowed by the capture’s disclosure record in the same admission.',
+    description: 'Capture a screenshot or start recording on this desktop. An interactive agent request settles when the person Sends, Adds to draft, opens New Session or discards. A frontmost screenshot returns uploaded image media and any window text allowed by the capture’s disclosure record in the same admission.',
     inputHints: { description: 'Take a screenshot or start a screen recording on this desktop. A request can wait for you to send, save to a draft or discard.', fields: [], },
     approvalPolicy: { agentDefault: 'egress', uiConfirmation: 'direct', requiredSurfaces: ['mcp'] },
     bindings: { mcpToolName: 'screen_capture_start' }, inputSchema: ScreenCaptureStartInputSchema,
     invocationServerIdForInput: actionInputServerId(ScreenCaptureStartInputSchema, input => input.targetSession?.serverId),
     outputSchema: z.union([snapshot, addedToDraft, sent,
+      z.strictObject({ ...capture, ...SessionNewSessionSeedOpenedV1Schema.shape }),
       z.strictObject({ ...capture, media: z.required(SessionImageMediaReferenceV1Schema, { file: true }),
         windowText: z.optional(z.strictObject({ text: z.string(), name: z.string() })) })]) },
   { ...common, id: 'screenCapture.recording.status', title: 'Read recording status',
