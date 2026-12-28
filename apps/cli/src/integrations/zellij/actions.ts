@@ -53,6 +53,7 @@ export type ZellijActions = Readonly<{
     defaultShell?: string;
     layoutPath?: string;
   }> & ZellijTimeoutParams): Promise<ZellijCommandResult>;
+  isSessionListed(params: ZellijActionParams & Readonly<{ sessionName: string }> & ZellijTimeoutParams): Promise<boolean>;
   runCommand(params: ZellijActionParams & Readonly<{
     sessionName: string;
     cwd?: string;
@@ -255,7 +256,6 @@ function splitUtf8CodePointChunks(text: string, chunkSize: number): Buffer[] {
 export async function attachCreateBackground(
   params: ZellijActionParams & Readonly<{ sessionName: string; cwd?: string; defaultShell?: string; layoutPath?: string }> & ZellijTimeoutParams,
 ): Promise<ZellijCommandResult> {
-  // A layout is for a new session: a saved copy of an ended one would come back in its place.
   const args = ['attach', '--create-background', ...(params.layoutPath ? ['--forget'] : []), params.sessionName];
   if (params.cwd || params.defaultShell || params.layoutPath) {
     args.push('options');
@@ -270,6 +270,15 @@ export async function attachForeground(
   params: ZellijActionParams & Readonly<{ sessionName: string }>,
 ): Promise<ZellijCommandResult> {
   return await runZellijForeground(params, ['attach', params.sessionName]);
+}
+
+export async function isSessionListed(
+  params: ZellijActionParams & Readonly<{ sessionName: string }> & ZellijTimeoutParams,
+): Promise<boolean> {
+  const result = await runZellij(params, ['list-sessions', '--short'], {
+    timeoutMs: params.timeoutMs, action: 'list-sessions',
+  });
+  return result.exitCode === 0 && result.stdout.split(/\r?\n/).includes(params.sessionName);
 }
 
 export async function runCommand(
@@ -392,6 +401,7 @@ export async function killSession(
 
 export const defaultZellijActions: ZellijActions = {
   attachCreateBackground,
+  isSessionListed,
   runCommand,
   writeBytesChunked,
   pasteText,

@@ -106,6 +106,40 @@ describe.skipIf(process.env.HAPPIER_CLI_ZELLIJ_INTEGRATION !== '1' || process.pl
         await expect.poll(() => isPidAlive(pid), { timeout: personPane ? 150_000 : 60_000 }).toBe(false);
         await expect.poll(() => inspectZellijSessionSocketPresence({ socketDir, sessionName }), { timeout: 10_000 })
           .toBe(personPane ? 'present' : 'absent');
+        if (personPane) {
+          const listPanes = () => defaultZellijActions.listPanes({ zellijBinary, env: { ...serverEnv, ZELLIJ_SESSION_NAME: sessionName } });
+          const person = (await listPanes()).find(pane => pane.terminal_command?.includes('sleep 600'));
+          expect(person).toBeDefined();
+          const missing = await createTerminalLaunchSpec({
+            spawnArgv: [join(home, 'missing-executable')], workingDirectory: home, spawnEnv: {},
+            envPassthroughKeys: [], reportNativeSpawn: true,
+          });
+          specs.push(missing);
+          await expect(adapter.createOrAttachHost({
+            sessionName, workingDirectory: home,
+            spawnArgv: [missing.argv[0]!, launcher.path, ...missing.argv.slice(2)],
+            spawnEnv: {}, preparedLaunch: missing, isolatedEnv: true,
+          })).rejects.toMatchObject({ creationDisposition: 'created_and_absent', cleanupIncomplete: false });
+          expect((await listPanes()).filter(pane => !pane.is_plugin).map(pane => pane.id)).toEqual([person?.id]);
+          const joinedResult = join(home, 'joined.json');
+          const joined = await createTerminalLaunchSpec({
+            spawnArgv: [process.execPath, child, joinedResult, inputFile], workingDirectory: home, spawnEnv: {},
+            envPassthroughKeys: [], reportNativeSpawn: true,
+          });
+          specs.push(joined);
+          const joinedHandle = await adapter.createOrAttachHost({
+            sessionName, workingDirectory: home,
+            spawnArgv: [joined.argv[0]!, launcher.path, ...joined.argv.slice(2)],
+            spawnEnv: {}, preparedLaunch: joined, isolatedEnv: true,
+          });
+          expect(joinedHandle.attachMetadata.topology).toBe('shared');
+          await expect.poll(() => readFile(joinedResult, 'utf8').then(JSON.parse, () => null)).toMatchObject({ pid: expect.any(Number) });
+          const { pid: joinedPid } = JSON.parse(await readFile(joinedResult, 'utf8')) as { pid: number };
+          await expect(adapter.evaluateLiveness(joinedHandle)).resolves.toMatchObject({ paneAlive: true, panePid: joinedPid });
+          await adapter.dispose(joinedHandle);
+          await expect.poll(() => isPidAlive(joinedPid), { timeout: 150_000 }).toBe(false);
+          expect(await listPanes()).toContainEqual(expect.objectContaining({ id: person?.id, terminal_command: person?.terminal_command }));
+        }
       }
     } finally {
       // The person's pane, or a start that failed, keeps the server; it is the test's to end.

@@ -13,7 +13,6 @@ import {
   isZellijActionTimeoutError,
   resolveZellijActionPasteSafeBytes,
   type ZellijActions,
-  type ZellijCommandResult,
   type ZellijPane,
 } from './actions';
 import {
@@ -299,13 +298,16 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
   // first converts that indefinite hang into a conclusive, fast `paneDead` verdict, while a present
   // (or undeterminable) socket falls through to the normal probe so a wedged-but-alive host still
   // times out into an inconclusive observation rather than being falsely declared dead.
-  async function socketProvesSessionGone(endpoint: SessionEndpoint): Promise<boolean> {
+  async function readSocketPresence(endpoint: SessionEndpoint) {
     try {
-      return (await inspectSocketPresence({ socketDir: socketDirFor(endpoint), sessionName: endpoint.sessionName })) === 'absent';
+      return await inspectSocketPresence({ socketDir: socketDirFor(endpoint), sessionName: endpoint.sessionName });
     } catch {
-      // Presence inspection must never break liveness; treat an unexpected failure as undeterminable.
-      return false;
+      return 'unknown';
     }
+  }
+
+  async function socketProvesSessionGone(endpoint: SessionEndpoint): Promise<boolean> {
+    return await readSocketPresence(endpoint) === 'absent';
   }
 
   async function listSessionPanes(endpoint: SessionEndpoint, timeoutMs = actionTimeoutMs): Promise<ZellijPane[]> {
@@ -350,12 +352,25 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
   }
 
   /** A new Zellij server accepts the command before it lists any pane, a second or more on a busy computer. */
-  async function discoverLaunchedPane(sessionName: string, paneIdFromRun: string | null, expectedCommandFragments: readonly string[], deadline: number | undefined) {
+  async function discoverLaunchedPane(
+    sessionName: string,
+    paneIdFromRun: string | null,
+    expectedCommandFragments: readonly string[],
+    deadline: number | undefined,
+    failedLaunchSpecPath?: string,
+  ) {
     let timeoutMs = remainingTerminalHostDeadlineMs(deadline) ?? startupActionTimeoutMs;
     for (;;) {
       const panes = await listSessionPanes({ sessionName }, timeoutMs);
-      const paneId = resolveLivePaneId({ paneIdFromRun, panes, expectedCommandFragments });
-      const ended = panes.some(pane => pane.is_plugin !== true && !isLiveTerminalPane(pane)
+      // Some successful run clients return no pane ID. For a failed receipt, the
+      // private launch spec identifies the new pane even when Zellij held it open.
+      const failedPanes = failedLaunchSpecPath ? panes.filter(pane =>
+        pane.is_plugin !== true && pane.terminal_command?.includes(failedLaunchSpecPath),
+      ) : [];
+      const paneId = failedLaunchSpecPath
+        ? (failedPanes.length === 1 ? paneIdFromPane(failedPanes[0]) : null)
+        : resolveLivePaneId({ paneIdFromRun, panes, expectedCommandFragments });
+      const ended = !failedLaunchSpecPath && panes.some(pane => pane.is_plugin !== true && !isLiveTerminalPane(pane)
         && paneCommandIsCompatibleWithExpectedFragments(pane, expectedCommandFragments));
       const remainingMs = remainingTerminalHostDeadlineMs(deadline) ?? 0;
       if (paneId !== null || ended || remainingMs <= PANE_POLL_INTERVAL_MS) return { panes, paneId };
@@ -497,6 +512,48 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     });
   }
 
+  async function disposePane(
+    handle: SessionEndpoint & Pick<TerminalHostHandle, 'paneId'>,
+    expectedCommandFragments: readonly string[],
+    exactStartupPane = false,
+  ): Promise<void> {
+    if (!handle.paneId) return;
+    const deadline = createTerminalHostDeadline(actionTimeoutMs);
+    // A server that is still starting answers close-pane with success and leaves the pane open.
+    while (!await socketProvesSessionGone(handle)) {
+      const panes = await listSessionPanes(handle, remainingTerminalHostDeadlineMs(deadline) ?? actionTimeoutMs)
+        .catch((error: unknown) => {
+          // A native client can return success with an empty reply as a pane closes.
+          if (error instanceof SyntaxError && remainingTerminalHostDeadlineMs(deadline) !== 0) return null;
+          throw error;
+        });
+      if (panes === null) {
+        await waitFn(PANE_POLL_INTERVAL_MS);
+        continue;
+      }
+      const target = resolveRuntimePaneTarget({ panes, paneId: handle.paneId, expectedCommandFragments });
+      if (!target) {
+        // Startup cleanup owns only the pane returned by run. After Stop, Zellij may
+        // keep a session with only its own plugin panes; an empty list says nothing.
+        if (!exactStartupPane && panes.length > 0 && panes.every(pane => pane.is_plugin === true)) {
+          await killManagedSession(handle).catch((error: unknown) => {
+            logger.infoFile('[Zellij] Empty session stays after Stop (terminal_host_session_cleanup_incomplete)', {
+              sessionName: handle.sessionName, message: summarizeDiagnosticError(error) });
+          });
+        }
+        return;
+      }
+      if (remainingTerminalHostDeadlineMs(deadline) === 0) throw new Error('zellij left the pane open after close-pane');
+      await actions.closePane({
+        zellijBinary: params.zellijBinary,
+        env: sessionEnv(handle),
+        paneId: target.paneId,
+        timeoutMs: actionTimeoutMs,
+      });
+      await waitFn(PANE_POLL_INTERVAL_MS);
+    }
+  }
+
   const adapter: TerminalHostAdapter = {
     kind: 'zellij',
     interruptSendsEscape: true,
@@ -506,98 +563,110 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
       // Native attach rejects a target advertised as the client's current session.
       // Creation names its target in argv; subsequent pane actions use the handle's name.
       const env = { ...opts.spawnEnv, ...baseEnv(params.socketDir, '') };
-      // A new session starts with the command as its only pane. One that already runs may hold a
-      // person's panes; there the command gets a pane beside them.
-      const layout = await socketProvesSessionGone({ sessionName: opts.sessionName })
-        ? await writeZellijSinglePaneLayout({ command: opts.spawnArgv, cwd: opts.workingDirectory }) : null;
+      const endpoint = { sessionName: opts.sessionName };
+      const target = {
+        zellijBinary: params.zellijBinary,
+        env,
+        unsetEnvKeys: opts.unsetEnvKeys,
+        sessionName: opts.sessionName,
+        cwd: opts.workingDirectory,
+        timeoutMs: startupActionTimeoutMs,
+      };
+      const presence = await readSocketPresence(endpoint);
       const readReceipt = opts.preparedLaunch?.awaitNativeSpawnReceipt;
-      // When joining an existing server, the runner receipt cannot establish ownership of its other panes.
-      let cleanup = layout || !readReceipt ? () => killManagedSession({ sessionName: opts.sessionName }) : undefined;
+      let layout: Awaited<ReturnType<typeof writeZellijSinglePaneLayout>> | undefined;
+      let cleanup: (() => Promise<void>) | undefined;
+      let submitted = false;
+      let paneIdFromRun: string | null = null;
+      async function runNewPane(required: boolean): Promise<void> {
+        submitted = true;
+        const run = await actions.runCommand({ ...target, command: opts.spawnArgv });
+        if (run.exitCode === 0) {
+          paneIdFromRun = resolvePaneFromRunOutput(run.stdout);
+          if (paneIdFromRun) {
+            const paneId = paneIdFromRun;
+            cleanup = () => disposePane({ ...endpoint, paneId }, [], true);
+          }
+        } else {
+          submitted = false;
+          if (required) throw new Error(`zellij run failed: ${run.stderr || run.stdout}`);
+        }
+      }
+
       try {
-        let attachResult: ZellijCommandResult;
-        try {
-          attachResult = await actions.attachCreateBackground({
-            zellijBinary: params.zellijBinary,
-            env,
-            unsetEnvKeys: opts.unsetEnvKeys,
-            sessionName: opts.sessionName,
-            cwd: opts.workingDirectory,
-            ...(layout ? { layoutPath: layout.path } : {}),
-            timeoutMs: startupActionTimeoutMs,
-          });
-        } catch (error) {
-          return await cleanupAndThrowStartupError(opts.sessionName, error, cleanup);
-        }
-        if (attachResult.exitCode !== 0) {
-          return await cleanupAndThrowStartupError(
-            opts.sessionName,
-            new Error(`zellij attach failed: ${attachResult.stderr || attachResult.stdout}`),
-            cleanup,
-          );
-        }
-        try {
-          const runResult = layout ? attachResult : await actions.runCommand({
-            zellijBinary: params.zellijBinary,
-            env,
-            unsetEnvKeys: opts.unsetEnvKeys,
-            sessionName: opts.sessionName,
-            cwd: opts.workingDirectory,
-            command: opts.spawnArgv,
-            timeoutMs: startupActionTimeoutMs,
-          });
-          if (runResult.exitCode !== 0) {
-            throw new Error(`zellij run failed: ${runResult.stderr || runResult.stdout}`);
+        if (presence !== 'absent') await runNewPane(presence === 'present');
+        if (!submitted) {
+          // After a native run refusal or an absent socket, the exact name can still be
+          // listed as EXITED. Native background attach restores that layout before run.
+          const restoring = await actions.isSessionListed(target);
+          if (!restoring) {
+            layout = await writeZellijSinglePaneLayout({ command: opts.spawnArgv, cwd: opts.workingDirectory });
+            if (presence === 'absent') cleanup = () => killManagedSession(endpoint);
           }
-          const deadline = createTerminalHostDeadline(startupActionTimeoutMs);
-          const receipt = await readReceipt?.(deadline ?? Date.now());
-          const pid = receipt?.status === 'spawned' ? receipt.pid : undefined;
-          let receiptError: Error | undefined;
-          if (receipt?.status === 'failed') receiptError = new Error('Zellij could not start the Session runner');
-          else if (receipt && pid === undefined) {
-            receiptError = new TerminalHostStartupError({
-              hostKind: 'zellij',
-              reason: 'startup_action_timeout',
-              message: 'Zellij did not report the launched runner PID',
-              diagnostics: { action: 'native_startup', sessionName: opts.sessionName, timeoutMs: startupActionTimeoutMs },
-            });
+          submitted = true;
+          const attach = await actions.attachCreateBackground({ ...target, layoutPath: layout?.path });
+          if (attach.exitCode !== 0) {
+            submitted = false;
+            throw new Error(`zellij attach failed: ${attach.stderr || attach.stdout}`);
           }
-          if (layout && receiptError) throw receiptError;
-          const expectedCommandFragments = buildExpectedCommandFragments(opts.spawnArgv);
-          const { panes, paneId } = await discoverLaunchedPane(
-            opts.sessionName, resolvePaneFromRunOutput(runResult.stdout), expectedCommandFragments, deadline,
-          ).catch((error: unknown) => { throw receiptError ?? error; });
-          if (paneId === null) throw receiptError ?? createPaneDiscoveryStartupError(opts.sessionName);
-          const hasUnprovenLivePanes = panes.some((pane) =>
-            isLiveTerminalPane(pane) && !paneMatches(pane, paneId),
-          );
-          const handle: ZellijHostHandle = {
-            ...(opts.spawnEnv.HAPPIER_TERMINAL_ATTACHMENT_ID?.trim()
-              ? { attachmentId: opts.spawnEnv.HAPPIER_TERMINAL_ATTACHMENT_ID.trim() as NonNullable<TerminalHostHandle['attachmentId']> }
-              : {}),
-            kind: 'zellij',
-            sessionName: opts.sessionName,
-            paneId,
-            ...(pid !== undefined ? { [launchedPanePid]: pid } : {}),
-            socketDir: params.socketDir,
-            expectedCommandFragments,
-            attachMetadata: {
-              attachStrategy: 'terminal_host',
-              // A colliding named zellij session can contain foreign panes. The adapter has no
-              // registry-backed ownership proof for them, so it must surface shared topology rather
-              // than destroying an unproven terminal.
-              topology: hasUnprovenLivePanes ? 'shared' : 'exclusive',
-              locality: 'same_machine',
-              maxClients: null,
-              requiresLocalAttachmentInfo: true,
-              liveProbe: 'required',
-            },
-          };
-          if (!cleanup) cleanup = () => adapter.dispose(handle);
-          if (receiptError) throw receiptError;
-          return handle;
-        } catch (error) {
-          return await cleanupAndThrowStartupError(opts.sessionName, error, cleanup);
+          if (restoring) await runNewPane(true);
+          else cleanup = () => killManagedSession(endpoint);
         }
+        const deadline = createTerminalHostDeadline(startupActionTimeoutMs);
+        const receipt = await readReceipt?.(deadline ?? Date.now());
+        const pid = receipt?.status === 'spawned' ? receipt.pid : undefined;
+        let receiptError: Error | undefined;
+        if (receipt?.status === 'failed') receiptError = new Error('Zellij could not start the Session runner');
+        else if (receipt && pid === undefined) {
+          receiptError = new TerminalHostStartupError({
+            hostKind: 'zellij',
+            reason: 'startup_action_timeout',
+            message: 'Zellij did not report the launched runner PID',
+            diagnostics: { action: 'native_startup', sessionName: opts.sessionName, timeoutMs: startupActionTimeoutMs },
+          });
+        }
+        if (cleanup && receiptError) throw receiptError;
+        const expectedCommandFragments = buildExpectedCommandFragments(opts.spawnArgv);
+        const { panes, paneId } = await discoverLaunchedPane(
+          opts.sessionName, paneIdFromRun, expectedCommandFragments, deadline,
+          receiptError ? opts.preparedLaunch?.specPath : undefined,
+        ).catch((error: unknown) => { throw receiptError ?? error; });
+        if (paneId === null) throw receiptError ?? createPaneDiscoveryStartupError(opts.sessionName);
+        if (receiptError) {
+          cleanup = () => disposePane({ ...endpoint, paneId }, [], true);
+          throw receiptError;
+        }
+        const hasUnprovenLivePanes = panes.some((pane) =>
+          isLiveTerminalPane(pane) && !paneMatches(pane, paneId),
+        );
+        const handle: ZellijHostHandle = {
+          ...(opts.spawnEnv.HAPPIER_TERMINAL_ATTACHMENT_ID?.trim()
+            ? { attachmentId: opts.spawnEnv.HAPPIER_TERMINAL_ATTACHMENT_ID.trim() as NonNullable<TerminalHostHandle['attachmentId']> }
+            : {}),
+          kind: 'zellij',
+          sessionName: opts.sessionName,
+          paneId,
+          ...(pid !== undefined ? { [launchedPanePid]: pid } : {}),
+          socketDir: params.socketDir,
+          expectedCommandFragments,
+          attachMetadata: {
+            attachStrategy: 'terminal_host',
+            // A colliding named zellij session can contain foreign panes. The adapter has no
+            // registry-backed ownership proof for them, so it must surface shared topology rather
+            // than destroying an unproven terminal.
+            topology: hasUnprovenLivePanes ? 'shared' : 'exclusive',
+            locality: 'same_machine',
+            maxClients: null,
+            requiresLocalAttachmentInfo: true,
+            liveProbe: 'required',
+          },
+        };
+        return handle;
+      } catch (error) {
+        if (!submitted) {
+          throw normalizeStartupError(error, opts.sessionName, { creationDisposition: 'not_created', cleanupIncomplete: false });
+        }
+        return await cleanupAndThrowStartupError(opts.sessionName, error, cleanup);
       } finally {
         // A leftover layout folder never replaces the started terminal or the reason it did not start.
         await layout?.dispose().catch((error: unknown) => {
@@ -794,37 +863,8 @@ export function createZellijTerminalHostAdapter(params: Readonly<{
     evaluateLiveness,
     captureInputState,
     createControlPort,
-    async dispose(handle): Promise<void> {
-      if (!handle.paneId) return;
-      const deadline = createTerminalHostDeadline(actionTimeoutMs);
-      // A server that is still starting answers close-pane with success and leaves the pane open.
-      while (!await socketProvesSessionGone(handle)) {
-        const panes = await listSessionPanes(handle);
-        const target = resolveRuntimePaneTarget({
-          panes,
-          paneId: handle.paneId,
-          expectedCommandFragments: readExpectedCommandFragments(handle),
-        });
-        if (!target) {
-          // Zellij keeps a session whose last command ended. With only its own plugin panes left
-          // nobody uses it; an empty list says nothing.
-          if (panes.length > 0 && panes.every(pane => pane.is_plugin === true)) {
-            await killManagedSession(handle).catch((error: unknown) => {
-              logger.infoFile('[Zellij] Empty session stays after Stop (terminal_host_session_cleanup_incomplete)', {
-                sessionName: handle.sessionName, message: summarizeDiagnosticError(error) });
-            });
-          }
-          return;
-        }
-        if (remainingTerminalHostDeadlineMs(deadline) === 0) throw new Error('zellij left the pane open after close-pane');
-        await actions.closePane({
-          zellijBinary: params.zellijBinary,
-          env: sessionEnv(handle),
-          paneId: target.paneId,
-          timeoutMs: actionTimeoutMs,
-        });
-        await waitFn(PANE_POLL_INTERVAL_MS);
-      }
+    dispose(handle) {
+      return disposePane(handle, readExpectedCommandFragments(handle));
     },
   };
   return adapter;
