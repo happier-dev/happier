@@ -328,14 +328,12 @@ function ActivityContent(
     undoable,
   });
   const shown = receipts.slice(0, ROWS[size]);
-  const openActivity = () => open({ id: 'guard', page: 'activity' });
   const list = (rows: readonly ActivityReceipt[]) => (
     <View accessibilityRole="list">
       {rows.map((receipt) => (
         <ActivityEntryRow
           key={`${receipt.target.machineId}:${receipt.entry.id}`}
           receipt={receipt}
-          onOpen={openActivity}
         />
       ))}
     </View>
@@ -433,8 +431,9 @@ function describeDay(dayStart: number, today: number): string {
 
 /** One receipt through the one Activity row; its way back runs on its own machine (Resume, Start again, Undo). */
 const ActivityEntryRow = React.memo(function ActivityEntryRow(
-  props: Readonly<{ receipt: ActivityReceipt; onOpen: () => void }>,
+  props: Readonly<{ receipt: ActivityReceipt }>,
 ) {
+  const open = useOpenMachinePage(props.receipt.target);
   const wayBack = useGuardWayBack(props.receipt.target);
   return (
     <MachineActivityRow
@@ -444,7 +443,7 @@ const ActivityEntryRow = React.memo(function ActivityEntryRow(
       onWayBack={wayBack.run}
       readOnly={props.receipt.readOnly}
       recipient={props.receipt.recipient}
-      onPress={props.onOpen}
+      onPress={() => open({ id: 'guard', page: 'activity' })}
       {...(props.receipt.place ? { place: props.receipt.place } : {})}
     />
   );

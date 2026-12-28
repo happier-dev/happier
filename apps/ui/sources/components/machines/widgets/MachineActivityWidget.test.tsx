@@ -21,6 +21,8 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 installDisconnectedServerSocketBoundary();
+const push = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push } }).module);
 const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 // Only the Machine network is replaced; credential binding, the Actions front door, the guard store and the rows run for real.
@@ -364,6 +366,35 @@ describe('MachineActivityWidget', () => {
       );
     });
     expect(screen.findByTestId('machine-activity-e1-start_again')).toBeNull();
+  });
+
+  it.each([false, true])('opens the receipt Machine and Home on Guard Activity (bound: %s)', async (bound) => {
+    const first = machine('m1', 'aaa');
+    const second = machine('m2', 'zzz');
+    const machines = bound ? [first] : [first, second];
+    const { screen, serverId } = await mount({
+      bound,
+      machines,
+      rpc: (method, { machineId }) => method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST
+        ? list([entry({ id: String(machineId) })]) : undefined,
+    });
+    const check = async (id: string) => {
+      await vi.waitFor(() => expect(screen.findByTestId(`machine-activity-${id}`)).not.toBeNull());
+      push.mockClear();
+      await screen.pressByTestIdAsync(`machine-activity-${id}`);
+      const href = new URL(String(push.mock.lastCall?.[0]), 'https://app.test');
+      expect(href.pathname).toBe(`/settings/machines/${id}`);
+      expect(Object.fromEntries(href.searchParams)).toMatchObject({ serverId, tab: 'guard', page: 'activity' });
+    };
+    if (!bound) {
+      await check('m2');
+      const reordered = [machine('m2', 'aaa'), machine('m1', 'zzz')];
+      await act(async () => {
+        publishMachineActivityForTest(reordered);
+        await publishTruthMachineInventory({ serverId, accountId: 'owner' }, reordered);
+      });
+    }
+    await check('m1');
   });
 
   it('lists answered receipts newest first and qualifies missing fleet answers', async () => {
