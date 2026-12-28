@@ -1,7 +1,12 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { act } from 'react-test-renderer';
+import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import type { ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
 import { createDeferred } from '@/dev/testkit';
+import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import {
@@ -17,6 +22,7 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 
 import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { t } from '@/text';
+import { ModalProvider, useVisibleModalKind } from '@/modal';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -39,7 +45,9 @@ afterEach(async () => { await homes.reset(); });
 
 const detailPath = '/v1/reviews/get';
 
-async function addReviewHome(reviewId: string, accountId: string, summary: string, active: boolean, bundledRead?: Promise<void>) {
+async function addReviewHome(reviewId: string, accountId: string, summary: string, active: boolean, bundledRead?: Promise<void>,
+    comparisonCapture?: ReviewRoundComparisonCaptureV1,
+) {
     const serverUrl = `https://${accountId}.review-detail.test`;
     const token = createAccountTokenForTests(accountId, { currentAccount: true });
     const serverId = await homes.addHome({ name: accountId, serverUrl, accountId, credentials: { token }, active });
@@ -47,7 +55,7 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
         id: reviewId, title: summary, isDecrypted: true, ownerAccountId: accountId, access: 'owner', storageMode: 'plain',
         header: { kind: 'review.v1', v: 1, reviewId, title: summary },
         body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
-            reviewerIds: [], runs: [], summary }] }),
+            reviewerIds: [], runs: [], summary, comparisonCapture }] }),
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
     }, accountId);
     // The addressed Artifact route opens the header and body on its bound Home.
@@ -148,6 +156,133 @@ it('says why a teammate with Home-managed storage cannot open an encrypted share
         expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.plainBody'));
         expect(screen.getTextContent()).not.toContain(t('common.error'));
     } finally {
+        await screen.unmount();
+        storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
+    }
+});
+
+it('renders an idle Review page without opening the workflow composer', async () => {
+    const id = 'idle-review';
+    const home = await addReviewHome(id, 'alice', 'Idle Review round', true, Promise.resolve());
+    const previous = storage.getState();
+    storage.setState({ profileScope: { serverId: home.serverId, accountId: home.accountId } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    navigator.params = { id, serverId: home.serverId };
+
+    const visibleModals: string[] = [];
+    function ObserveModal() {
+        const kind = useVisibleModalKind();
+        if (kind !== null) visibleModals.push(kind);
+        return null;
+    }
+
+    const screen = await renderScreenWithHappierUi(
+        <ModalProvider>
+            <ObserveModal />
+            <ReviewDetailRoute />
+        </ModalProvider>,
+    );
+    try {
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:facts')?.children).toContain(home.summary));
+        expect(visibleModals).toEqual([]);
+    } finally {
+        await screen.unmount();
+        storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
+    }
+});
+
+it.each([
+    { scenario: 'one accepted finding', twoFolders: false, fullStorage: false },
+    { scenario: 'accepted findings in two folders', twoFolders: true, fullStorage: false },
+    { scenario: 'one accepted finding when storage is full', twoFolders: false, fullStorage: true },
+])('offers implementation for $scenario on a saved Review', async ({ scenario, twoFolders, fullStorage }) => {
+    const id = 'implement-review';
+    const home = await addReviewHome(id, scenario.replaceAll(' ', '-'), 'Implement findings', true, Promise.resolve(), {
+        target: { kind: 'machine', machineId: 'machine' },
+        input: { cwd: '/repo', comparisonId: 'c'.repeat(64), source: { kind: 'commit', commit: 'a'.repeat(40) } },
+    });
+    homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
+    const root = buildReviewCommentFixture({
+        id: 'implementation-root', reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: 'a'.repeat(64),
+        workspace: { machineId: 'machine', path: '/repo' },
+        finding: { id: 'root-finding', title: 'Fix the source', summary: 'A source bug', severity: 'high',
+            category: 'correctness', filePath: 'src/bug.ts' },
+    });
+    const other = buildReviewCommentFixture({
+        id: 'another-root', reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: 'b'.repeat(64),
+        reviewTriageStatus: twoFolders ? 'accept' : undefined,
+        workspace: root.workspace,
+        finding: { id: 'another-finding', title: 'Fix the test', summary: 'A test bug', severity: 'high',
+            category: 'correctness', filePath: 'tests/bug.test.ts' },
+    });
+    let current = storePlainReviewCommentFixture(root);
+    let prepared: ReturnType<typeof deriveReviewCommentStructuralMutationV1> | undefined;
+    homes.answer(home.serverId, 'GET /v1/reviews/comments', { select: () => ({
+        body: { items: [current, storePlainReviewCommentFixture(other)], cursor: null },
+    }) });
+    homes.answer(home.serverId, 'POST /v1/reviews/comments/mutations/prepare', { select: input => {
+        const request = ReviewCommentPrepareMutationRequestV1Schema.parse(input);
+        prepared = deriveReviewCommentStructuralMutationV1({
+            mutation: request.mutation, accountId: home.accountId, actor: { kind: 'user', userId: home.accountId },
+            current: [current.structural], runtime: { now: () => 2, createId: prefix => `${prefix}-accept` },
+        });
+        return { body: { v: 1, receipt: 'accept', request, ...prepared, replayed: false,
+            records: prepared.records.map(record => ({ ...record, previous: { structural: current.structural,
+                source: { v: 1, layout: 'canonical_v1', envelope: current.sensitiveEnvelope } } })) } };
+    } });
+    homes.answer(home.serverId, 'POST /v1/reviews/comments/mutations/commit', { select: input => {
+        const commit = ReviewCommentCommitMutationRequestV1Schema.parse(input);
+        const changed = prepared?.records[0];
+        const envelope = commit.records.find(record => record.commentId === root.id)?.sensitiveEnvelope;
+        if (!changed || !envelope) throw new Error('Review finding was not prepared and sealed');
+        current = { v: 1, structural: changed.structural, sensitiveEnvelope: envelope };
+        return { body: { v: 1, bulkActionId: 'accepted', comments: [current], failed: [], replayed: false } };
+    } });
+
+    const previous = storage.getState();
+    storage.setState({ profileScope: { serverId: home.serverId, accountId: home.accountId } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    navigator.params = { id, serverId: home.serverId };
+    const persistence = getPersistenceStorage();
+    const save = persistence.set.bind(persistence);
+    let rejectedWrite = false;
+    const quota = fullStorage ? vi.spyOn(persistence, 'set').mockImplementation((key, value) => {
+        if (key.startsWith('authoring-memory:v1:') && typeof value === 'string' && value.includes('"lastReviewCheckFix"')) {
+            rejectedWrite = true;
+            throw new DOMException('Device storage is full', 'QuotaExceededError');
+        }
+        return save(key, value);
+    }) : undefined;
+
+    const { WorkflowRunComposer } = await import('@/components/workflows/run/WorkflowRunComposer');
+    const screen = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('happier-list-selection-mode')).not.toBeNull());
+        await screen.pressByTestIdAsync('happier-list-selection-mode');
+        await screen.pressByTestIdAsync(`review-findings:select:${root.id}`);
+        await screen.pressByTestIdAsync('review-detail:bulk:accept');
+        await vi.waitFor(() => expect(current.structural.reviewTriageStatus, screen.getTextContent()).toBe('accept'));
+        if (twoFolders) await screen.pressByTestIdAsync(`review-findings:select:${other.id}`);
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:implement-primary')).not.toBeNull());
+        await act(async () => screen.pressByTestId('review-detail:implement-primary'));
+
+        if (twoFolders) {
+            await vi.waitFor(() => expect(screen.findHostByTestId('review-implement:per-folder')).not.toBeNull());
+            return;
+        }
+
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-implement:check-fix')).not.toBeNull());
+        await screen.pressByTestIdAsync('review-implement:check-fix');
+        await act(async () => screen.pressByTestId('transcript-send-to-session-option-new-session'));
+        await vi.waitFor(() => {
+            if (fullStorage) expect(rejectedWrite).toBe(true);
+            expect(screen.findAllByType(WorkflowRunComposer)[0]?.props.definition).toMatchObject({
+                inputs: expect.arrayContaining([expect.objectContaining({ name: 'checker' })]),
+                blocks: [{ repetition: { items: { value: [{ commentIds: [root.id], first: true }] } } }],
+            });
+        });
+    } finally {
+        quota?.mockRestore();
         await screen.unmount();
         storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
     }

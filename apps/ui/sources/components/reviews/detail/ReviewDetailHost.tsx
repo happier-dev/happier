@@ -15,6 +15,10 @@ import {
 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 
+import { buildImplementReviewFindingsWorkflowV1, groupReviewImplementationFindingsV1 } from '@happier-dev/protocol/workflows/builtins/implementReviewFindings';
+import { isWindowsAbsoluteWorkspacePathV1 } from '@happier-dev/protocol/workspaces/readWorkspacePathSpellingV1';
+import { toWorkflowRunDefinition } from '@/sync/domains/workflows/workflowAuthoring';
+
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewHumanActionStateV1, ReviewVerdictKindV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
@@ -81,13 +85,17 @@ import { ReviewCommentReadControls } from '../ReviewCommentReadControls';
 import { createSessionAgentSignInRoute } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { Typography } from '@/constants/Typography';
-import { presentSessionAddressSelection } from '@/components/sessions/transcript/messageSelection/presentSessionAddressSelection';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { useArtifactAudience } from '@/components/artifacts/useArtifactAudience';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { FindingSuggestionReasons } from './FindingSuggestionReasons';
-import { reviewFindingCheckerVerdict, reviewFindingDecidedNote, reviewFindingFacts, reviewFindingSuggestions, reviewHistoryFacts, type ReviewFindingCheckerVerdict } from './reviewFindingFacts';
+import { presentReviewImplementationDestination } from './ReviewImplementationOptions';
+import { readLastReviewCheckFix, rememberAcceptedReviewCheckFix } from '@/sync/domains/state/authoringMemoryPersistence';
+import { useWorkflowComposerStart } from '@/components/workflows/run/useWorkflowComposerStart';
+import { useWorkflowRunComposerModal } from '@/components/workflows/run/useWorkflowRunComposerModal';
+import { presentWorkflowRunPlacementSelection } from '@/components/workflows/run/presentWorkflowRunPlacementSelection';
+import { reviewFindingCheckerVerdict, reviewFindingDecidedNote, reviewFindingFacts, reviewFindingFixCheck, reviewFindingSuggestions, reviewHistoryFacts, type ReviewFindingCheckerVerdict } from './reviewFindingFacts';
 import { projectReviewActivity, projectReviewFindingActivity, type ReviewActivityEvent } from './reviewActivity';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useSessionRunControlAccess } from '@/components/sessions/shell/sessionViewStableSession';
@@ -252,7 +260,8 @@ export function reviewRoundFailureReason(reviewers: readonly ReviewRoundReviewer
 }
 
 /** What a fixed finding says on its row and its page: the commit that fixed it once recorded (lab `detail-fixed`). */
-function reviewFindingFixedWords(fixCommit: string | null): string {
+function reviewFindingFixedWords(fixCommit: string | null, checked: boolean): string {
+  if (checked) return t('reviewWalkthrough.detail.fixedChecked');
   return fixCommit ? t('reviewWalkthrough.detail.fixedIn', { sha: formatCodeCommitShortOid(fixCommit) }) : t('reviewWalkthrough.detail.fixed');
 }
 
@@ -340,6 +349,7 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   viewerAccountId: string | null;
   names: ReadonlyMap<string, string> | null;
   checkerVerdict: ReviewFindingCheckerVerdict | undefined;
+  implementationRunIds: readonly string[] | undefined;
   titleForComment: (commentId: string) => string | undefined;
   onOpenFinding: (commentId: string) => void;
   suggestionReviewers: Parameters<typeof reviewFindingSuggestions>[1];
@@ -361,9 +371,10 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   const context = React.useMemo(() => props.serverId
     ? { reviewId: props.reviewId, commentId: row.rowId, serverId: props.serverId } : undefined,
   [props.reviewId, props.serverId, row.rowId]);
+  const fixCheck = React.useMemo(() => reviewFindingFixCheck(props.comment, props.implementationRunIds), [props.comment, props.implementationRunIds]);
   const facts = React.useMemo(() => [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed,
-    roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution, checkerVerdict: props.checkerVerdict }), ...props.historyFacts],
-  [row.appearance, row.reworded, row.reopened, row.fixed, props.roundOrdinal, props.scopeAttribution, props.checkerVerdict, props.historyFacts]);
+    roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution, checkerVerdict: props.checkerVerdict, fixCheck }), ...props.historyFacts],
+  [fixCheck, row.appearance, row.reworded, row.reopened, row.fixed, props.roundOrdinal, props.scopeAttribution, props.checkerVerdict, props.historyFacts]);
   const suggestions = expanded ? reviewFindingSuggestions(props.comment, props.suggestionReviewers) : [];
   return <ReviewFindingRow rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
     reviewContext={context} seenBefore={seenBefore} attribution={row.attribution} reviewers={row.reviewers}
@@ -375,7 +386,7 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
       <ReviewFindingDecisionHistory key={props.comment.id} comment={props.comment}
         viewerAccountId={props.viewerAccountId} serverId={props.serverId} names={props.names} />
     </> : null}
-    resolution={row.fixed ? reviewFindingFixedWords(row.fixCommit) : null} onDecide={props.onDecide}
+    resolution={row.fixed ? reviewFindingFixedWords(row.fixCommit, fixCheck?.kind === 'checked') : null} onDecide={props.onDecide}
     onReopen={isFixedButFoundAgain(row) ? props.onReopen : undefined}
     followUp={row.followUp ?? conversation?.followUp ?? null} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
     expanded={expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext ?? conversation?.askContext ?? null}
@@ -879,14 +890,27 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     } },
   ], { unbound: 'local' });
   const openComment = React.useCallback((commentId: string) => { void viewCommands.invoke('review.detail.open_finding', { commentId }); }, [viewCommands]);
+  const implementation = useWorkflowComposerStart({
+    accountLifetime: binding,
+    onStarted: ({ run }, serverId) => router.push(createWorkflowRunRoute(run.id, serverId)),
+  });
+  const startImplementation = implementation.start;
+  const implementationComposer = useWorkflowRunComposerModal({
+    open: implementation.composerProps !== null, props: implementation.composerProps, accountLifetime: binding, waitForStart: true,
+  });
   const implementFindings = React.useCallback(async () => {
     if (!scope) return;
     const selectedRowIds = [...selectionStore.getSnapshot().selectedKeys];
     const selected = selectedRowIds.length > 0 ? selectedRowIds : undefined;
-    const count = selected ? findings.rows.filter(row => selected.includes(row.rowId) && row.decision === 'accept' && !row.fixed).length
-      : findings.implement.count;
-    const picker = presentSessionAddressSelection(scope.serverId, undefined, {
-      excludedSessionId: '', capability: 'submitAgentInput', allowNewSession: true, title: t('runPage.review.implementFixes', { count }),
+    const eligible = findings.implement.eligible(selected);
+    const count = eligible.length;
+    const workspace = capture ? { machineId: capture.target.machineId, path: capture.input.cwd }
+      : eligible[0] ? commentById.get(eligible[0].rowId)?.workspace : undefined;
+    const folders = groupReviewImplementationFindingsV1(eligible,
+      workspace && isWindowsAbsoluteWorkspacePathV1(workspace.path) ? 'win32' : 'posix');
+    const picker = presentReviewImplementationDestination({
+      serverId: scope.serverId, title: t('runPage.review.implementFixes', { count }),
+      source: capture?.input.source, folderCount: folders.length, initialCheckFix: readLastReviewCheckFix(scope),
     });
     const destination = await picker.result;
     if (destination?.kind === 'existingSession') {
@@ -895,8 +919,28 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         router.push(buildScopedSessionRouteHref({ sessionId: destination.sessionId, serverId: scope.serverId }) as never);
       }
     }
-    else if (destination?.kind === 'newSession') await findings.implement.runInNewSession(selected);
-  }, [findings.implement, findings.rows, router, scope, selectionStore]);
+    else if (destination?.kind === 'newSession') {
+      if (!binding?.isCurrent() || !record || !eligible.length) {
+        if (!destination.checkFix) await findings.implement.runInNewSession(selected);
+        return;
+      }
+      rememberAcceptedReviewCheckFix(scope, destination.checkFix);
+      if (!destination.perFolder && !destination.checkFix) {
+        await findings.implement.runInNewSession(selected);
+        return;
+      }
+      const project = workspace ? { machineId: workspace.machineId, directory: workspace.path }
+        : await presentWorkflowRunPlacementSelection(binding).result;
+      if (!project || !binding.isCurrent()) return;
+      const definition = buildImplementReviewFindingsWorkflowV1({
+        reviewId: record.reviewId, groups: destination.perFolder ? folders : [folders.flat()], checkFix: destination.checkFix,
+      });
+      startImplementation({
+        name: t('reviewWalkthrough.detail.implementWorkflow'), description: '', definition,
+        source: { kind: 'inline', definition: toWorkflowRunDefinition(definition) },
+      }, { project });
+    }
+  }, [binding, capture, commentById, findings.implement, record, router, scope, selectionStore, startImplementation]);
   // A phone pushes an opened finding as its own page (lab `detail-finding-390`: back to the Review, "High · 3 of 6");
   // wider layouts open it in place. On the pushed page the row stays open, and Back is the way out.
   const phone = useDeviceType() === 'phone';
@@ -987,6 +1031,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   );
   const reviewId = record?.reviewId ?? artifact.id;
   const serverIdForRow = scope?.serverId ?? null;
+  const implementationRunIds = record?.implementationRunIds;
   const viewerAccountId = scope?.accountId ?? null;
   const { onAsk, onCreateTask, onDecide, onReopen, pendingQuestionByRowId } = findings;
   const renderFindingRow = React.useCallback((rowId: string, divided: boolean, selection?: ReviewFindingsRowSelection) => {
@@ -997,11 +1042,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       onToggleExpanded={toggleFinding} onAsk={onAsk} onCreateTask={canEdit ? onCreateTask : undefined}
       roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution}
       comment={comment} viewerAccountId={viewerAccountId} names={names}
-      checkerVerdict={checkerVerdicts.get(rowId)} titleForComment={titleForComment} onOpenFinding={openDuplicateFinding}
+      checkerVerdict={checkerVerdicts.get(rowId)} implementationRunIds={implementationRunIds} titleForComment={titleForComment} onOpenFinding={openDuplicateFinding}
       suggestionReviewers={suggestionReviewers}
       historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
       selection={selection} /> : null;
-  }, [canEdit, checkerVerdicts, commentById, expansion, findingById, historyFactsByIdentity, names, onAsk, onCreateTask, onDecide, onReopen,
+  }, [canEdit, checkerVerdicts, commentById, expansion, findingById, historyFactsByIdentity, implementationRunIds, names, onAsk, onCreateTask, onDecide, onReopen,
     openDuplicateFinding, pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, titleForComment, toggleFinding, viewerAccountId]);
 
   if (!record) {
@@ -1072,7 +1117,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // A finding's standing words: its round status and captured scope, then (a Hunt's) its standing across runs.
   const findingFacts = (row: (typeof findings.rows)[number]) => {
     const comment = commentById.get(row.rowId);
-    return [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution, checkerVerdict: checkerVerdicts.get(row.rowId) }),
+    return [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution, checkerVerdict: checkerVerdicts.get(row.rowId),
+      fixCheck: reviewFindingFixCheck(comment, implementationRunIds) }),
       ...(comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? [] : [])];
   };
   if (pushedFindingId) {
@@ -1099,7 +1145,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               // Its place is known once every finding is loaded.
               comments.cursor ? null : t('reviewWalkthrough.detail.findingPosition', { index: index + 1, total: findings.rows.length }))}
             // A fixed finding says so on its own page, as its row does.
-            meta={[...(row.fixed ? [{ key: 'fixed', icon: 'check-circle' as const, text: reviewFindingFixedWords(row.fixCommit) }] : []),
+            meta={[...(row.fixed ? [{ key: 'fixed', icon: 'check-circle' as const, text: reviewFindingFixedWords(row.fixCommit, reviewFindingFixCheck(comment, implementationRunIds)?.kind === 'checked') }] : []),
               ...(location ? [{ key: 'location', text: location, mono: true }] : []),
               ...(row.attribution ? [{ key: 'attribution', text: row.attribution.label }] : []),
               ...facts.map(fact => ({ key: `fact:${fact}`, text: fact }))]} />
@@ -1306,7 +1352,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       primaryAction={primaryAction}
       headerSelection={{ store: selectionStore, present: keys => {
         if (keys.size === 0) return { primaryAction, menu: headerMenu };
-        const count = findings.rows.filter(row => keys.has(row.rowId) && row.decision === 'accept' && !row.fixed).length;
+        const count = findings.implement.eligible([...keys]).length;
         const selectedImplement = implementAction && count > 0 ? { ...implementAction,
           title: t('runPage.review.implementFixes', { count }) } : null;
         const selectedPrimary = submitLeads || answerAction || stopAction || personPending || !findingsKnown
@@ -1400,6 +1446,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         workflowRunId={detail.data?.review.workflowRunId ?? null}
         subjectKind={review?.subjectKind ?? null} onRetry={retryReviewers}
         onChangeEngine={round.ordinal === lastOrdinal ? newRound.changeEngine : null} /> : null}
+      {activeTab === 'runs' && scope && implementationRunIds?.length ? <ItemGroup title={t('reviewWalkthrough.detail.implementWorkflow')}>
+        {implementationRunIds.map(runId => <Item key={runId} testID={`review-detail:implementation-run:${runId}`} title={t('reviewWalkthrough.detail.implementWorkflow')}
+          onPress={() => router.push(createWorkflowRunRoute(runId, scope.serverId))} />)}
+      </ItemGroup> : null}
       {activeTab === 'activity' ? <React.Suspense fallback={<ReviewFindingsLoading />}>
         {comments.status === 'idle' || comments.status === 'loading' ? <ReviewActivityLoading />
           : <ReviewActivityFeed events={activityEvents} viewerAccountId={scope?.accountId ?? null} names={names} />}
@@ -1407,6 +1457,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       </React.Suspense> : null}
     </ReviewDetailView>
     {activeTab === 'findings' ? bulkBar : null}
+    {implementationComposer}
     {presented && binding && record && round && runningWorkflowRunId && round.reviewerIds.length > 0
       ? <ReviewRunReviewerSteps key={runningWorkflowRunId} runId={runningWorkflowRunId} reviewId={record.reviewId} round={round}
         lifetime={binding} onSteps={setReviewerSteps} /> : null}

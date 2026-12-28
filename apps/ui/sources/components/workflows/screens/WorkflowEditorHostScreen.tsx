@@ -74,6 +74,7 @@ import {
     firstBlockingWorkflowIssue,
     buildWorkflowEditorDraftFromDefinition,
     projectWorkflowRunInputFields,
+    toWorkflowRunDefinition,
     validateWorkflowEditorDraft,
     readWorkflowApprovalProfileId,
 } from '@/sync/domains/workflows/workflowAuthoring';
@@ -259,13 +260,6 @@ export type WorkflowEditorSource =
         /** Opaque handle to a failed Run's step opened with "Debug in editor" (`workflowDebugRunSeed`). */
         debugRunSeedId?: string;
     }>;
-
-/** A draft's definition as a Run start sends it. */
-function toRunDefinition({ onRunFailure, alwaysAtEnd, ...definition }: WorkflowDefinitionV1) {
-    return { ...definition, inputs: [...definition.inputs], blocks: [...definition.blocks],
-        ...(onRunFailure === undefined ? {} : { onRunFailure: [...onRunFailure] }),
-        ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd: [...alwaysAtEnd] }) };
-}
 
 type SavedRevision = Pick<Awaited<ReturnType<typeof getWorkflowDefinition>>, 'definitionId' | 'revision' | 'metadata' | 'definition' | 'savedBy' | 'savedAt'>;
 
@@ -1315,7 +1309,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             ...(saved?.definitionId ? { sourceArtifactId: saved.definitionId } : {}),
             // Test step uses this device’s mock outputs and runs privately.
             ...(visibleTeamId === undefined || reviewIsTestStep ? {} : { visibleTeamId }),
-            definition: toRunDefinition(normalizedDefinition),
+            definition: toWorkflowRunDefinition(normalizedDefinition),
             ...(testStep === null ? {} : { testStep: { fromOccurrencePath: testStep.fromOccurrencePath,
                 ...(testStep.seed === undefined ? {} : { seed: testStep.seed }),
                 ...(testStep.mockOutputs.length === 0 ? {} : { mockOutputs: [...testStep.mockOutputs] }) } }),
@@ -2607,7 +2601,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const source = retainedSource ?? (definition === undefined ? undefined : {
             kind: 'inline' as const,
             sourceArtifactId: saved.definitionId,
-            definition: toRunDefinition(definition),
+            definition: toWorkflowRunDefinition(definition),
             replay: { runId: debugRun.runId, intent: 'from_occurrence' as const,
                 fromOccurrencePath: debugRun.fromOccurrencePath, sourceAttemptId: debugRun.sourceAttemptId,
                 ...(routeDraftDirty ? {} : { targetRevision: saved.revision }) },

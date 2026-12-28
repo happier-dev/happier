@@ -156,7 +156,7 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protocol/actions/executor/actionOriginationPreferences';
 import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { readWorkflowReviewVerifierRequester } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { matchesAdmittedReviewVerificationAction } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCustody';
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
@@ -2908,7 +2908,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           ? await readApprovalReplayCredentials(args[2]?.runtimeAccountId) : null;
         if (selection && !selection.ok) return { kind: 'settled' as const, result: selection };
         const [actionId, input, rawContext, options] = args;
-        const verificationSuggestion = matchesAdmittedReviewVerificationSuggestion(rawContext?.reviewVerification, actionId, input);
+        const verificationSuggestion = matchesAdmittedReviewVerificationAction(rawContext?.reviewVerification, actionId, input);
         const verifierRequester = verificationSuggestion ? readWorkflowReviewVerifierRequester(rawContext) : undefined;
         if (verificationSuggestion && !verifierRequester) {
           return { kind: 'settled' as const, result: actionFailure('review_comment_account_custody_denied') };
@@ -2994,7 +2994,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const selection = actionId === 'approval.request.decide'
           ? await trace('cli.credentials', () => readApprovalReplayCredentials(rawContext?.runtimeAccountId)) : null;
         if (selection && !selection.ok) return selection;
-        const verificationSuggestion = matchesAdmittedReviewVerificationSuggestion(rawContext?.reviewVerification, actionId, input);
+        const verificationSuggestion = matchesAdmittedReviewVerificationAction(rawContext?.reviewVerification, actionId, input);
         const verifierRequester = verificationSuggestion ? readWorkflowReviewVerifierRequester(rawContext) : undefined;
         if (verificationSuggestion && !verifierRequester) return actionFailure('review_comment_account_custody_denied');
         const requesterProviderDescribe = actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1

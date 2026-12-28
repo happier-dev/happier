@@ -1,10 +1,10 @@
 import { startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 import { isRefusedForAnotherPersonV1 } from './executor/accountChangeRefusal.js';
 import { isOwnWorkflowStartV1, isOwnWorkflowStepV1 } from './invocationAuthority.js';
-import { matchesAdmittedReviewVerificationSuggestion } from '../reviews/reviewRoundBindingV1.js';
+import { matchesAdmittedReviewVerificationAction } from '../reviews/reviewRoundBindingV1.js';
 import { publishesReviewDecisionV1 } from '../reviews/comments/v1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
@@ -831,11 +831,11 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   // The person's exact completed review answers Ask, including a saved preference. Voice's read-back
   // is no review of a saved preference: `askStored` sends that request to the ordinary question.
   // The executor withholds this admission when a new child consequence needs review.
-  const verifierScope = args.actionId === REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1
+  const verifierScope = REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1.has(args.actionId)
     ? args.context?.reviewVerification
       ?? SessionInputCausalPermissionAuthorityV1Schema.safeParse(args.context?.causalPermissionAuthority).data?.reviewVerification
     : undefined;
-  const admittedVerificationSuggestion = matchesAdmittedReviewVerificationSuggestion(verifierScope, args.actionId, args.input);
+  const admittedVerificationSuggestion = matchesAdmittedReviewVerificationAction(verifierScope, args.actionId, args.input);
   // The requester's own computer read this saved Ask and sealed that no answer is missing, so they gave it already.
   const requesterAnsweredAsk = args.externalRequesterPolicy?.approvalRequired === false
     && settings != null && args.settings === args.externalRequesterPolicy.actionChoices?.settings

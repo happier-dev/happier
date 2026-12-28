@@ -82,6 +82,45 @@ describe('durable Review rounds', () => {
     ]);
   });
 
+  it('keeps implementation runs on the Review without replacing its round Workflow', async () => {
+    const f = fixture();
+    const input = { reviewId: 'implemented-review', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1, workflowRunId: 'review-workflow' };
+    await f.records.start(input);
+    await f.records.linkImplementationRun(input.reviewId, 'implementation');
+    await f.records.linkImplementationRun(input.reviewId, 'implementation');
+    expect(await f.records.read(input.reviewId)).toMatchObject({
+      implementationRunIds: ['implementation'],
+      rounds: [{ runs: [{ kind: 'workflow', runId: 'review-workflow' }] }],
+    });
+    expect(f.writes()).toBe(2);
+    await f.records.start({ ...input, newRound: true, startedAt: 3, workflowRunId: 'second-round' });
+    expect(await f.records.read(input.reviewId)).toMatchObject({
+      implementationRunIds: ['implementation'],
+      rounds: [{ runs: [{ runId: 'review-workflow' }] }, { runs: [{ runId: 'second-round' }] }],
+    });
+  });
+
+  it('retries an implementation link against the Review that won the revision race', async () => {
+    const f = fixture();
+    const input = { reviewId: 'racing-link', title: 'Review', subjectKind: 'repository' as const,
+      sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1 };
+    await f.records.start(input);
+    const update = f.transport.update;
+    let raced = false;
+    f.transport.update = async change => {
+      if (!raced) {
+        raced = true;
+        await f.records.linkImplementationRun(input.reviewId, 'competing-implementation');
+      }
+      return update(change);
+    };
+    await f.records.linkImplementationRun(input.reviewId, 'implementation');
+    expect((await f.records.read(input.reviewId))?.implementationRunIds).toEqual([
+      'competing-implementation', 'implementation',
+    ]);
+  });
+
   it('links the committed Workflow using the start revision without reading the Review again', async () => {
     const f = fixture();
     const input = { reviewId: 'linked-review', title: 'Review', subjectKind: 'repository' as const,

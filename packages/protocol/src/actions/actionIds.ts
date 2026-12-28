@@ -729,7 +729,7 @@ export const WORKFLOW_STEP_PROMOTED_ACTION_IDS_V1: readonly string[] = [NOTIFICA
 
 /** Comment mutations that persist a Review comment event. */
 export const REVIEW_COMMENT_CREATE_ACTION_ID_V1 = 'reviews.comments.create' as const;
-const REVIEW_COMMENT_TRANSITION_ACTION_ID_V1 = 'reviews.comments.transition';
+export const REVIEW_COMMENT_TRANSITION_ACTION_ID_V1 = 'reviews.comments.transition';
 export const REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1 = 'reviews.comments.setDisposition';
 export const REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1: ReadonlySet<string> = new Set([
   REVIEW_COMMENT_TRANSITION_ACTION_ID_V1,

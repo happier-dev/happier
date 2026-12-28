@@ -193,6 +193,20 @@ for a finding. A reviewer's verdict and its native evidence remain separate
 from your decision. [Manual review comments](/code/review-comments) still let
 you annotate exact lines and send selected notes to an Agent.
 
+When you implement accepted findings, the destination picker offers **Have
+another agent check the fix** alongside **New session**. The first time it is
+off. Happier remembers your last choice on this device. A Review of committed
+changes with accepted findings in several folders also offers **One session
+per folder**. Split work runs in separate worktrees. A single Session uses
+the Project checkout, including for a **Pending changes** Review.
+
+Either option starts the **Implement the findings** Workflow. Choose the
+Agent, model and account for the work and, if enabled, for the check. The
+checker reviews the fixing commit and reopens any finding whose problem
+remains, with a reason. If there is no new commit, Happier skips the check.
+A finding the implementing Agent resolved still shows **Fixed** in that case.
+Follow the Workflow from the Review’s **Runs** tab to see its Sessions.
+
 ## Import a saved review
 
 In 0.3 development builds with Review import, select the reviewer that produced

@@ -34,6 +34,26 @@ describe('Happier Action ingress in native Plan', () => {
     }
   });
 
+  it('lets a fix checker reopen only a resolved finding admitted for that group, with a reason', async () => {
+    const reviewVerification = { reviewId: 'bound-review', verify: true as const, commentIds: ['fixed'] };
+    const ingress = createHappierActionIngressExecutor({
+      executor: { execute: async () => targetResult },
+      readPermission: () => ({ mode: 'read-only', witness: null, reviewVerification }),
+    });
+    const reopen = { reviewId: 'bound-review', commentId: 'fixed', expectedState: 'resolved', toState: 'open',
+      expectedServerRevision: 7, clientMutationId: 'reopen', reason: 'Retrying still duplicates the result.' };
+    expect(await ingress.execute('reviews.comments.transition', reopen)).toEqual(targetResult);
+    for (const change of [{ reviewId: 'other-review' }, { commentId: 'another-group' }, { reason: ' ' },
+      { toState: 'dismissed' }, { expectedState: 'open' }, { reviewTriageStatus: 'reject' }]) {
+      expect(await ingress.execute('reviews.comments.transition', { ...reopen, ...change }))
+        .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+    }
+    const suggestion = { reviewId: 'bound-review', commentId: 'fixed', disposition: 'suggest_ignore' };
+    expect(await ingress.execute('reviews.comments.setDisposition', suggestion)).toEqual(targetResult);
+    expect(await ingress.execute('reviews.comments.setDisposition', { ...suggestion, commentId: 'another-group' }))
+      .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+  });
+
   it('forwards ordinary reads and only the three caller-Session controls', async () => {
     const ingress = createHappierActionIngressExecutor({
       executor: { execute: async () => targetResult },

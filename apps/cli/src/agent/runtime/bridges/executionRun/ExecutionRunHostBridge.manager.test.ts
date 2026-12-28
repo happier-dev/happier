@@ -1092,7 +1092,8 @@ function createReviewResumeRuntime(repairFollowUp = false): Readonly<{
 }
 
 describe('ExecutionRunManager (review intent)', () => {
-  it('carries a Team verifier from the detached Run launch into native MCP', async () => {
+  it.each([{ mode: 'round', checkFix: false }, { mode: 'fix', checkFix: true }])(
+    'carries the Team $mode verifier from the detached Run launch into native MCP', async ({ checkFix }) => {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const [
@@ -1125,7 +1126,7 @@ describe('ExecutionRunManager (review intent)', () => {
     const record = ReviewCommentV1Schema.parse({ v: 1, id: 'finding', accountId, reviewId,
       findingIdentity: 'a'.repeat(64), body: 'A finding requiring a decision', bodyVersion: 1, edits: [],
       anchor: { kind: 'file', filePath: 'review.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
-      author: { kind: 'workflow', runId: workflowRunId }, state: 'open', flags: {}, dispositions: {},
+      author: { kind: 'workflow', runId: workflowRunId }, state: checkFix ? 'resolved' : 'open', flags: {}, dispositions: {},
       threadId: 'finding', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 });
     const { structural, sensitive } = reviewComments.splitReviewCommentV1(record);
     let finding = { v: 1 as const, structural,
@@ -1223,7 +1224,15 @@ describe('ExecutionRunManager (review intent)', () => {
                 reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'open', toState: 'dismissed',
                 reason: suggestion.reason, clientMutationId: 'refused-transition',
               } })).resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
-              observations.push(await execute({ actionId: 'reviews.comments.setDisposition', input: suggestion }));
+              if (checkFix) {
+                const transition = { reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'resolved',
+                  toState: 'open', reason: 'The committed guard misses an input.', clientMutationId: 'reopen-checked-finding' };
+                await expect(execute({ actionId: 'reviews.comments.transition', input: { ...transition, commentId: 'unassigned' } }))
+                  .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+                observations.push(await execute({ actionId: 'reviews.comments.transition', input: transition }));
+              } else {
+                observations.push(await execute({ actionId: 'reviews.comments.setDisposition', input: suggestion }));
+              }
             } catch (error) { nativeFailure = error; }
             publish?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: '{"summary":"Verified","findings":[]}' });
             publish?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
@@ -1283,7 +1292,7 @@ describe('ExecutionRunManager (review intent)', () => {
     const allowed = createTransport(admission);
     const foreign = createTransport({ ...admission, actorAccountId: custodianAccountId });
     const unassigned = createTransport({ ...admission, installationId: '00000000-0000-4000-8000-000000000a12' });
-    const reviewVerification = { reviewId, verify: true } as const;
+    const reviewVerification = { reviewId, verify: true, ...(checkFix ? { commentIds: ['finding'] } : {}) } as const;
     const workflow = buildWorkflowActionContext({
       runId: workflowRunId,
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' },
@@ -1291,8 +1300,9 @@ describe('ExecutionRunManager (review intent)', () => {
     const start = (transport: typeof allowed, admitted: boolean) => {
       const deps = createCliActionDeps({ credentials: home.bootstrap.credentials, token: home.bootstrap.credentials.token,
         sessionId: 'cli-global', mode: 'plain', ctx: null, serverId, serverIdentityId, serverHttpBaseUrl, machineActionDirectTargetTransport: transport.transport });
-      const publicRequest = { intent: 'review', backendTarget: { kind: 'agent', identity },
-        intentInput: { scope: 'repository', reviewRound: { reviewId, roundOrdinal: 1 }, reviewReviewerId: 'verify' },
+      const publicRequest = { backendTarget: { kind: 'agent', identity },
+        ...(checkFix ? { intent: 'agent' } : { intent: 'review',
+          intentInput: { scope: 'repository', reviewRound: { reviewId, roundOrdinal: 1 }, reviewReviewerId: 'verify' } }),
         instructions: 'Verify the selected finding.', cwd: home.directory,
         permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
         ...(!admitted ? { reviewVerification } : {}),
@@ -1330,10 +1340,14 @@ describe('ExecutionRunManager (review intent)', () => {
       await expect(reread.execute('reviews.comments.list', { reviewId, includeHistory: true }, { surface: 'cli', authority: 'present_user' }))
         .resolves.toMatchObject({ ok: true, result: { items: [{
           id: 'finding', state: 'open', serverRevision: 2,
-          dispositions: { [`workflow:${workflowRunId}:executionRun:${executionRunId}`]: 'suggest_ignore' },
-          dispositionNotes: { [`workflow:${workflowRunId}:executionRun:${executionRunId}`]: {
-            reason: 'Existing guard handles this path.', by: { kind: 'workflow', runId: workflowRunId, executionRunId },
-          } },
+          ...(checkFix ? { transitions: [expect.objectContaining({ fromState: 'resolved', toState: 'open',
+            reason: 'The committed guard misses an input.', transitionedBy: { kind: 'workflow', runId: workflowRunId, executionRunId },
+          })] } : {
+            dispositions: { [`workflow:${workflowRunId}:executionRun:${executionRunId}`]: 'suggest_ignore' },
+            dispositionNotes: { [`workflow:${workflowRunId}:executionRun:${executionRunId}`]: {
+              reason: 'Existing guard handles this path.', by: { kind: 'workflow', runId: workflowRunId, executionRunId },
+            } },
+          }),
         }] } });
       expect(readFileSync(workspaceFile, 'utf8')).toBe('const reviewed = true;');
     } finally {

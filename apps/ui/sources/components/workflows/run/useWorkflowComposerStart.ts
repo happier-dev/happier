@@ -20,6 +20,10 @@ import { isWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/d
 import { findWorkflowMainInput } from '../presentation/workflowBuiltinInputPresentation';
 import { readWorkflowReviewCompositionInputs } from './WorkflowReviewCompositionControl';
 
+type InlineStartSelection = Pick<WorkflowStartSelection, 'name' | 'description' | 'definition'> & Readonly<{
+    source: Extract<WorkflowRunStartRequestV1['source'], { kind: 'inline' }>;
+}>;
+
 type PendingStart = Readonly<{
     entry: Readonly<{ definition: WorkflowPluginSourceV1['definition']; title: string; description: string; source: WorkflowRunStartRequestV1['source'] }>;
     lifetime: ActiveServerAccountScopeLifetime;
@@ -117,8 +121,8 @@ export function useWorkflowComposerStart(params: Readonly<{
     }, [mounted, params.intentKey, params.project, runNow]);
 
     const start = React.useCallback((
-        workflow: string | WorkflowPluginSourceV1 | WorkflowStartSelection,
-        options?: Readonly<{ retainedDraft?: string; reuseInputs?: boolean; originSession?: PendingStart['originSession'] }>,
+        workflow: string | WorkflowPluginSourceV1 | WorkflowStartSelection | InlineStartSelection,
+        options?: Readonly<{ retainedDraft?: string; reuseInputs?: boolean; originSession?: PendingStart['originSession']; project?: WorkflowTriggerProjectV1 }>,
     ) => {
         const existingRunId = params.intentKey === undefined ? pendingRunIdRef.current : runNow.pendingRunId;
         if (pendingRef.current !== null && options?.reuseInputs && existingRunId !== null
@@ -159,7 +163,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         const retained = dismissed?.retainedDraft === text
             && (options?.reuseInputs || sameStrictJsonValue(dismissed.source, entry.source, { omitUndefinedObjectMembers: true })) ? dismissed : null;
         const next = { entry, lifetime, values: retained?.values ?? draft, rawTextValues: retained?.rawTextValues ?? draft,
-            roleOverrides: retained?.roleOverrides, visibleTeamId: retained?.visibleTeamId, project: params.project,
+            roleOverrides: retained?.roleOverrides, visibleTeamId: retained?.visibleTeamId, project: options?.project ?? params.project,
             subject: params.subject, taskInputs, reviewedInputs, origin: { current: params.origin },
             originSession: options?.originSession ?? params.originSession, onComplete: params.onComplete,
             retainedDraft: text, mainInputName: main?.name ?? null, prepareOrigin: params.prepareOrigin };

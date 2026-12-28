@@ -1,5 +1,9 @@
+import { buildImplementReviewFindingsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/implementReviewFindings';
+import { ReviewCommentListActionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { createReviewCommentListPredicate } from '@happier-dev/protocol/reviews/comments/queries';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import axios from 'axios';
+import { z } from 'zod';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { encodeBase64, encryptLegacy, encryptWithDataKey } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
@@ -35,14 +39,14 @@ import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalP
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { readSessionInputCausalPermissionAuthorityV1, SessionInputRequestV2Schema, settleSessionInputRequestV2, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { projectRequesterActionChoicesV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentActionOutputSchemasV1, ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
-import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1, type StoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentActionOutputSchemasV1, ReviewCommentPrincipalHeaderV1Schema, type ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
+import { openStoredReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1, type StoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { createNativeRunHappierMcpBridge } from '@/agent/runtime/bridges/executionRun/nativeRunHappierMcpBridge';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
-import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { prepareRequesterSessionBootstrap, type AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
@@ -228,9 +232,11 @@ type Fixtures = {
   startWalkthrough?: (request: ReviewWalkthroughRequest) => unknown;
   requireReviewWorkflowReadProof?: boolean;
   comments?: () => readonly ReviewCommentV1[];
+  useReviewCommentListFilters?: boolean;
+  scmHead?: () => string;
   panelCommentIds?: readonly string[];
   judgeVerdicts?: JsonValue[];
-  commentWrite?: (actionId: string, input: unknown) => Promise<unknown>;
+  commentWrite?: (actionId: string, input: unknown, principal?: ReviewCommentPrincipalHeaderV1 | null) => Promise<unknown>;
   actionsSettings?: ActionsSettingsV1;
   approvalsCreate?: ActionExecutorDeps['approvalsCreate'];
   readApprovalProfile?: ActionExecutorDeps['readApprovalProfile'];
@@ -551,16 +557,19 @@ function harness(fixtures: Fixtures = {}) {
       if (actionId !== 'reviews.comments.list') {
         events.push(actionId);
         if (!fixtures.commentWrite) throw new Error('Unexpected canonical comment write');
-        return fixtures.commentWrite(actionId, input);
+        return fixtures.commentWrite(actionId, input, reviewCommentPrincipal);
       }
       const request = input as { limit?: number; cursor?: string; sessionId?: string };
       commentReads.push({ actionId });
       if (request.sessionId) reviewReads.push(request.sessionId);
       const comments = fixtures.comments?.() ?? [];
+      const filtered = fixtures.useReviewCommentListFilters
+        ? comments.filter(createReviewCommentListPredicate(ReviewCommentListActionRequestV1Schema.parse(input)))
+        : comments;
       const offset = request.cursor ? Number(request.cursor) : 0;
       const limit = request.limit ?? 50;
-      const items = comments.slice(offset, offset + limit);
-      events.push('comments'); return { items, cursor: offset + limit < comments.length ? String(offset + limit) : null };
+      const items = filtered.slice(offset, offset + limit);
+      events.push('comments'); return { items, cursor: offset + limit < filtered.length ? String(offset + limit) : null };
     }, {
       // The native HTTP boundary publishes findings through the batch transport.
       createBatch: async (items: readonly Pick<Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0], 'input'>[]) =>
@@ -615,6 +624,11 @@ function harness(fixtures: Fixtures = {}) {
           repository: { rootPath: capture.cwd }, endpoints: {}, inventory: { state: 'complete', files: fixtures.emptyReviewComparison ? [] : [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
           evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } },
           metadata: { source, sourceKey: id } });
+      }
+      if (actionId === 'scm.log.list' && fixtures.scmHead) {
+        const sha = fixtures.scmHead();
+        return { success: true, entries: [{ sha, shortSha: sha.slice(0, 7), authorName: 'Agent',
+          authorEmail: 'agent@example.test', timestamp: 1, subject: 'Fix', body: '' }] };
       }
       if (actionId === 'scm.remote.push' && fixtures.workspaceScm) return { success: true };
       if (actionId !== 'scm.pullRequest.openOrReuse') throw new Error(`Unexpected native SCM Action: ${actionId}`);
@@ -821,6 +835,52 @@ function harness(fixtures: Fixtures = {}) {
       return outcome;
     },
   };
+}
+
+type ReviewNativeRunOptions = NonNullable<Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2]>;
+
+async function openNativeReviewTools(params: {
+  context: NonNullable<ReviewNativeRunOptions['runtimeAccountContext']>;
+  requester: AdmittedRequesterSessionBootstrap;
+  installedExecutor: ReturnType<typeof createCliActionExecutorFromCredentials>;
+  directory: string;
+  runId: string;
+  actorAccountId: string;
+  installationId?: string;
+  reviewVerification?: ReviewVerificationScopeV1;
+  approvalProfileId?: string;
+}) {
+  const { context, requester, installedExecutor, directory, runId, reviewVerification, approvalProfileId } = params;
+  const admission = context.machineAdmission;
+  if (!admission) throw new Error('Requester admission is missing');
+  const controller = new AbortController();
+  const { signal } = controller;
+  const isOccurrenceCurrent = () => !signal.aborted;
+  const exec = createStablePluginExecService({ signal, isOccurrenceCurrent,
+    agentIsolation: { requesterIdentity: { kind: 'isolated', separationRequired: false, accountAutomation: true, requester: requester.attribution },
+      read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+    async resolveExecutable() { throw new Error('The fixture has no native process'); },
+    async resolvePath() { throw new Error('The fixture has no path lookup'); },
+  });
+  const placement = await admitAgentNativeMcpPlacementForHost(exec, signal);
+  if (!placement) throw new Error('The native Run MCP placement is missing');
+  const actions = createPluginInvocationActionsService({ seed: {
+    ...createPluginActionCallerMaterializationFixture('acme.verifier'),
+    plugin: { id: 'acme.verifier', version: '1.0.0' }, contribution: { id: 'verifier', qualifiedId: 'acme.verifier/agents/verifier' },
+    occurrenceId: 'review-verifier', surface: 'agent', signal, isOccurrenceCurrent,
+    processOwner: { kind: 'run', runId },
+    approvalContext: { ...context,
+      machineAdmission: { ...admission, actorAccountId: params.actorAccountId, installationId: params.installationId ?? admission.installationId },
+      requesterSessionBootstrap: requester, workspaceWrites: 'deny', reviewVerification, approvalProfileId,
+    },
+  }, actionExecutor: installedExecutor, async invokeContributedAction() { throw new Error('The verifier uses a built-in Action'); } });
+  const mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), actions, exec },
+    signal, placement, directory, machineId: admission.machineId,
+    readPermission: () => ({ mode: 'read-only', witness: null, reviewVerification }),
+  });
+  onTestFinished(async () => { controller.abort(); await mcp.dispose(); });
+  return (actionId: ActionId, input: unknown) => callSessionMcpTool({ source: 'happier', toolName: 'action_execute',
+    args: { actionId, input }, sessionContext: mcp.readContext() });
 }
 
 describe('built-ins through accepted materialization and native leaf adapters', () => {
@@ -2346,35 +2406,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
               getObservedServerIdentityId: () => 'srv_home' } });
           if (!prepared) throw new Error('Workflow requester bootstrap is missing');
           onTestFinished(prepared.cleanupOnFailure);
-          const nativeTools = async (actorAccountId: string, admittedInstallationId = installationId) => {
-            const controller = new AbortController();
-            const { signal } = controller;
-            const isOccurrenceCurrent = () => !signal.aborted;
-            const exec = createStablePluginExecService({ signal, isOccurrenceCurrent,
-              agentIsolation: { requesterIdentity: { kind: 'isolated', separationRequired: false, accountAutomation: true, requester: attribution },
-                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
-              async resolveExecutable() { throw new Error('The fixture has no native process'); },
-              async resolvePath() { throw new Error('The fixture has no path lookup'); },
-            });
-            const placement = await admitAgentNativeMcpPlacementForHost(exec, signal);
-            if (!placement) throw new Error('The native Run MCP placement is missing');
-            const actions = createPluginInvocationActionsService({ seed: {
-              ...createPluginActionCallerMaterializationFixture('acme.verifier'),
-              plugin: { id: 'acme.verifier', version: '1.0.0' }, contribution: { id: 'verifier', qualifiedId: 'acme.verifier/agents/verifier' },
-              occurrenceId: 'team-review-verifier', surface: 'agent', signal, isOccurrenceCurrent,
-              processOwner: { kind: 'run', runId },
-              approvalContext: { ...context,
-                machineAdmission: { ...context.machineAdmission!, actorAccountId, installationId: admittedInstallationId },
-                requesterSessionBootstrap: prepared.admitted, workspaceWrites: 'deny',
-                reviewVerification: options?.reviewVerification, approvalProfileId },
-            }, actionExecutor: installedExecutor, async invokeContributedAction() { throw new Error('The verifier uses a built-in Action'); } });
-            const mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), actions, exec },
-              signal, placement, directory: homeDir, machineId: 'machine',
-              readPermission: () => ({ mode: 'read-only', witness: null, reviewVerification: options?.reviewVerification }), });
-            onTestFinished(async () => { controller.abort(); await mcp.dispose(); });
-            return (actionId: ActionId, input: unknown) => callSessionMcpTool({ source: 'happier', toolName: 'action_execute',
-              args: { actionId, input }, sessionContext: mcp.readContext() });
-          };
+          const nativeTools = (actorAccountId: string, admittedInstallationId = installationId) => openNativeReviewTools({
+            context, requester: prepared.admitted, installedExecutor, directory: homeDir, runId,
+            actorAccountId, installationId: admittedInstallationId, reviewVerification: options?.reviewVerification, approvalProfileId,
+          });
           const ingress = await nativeTools(requester);
           const verdict = first ? 'confirm' : 'dismiss';
           const decisionFor = (commentId: string) => ({
@@ -2476,6 +2511,195 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(afterDecision.filter(comment => comment.reviewTriageStatus === 'accept').map(comment => comment.id)).toEqual(['finding']);
       expect(await readFile(workspaceFile, 'utf8')).toBe('const reviewed = true;');
     }));
+  it.each([
+    { name: 'Machine custodian', custodianAccountId: 'account' },
+    { name: 'guest requester', custodianAccountId: 'installed-account' },
+  ])('checks the resolved finding and reopens it when an Agent Session starts the implementation Workflow ($name)', ({ custodianAccountId }) =>
+    withConfiguredDaemonTestHome({ prefix: 'review-fix-checker-', machineId: workspace.machineId }, async ({ homeDir }) => {
+      const requester = 'account';
+      const { installationId } = await readOrCreateInstallationIdentity();
+      const machineAdmission = { actorAccountId: requester, custodianAccountId, machineId: workspace.machineId, installationId,
+        role: 'manage' as const, encryptionMode: 'plain' as const };
+      const tokenFor = (id: string) => `header.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`;
+      const requesterCredentials: StoredCredentials = { token: tokenFor(requester), encryption: null };
+      const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
+      const installedExecutor = createCliActionExecutorFromCredentials({
+        credentials: { token: tokenFor(custodianAccountId), encryption: null },
+        serverId: 'home', serverIdentityId: 'srv_home', serverApiUrl: 'https://home.example.test',
+        machineId: workspace.machineId, pluginActionExecutionOwner: 'current_process',
+      });
+      let head = 'a'.repeat(40);
+      const finding = (id: string, body: string) => ReviewCommentV1Schema.parse({
+        v: 1, id, accountId: requester, reviewId: 'review', findingIdentity: (id === 'selected' ? 'a' : 'b').repeat(64),
+        workspace: { machineId: workspace.machineId, path: workspace.directory }, sessionId: 'origin',
+        anchor: { kind: 'line', filePath: 'a.ts', line: 1 }, snapshot: { kind: 'none', capturedAt: 1 },
+        body, bodyVersion: 1, edits: [], author: { kind: 'workflow', runId: 'reviewer' }, state: 'open',
+        reviewTriageStatus: 'accept', flags: {}, dispositions: {}, threadId: id, transitions: [],
+        createdAt: 1, updatedAt: 1, serverRevision: 1,
+      });
+      let selected = finding('selected', 'Selected race appears after restart');
+      const outside = finding('outside', 'Outside group should never appear');
+      const reason = 'The race is still reachable after restart.';
+      const runId = '11111111-1111-4111-8111-111111111123';
+
+      const stored = (): StoredReviewCommentV1 => {
+        const { structural, sensitive } = splitReviewCommentV1(selected);
+        return { v: 1, structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ mode: 'plain', structural, sensitive }) };
+      };
+      let checkerRunId: string | undefined;
+      let checkerReopen: unknown;
+      let nativeFailure: unknown;
+      let preparedStructural: StoredReviewCommentV1['structural'] | undefined;
+      const receipt = 'checker-reopen-receipt';
+      const authorize = (header: unknown) => expect(header).toBe(`Bearer ${requesterCredentials.token}`);
+      const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        authorize(config?.headers?.Authorization);
+        if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: requester } };
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+          mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } };
+        if (url.endsWith('/v2/account/settings')) {
+          const settings = AccountSettingsSchema.parse({ actionsSettingsV1: actionsSettings });
+          return { status: 200, data: { version: 1, content: { t: 'plain', v: settings } } };
+        }
+        if (url.endsWith('/v1/artifacts/review')) {
+          const review = await h.readReview('review');
+          if (!review) throw new Error('Review unavailable');
+          return { status: 200, data: { id: review.reviewId, ownerAccountId: requester, access: 'owner', publicAudience: 'none',
+            encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
+            header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: review.reviewId, title: review.title }),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: review.rounds }) }),
+            seq: 1, createdAt: 1, updatedAt: 1 } };
+        }
+        expect(url).toBe(`https://home.example.test/v1/reviews/comments/${selected.id}`);
+        return { status: 200, data: { comment: stored() } };
+      });
+      const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+        authorize(config?.headers?.Authorization);
+        const path = new URL(url).pathname;
+        const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(
+          Buffer.from(String(config?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8'),
+        ));
+        expect(principal).toMatchObject({ actor: { kind: 'workflow', runId, executionRunId: checkerRunId },
+          proof: { machineId: workspace.machineId, installationId, method: 'POST', path } });
+        if (path === '/v1/reviews/comments/mutations/prepare') {
+          const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+          expect(request.mutation).toMatchObject({ actionId: 'reviews.comments.transition', input: {
+            reviewId: 'review', commentId: selected.id, expectedState: 'resolved', toState: 'open', expectedServerRevision: 2,
+          } });
+          const { structural, sensitiveEnvelope } = stored();
+          const { records, failed } = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: requester,
+            actor: principal.actor, current: [structural], runtime: { now: () => 3, createId: prefix => `${prefix}-reopen` } });
+          preparedStructural = records[0]?.structural;
+          const previous = { structural, source: { v: 1, layout: 'canonical_v1', envelope: sensitiveEnvelope } };
+          return { status: 200, data: { v: 1, request, receipt,
+            records: records.map(record => ({ ...record, previous })), replayed: false, failed } };
+        }
+        expect(path).toBe('/v1/reviews/comments/mutations/commit');
+        const commit = ReviewCommentCommitMutationRequestV1Schema.parse(body);
+        expect(commit.receipt).toBe(receipt);
+        const record = commit.records[0];
+        if (!preparedStructural || !record || record.commentId !== preparedStructural.id) throw new Error('Missing prepared reopen');
+        const comment: StoredReviewCommentV1 = { v: 1, structural: preparedStructural, sensitiveEnvelope: record.sensitiveEnvelope };
+        const opened = openStoredReviewCommentV1({ mode: 'plain', stored: comment });
+        if (opened.status !== 'available') throw new Error('The reopened finding was unreadable');
+        selected = opened.comment;
+        return { status: 200, data: { v: 1, comments: [comment], replayed: false, failed: [] } };
+      });
+      onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
+
+      const h: ReturnType<typeof harness> = harness({ machineAdmission, comments: () => [selected, outside],
+        useReviewCommentListFilters: true, scmHead: () => head,
+        observeNativeStart: async (_sessionId, request, options, executionRunId) => {
+          if (typeof request.instructions !== 'string' || !request.instructions.includes('Read the exact supplied Git commit')) return;
+          checkerRunId = executionRunId;
+          try {
+            const context = options?.runtimeAccountContext;
+            expect(context?.machineAdmission).toEqual(machineAdmission);
+            if (!context?.machineAdmission || !context.verifyMachineAdmissionCurrent) throw new Error('Requester admission is missing');
+            bindApiSessionSocketMock(socket.io, createApiSessionSocketStub());
+            const bootstrap = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: requesterCredentials,
+              attribution: { accountId: requester, serverId: 'home', machineId: workspace.machineId, installationId },
+              machineAdmission: context.machineAdmission, verifyMachineAdmissionCurrent: context.verifyMachineAdmissionCurrent,
+              boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', happyHomeDir: homeDir,
+                getObservedServerIdentityId: () => 'srv_home' } });
+            if (!bootstrap) throw new Error('Workflow requester bootstrap is missing');
+            onTestFinished(bootstrap.cleanupOnFailure);
+            const openTools = (actorAccountId: string) => openNativeReviewTools({ context, requester: bootstrap.admitted,
+              installedExecutor, directory: homeDir, runId: executionRunId, actorAccountId, reviewVerification: context.reviewVerification });
+            const reopen = { reviewId: 'review', commentId: selected.id, expectedState: 'resolved', toState: 'open',
+              expectedServerRevision: 2, clientMutationId: 'checker-reopens', reason };
+            const unassigned = await openTools('unassigned-account');
+            await expect(unassigned('reviews.comments.transition', reopen))
+              .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
+            const checker = await openTools(requester);
+            await expect(checker('reviews.comments.transition', { ...reopen, commentId: outside.id }))
+              .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+            expect(post).not.toHaveBeenCalled();
+            checkerReopen = await checker('reviews.comments.transition', reopen);
+          } catch (error) {
+            nativeFailure = error;
+            throw error;
+          }
+        },
+        session: (id) => {
+          expect(id).toBe('fix');
+          selected = ReviewCommentV1Schema.parse({ ...selected, state: 'resolved', serverRevision: 2 });
+          head = 'b'.repeat(40);
+          return 'Fixed';
+        },
+      });
+      await h.admitReview(ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: engine }], instructions: 'Find defects' }));
+      const caller = { kind: 'session' as const, sessionId: 'origin', starterDepth: 0, turnDepth: 0 };
+      const project = { machineId: workspace.machineId, directory: workspace.directory };
+      const participant = { kind: 'model', launch: { agentTarget, executionTarget: { serverId: 'home', machineId: workspace.machineId },
+        directory: { kind: 'path', path: workspace.directory } } };
+      const start = await h.executeAction('workflow.run.start', {
+        runId, source: { kind: 'inline', definition: buildImplementReviewFindingsWorkflowV1({
+          reviewId: 'review', groups: [[selected.id]], checkFix: true,
+        }) }, inputs: { implementer: participant, checker: participant },
+      }, {
+        surface: 'agent', serverId: 'home', authority: 'account_automation', actionCaller: caller, machineAdmission,
+        verifyMachineAdmissionCurrent: async () => true,
+        defaultSessionId: caller.sessionId, callerPermissionMode: 'default',
+        externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project },
+        sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        agentStartContext: { caller, baseline: { ...project, configuration: { permissionMode: 'default' } },
+          roles: {}, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4 },
+      });
+      expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      expect(h.openRetainedSnapshot(runId).authorization.principal).toMatchObject({ kind: 'session', sessionId: 'origin' });
+      const run = await h.runRetained(runId);
+      if (nativeFailure) throw nativeFailure;
+      expect(run).toMatchObject({ state: 'succeeded' });
+      const checker = h.launches.find(({ request }) => typeof request.instructions === 'string'
+        && request.instructions.includes('Read the exact supplied Git commit'));
+      expect(checker?.request.permissionMode).toBe('read_only');
+      expect(checker?.options?.runtimeAccountContext?.reviewVerification).toEqual({ reviewId: 'review', verify: true, commentIds: ['selected'] });
+      const instructions = checker?.request.instructions;
+      if (typeof instructions !== 'string') throw new Error('Checker instructions are missing');
+      expect(instructions).toContain(head);
+      const commentsLine = instructions.split('\n').find(line =>
+        line.includes('"displayName":"Workflow result: read-fixed-findings"'));
+      if (!commentsLine) throw new Error('Checker instructions omit the finding read after implementation');
+      const { text } = z.object({ text: z.string() }).parse(JSON.parse(commentsLine));
+      const checkerFindings: unknown = JSON.parse(text);
+      expect(checkerFindings).toMatchObject([{ id: selected.id, state: 'resolved', serverRevision: 2, body: selected.body }]);
+      expect(checkerFindings).toHaveLength(1);
+      expect(checkerRunId).toBeDefined();
+      expect(checkerReopen, JSON.stringify(checkerReopen)).toMatchObject({ ok: true, result: { comment: { state: 'open' } } });
+      const readAgain = createCliActionExecutor({ token: requesterCredentials.token, credentials: requesterCredentials, sessionId: '',
+        mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', pluginActionExecutionOwner: 'current_process',
+        actionsSettingsProvider: { getActionsSettings: () => actionsSettings } });
+      await expect(readAgain.execute('reviews.comments.get', { reviewId: 'review', commentId: selected.id }, {
+        surface: 'cli', authority: 'present_user',
+      })).resolves.toMatchObject({ ok: true, result: { comment: { accountId: requester, state: 'open', serverRevision: 3,
+        transitions: [expect.objectContaining({ fromState: 'resolved', toState: 'open', reason,
+          transitionedBy: { kind: 'workflow', runId, executionRunId: checkerRunId } })],
+      } } });
+    }));
+
   it('verifies an authored pass in the selected Session and saves its suggestion without another panel', async () => {
     let comment = ReviewCommentV1Schema.parse({ v: 1, id: 'finding', accountId: 'account', reviewId: 'review',
       findingIdentity: 'a'.repeat(64),

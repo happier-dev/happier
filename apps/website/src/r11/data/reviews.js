@@ -186,6 +186,7 @@ export default {
         ['Every finding has its own conversation', 'Question the agent that found it, or reply to a teammate. They answer in the same thread, with the whole review in mind.'],
         ['Reviewers ask you, too', 'One that isn’t sure what you want asks you to choose, and goes on with your answer instead of guessing.'],
         ['Fixed where you want', 'In this session, in another one, in a new session draft, or as a fix prompt you copy into any tool.'],
+        ['Choose where the fixes run', 'A single Session uses the Project checkout. Split a Review of committed changes into one Session per folder, or ask another agent to check the fixing commit. Findings that aren’t fixed yet open again, with the reason.'],
         ['Later is an answer, too', 'Implement fix, Ignore or Decide later. Or make it a task in PRs &amp; Issues, with a link back to the Review.'],
       ]),
       mount: cards.mount,

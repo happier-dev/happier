@@ -10,6 +10,37 @@ import { resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
+type ReviewFindingFixCheck = { kind: 'checked' } | { kind: 'reopened'; reason: string };
+
+export function reviewFindingFixCheck(
+    comment: Pick<ReviewCommentV1, 'state' | 'transitions' | 'dispositions' | 'dispositionNotes' | 'extensions'> | undefined,
+    implementationRunIds: readonly string[] | undefined,
+): ReviewFindingFixCheck | undefined {
+    if (!comment || !implementationRunIds?.length) return undefined;
+    let transition: ReviewCommentV1['transitions'][number] | undefined;
+    for (let index = comment.transitions.length - 1; index >= 0; index -= 1) {
+        const change = comment.transitions[index];
+        if (change && change.fromState !== change.toState) {
+            transition = change;
+            break;
+        }
+    }
+    if (!transition) return undefined;
+    const by = transition.transitionedBy;
+    if (comment.state === 'open' && transition.fromState === 'resolved' && transition.toState === 'open'
+        && transition.reason && by.kind === 'workflow' && implementationRunIds.includes(by.runId)) {
+        return { kind: 'reopened', reason: transition.reason };
+    }
+    if (comment.state === 'resolved' && transition.toState === 'resolved'
+        && Object.entries(comment.dispositionNotes ?? {}).some(([key, note]) => note.by.kind === 'workflow'
+            && implementationRunIds.includes(note.by.runId) && note.at > transition.transitionedAt
+            && comment.dispositions[key] === 'suggest_ignore'
+            && readReviewCommentSuggestionReasonV1(comment, key)?.kind === 'already_fixed')) {
+        return { kind: 'checked' };
+    }
+    return undefined;
+}
+
 export type ReviewFindingCheckerVerdict = 'fix' | 'ignore' | 'differs';
 
 export function reviewFindingCheckerVerdict(comment: Pick<ReviewCommentV1, 'dispositions' | 'dispositionNotes'> | undefined): ReviewFindingCheckerVerdict | undefined {
@@ -45,13 +76,15 @@ export function reviewFindingFacts(input: Readonly<{
     reworded?: boolean;
     /** The opened round's reviewer found it again after an Agent had fixed it, so it is open work once more. */
     reopened?: boolean;
+    fixCheck?: ReviewFindingFixCheck;
     scopeAttribution: ReviewFindingScopeAttribution | undefined;
     roundOrdinal: number;
     checkerVerdict?: ReviewFindingCheckerVerdict;
 }>): string[] {
     const facts: string[] = [];
     if (input.appearance === 'new' && input.roundOrdinal > 1) facts.push(t('reviewWalkthrough.detail.newInRound', { round: input.roundOrdinal }));
-    if (input.appearance === 'still_there') facts.push(t(input.reopened ? 'reviewWalkthrough.detail.findingFoundAgain'
+    if (input.fixCheck?.kind === 'reopened') facts.push(t('reviewWalkthrough.detail.stillThere'), input.fixCheck.reason);
+    else if (input.appearance === 'still_there') facts.push(t(input.reopened ? 'reviewWalkthrough.detail.findingFoundAgain'
         : input.reworded ? 'reviewWalkthrough.detail.stillThereReworded' : 'reviewWalkthrough.detail.stillThere'));
     if (input.appearance === 'looks_addressed') facts.push(t('reviewWalkthrough.detail.notFoundInRound', { round: input.roundOrdinal }));
     if (input.appearance === 'not_rechecked') facts.push(t('reviewWalkthrough.detail.notRecheckedInRound', { round: input.roundOrdinal }));

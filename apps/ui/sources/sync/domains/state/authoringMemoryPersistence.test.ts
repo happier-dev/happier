@@ -5,7 +5,7 @@ import {
     type AccountSettingsScope,
 } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { getPersistenceStorage } from './persistenceStorage';
-import { loadAuthoringMemoryProjection, saveAuthoringMemoryProjection } from './authoringMemoryPersistence';
+import { loadAuthoringMemoryProjection, readLastReviewCheckFix, rememberAcceptedReviewCheckFix, saveAuthoringMemoryProjection } from './authoringMemoryPersistence';
 
 function persistedKey(scope: AccountSettingsScope): string {
     return `authoring-memory:v1:${accountSettingsScopeKeySuffix(scope)}`;
@@ -24,6 +24,18 @@ function values(profile: string | null = 'profile-a') {
 
 describe('authoring-memory local projection', () => {
     beforeEach(() => getPersistenceStorage().clearAll());
+    it('remembers the last check-fix choice on this device across projection refreshes', () => {
+        expect(readLastReviewCheckFix(scope)).toBe(false);
+        rememberAcceptedReviewCheckFix(scope, true);
+        expect(loadAuthoringMemoryProjection(scope)).toMatchObject({ recentMachinePaths: [], lastUsedProfile: null });
+        saveAuthoringMemoryProjection(scope, values());
+        expect(readLastReviewCheckFix(scope)).toBe(true);
+        expect(readLastReviewCheckFix({ ...scope, accountId: 'other' })).toBe(false);
+        expect(loadAuthoringMemoryProjection(scope)).toEqual(values());
+        rememberAcceptedReviewCheckFix(scope, false);
+        expect(readLastReviewCheckFix(scope)).toBe(false);
+    });
+
     it('reloads a personal Workflow target for the same Account/Home while old projections remain readable', () => {
         const id = '00000000-0000-4000-8000-000000000005';
         const project = { machineId: 'machine', directory: '/project', workspaceRefId: 'workspace' };

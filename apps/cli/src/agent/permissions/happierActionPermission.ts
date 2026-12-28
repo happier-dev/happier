@@ -10,7 +10,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import type { PermissionMode } from '@/api/types';
-import { matchesAdmittedReviewVerificationSuggestion, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { matchesAdmittedReviewVerificationAction, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 import { resolveCausalPermissionMode } from './causalPermissionMode';
 import { isActionOpenInToolList } from './toolListActions';
@@ -77,7 +77,7 @@ export function resolveHappierActionPermission(params: Readonly<{
     && params.callerSession !== undefined
     && targetsCallerSession(params.input, 'sessionId', params.callerSession, params.defaultSessionId);
   const admittedVerificationSuggestion = params.permissionMode === 'read-only'
-    && matchesAdmittedReviewVerificationSuggestion(params.reviewVerification, params.spec.id, params.input);
+    && matchesAdmittedReviewVerificationAction(params.reviewVerification, params.spec.id, params.input);
   return hasHappierActionEffectCeiling(params.permissionMode)
     && !planModeSelfControl
     && !reportsInOwnSession

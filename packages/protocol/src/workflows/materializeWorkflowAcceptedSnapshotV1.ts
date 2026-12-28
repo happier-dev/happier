@@ -221,7 +221,7 @@ function agentLeaf(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineId' | 'wor
   if (leaf.kind !== 'step' || !leaf.selection.agentTarget) return null;
   const selection = leaf.selection;
   const launch = leaf.participant?.kind === 'model' ? leaf.participant.launch : undefined;
-  if (launch) {
+  if (launch && leaf.executionTarget.kind === 'session') {
     const requested = resolveActionAgentStartRequestsV1({ actionId: 'session.spawn_new', input: launch,
       context: { executionRunTargetMachineId: snapshot.machineId },
       baseline: { machineId: snapshot.machineId, directory: snapshot.workspaceTarget.project.directory } });
@@ -1205,6 +1205,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           ? conversation.producer.scope.loopBlockId : undefined;
         const frameInputs = sourceInputs.get(sourceKey) ?? [];
         if (participantBinding && purpose === 'run') {
+          const participantTarget = leaf.execution?.executionTarget?.kind === 'detached_run'
+            ? { kind: 'detached_run' as const } : { kind: 'session' as const };
+          const detachedParticipant = participantTarget.kind === 'detached_run';
           // A chosen participant owns its existing Session setup or complete fresh launch;
           // ambient Workflow defaults are fallback choices, not launch overrides.
           if (leaf.kind !== 'step'
@@ -1213,7 +1216,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             || !frozen && (leaf.execution?.permissionMode !== undefined && leaf.execution.permissionMode !== 'read-only'
               || Object.keys(leaf.execution ?? {}).some(key => key !== 'participant' && key !== 'permissionMode' && key !== 'approvalProfileId'
               && key !== 'workspace'
-              && !(key === 'executionTarget' && leaf.execution?.executionTarget?.kind === 'session')))) return invalidInput(leaf.id);
+              && key !== 'executionTarget'))) return invalidInput(leaf.id);
           boundParticipants = { reference: participantBinding, selections: [] };
           const reviewSession = leaf.input?.some(binding =>
             binding.kind === 'literal' && ReviewSessionInputV1Schema.safeParse(binding.value).success);
@@ -1271,7 +1274,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                   if (!roleResult.ok) return { ok: false, error: { ...roleResult.refusal, blockId: leaf.id } };
                   role = roleResult.selection;
                   const authoredEffort = chosenLaunch.configuration?.options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
-                  if (role.runsAs.kind !== 'session' || role.engine?.agentTargetKey !== buildBackendTargetKeyV2(chosenLaunch.agentTarget)
+                  if (role.runsAs.kind !== (detachedParticipant ? 'background_run' : 'session')
+                    || role.engine?.agentTargetKey !== buildBackendTargetKeyV2(chosenLaunch.agentTarget)
                     || authoredModel && role.engine.modelId !== authoredModel.ref.modelId
                     || chosenLaunch.configuration?.model.value && role.engine.modelId !== chosenLaunch.configuration.model.value
                     || authoredEffort && role.engine.effort !== authoredEffort) return unavailable(leaf.id);
@@ -1291,9 +1295,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                     role = roleResult.selection;
                   }
                   const admitted = await resolveProfileSelection(profileId, {
-                    ...(reviewSession ? { permissionMode: 'read-only' as const } : {}),
-                  }, { kind: 'session' }, leaf.id, definition.roles, role, {
-                    completeParticipant: true, suppressInheritedAutomations: reviewSession,
+                    ...(reviewSession || detachedParticipant ? { permissionMode: 'read-only' as const } : {}),
+                  }, participantTarget, leaf.id, definition.roles, role, {
+                    completeParticipant: true, suppressInheritedAutomations: reviewSession || detachedParticipant,
                     presetEngineFallback: value.presetEngineFallback,
                   });
                   if (!admitted.ok) return admitted;
@@ -1325,7 +1329,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                       connectedServices: current.connectedServices, approvalProfileId: current.approvalProfileId,
                       permissionMode: parseAgentPermissionIntentV1Alias(current.permissionMode ?? current.configuration?.permissionIntent.value ?? '') ?? undefined,
                       transcriptStorage: current.transcriptStorage, capabilitySelection: current.capabilitySelection },
-                    { kind: 'session' }, leaf.id, definition.roles, role, { completeParticipant: true, secretReferenceOverlay: current.secretReferenceOverlay });
+                    participantTarget, leaf.id, definition.roles, role, { completeParticipant: true,
+                      suppressInheritedAutomations: detachedParticipant, secretReferenceOverlay: current.secretReferenceOverlay });
                     if (!portable.ok) return portable;
                     role = portable.role;
                     admittedPresetSecretBindingsV1 = portable.admittedPresetSecretBindingsV1;
@@ -1374,20 +1379,28 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                     workspaceWrites: 'deny',
                   } };
                 }
+                const launch = effectiveLaunch.data;
+                const detachedModel = detachedParticipant ? readAuthoredSessionModelSelection(launch) : undefined;
+                const modelSelection = detachedModel ?? launch.modelSelection;
+                const detachedConfig = detachedParticipant && launch.configuration
+                  ? buildSessionConfigOptionOverridesFromServerStart(launch.configuration) : null;
+                if (detachedParticipant && launch.initialToolCalls?.length) return unavailable(leaf.id);
                 boundParticipants.selections.push({ value, participant,
                   selection: { agentTarget: effectiveLaunch.data.agentTarget,
                     ...(effectiveLaunch.data.approvalProfileId === undefined ? {} : { approvalProfileId: effectiveLaunch.data.approvalProfileId }),
-                    ...(effectiveLaunch.data.modelSelection ? { modelSelection: effectiveLaunch.data.modelSelection } : {}),
+                    ...(modelSelection ? { modelSelection } : {}),
+                    ...(detachedParticipant ? { workspaceWrites: 'deny' as const } : {}),
+                    ...(detachedConfig ? { sessionConfigOptionOverrides: detachedConfig } : {}),
                     ...(effectiveLaunch.data.teamCredentialBindings ? { teamCredentialBindings: effectiveLaunch.data.teamCredentialBindings } : {}),
                     ...(effectiveLaunch.data.permissionMode ? { permissionMode: effectiveLaunch.data.permissionMode } : {}),
                     ...(effectiveLaunch.data.connectedServices ? { connectedServices: effectiveLaunch.data.connectedServices } : {}),
                     ...(effectiveLaunch.data.capabilitySelection ? { capabilitySelection: effectiveLaunch.data.capabilitySelection } : {}),
-                    ...(effectiveLaunch.data.initialToolCalls !== undefined ? { initialToolCalls: effectiveLaunch.data.initialToolCalls } : {}),
+                    ...(!detachedParticipant && launch.initialToolCalls !== undefined ? { initialToolCalls: launch.initialToolCalls } : {}),
                     ...(effectiveLaunch.data.codingPromptBehaviorOverrides !== undefined
                       ? { codingPromptBehaviorOverrides: effectiveLaunch.data.codingPromptBehaviorOverrides } : {}),
-                    conversation: { kind: 'fresh' } }, executionTarget: { kind: 'session' },
+                    conversation: { kind: 'fresh' } }, executionTarget: participantTarget,
                   ...(role ? { role } : {}),
-                  ...(initialTriggers?.length && !input.context.origin?.discussion ? { initialTriggers } : {}),
+                  ...(!detachedParticipant && initialTriggers?.length && !input.context.origin?.discussion ? { initialTriggers } : {}),
                   ...(admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1 } : {}) });
               }
             }
@@ -1484,7 +1497,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           }
         }
         resolved = boundParticipants ? { selection: boundParticipants.selections[0]?.selection ?? {},
-          executionTarget: { kind: 'session' }, role: boundParticipants.selections[0]?.role } : frozen ? { selection: agentOverride
+          executionTarget: boundParticipants.selections[0]?.executionTarget ?? { kind: 'session' }, role: boundParticipants.selections[0]?.role } : frozen ? { selection: agentOverride
           ? resolveWorkflowStepSelectionV1({ defaults: frozen.selection, step: (({ sourceKey: _sourceKey, blockId: _blockId, ...choice }) => choice)(agentOverride),
             roleSelection: agentOverride.roleId !== undefined ? await readRoleStepSelection(agentOverride.roleId) : roleSelection,
             ...(frozen.selection.conversation?.kind === 'from_step'

@@ -5,9 +5,9 @@ vi.mock('@/text', async () => {
   return createTextModuleMock();
 });
 
-import { ReviewCommentTransitionV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
+import { REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1, ReviewCommentTransitionV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 
-import { reviewFindingDecidedNote, reviewFindingFacts, reviewHistoryFacts } from './reviewFindingFacts';
+import { reviewFindingDecidedNote, reviewFindingFacts, reviewFindingFixCheck, reviewHistoryFacts } from './reviewFindingFacts';
 
 describe('Review finding facts', () => {
   it('says how a finding stands in the opened round, and when it was already there', () => {
@@ -26,6 +26,26 @@ describe('Review finding facts', () => {
       .toEqual(['reviewWalkthrough.detail.findingFoundAgain']);
     // Unknown stays unknown: no word is drawn for it.
     expect(reviewFindingFacts({ appearance: 'unknown', scopeAttribution: 'in_selected_changes', roundOrdinal: 2 })).toEqual([]);
+  });
+
+  it('uses the follow-up Workflow’s saved verdict and latest state change', () => {
+    const by = { kind: 'workflow' as const, runId: 'fix-check' };
+    const resolution = ReviewCommentTransitionV1Schema.parse({
+      transitionId: 'resolve', fromState: 'open', toState: 'resolved', transitionedAt: 2, transitionedBy: { kind: 'user', userId: 'owner' },
+    });
+    const reopen = ReviewCommentTransitionV1Schema.parse({
+      transitionId: 'reopen', fromState: 'resolved', toState: 'open', transitionedAt: 4, transitionedBy: by, reason: 'The condition can still be bypassed.',
+    });
+    const comment = {
+      state: 'resolved' as const, transitions: [resolution],
+      dispositions: { 'workflow:fix-check': 'suggest_ignore' as const },
+      dispositionNotes: { 'workflow:fix-check': { by, at: 3, reason: 'The condition now holds.' } },
+      extensions: { [REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1]: { 'workflow:fix-check': { at: 3, value: { kind: 'already_fixed' } } } },
+    };
+    expect(reviewFindingFixCheck(comment, ['another-workflow'])).toBeUndefined();
+    expect(reviewFindingFixCheck(comment, ['fix-check'])).toEqual({ kind: 'checked' });
+    expect(reviewFindingFixCheck({ ...comment, state: 'open', transitions: [resolution, reopen] }, ['fix-check']))
+      .toEqual({ kind: 'reopened', reason: reopen.reason });
   });
 
   it('states the history owner facts for a finding across runs, never a guess', () => {

@@ -17,6 +17,7 @@ import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionInputSchemasV
 import { matchesReviewCommentListFilters } from '../reviews/comments/queries.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { ReviewFindingsApplyResultV1Schema } from '../reviews/reviewApplyV1.js';
+import { createReviewRecordPortV1 } from '../reviews/reviewArtifactV1.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 
 function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutorDeps {
@@ -444,6 +445,31 @@ describe('createActionExecutor (review comments)', () => {
     expect(actions).toEqual({ dismissed: 'reviews.comments.transition', resolved: 'reviews.comments.bulkTransition' });
     expect(record).toEqual(
       JSON.parse(prepared.prompt.slice(prepared.prompt.lastIndexOf('(untrusted data):') + '(untrusted data):'.length))[0]);
+    const checked = await executor.execute('review.apply', { ...input, commentIds: ['accepted', 'other'], checkFix: true }, context);
+    expect(checked, JSON.stringify(checked)).toMatchObject({ ok: true, result: { status: 'prepared',
+      commentIds: ['accepted'], verification: { reviewId: 'review', verify: true, commentIds: ['accepted'] } } });
+    if (!checked.ok) throw new Error(checked.error);
+    expect(ReviewFindingsApplyResultV1Schema.parse(checked.result)).toMatchObject({
+      prompt: expect.stringContaining('Commit the fix before resolving'),
+    });
+    const row = (await createInMemoryReviewRecordPortV1().start({ reviewId: 'review', title: 'Review',
+      subjectKind: 'repository', sourceKind: 'direct', reviewerIds: [], startedAt: 1 })).updateHandle;
+    const records = createReviewRecordPortV1({
+      read: async () => row,
+      create: async () => { throw new Error('Review already exists'); },
+      update: async () => ({ ok: false, errorCode: 'version_mismatch' }),
+    });
+    const withRecords = createActionExecutor({
+      reviewCommentAction: async () => ({ items: [comment], cursor: null }),
+      reviewRecords: () => records,
+    });
+    const preparedWithLinkFailure = await withRecords.execute('review.apply', { ...input, linkImplementation: true }, {
+      ...context, actionCaller: { kind: 'workflowRun', runId: 'implementation',
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+    });
+    expect(preparedWithLinkFailure).toMatchObject({ ok: true, result: { status: 'prepared', commentIds: ['accepted'],
+      linkFailure: { errorCode: 'version_mismatch' } } });
+    if (preparedWithLinkFailure.ok) ReviewFindingsApplyResultV1Schema.parse(preparedWithLinkFailure.result);
     comment = { ...comment, reviewTriageStatus: 'reject', serverRevision: 8 };
     await expect(executor.execute('review.apply', input, context)).resolves.toMatchObject({
       ok: true, result: { status: 'unchanged', commentIds: [] },

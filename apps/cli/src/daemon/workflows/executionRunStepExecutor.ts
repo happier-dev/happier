@@ -133,6 +133,7 @@ async function actionContextFor(
     approvalProfileChange: workflowContext.approvalProfileChange,
     admittedWorkflowStepStart: 'execution.run.start',
     executionRunWorkflowRunId: params.runId,
+    ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
     executionRunTargetMachineId: params.workspace.machineId,
     ...(observation
       ? {

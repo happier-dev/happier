@@ -49,6 +49,17 @@ import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, wa
  * definition can never mean one thing here and another there.
  */
 
+/** A workflow definition as carried by the Run start request. */
+export function toWorkflowRunDefinition({ onRunFailure, alwaysAtEnd, ...definition }: WorkflowDefinitionV1) {
+  return {
+    ...definition,
+    inputs: [...definition.inputs],
+    blocks: [...definition.blocks],
+    ...(onRunFailure === undefined ? {} : { onRunFailure: [...onRunFailure] }),
+    ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd: [...alwaysAtEnd] }),
+  };
+}
+
 /** The draft as the canonical validator sees it, before normalization. */
 export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): WorkflowDefinitionV1 {
   return {

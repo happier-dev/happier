@@ -25,10 +25,11 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { BotTemplateArtifactV1Schema, projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { configuration } from '@/configuration';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
-import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 as SETUP_CHILD } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createArtifactOwnerRecipientFixture, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCliArtifactActions } from './artifactActions';
@@ -77,6 +78,7 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { REPORT_SNAPSHOT_RENDER_PATH_V1 } from '@happier-dev/protocol/reports/reportRenderV1';
@@ -289,6 +291,69 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       body: encodeBase64(encryptWithDataKey({ body: input.body }, key.dataKey)), dataEncryptionKey: key.dataEncryptionKey,
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   }
+  it.each(['plain', 'e2ee'] as const)('links an implementation through the daemon Review store on a %s Account', async mode => {
+    const accountId = 'implementation-requester';
+    const machineKey = new Uint8Array(32).fill(7);
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials: StoredCredentials = { token, encryption: mode === 'e2ee'
+      ? { type: 'dataKey', machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+        contentRoot: deriveAccountContentRootV2(machineKey) }
+      : null };
+    const recipient = mode === 'e2ee' ? await createArtifactOwnerRecipientFixture({
+      homeId: 'srv_review-home', accountId, accountSecret: machineKey,
+    }) : undefined;
+    const header = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: artifactId, title: 'Private review' };
+    const body = JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+      reviewerIds: [], runs: [] }] });
+    const path = `/v1/artifacts/${artifactId}`;
+    let provenanceDataEncryptionKey: string | null = null;
+    let provenance: string | undefined;
+    let stored = mode === 'e2ee' ? await sealRetainedArtifact({ accountId, machineKey, header, body }) : {
+      id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: mode, publicAudience: 'none',
+      header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }),
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    };
+    http.get.mockImplementation(async (url: string, config) => {
+      expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+      const pathname = new URL(url).pathname;
+      if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+      if (pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode, ...recipient }) };
+      }
+      if (pathname === `${path}/access/recipients`) return { status: 200, data: {
+        artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
+        dataEncryptionKey: stored.dataEncryptionKey, callerDataEncryptionKey: stored.dataEncryptionKey,
+        provenanceDataEncryptionKey, callerProvenanceDataEncryptionKey: provenanceDataEncryptionKey, recipients: [],
+      } };
+      expect(pathname).toBe(path);
+      return { status: 200, data: { ...stored, provenanceDataEncryptionKey, provenance } };
+    });
+    http.post.mockImplementation(async (url: string, wire, config) => {
+      expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+      expect(new URL(url).pathname).toBe(path);
+      const mutation = readCarrierMutation(wire);
+      expect(mutation).toMatchObject({ expectedHeaderVersion: stored.headerVersion, expectedBodyVersion: stored.bodyVersion });
+      if (stored.headerVersion === 1) {
+        stored = { ...stored, headerVersion: 2 };
+        return { status: 200, data: { success: false, error: 'version-mismatch', currentHeaderVersion: 2, currentBodyVersion: 1 } };
+      }
+      const { header: nextHeader, body: nextBody } = mutation;
+      if (typeof mutation.provenanceDataEncryptionKey === 'string') provenanceDataEncryptionKey = mutation.provenanceDataEncryptionKey;
+      if (typeof mutation.provenance === 'string') provenance = mutation.provenance;
+      if (typeof nextHeader !== 'string' || typeof nextBody !== 'string') throw new Error('Artifact content must be encoded');
+      stored = { ...stored, header: nextHeader, body: nextBody, headerVersion: 3, bodyVersion: 2, seq: 2, updatedAt: 2 };
+      return { status: 200, data: { success: true, headerVersion: 3, bodyVersion: 2 } };
+    });
+    const createRecords = () => createCliActionDeps({ token, credentials, sessionId: '', mode: 'plain', ctx: null,
+      serverId: 'home', serverIdentityId: 'srv_review-home', serverHttpBaseUrl: 'https://review-home.test',
+      admittedAccountEncryptionMode: mode }).reviewRecords!({ surface: 'cli', authority: 'present_user' });
+    await createRecords().linkImplementationRun(artifactId, 'implementation');
+    expect(await createRecords().read(artifactId)).toMatchObject({
+      title: 'Private review', implementationRunIds: ['implementation'], rounds: [{ ordinal: 1, state: 'completed' }],
+    });
+    if (mode === 'e2ee') expect(stored.header).not.toContain('implementation');
+  });
+
   it('renders a requester agent Session’s private Board on another Account’s Machine and refuses another person', async () => {
     const accountId = 'board-requester';
     const existing = 'daemon-owner';

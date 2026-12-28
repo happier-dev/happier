@@ -12,7 +12,7 @@ import { readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, wor
 import { isAgentStartActionV1, resolveActionAgentStartRequestsV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { ReviewRoundBindingV1Schema, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { ReviewRoundBindingV1Schema, ReviewVerificationScopeV1Schema, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowStartReviewedProfiles, type WorkflowStartReviewedProfile } from '@happier-dev/protocol/actions/executor/workflowRunApproval';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
@@ -695,6 +695,14 @@ async function resolveWorkflowReviewVerification(
 ): Promise<ReviewVerificationScopeV1 | undefined> {
   if (!leaf.reviewVerification) return undefined;
   const binding = await resolveWorkflowValueReference(leaf.reviewVerification, runtime);
+  const prepared = ReviewVerificationScopeV1Schema.safeParse(binding);
+  if (prepared.success && prepared.data.commentIds !== undefined) {
+    const { producer, path } = leaf.reviewVerification;
+    const source = await runtime.resolveResultSource?.(producer, path);
+    if (source?.actionId !== 'review.apply' || !isWorkflowJsonObject(source.source)
+      || source.source.kind === 'test_mock') throw new WorkflowInputResolutionError('invalid_reference_scope');
+    return prepared.data;
+  }
   const { reviewId } = ReviewRoundBindingV1Schema.parse(binding);
   return { reviewId, verify: true };
 }

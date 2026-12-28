@@ -325,7 +325,8 @@ export const WorkflowStepSelectionV1Schema = lazyZodSchema(() => (<T extends z.Z
   executionTarget: z.optional(WorkflowLeafExecutionTargetV1Schema),
 })).check(z.superRefine((selection, context) => {
   if (selection.participant !== undefined && (selection.engine !== undefined || selection.roleId !== undefined || selection.conversation !== undefined
-    || selection.agentTarget !== undefined || selection.modelSelection !== undefined || selection.executionTarget?.kind === 'detached_run')) {
+    || selection.agentTarget !== undefined || selection.modelSelection !== undefined
+    || selection.executionTarget?.kind === 'detached_run' && selection.permissionMode !== 'read-only')) {
     context.addIssue({ code: 'custom', path: ['participant'], message: 'A participant owns its Session and launch selection' });
   }
   if (selection.engine !== undefined && selection.roleId !== undefined) {

@@ -286,6 +286,12 @@ export type ReviewWalkthroughTranslations = {
         workflowRun: string;
         reviewerRun: (params: Count) => string;
         fixed: string;
+        implementWorkflow: string;
+        implementPerFolder: string;
+        implementCheckFix: string;
+        implementer: string;
+        fixChecker: string;
+        fixedChecked: string;
         fixedIn: (params: Readonly<{ sha: string }>) => string;
         retryReviewer: (params: Readonly<{ name: string }>) => string;
         chooseAnotherModel: string;
@@ -659,6 +665,12 @@ export const en: ReviewWalkthroughTranslations = {
         workflowRun: 'Workflow run',
         reviewerRun: ({ count }) => `Reviewer ${count}`,
         fixed: 'Fixed',
+        implementWorkflow: 'Implement the findings',
+        implementPerFolder: 'One session per folder',
+        implementCheckFix: 'Have another agent check the fix',
+        implementer: 'Who implements the findings',
+        fixChecker: 'Who checks the fixes',
+        fixedChecked: 'Fixed, checked',
         fixedIn: ({ sha }) => `Fixed in ${sha}`,
         retryReviewer: ({ name }) => `Retry ${name}`,
         chooseAnotherModel: 'Choose another model',

@@ -6,6 +6,7 @@ import type {
   ReviewStepV1,
 } from '@happier-dev/protocol/reviews/reviewStart';
 
+import { presentReviewImplementationDestination } from '@/components/reviews/detail/ReviewImplementationOptions';
 import { ReviewStartOptions } from '@/components/reviews/start/ReviewStartOptions';
 import { ReviewStartSubject, type ReviewStartSubjectValue } from '@/components/reviews/start/ReviewStartSubject';
 import {
@@ -288,12 +289,20 @@ function SpecimenWho(
   );
 }
 
+
 export function ReviewStartSpecimen(props: Readonly<{ scene: string | null }>) {
   const open = React.useCallback(() => {
+    if (props.scene === 'pending-implementation-options') {
+      const picker = presentReviewImplementationDestination({
+        serverId: 'specimen', sessionCandidates: [], title: t('runPage.review.implementFixes', { count: 2 }),
+        source: { kind: 'workingTree', area: 'pending' }, folderCount: 2, initialCheckFix: false,
+      });
+      return picker.close;
+    }
     Modal.show({ component: SpecimenSheet, props: { scene: props.scene }, webPlacement: 'top',
       chrome: createReviewStartSheetChrome() });
   }, [props.scene]);
-  React.useEffect(() => { open(); }, [open]);
+  React.useEffect(open, [open]);
   return <View testID="review-start-specimen" style={styles.root}>
     <RoundButton title={t('commandPalette.commands.startReviewRunTitle')} onPress={open} />
   </View>;

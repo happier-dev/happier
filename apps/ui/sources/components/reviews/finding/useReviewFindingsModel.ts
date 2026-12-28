@@ -240,15 +240,14 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         const root = rootById.get(id);
         return root ? [root.id] : rowById.get(id)?.sources.flatMap(source => source.comment ? [source.comment.id] : []) ?? [];
     }))], [rootById, rowById, selectedRows]);
-    const acceptedRows = React.useMemo(
-        () => rows.filter((row) => (selectedRows === null || selectedRows.has(row.rowId)) && rowDecision(row, pending) === 'accept'
-            && !rowFixed(row, pending)),
-        [pending, rows, selectedRows],
-    );
-    const acceptedCount = record ? sealedRows.filter(row => (selectedRows === null || selectedRows.has(row.rowId))
-        && readReviewFindingDecision(row.comment.reviewTriageStatus, row.comment.state, pending[row.rowId]) === 'accept'
-        && !isReviewFindingFixedV1(row.comment.state, pending[row.rowId])).length
-        : acceptedRows.length;
+    const acceptedRows = React.useMemo(() => {
+        const accepted = record
+            ? sealedRows.filter(row => readReviewFindingDecision(row.comment.reviewTriageStatus, row.comment.state, pending[row.rowId]) === 'accept'
+                && !isReviewFindingFixedV1(row.comment.state, pending[row.rowId]))
+            : rows.filter(row => rowDecision(row, pending) === 'accept' && !rowFixed(row, pending));
+        return selectedRows === null ? accepted : accepted.filter(row => selectedRows.has(row.rowId));
+    }, [Boolean(record), pending, rows, sealedRows, selectedRows]);
+    const acceptedCount = acceptedRows.length;
     const hasPendingDecisions = Object.keys(pending).length > 0;
 
     const [pendingQuestionByRowId, setPendingQuestionByRowId] = React.useState<Readonly<Record<string, string>>>({});
@@ -490,6 +489,14 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         : [...new Set(rowIds.flatMap(id => rootById.has(id) ? [id]
             : rowById.get(id)?.sources.flatMap(source => source.comment ? [source.comment.id] : []) ?? []))],
     [rootById, rowById, selectedCommentIds]);
+    const eligibleForImplementation = React.useCallback((rowIds?: readonly string[]) => {
+        const picked = rowIds && new Set(rowIds);
+        return acceptedRows.flatMap(row => {
+            if (picked && !picked.has(row.rowId)) return [];
+            const commentIds = commentIdsForRows([row.rowId]);
+            return commentIds?.length ? [{ rowId: row.rowId, commentIds, path: row.finding.filePath }] : [];
+        });
+    }, [acceptedRows, commentIdsForRows]);
     const implementFixes = React.useCallback(async (sessionId: string | null, rowIds?: readonly string[]): Promise<boolean> => {
         const commentIds = commentIdsForRows(rowIds);
         const capturedLifetime = accountLifetime;
@@ -732,6 +739,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         setReplyToQuestion,
         implement: {
             count: acceptedCount,
+            eligible: eligibleForImplementation,
             run: () => { fireAndForget(implementFixes(sessionId), { tag: 'useReviewFindingsModel.implementFixes' }); },
             runInSession: (sessionId: string, rowIds?: readonly string[]) => implementFixes(sessionId, rowIds),
             runInNewSession: (rowIds?: readonly string[]) => applyPreparedPrompt('newSession', rowIds),

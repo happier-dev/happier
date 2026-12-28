@@ -13,7 +13,7 @@ import { ReviewGetResponseV1Schema } from '../../../reviews/reviewListV1.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { normalizeActionExecutorThrownError } from '../normalizeActionExecutorThrownError.js';
 import { ReviewCommentGetResponseV1Schema } from '../../../reviews/comments/actions.js';
-import { buildAcceptedReviewFindingsForVerifyV1, buildReviewFindingsForgeEvidenceV1, REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../../../reviews/reviewFindingsApplyInputV1.js';
+import { buildAcceptedReviewFindingsForVerifyV1, buildReviewFindingsForgeEvidenceV1, buildReviewFindingsFixInstructionsV1, renderReviewFindingsForVerifyV1 } from '../../../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewWalkthroughRequestSchema, ReviewExplainFindingsRequestSchema, ReviewExplainFindingsRefinementSchema } from '../../../reviews/reviewNarration.js';
 import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
 import { readOtherPersonRecordRefusal } from '../sessionListAccess.js';
@@ -328,18 +328,38 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
                 ...(comment.runId ? { runId: comment.runId } : {}) },
             }] })) : apply.reviews;
           const findings = buildAcceptedReviewFindingsForVerifyV1(reviews, comments, 'reviewId' in apply ? apply.commentIds : undefined);
+          let linkFailure: ReturnType<typeof projectActionFailureCauseV1> | undefined;
+          if ('linkImplementation' in apply && apply.linkImplementation === true) {
+            if (ctx.actionCaller?.kind !== 'workflowRun') {
+              return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable' };
+            }
+            try {
+              const records = deps.reviewRecords?.(ctx);
+              if (!records) throw createActionExecuteFailureError({
+                ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable',
+              });
+              await records.linkImplementationRun(apply.reviewId, ctx.actionCaller.runId, ctx.signal);
+            } catch (error) {
+              ctx.signal?.throwIfAborted();
+              const { errorCode, failureCause } = normalizeActionExecutorThrownError(error, 'action.review.link_implementation_run');
+              linkFailure = { ...failureCause, errorCode };
+            }
+          }
           if (findings.length === 0 && inv.beforeApplyQuestion && comments.some(comment => reviewCommentFindingScopeV1(comment) !== null
             && reviewTriageNeedsDecisionV1(comment.reviewTriageStatus, comment.state, Boolean(comment.tombstone)))) return null;
-          if (findings.length === 0) return { ok: true, result: { status: 'unchanged', commentIds: [] } };
+          if (findings.length === 0) return { ok: true, result: { status: 'unchanged', commentIds: [], ...(linkFailure ? { linkFailure } : {}) } };
           if ('reviewId' in apply && findings.some(finding => typeof comments.find(comment => comment.id === finding.comment?.id)?.body !== 'string')) {
             return { ok: false, errorCode: 'review_comment_encryption_material_unavailable', error: 'review_comment_encryption_material_unavailable' };
           }
           ctx.signal?.throwIfAborted();
-          const prompt = `${REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1}\n\n${renderReviewFindingsForVerifyV1(findings)}`;
+          const checkFix = 'checkFix' in apply && apply.checkFix === true;
+          const prompt = `${buildReviewFindingsFixInstructionsV1(checkFix)}\n\n${renderReviewFindingsForVerifyV1(findings)}`;
           if ('destination' in apply) {
             const [workspace, ...others] = findings.map(finding => finding.comment?.workspace);
-            return { ok: true, result: { status: 'prepared', prompt,
-              commentIds: findings.flatMap(finding => finding.comment ? [finding.comment.id] : []),
+            const commentIds = findings.flatMap(finding => finding.comment ? [finding.comment.id] : []);
+            return { ok: true, result: { status: 'prepared', prompt, commentIds,
+              ...(linkFailure ? { linkFailure } : {}),
+              ...(checkFix ? { verification: { reviewId: apply.reviewId, verify: true, commentIds } } : {}),
               ...(apply.destination === 'draft' ? { evidence: buildReviewFindingsForgeEvidenceV1(findings),
                 ...(workspace && others.every(other => other?.machineId === workspace.machineId && other.path === workspace.path)
                   ? { workspace } : {}) } : {}),

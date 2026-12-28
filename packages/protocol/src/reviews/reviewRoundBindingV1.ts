@@ -1,4 +1,4 @@
-import { EXECUTION_RUN_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, REVIEW_COMMENT_TRANSITION_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { isReviewCommentSuggestionDispositionV1 } from './comments/v1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -37,15 +37,22 @@ export function takeNamedReviewV1(actionId: string, input: unknown): Readonly<{ 
 export const ReviewVerificationScopeV1Schema = z.strictObject({
   reviewId: ReviewRoundBindingV1Schema.shape.reviewId,
   verify: z.literal(true),
+  /** Fix checking is limited to the exact durable comments admitted by review.apply. */
+  commentIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
 });
 export type ReviewVerificationScopeV1 = z.infer<typeof ReviewVerificationScopeV1Schema>;
 
-export function matchesAdmittedReviewVerificationSuggestion(
+export function matchesAdmittedReviewVerificationAction(
   scope: ReviewVerificationScopeV1 | undefined,
   actionId: string,
   input: unknown,
 ): boolean {
-  if (scope?.verify !== true || actionId !== REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1) return false;
+  if (scope?.verify !== true) return false;
   const operand = readRecord(input);
-  return operand.reviewId === scope.reviewId && isReviewCommentSuggestionDispositionV1(operand.disposition);
+  if (operand.reviewId !== scope.reviewId || (scope.commentIds !== undefined
+    && (typeof operand.commentId !== 'string' || !scope.commentIds.includes(operand.commentId)))) return false;
+  if (actionId === REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1) return isReviewCommentSuggestionDispositionV1(operand.disposition);
+  return actionId === REVIEW_COMMENT_TRANSITION_ACTION_ID_V1 && scope.commentIds !== undefined
+    && operand.expectedState === 'resolved' && operand.toState === 'open' && operand.reviewTriageStatus === undefined
+    && typeof operand.reason === 'string' && operand.reason.trim().length > 0;
 }

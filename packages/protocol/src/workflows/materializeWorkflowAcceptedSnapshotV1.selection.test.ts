@@ -1,3 +1,4 @@
+import { buildImplementReviewFindingsWorkflowV1, groupReviewImplementationFindingsV1 } from './builtins/implementReviewFindings.js';
 import { buildSessionSpawnNewArgs } from '../actions/executor/sessionSpawn.js';
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
@@ -49,6 +50,62 @@ function materialize(overrides: Partial<MaterializeWorkflowAcceptedSnapshotV1Inp
 }
 
 describe('accepted Workflow selection bindings', () => {
+  it('admits each folder in its own worktree and a read-only detached checker using the selected model', async () => {
+    const groups = groupReviewImplementationFindingsV1([
+      { path: 'apps\\ui\\index.ts', commentIds: ['ui-1'] },
+      { path: 'apps/cli/index.ts', commentIds: ['cli-1', 'cli-1'] },
+      { path: 'packages/protocol/index.ts', commentIds: ['protocol-1'] },
+      { path: 'README.md', commentIds: ['root-1'] },
+      { commentIds: ['root-2'] },
+    ], 'win32');
+    expect(groups).toEqual([['ui-1', 'cli-1'], ['protocol-1'], ['root-1', 'root-2']]);
+    const graph = buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups, checkFix: true });
+    const model = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: 'machine' },
+      directory: { kind: 'path', path: '/project' }, agentTarget, permissionMode: 'default' } };
+    const accepted = await materialize({ definition: graph, context: { ...context, inputs: { implementer: model, checker: model } },
+      effects: { resolveTargetAvailability: available, readActionContract: async actionId => {
+        return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId))));
+      } } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const leaves = accepted.snapshot.materializedLeaves;
+    expect(leaves.find(leaf => leaf.blockId === 'fix')?.executionTarget).toEqual({ kind: 'session' });
+    expect(leaves.find(leaf => leaf.blockId === 'read-fixed-findings')).toMatchObject({
+      blockId: 'read-fixed-findings',
+    });
+    const blocks = walkWorkflowBlocks(graph.blocks);
+    const check = blocks.find(block => block.id === 'check');
+    expect(walkWorkflowBlocks(graph.blocks).find(block => block.id === 'read-fixed-findings')).toMatchObject({
+      input: { includeHistory: { kind: 'literal', value: true } },
+    });
+    expect(check).toMatchObject({ input: expect.arrayContaining([
+      expect.objectContaining({ kind: 'result', producer: { blockId: 'read-fixed-findings', scope: { kind: 'current' } }, path: ['items'] }),
+    ]) });
+    expect(leaves.find(leaf => leaf.blockId === 'check')?.participantBindings?.selections).toEqual([
+      expect.objectContaining({ executionTarget: { kind: 'detached_run' },
+        selection: expect.objectContaining({ agentTarget, permissionMode: 'read-only' }) }),
+    ]);
+  });
+
+  it('instructs the checker to reopen a resolved problem with a concrete reason when it still exists', () => {
+    const graph = buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [['one']], checkFix: true });
+    const check = walkWorkflowBlocks(graph.blocks).find(block => block.id === 'check');
+    expect(check).toMatchObject({ document: { text: expect.stringContaining('reopen it with reviews.comments.transition') } });
+    expect(check).toMatchObject({ document: { text: expect.not.stringContaining('may reopen') } });
+    expect(check).toMatchObject({ document: { text: expect.stringContaining('include a concrete reason') } });
+  });
+
+  it.each([false, true])('implements a single group in the existing Project checkout (checkFix=%s)', checkFix => {
+    const graph = buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [['one']], checkFix });
+    const blocks = walkWorkflowBlocks(graph.blocks);
+    const checkout = { kind: 'project_checkout' };
+    expect(blocks.find(block => block.id === 'fix')).toMatchObject({
+      execution: { workspace: checkFix ? { kind: 'from_step', producer: { blockId: 'baseline' } } : checkout },
+    });
+    if (checkFix) {
+      expect(blocks.find(block => block.id === 'baseline')).toMatchObject({ execution: { workspace: checkout } });
+    }
+  });
+
   it.each(['step', 'default'] as const)('accepts an Action as a result and Workspace source but refuses its conversation (%s)', async placement => {
     const producer = { blockId: 'list', scope: { kind: 'current' } };
     const action = { kind: 'action', id: 'list', actionId: 'workflow.trigger.list',

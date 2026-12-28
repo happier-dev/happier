@@ -3,6 +3,8 @@ import { actionTargetUnavailable, type ActionExecuteFailure } from '@happier-dev
 import { type ActionExecutorContext, type ActionId } from '@happier-dev/protocol/actions';
 import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { readImplementReviewFindingsWorkflowReviewV1 } from '@happier-dev/protocol/workflows/builtins/implementReviewFindings';
 import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { ReviewRoundBindingV1Schema, takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -58,10 +60,16 @@ export function createUiAccountActionTransport(params: Readonly<{
         if (reviewRun) args = { ...args, ...reviewRun };
         const { input, reviewDiscussionId: existingReview } = takeNamedReviewV1(args.actionId, args.input);
         let reviewDiscussionId = existingReview;
-        if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && args.context.presentUserConfirmation?.requesterDisclosure) {
-            const parent = readHostReviewedChildOperationV1(args.context, args.actionId, input)?.parent;
+        if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
+            const start = WorkflowRunStartRequestV1Schema.safeParse(input);
+            if (reviewDiscussionId === undefined && start.success && start.data.source.kind === 'inline') {
+                const definition = WorkflowDefinitionV1Schema.safeParse(start.data.source.definition);
+                if (definition.success) reviewDiscussionId = readImplementReviewFindingsWorkflowReviewV1(definition.data);
+            }
+            const parent = args.context.presentUserConfirmation?.requesterDisclosure
+                ? readHostReviewedChildOperationV1(args.context, args.actionId, input)?.parent
+                : undefined;
             if (parent?.actionId === REVIEW_START_ACTION_ID_V1) {
-                const start = WorkflowRunStartRequestV1Schema.safeParse(input);
                 const round = ReviewRoundBindingV1Schema.safeParse(start.success ? start.data.inputs?.reviewRound : undefined);
                 if (!round.success) return { ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable', effectAttempted: false };
                 reviewDiscussionId = round.data.reviewId;

@@ -23,6 +23,7 @@ import { ReviewFindingsList } from '@/components/reviews/detail/ReviewFindingsLi
 import { reviewFindingFacts, type ReviewFindingCheckerVerdict } from '@/components/reviews/detail/reviewFindingFacts';
 import { formatReviewFindingLocation } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import { showReviewNewRoundDialog } from '@/components/reviews/detail/ReviewNewRoundDialog';
+import { presentReviewImplementationDestination } from '@/components/reviews/detail/ReviewImplementationOptions';
 import { ReviewSubmitPanel } from '@/components/reviews/detail/ReviewSubmitPanel';
 import { ReviewSummary } from '@/components/reviews/summary/ReviewSummary';
 import { ExecutionRunResultLayout } from '@/components/sessions/runs/ExecutionRunResultLayout';
@@ -452,6 +453,15 @@ export function ReviewDetailSpecimen(
     [],
   );
   React.useEffect(() => {
+    if (scene === 'implementation-options' || scene === 'pending-implementation-options') {
+      const picker = presentReviewImplementationDestination({
+        serverId: 'specimen', sessionCandidates: [], title: t('runPage.review.implementFixes', { count: 2 }),
+        source: scene === 'implementation-options' ? { kind: 'branch', base: 'main', head: 'billing/fix' }
+          : { kind: 'workingTree', area: 'pending' },
+        folderCount: 2, initialCheckFix: false,
+      });
+      return picker.close;
+    }
     if (scene === 'newround') openNewRound();
     if (scene === 'newround-saved') openSavedWorkRound();
   }, [openNewRound, openSavedWorkRound, scene]);
@@ -571,6 +581,8 @@ export function ReviewDetailSpecimen(
               category: { kind: 'oversized_fix' as const },
             }] : [];
 
+            const checkedFix = scene === 'fixed-checked' && rowId === 'f1';
+            const reopenedFix = scene === 'fix-still-there' && rowId === 'f1';
             return (
               <ReviewFindingRow
                 rowId={rowId}
@@ -590,7 +602,9 @@ export function ReviewDetailSpecimen(
                 decision={decisions[rowId] ?? 'undecided'}
                 decisionDisabled={false}
                 decisionNote={null}
-                facts={reviewFindingFacts({ appearance: undefined, scopeAttribution: undefined, roundOrdinal: selectedRound, checkerVerdict })}
+                resolution={checkedFix ? t('reviewWalkthrough.detail.fixedChecked') : null}
+                facts={reviewFindingFacts({ appearance: undefined, scopeAttribution: undefined, roundOrdinal: selectedRound, checkerVerdict,
+                  ...(reopenedFix ? { fixCheck: { kind: 'reopened', reason: 'The other settings route still remounts the modal.' } } : {}) })}
                 decisionHistory={<FindingSuggestionReasons findingId={rowId} suggestions={suggestions}
                   showGuidance={(decisions[rowId] ?? 'undecided') === 'undecided'}
                   titleForComment={id => byId.get(id)?.finding.title} onOpenFinding={setOpenRowId} />}

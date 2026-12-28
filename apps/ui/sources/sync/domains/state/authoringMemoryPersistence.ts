@@ -22,6 +22,7 @@ const AuthoringMemoryProjectionSchema = z.strictObject({
     lastUsedProfile: LastUsedProfileSchema,
     lastEngineSelectionsByScopeV1: RetainedRememberedEngineSelectionsByScopeV1Schema,
     workflowProjectTargetsByDefinitionId: z.optional(WorkflowProjectTargetsByDefinitionIdV1Schema),
+    lastReviewCheckFix: z.optional(z.boolean()),
     lastReviewOptionsByProject: z.optional(z.record(z.string(), ReviewOptionsByEngineSchema)),
 });
 const StoredAuthoringMemoryProjectionSchema = createStoredReadSchema(AuthoringMemoryProjectionSchema);
@@ -49,13 +50,13 @@ function readProjection(raw: string | undefined): AuthoringMemoryProjection | nu
     }
 }
 
-type SyncedAuthoringMemoryProjection = Omit<AuthoringMemoryProjection, 'lastReviewOptionsByProject'>;
+type SyncedAuthoringMemoryProjection = Omit<AuthoringMemoryProjection, 'lastReviewOptionsByProject' | 'lastReviewCheckFix'>;
 
 /** A device-local read projection of the synced authoring rows. */
 export function loadAuthoringMemoryProjection(scope: AccountSettingsScope): SyncedAuthoringMemoryProjection | null {
     const projection = readProjection(getPersistenceStorage().getString(projectionKey(scope)));
     if (!projection) return null;
-    const { lastReviewOptionsByProject: _local, ...synced } = projection;
+    const { lastReviewOptionsByProject: _localReviewOptions, lastReviewCheckFix: _localCheckFix, ...synced } = projection;
     return synced;
 }
 
@@ -66,7 +67,24 @@ export function saveAuthoringMemoryProjection(scope: AccountSettingsScope, value
         lastEngineSelectionsByScopeV1: values.lastEngineSelectionsByScopeV1,
         workflowProjectTargetsByDefinitionId: values.workflowProjectTargetsByDefinitionId,
         lastReviewOptionsByProject: previous?.lastReviewOptionsByProject,
+        lastReviewCheckFix: previous?.lastReviewCheckFix,
     }));
+}
+
+export function readLastReviewCheckFix(scope: AccountSettingsScope): boolean {
+    return readProjection(getPersistenceStorage().getString(projectionKey(scope)))?.lastReviewCheckFix ?? false;
+}
+
+export function rememberAcceptedReviewCheckFix(scope: AccountSettingsScope, value: boolean): void {
+    try {
+        updateProjection(scope, previous => ({
+            recentMachinePaths: [], lastUsedProfile: null, lastEngineSelectionsByScopeV1: {},
+            ...previous,
+            lastReviewCheckFix: value,
+        }));
+    } catch {
+        // Device storage can be full. The accepted choice still applies to this start.
+    }
 }
 
 export function readLastReviewOptions(scope: AccountSettingsScope, projectKey: string): Readonly<Record<string, ReviewEngineInput>> | undefined {

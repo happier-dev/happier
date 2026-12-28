@@ -96,6 +96,7 @@ export const ReviewArtifactHeaderV1Schema = z.strictObject({ kind: z.literal(REV
   reviewId: z.string(), title: z.string(), requestedBy: z.optional(ActionActorV1Schema),
   // Only the subject's kind goes in the sealed header. Branch names and commit IDs stay in the round.
   comparisonSubjectKind: z.optional(z.enum(['branch', 'commit'])),
+  implementationRunIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   /** On an encrypted Account the Project's people get this Review's key, as far as the Home lets them read it. */
   projectSource: z.optional(ArtifactProjectSourceV1Schema) });
 const ReviewRoundReviewerQualityV1Schema = lazyZodSchema(() => z.strictObject({
@@ -232,7 +233,7 @@ export interface ReviewArtifactTransportV1 {
   create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Opened>;
   /** Older Homes reject the metadata-only form before applying an effect. */
   linkWorkflowRun?(input: ReviewWorkflowLinkV1): Promise<ReviewWorkflowLinkResultV1>;
-  update(input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Readonly<{ ok: true; revision: Revision } | { ok: false; errorCode: string }>>;
+  update(input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Readonly<{ ok: true; revision: Revision } | { ok: false; errorCode: string }>>;
 }
 export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; subjectKind: ReviewSubjectKindV1;
   requestedBy?: ActionActorV1;
@@ -390,6 +391,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           // Later writers and rounds cannot replace the person who requested this Review.
           ...(requestedBy ? { requestedBy } : {}),
           ...(comparisonSubjectKind ? { comparisonSubjectKind } : {}),
+          ...(previous?.implementationRunIds ? { implementationRunIds: previous.implementationRunIds } : {}),
           title: previous?.title ?? input.title, rounds: [...previous?.rounds ?? [], { ordinal,
             ...(comparisonId ? { comparisonId } : {}),
             ...(input.reviewedHead ? { reviewedHead: input.reviewedHead } : {}),
@@ -430,6 +432,25 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           updateHandle: { artifactId: input.reviewId, ...nextContent, revision, reviewMetadata } };
       };
       return input.newRound ? withUpdate(input.reviewId, start, input.signal) : start(null, transport.update);
+    },
+    /** The follow-up Workflow is linked separately from the reviewer's round and its lifecycle. */
+    async linkImplementationRun(reviewId: string, runId: string, signal?: AbortSignal): Promise<void> {
+      function refuseLink(errorCode: string): never {
+        throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
+      }
+      const link = async (row: Opened | null, update: ReviewArtifactTransportV1['update']) => {
+        if (!row || typeof row.body !== 'string') refuseLink('artifact_content_unavailable');
+        const record = openReviewArtifactV1(row);
+        const linked = record.implementationRunIds ?? [];
+        if (linked.includes(runId)) return;
+        return update({ artifactId: reviewId, expectedRevision: row.revision, body: row.body,
+          header: { ...row.header, implementationRunIds: [...linked, runId] }, signal });
+      };
+      const result = await withUpdate(reviewId, link, signal);
+      if (!result || result.ok) return;
+      if (result.errorCode !== 'version_mismatch') refuseLink(result.errorCode);
+      const retried = await withUpdate(reviewId, link, signal);
+      if (retried && !retried.ok) refuseLink(retried.errorCode);
     },
     /** The composed Workflow exists before its identity becomes visible in the Review. */
     async linkWorkflowRun(input: Omit<ReviewRoundStartV1, 'title'> & ReviewRoundBindingV1

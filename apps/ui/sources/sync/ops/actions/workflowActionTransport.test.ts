@@ -1,5 +1,6 @@
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { buildImplementReviewFindingsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/implementReviewFindings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
@@ -98,6 +99,17 @@ describe('Workflow Action relay and resource target', () => {
             context,
         })).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
         expect(transport.mock.calls[0]?.[0].payload).toEqual(input);
+    });
+
+    it('opens the source Review for an inline findings implementation', async () => {
+        const { execute, context, transport } = await createHarness();
+        const definition = buildImplementReviewFindingsWorkflowV1({
+            reviewId: 'original-review', groups: [['comment-a'], ['comment-b']], checkFix: true,
+        });
+        await execute({ actionId: 'workflow.run.start', context, input: {
+            runId: '00000000-0000-4000-8000-000000000001', source: { kind: 'inline', definition },
+        } });
+        expect(transport.mock.calls[0]?.[0].reviewDiscussionId).toBe('original-review');
     });
 
     it('forwards the exact reviewed machine and project', async () => {

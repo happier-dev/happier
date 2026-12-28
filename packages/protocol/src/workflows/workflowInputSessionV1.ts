@@ -2,7 +2,8 @@ import { workflowChildLists, workflowDefinitionInvocationBlocksV1, type Workflow
 
 /** An existing Session keeps its own folder; only a fresh Agent or model can start in the workspace a step chooses. */
 export function workflowStepAcceptsExistingSessionV1(execution: WorkflowStep['execution']): boolean {
-  return execution?.workspace === undefined || execution.workspace.kind === 'inherit';
+  return execution?.executionTarget?.kind !== 'detached_run'
+    && (execution?.workspace === undefined || execution.workspace.kind === 'inherit');
 }
 
 /** The first step that takes its participant from this input and can't work in an existing Session. */
