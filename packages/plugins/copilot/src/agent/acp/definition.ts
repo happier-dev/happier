@@ -2,7 +2,7 @@ import { STATUS_CODES } from 'node:http';
 import { isRecord, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
-import { buildAgentProviderAuthDiagnostic, buildAgentProviderLimitDiagnostic, type AgentAcpRuntimeOptions, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentProviderAuthDiagnostic, buildAgentProviderLimitDiagnostic, type AgentAcpRuntimeOptions, type AgentAcpTerminalEvidence, type AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import {
@@ -29,13 +29,25 @@ export function projectCopilotOutputDiagnostic(
   text: string,
   connectedServiceId?: string,
   hasNativeMessageId?: boolean,
+  providerBinding?: AgentSessionProviderBinding,
 ): PluginDiagnosticData | null {
   // Copilot tags model answers, including answers that quote its exact error text.
   if (hasNativeMessageId) return null;
   const nativeText = text.trim().replace(/^(?:Info: Request failed due to a transient API error\. Retrying\.\.\.[ \t\r\n]*)+/, '');
   const authentication = /^Error: Authentication failed with provider at https?:\/\/[^ \t\r\n]+ \(HTTP 401\)\.\r?\n  Check your COPILOT_PROVIDER_API_KEY, COPILOT_PROVIDER_API_KEY_COMMAND, or COPILOT_PROVIDER_BEARER_TOKEN\.$/;
   if (authentication.test(nativeText)) {
-    return buildAgentProviderAuthDiagnostic(redactBugReportSensitiveText(nativeText).slice(0, 1_000));
+    const message = redactBugReportSensitiveText(nativeText).slice(0, 1_000);
+    if (!providerBinding) return buildAgentProviderAuthDiagnostic(message);
+    return {
+      code: 'provider_endpoint_unauthorized',
+      severity: 'error',
+      message,
+      details: {
+        v: 1,
+        source: 'agent_status_error',
+        failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401, providerErrorMessage: message },
+      },
+    };
   }
   // Copilot CLI 1.0.129 appends the upstream code to its terminal error-as-answer.
   const coded = /^Error: ([45]\d{2}) [^\r\n]+ \(code: ([a-z0-9_]+)\)$/.exec(nativeText);

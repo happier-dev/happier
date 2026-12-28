@@ -25,7 +25,7 @@ export { copilotExternalSessionsContribution } from '../externalSessions/contrib
 function createCopilotAcpOptions(
   configuration: AgentSessionConfigurationSnapshot | undefined,
   refreshSessionAccountUsage: AgentAcpRuntimeOptions['refreshSessionAccountUsage'],
-  prepared: Pick<Awaited<ReturnType<typeof prepareCopilotConnectedAccount>>, 'models' | 'connectedServiceId'>,
+  prepared: Pick<Awaited<ReturnType<typeof prepareCopilotConnectedAccount>>, 'models' | 'connectedServiceId' | 'request'>,
 ) {
   if (!configuration) throw new Error('Copilot requires the host-projected Agent session configuration');
   return {
@@ -44,7 +44,9 @@ function createCopilotAcpOptions(
       sessionUpdates: {
         ...COPILOT_ACP_RUNTIME_DEFINITION.sessionUpdates,
         projectTerminalEvidence: evidence => projectCopilotTerminalEvidence(evidence, prepared.connectedServiceId),
-        projectOutputDiagnostic: (text, turn) => projectCopilotOutputDiagnostic(text, prepared.connectedServiceId, turn?.hasNativeMessageId),
+        projectOutputDiagnostic: (text, turn) => projectCopilotOutputDiagnostic(
+          text, prepared.connectedServiceId, turn?.hasNativeMessageId, prepared.request.providerBinding,
+        ),
       },
     },
     prepareExternalTranscriptSource: ({ environment }) => prepareOpenedCopilotTranscriptSource(environment),
