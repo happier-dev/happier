@@ -77,3 +77,21 @@ it('retains the chosen mode when a resting Run reopens for another input', () =>
     expect(await run.outcome()).toMatchObject({ status: 'completed' });
   } finally { await run.dispose(); }
 }, undefined, ['default', 'plan', 'ask']));
+
+it.each(['Run', 'Workflow step'] as const)('delivers the first Gemini input in Plan in a %s with default permissions', surface =>
+  withGeminiEngine(async engine => {
+    // The audit's plan-approve journey selected native Plan and left Happier permissions at Default.
+    const run = await startRun({ ...engine, acpSessionModeId: 'plan' }, 'MSGA write a file', {
+      permissionMode: 'default',
+      bounded: true,
+      ...(surface === 'Workflow step' ? { workflowRunId: 'workflow-gemini-plan' } : {}),
+    });
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts[0]).toBeDefined());
+      expect(engine.vendor.prompts[0]).toMatchObject({ mode: 'plan', text: expect.stringContaining('MSGA') });
+      await engine.vendor.say('Here is my plan. SAYPLANTEXT');
+      await engine.vendor.finishTurn();
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      expect(run.shown()).toContain('SAYPLANTEXT');
+    } finally { await run.dispose(); }
+  }, undefined, ['default', 'plan', 'autoEdit', 'yolo']));
