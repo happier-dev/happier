@@ -35,12 +35,17 @@ export function readCodexApiKey(env: CodexEnvironmentEnv): string {
 export function resolveCodexApiKeyAuthMethodId(
   env: CodexEnvironmentEnv,
 ): 'openai-api-key' | 'codex-api-key' | undefined {
-  const openAiApiKey = typeof env.OPENAI_API_KEY === 'string' ? env.OPENAI_API_KEY.trim() : '';
-  if (openAiApiKey) return 'openai-api-key';
+  return selectCodexApiKeyAuthMethodId({
+    OPENAI_API_KEY: Boolean(env.OPENAI_API_KEY?.trim()),
+    CODEX_API_KEY: Boolean(env.CODEX_API_KEY?.trim()),
+  });
+}
 
-  const codexApiKey = typeof env.CODEX_API_KEY === 'string' ? env.CODEX_API_KEY.trim() : '';
-  if (codexApiKey) return 'codex-api-key';
-
+export function selectCodexApiKeyAuthMethodId(
+  nonblankEnvironment: Readonly<Record<string, boolean>> | undefined,
+): 'openai-api-key' | 'codex-api-key' | undefined {
+  if (nonblankEnvironment?.OPENAI_API_KEY) return 'openai-api-key';
+  if (nonblankEnvironment?.CODEX_API_KEY) return 'codex-api-key';
   return undefined;
 }
 

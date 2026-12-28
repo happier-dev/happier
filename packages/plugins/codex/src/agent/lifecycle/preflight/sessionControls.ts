@@ -5,6 +5,7 @@ import type {
   AgentPreflightSessionControlsProbeContextV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { selectCodexApiKeyAuthMethodId } from '../../cli/auth/environment.js';
 import { isCodexAuthenticationError } from '../../auth/services/runtime/auth/failure.js';
 import {
   buildCodexAppServerBaseArgs,
@@ -89,10 +90,7 @@ function readCodexPreflightAuthMethod(
 }
 
 async function readCodexAcpPreflightSessionControls(context: AgentPreflightSessionControlsProbeContextV1) {
-  const authenticationMethodId = context.nonblankEnvironment?.OPENAI_API_KEY === true
-    ? 'openai-api-key' : context.nonblankEnvironment?.CODEX_API_KEY === true ? 'codex-api-key' : undefined;
-  return await context.probeDeclaredAcpSessionControls?.({ ...CODEX_PREFLIGHT_ACP_COMMAND,
-    ...(authenticationMethodId ? { authenticationMethodId } : {}) }) ?? null;
+  return await context.probeDeclaredAcpSessionControls?.(CODEX_PREFLIGHT_ACP_COMMAND) ?? null;
 }
 
 async function readCodexPreflightSessionControls(
@@ -175,12 +173,19 @@ async function probeCodexPassiveRealtimeSetup(
 }
 
 export const CODEX_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
+  catalogs: {
+    kind: 'acp',
+    command: CODEX_PREFLIGHT_ACP_COMMAND,
+    selectAuthentication: ({ probe }) => {
+      const methodId = selectCodexApiKeyAuthMethodId(probe.nonblankEnvironment);
+      return methodId ? { methodId } : null;
+    },
+  },
   prepareLaunchEnvironment: prepareCodexConnectedAccountKeyPreflight,
   resolveMaxInputUnicodeCharacters: input => usesCodexAppServer(input) ? CODEX_MAX_INPUT_UNICODE_CHARACTERS : null,
   jsonRpcCommands: Object.freeze([
     CODEX_PREFLIGHT_JSON_RPC_COMMAND,
     CODEX_REALTIME_PREFLIGHT_JSON_RPC_COMMAND,
-    CODEX_PREFLIGHT_ACP_COMMAND,
   ]),
   resolveProbeVariant: input => `codex:${resolveCodexSessionBackendMode(input) ?? 'appServer'}`,
   observesConfiguredDefaultModel: true,
@@ -215,13 +220,7 @@ export const CODEX_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
     : await readCodexAcpPreflightSessionControls(context),
   probeCatalogs: async (context) => {
     if (!usesCodexAppServer(context)) {
-      const authenticationMethodId = context.nonblankEnvironment?.OPENAI_API_KEY === true
-        ? 'openai-api-key'
-        : context.nonblankEnvironment?.CODEX_API_KEY === true ? 'codex-api-key' : undefined;
-      return await context.probeDeclaredAcpCatalogs({
-        ...CODEX_PREFLIGHT_ACP_COMMAND,
-        ...(authenticationMethodId ? { authenticationMethodId } : {}),
-      });
+      return await context.probeDeclaredAcpCatalogs(CODEX_PREFLIGHT_ACP_COMMAND);
     }
     return await context.withDeclaredJsonRpcClient(
       CODEX_PREFLIGHT_JSON_RPC_COMMAND,

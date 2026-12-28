@@ -6,6 +6,7 @@ import { projectAgentPreflightSessionControlsCatalogEntry } from '@/plugins/proj
 import { preflightCatalogEntryFixture } from './preflightSessionControlsProbeAdapter.testkit';
 import { invokeCliPreflightMethod } from './agentPreflight';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
+import { CODEX_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/codex/src/agent/lifecycle/preflight/sessionControls';
 import { OPENCODE_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/opencode/src/agent/preflight/models';
 import { OPEN_CODE_SYSTEM_TOOL_ID, OPEN_CODE_STABLE_SYSTEM_TOOL_ID, OPEN_CODE_V2_SYSTEM_TOOL_ID } from '../../../../../packages/plugins/opencode/src/agent/systemTool';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -49,9 +50,13 @@ describe('resolveProfileProbeEnvironment', () => {
     { role: 'use', probe: 'static' },
     { role: 'manage', probe: 'native' },
     { role: 'manage', probe: 'acp' },
+    { role: 'manage', probe: 'codex-acp' },
     { role: 'use', probe: 'native' },
     { role: 'manage', probe: 'cancel' },
   ] as const)('consumes Profile material only when needed ($role, $probe)', async ({ role, probe }) => {
+    const codexAcp = probe === 'codex-acp';
+    const agentId = codexAcp ? 'codex' : 'opencode';
+    const profileKey = codexAcp ? 'CODEX_API_KEY' : 'PROFILE_KEY';
     let acquisitions = 0;
     const cancellation = new AbortController();
     let acquisitionStarted!: () => void;
@@ -92,10 +97,10 @@ describe('resolveProfileProbeEnvironment', () => {
         } }),
       };
       const profileRecord = ProfileRecordV1Schema.parse({ v: 1, id: 'work', enabled: true,
-        promptStack: [], secretBindings: { PROFILE_KEY: ref },
+        promptStack: [], secretBindings: { [profileKey]: ref },
         definition: { kind: 'inline', profile: { v: 3, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1,
-          extraEnvironmentVariables: [{ name: 'PROFILE_MODE', value: 'profile-mode' }, { name: 'PROFILE_ALIAS', value: '${PROFILE_KEY}' }],
-          envVarRequirements: [{ name: 'PROFILE_KEY', kind: 'secret', required: true }],
+          extraEnvironmentVariables: [{ name: 'PROFILE_MODE', value: 'profile-mode' }, { name: 'PROFILE_ALIAS', value: '${' + profileKey + '}' }],
+          envVarRequirements: [{ name: profileKey, kind: 'secret', required: true }],
         } },
       });
       const transferRecord = { v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] };
@@ -121,13 +126,13 @@ describe('resolveProfileProbeEnvironment', () => {
         throw new Error(`Unexpected profile probe HTTP path: ${path}`);
       });
       const request = {
-        agentId: 'opencode', profileId: 'work', profileCatalog: predecessorCatalog,
-        accountSettings: { profiles: [{ id: 'work', name: 'Work', environmentVariables: [
-          { name: 'PROFILE_MODE', value: 'profile-mode' }, { name: 'PROFILE_ALIAS', value: '${PROFILE_KEY}' },
-        ], envVarRequirements: [{ name: 'PROFILE_KEY', kind: 'secret', required: true }],
-          compatibilityByTargetKey: { 'agent:opencode': true }, defaultEnabled: true, isBuiltIn: false }] },
+        agentId, profileId: 'work', profileCatalog: predecessorCatalog,
+        accountSettings: { ...(codexAcp ? { codexBackendMode: 'acp' as const } : {}), profiles: [{ id: 'work', name: 'Work', environmentVariables: [
+          { name: 'PROFILE_MODE', value: 'profile-mode' }, { name: 'PROFILE_ALIAS', value: '${' + profileKey + '}' },
+        ], envVarRequirements: [{ name: profileKey, kind: 'secret', required: true }],
+          compatibilityByTargetKey: { [`agent:${agentId}`]: true }, defaultEnabled: true, isBuiltIn: false }] },
         credentials: { token: 'token', encryption: null }, processEnv: {},
-        secretReferenceOverlay: { v: 1 as const, bindings: { PROFILE_KEY: { ref, revision: 1 } } }, secretSources: fixture.registry.secretSources,
+        secretReferenceOverlay: { v: 1 as const, bindings: { [profileKey]: { ref, revision: 1 } } }, secretSources: fixture.registry.secretSources,
         // The computer's own person: anybody else needs a vault sign-in of their own.
         machineAdmission: { actorAccountId: 'requester', custodianAccountId: role === 'manage' ? 'requester' : 'custodian', role },
       };
@@ -140,7 +145,27 @@ describe('resolveProfileProbeEnvironment', () => {
         try {
           const script = join(root, 'probe.cjs');
           const authenticationCapture = join(root, 'authentication.jsonl');
-          await writeFile(script, probe === 'acp' ? `
+          const codexVendor = `
+            const fs = require('node:fs');
+            let authenticated = false;
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+              const { id, method, params } = JSON.parse(line);
+              if (id === undefined) return;
+              fs.appendFileSync(${JSON.stringify(authenticationCapture)}, method + '\\n');
+              let result;
+              if (method === 'initialize') result = { protocolVersion: 1, agentCapabilities: {}, authMethods: [{ id: 'codex-api-key', name: 'Codex API key' }] };
+              else if (method === 'authenticate' && params.methodId === 'codex-api-key' && process.env.CODEX_API_KEY === 'vault-key') {
+                authenticated = true;
+                result = {};
+              } else if (method === 'session/new' && authenticated) {
+                result = { sessionId: 'profile-native', configOptions: [{ id: 'model', name: 'Model', category: 'model',
+                  type: 'select', currentValue: 'profile-model', options: [{ value: 'profile-model', name: 'Profile model' }] }] };
+              }
+              process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...(result
+                ? { result } : { error: { code: -32000, message: 'Authentication required' } }) }) + '\\n');
+            });
+          `;
+          await writeFile(script, codexAcp ? codexVendor : probe === 'acp' ? `
             const fs=require('node:fs');
             require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
               const request=JSON.parse(line); if(request.id===undefined)return;
@@ -160,10 +185,14 @@ describe('resolveProfileProbeEnvironment', () => {
               : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n`,
           });
           const observed: string[] = [];
-          const projected = projectAgentPreflightSessionControlsCatalogEntry({ agentId: 'opencode',
+          const projected = projectAgentPreflightSessionControlsCatalogEntry({ agentId,
+            ...(codexAcp ? {
+              managedExecutableRefs: [{ kind: 'managedDependency' as const, id: 'codex-acp' }],
+              resolveReadyManagedExecutable: async () => ({ command: process.execPath, args: [script] }),
+            } : {}),
             systemTools: ['profile-env', OPEN_CODE_SYSTEM_TOOL_ID, OPEN_CODE_STABLE_SYSTEM_TOOL_ID, OPEN_CODE_V2_SYSTEM_TOOL_ID]
               .map(id => ({ id, title: 'Profile environment', executableNames: [executable] })),
-            preflightSessionControls: probe === 'static' ? OPENCODE_PREFLIGHT_SESSION_CONTROLS : probe === 'acp' ? {
+            preflightSessionControls: codexAcp ? CODEX_PREFLIGHT_SESSION_CONTROLS : probe === 'static' ? OPENCODE_PREFLIGHT_SESSION_CONTROLS : probe === 'acp' ? {
               catalogs: { kind: 'acp', command: { toolId: 'profile-env', args: [] },
                 selectAuthentication: ({ probe: input }) => ({
                   methodId: input.matchesEnvironment?.('PROFILE_MODE', 'profile-mode')
@@ -186,8 +215,8 @@ describe('resolveProfileProbeEnvironment', () => {
           });
           const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
           if (!adapter) throw new Error('Missing projected Profile preflight');
-          const catalogEntry = { ...preflightCatalogEntryFixture('opencode', adapter), ...projected };
-          const runProbe = (cwd = root) => invokeCliPreflightMethod('opencode', 'probeConfigOptions', {
+          const catalogEntry = { ...preflightCatalogEntryFixture(agentId, adapter), ...projected };
+          const runProbe = (cwd = root) => invokeCliPreflightMethod(agentId, codexAcp ? 'probeModels' : 'probeConfigOptions', {
             cwd, profileId: request.profileId, secretReferenceOverlay: request.secretReferenceOverlay,
           }, { agentCatalogEntry: catalogEntry,
             accountContext: { credentials: request.credentials, accountSettings: request.accountSettings },
@@ -205,6 +234,13 @@ describe('resolveProfileProbeEnvironment', () => {
           } else if (probe === 'static') {
             expect(result).toMatchObject({ ok: true, result: { source: 'static', configOptions: [] } });
             expect(acquisitions).toBe(0);
+          } else if (codexAcp) {
+            expect((await readFile(authenticationCapture, 'utf8')).trim().split('\n').slice(0, 3))
+              .toEqual(['initialize', 'authenticate', 'session/new']);
+            expect(result).toMatchObject({ ok: true, result: { availableModels: expect.arrayContaining([
+              expect.objectContaining({ id: 'profile-model', name: 'Profile model' }),
+            ]) } });
+            expect(acquisitions).toBe(1);
           } else if (probe === 'acp') {
             expect(result).toMatchObject({ ok: true, result: { source: 'dynamic', configOptions: [] } });
             expect((await readFile(authenticationCapture, 'utf8')).trim().split('\n').map(line => JSON.parse(line))).toEqual([{

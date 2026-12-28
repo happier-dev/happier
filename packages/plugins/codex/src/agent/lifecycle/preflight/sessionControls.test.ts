@@ -167,8 +167,11 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
     expect(await contribution.probeCatalogs?.(fixture.context)).toEqual({ commands: nativeCommands, skills: null });
     expect(fixture.catalogRequests).toEqual([{
       executable: { kind: 'managedDependency', id: 'codex-acp' }, args: [],
-      ...(methodId === undefined ? {} : { authenticationMethodId: methodId }),
     }]);
+    const catalogs = contribution.catalogs;
+    expect(catalogs && 'kind' in catalogs && catalogs.kind === 'acp'
+      ? catalogs.selectAuthentication?.({ initializeResult: {}, probe: fixture.context }) : undefined)
+      .toEqual(methodId === undefined ? null : { methodId });
     expect(fixture.requests).toEqual([]);
   });
 
@@ -261,7 +264,6 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
           'HAPPIER_CODEX_APP_SERVER_RPC_LOG_ROTATE_COUNT',
         ],
       },
-      { executable: { kind: 'managedDependency', id: 'codex-acp' }, args: [] },
     ]);
     expect(CODEX_PREFLIGHT_SESSION_CONTROLS).not.toHaveProperty('failureCacheStrategy');
     expect(CODEX_PREFLIGHT_SESSION_CONTROLS).not.toHaveProperty('connectedServiceAuth');
