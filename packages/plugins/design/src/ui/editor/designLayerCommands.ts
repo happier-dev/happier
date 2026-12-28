@@ -1,6 +1,7 @@
 import {
   collectDesignLayerCopy,
   collectDesignLayerSubtree,
+  designDefinitionHolder,
   designLayerLocation,
   designLayerLockFor,
   designLayerLocks,
@@ -13,6 +14,7 @@ import {
 import { inlineDesignCascade } from '../../artifacts/designCode.js';
 import type { DesignStylesOf } from './designWorkProjection.js';
 import { DESIGN_MASK_BOX_ATTRIBUTE } from '../../artifacts/designMaskProjection.js';
+import { designMaskId, isDesignMaskId } from '../../artifacts/designReferences.js';
 import { designLayerCanContainChildren, DesignLayerTreeV1Schema, importDesignHtml } from '../../artifacts/designMarkup.js';
 import {
   designArrangeDeltas,
@@ -109,7 +111,6 @@ export function designLayerNeighbour(tree: DesignLayerTreeV1, nodeId: string, di
 export type DesignMaskMode = 'alpha' | 'luminance';
 export type DesignLayerMask = Readonly<{ maskLayerId: string; targetId: string; mode: DesignMaskMode }>;
 
-const MASK_PREFIX = 'mask-';
 const maskReference = (id: string) => `url(#${id})`;
 
 /** The next drawn sibling is the mask target. Definitions and formatting whitespace do not draw. */
@@ -143,20 +144,16 @@ function isMaskPaintLayer(layer: DesignLayerV1 | undefined): layer is Extract<De
 function resolveDesignLayerMask(tree: DesignLayerTreeV1, layerId: string) {
   const maskLayerId = designLayerLocation(tree, layerId)?.parentId;
   const mask = maskLayerId ? tree.nodes[maskLayerId] : undefined;
-  if (!maskLayerId || mask?.kind !== 'element' || mask.tag !== 'mask' || !mask.attributes.id?.startsWith(MASK_PREFIX)) return;
-  const defsId = designLayerLocation(tree, maskLayerId)?.parentId;
-  const defs = defsId ? tree.nodes[defsId] : undefined;
-  if (!defsId || defs?.kind !== 'element' || defs.tag !== 'defs') return;
-  const maybeHolderId = designLayerLocation(tree, defsId)?.parentId;
-  const holder = maybeHolderId ? tree.nodes[maybeHolderId] : undefined;
-  const holderId = maybeHolderId && holder?.kind === 'element' && holder.tag === 'svg'
-    && holder.attributes.width === '0' && holder.attributes.height === '0' ? maybeHolderId : defsId;
+  if (!maskLayerId || mask?.kind !== 'element' || mask.tag !== 'mask' || !isDesignMaskId(mask.attributes.id)) return;
+  const holderId = designDefinitionHolder(tree, maskLayerId);
+  if (!holderId) return;
   const place = designLayerLocation(tree, holderId);
   if (!place) return;
   const parent = place.parentId ? tree.nodes[place.parentId] : undefined;
   const siblings = parent?.kind === 'element' ? parent.children : tree.roots;
   const reference = maskReference(mask.attributes.id);
-  const css = holderId !== defsId;
+  const holder = tree.nodes[holderId];
+  const css = holder?.kind === 'element' && holder.tag === 'svg';
   const targetId = siblings.find(id => {
     const sibling = tree.nodes[id];
     return sibling?.kind === 'element'
@@ -227,7 +224,7 @@ export function useDesignLayerAsMask(tree: DesignLayerTreeV1, layerId: string, m
   const maskLayerId = newId();
   const defsId = `${maskLayerId}-defs`;
   const holderId = place.insideSvg ? defsId : `${maskLayerId}-svg`;
-  const id = MASK_PREFIX + maskLayerId.replace(/[^\w-]/gu, '_');
+  const id = designMaskId(maskLayerId);
   const attributes: Record<string, string> = { id, 'data-name': 'Mask' };
   const nodes: DesignLayerTreeV1['nodes'] = {
     [defsId]: { kind: 'element', namespace: 'svg', tag: 'defs', attributes: {}, styles: {}, children: [maskLayerId] },

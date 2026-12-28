@@ -212,6 +212,45 @@ it('places a part beside the layer it was saved from, not exactly over it', asyn
         .toEqual([['40px', '60px'], ['64px', '84px'], ['88px', '108px']]);
 });
 
+it('saves an HTML layer masked in a CSS-sized SVG, then updates and undoes its Library placement', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    async function publish(maskWidth: number) {
+        const source = makeWork(
+            `<svg style="position:absolute;width:0;height:0"><defs><mask id="m"><rect width="${maskWidth}" height="60" fill="white"/></mask></defs></svg>`
+            + '<article style="width:160px;height:120px;mask-image:url(#m)">Target</article>',
+        );
+        seed('source', source);
+        await invoke(ids.put, { ref: ref('system'), expectedRevision: rows.get('system')!.revision, blockId: 'masked', title: 'Masked',
+            fromWork: { ref: ref('source'), frameId: 'frame', nodeId: source.frames.frame!.layerTree.roots.at(-1)! } });
+    }
+    function visibleMaskWidth() {
+        const frame = readWork('target').frames.frame!;
+        const rendered = importDesignHtml(serializeDesignMarkup(projectDesignFrameReferences(frame).layerTree));
+        const values = Object.values(rendered.nodes);
+        const mask = values.find(layer => layer.kind === 'element' && layer.namespace === 'svg' && layer.tag === 'mask');
+        const target = values.find(layer => layer.kind === 'element' && layer.tag === 'article');
+        if (mask?.kind !== 'element' || target?.kind !== 'element' || target.styles['mask-image'] !== `url(#${mask.attributes.id})`) return;
+        const paint = rendered.nodes[mask.children[0]!];
+        return paint?.kind === 'element' ? paint.attributes.width : undefined;
+    }
+
+    await publish(80);
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame', systemRef: ref('system'), blockId: 'masked' });
+    const before = readWork('target').frames.frame!.layerTree;
+    const nodeId = before.roots.at(-1)!;
+    expect.soft(visibleMaskWidth()).toBe('80');
+
+    await publish(25);
+    const updated = await invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        placements: [{ frameId: 'frame', nodeId, systemRef: ref('system') }] }) as { frames: { frameId: string; inverse: Parameters<typeof editDesignWorkLayers>[2] }[] };
+    expect.soft(visibleMaskWidth()).toBe('25');
+
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'undo-masked-library-update', edits: updated.frames.map(({ frameId, inverse }) => ({ frameId, operations: inverse })) }, context);
+    expect(readWork('target').frames.frame!.layerTree).toEqual(before);
+    expect(visibleMaskWidth()).toBe('80');
+});
+
 it('forks a readable System and saves the selected Work layer in the private copy', async () => {
     const { rows, seed, invoke } = setup();
     const library = {

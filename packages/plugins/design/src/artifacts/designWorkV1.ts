@@ -10,7 +10,7 @@ import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Sche
 import { DesignParameterKeyV1Schema, DesignParametersV1Schema, type DesignParameterV1 } from './designParameterSchema.js';
 export { DesignParameterV1Schema, DesignParametersV1Schema, isDesignParameterRangeValue, type DesignParameterV1 } from './designParameterSchema.js';
 import { inlineDesignCascade } from './designCode.js';
-import { designGradeId, designGradeReference, isDesignGradeId, remapDesignGradeReference } from './designReferences.js';
+import { designDefinitionSvg, designGradeId, designGradeReference, isDesignGradeId, readDesignLayerMaskReferenceIds, remapDesignCopyMasks, remapDesignGradeReference, resolveDesignCopyMasks } from './designReferences.js';
 
 export { DesignLayerTreeV1Schema, type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 
@@ -260,13 +260,8 @@ export function locateDesignGrade(tree: DesignLayerTreeV1, layerId: string) {
     let fallback: { filterId: string; holderId: string; url: string } | undefined;
     for (const [filterId, definition] of Object.entries(tree.nodes)) {
         if (definition.kind !== 'element' || definition.tag !== 'filter' || definition.attributes.id !== url) continue;
-        const defsId = designLayerLocation(tree, filterId)?.parentId;
-        const defs = defsId ? tree.nodes[defsId] : undefined;
-        if (!defsId || defs?.kind !== 'element' || defs.tag !== 'defs') continue;
-        const maybeSvg = designLayerLocation(tree, defsId)?.parentId;
-        const svg = maybeSvg ? tree.nodes[maybeSvg] : undefined;
-        const holderId = maybeSvg && svg?.kind === 'element' && svg.tag === 'svg'
-            && svg.attributes.width === '0' && svg.attributes.height === '0' ? maybeSvg : defsId;
+        const holderId = designDefinitionHolder(tree, filterId);
+        if (!holderId) continue;
         const located = { filterId, holderId, url };
         if (designLayerLocation(tree, holderId)?.parentId === parentId) return located;
         fallback ??= located;
@@ -274,14 +269,54 @@ export function locateDesignGrade(tree: DesignLayerTreeV1, layerId: string) {
     return fallback;
 }
 
+/** The reusable definition travels with its defs and the zero-size SVG that hosts HTML effects. */
+export function designDefinitionHolder(tree: DesignLayerTreeV1, definitionId: string): string | undefined {
+    const defsId = designLayerLocation(tree, definitionId)?.parentId;
+    const defs = defsId ? tree.nodes[defsId] : undefined;
+    if (!defsId || defs?.kind !== 'element' || defs.tag !== 'defs') return;
+    const maybeSvg = designLayerLocation(tree, defsId)?.parentId;
+    const svg = maybeSvg ? tree.nodes[maybeSvg] : undefined;
+    return maybeSvg && svg?.kind === 'element' && svg.tag === 'svg'
+        && svg.attributes.width === '0' && svg.attributes.height === '0' ? maybeSvg : defsId;
+}
+
 export function collectDesignLayerCopy(tree: DesignLayerTreeV1, root: string): DesignLayerTreeV1 {
     const subtree = collectDesignLayerSubtree(tree, root);
-    for (const layerId of Object.keys(subtree.nodes)) {
-        const grade = locateDesignGrade(tree, layerId);
-        if (!grade || Object.hasOwn(subtree.nodes, grade.holderId)) continue;
-        const dependency = collectDesignLayerSubtree(tree, grade.holderId);
+    const pending = Object.keys(subtree.nodes);
+    const masks = resolveDesignCopyMasks(tree, subtree);
+    const include = (holder: string | undefined) => {
+        if (!holder || Object.hasOwn(subtree.nodes, holder)) return;
+        const dependency = collectDesignLayerSubtree(tree, holder);
         Object.assign(subtree.nodes, dependency.nodes);
-        subtree.roots.unshift(grade.holderId);
+        pending.push(...Object.keys(dependency.nodes));
+        const holderLayer = subtree.nodes[holder]!;
+        if (holderLayer.kind === 'element' && holderLayer.tag === 'defs') {
+            const parentId = designLayerLocation(tree, root)?.parentId;
+            const parent = parentId ? tree.nodes[parentId] : undefined;
+            if (parent?.kind !== 'element' || parent.namespace !== 'svg') {
+                // A bare defs loses its SVG meaning when the copy is placed in HTML.
+                const prefix = `${holder}-svg`;
+                let svgId = prefix;
+                for (let suffix = 2; Object.hasOwn(tree.nodes, svgId) || Object.hasOwn(subtree.nodes, svgId); suffix++) {
+                    svgId = `${prefix}-${suffix}`;
+                }
+                subtree.nodes[svgId] = designDefinitionSvg(holder);
+                subtree.roots.unshift(svgId);
+                return;
+            }
+        }
+        subtree.roots.unshift(holder);
+    };
+    for (const layerId of pending) {
+        include(locateDesignGrade(tree, layerId)?.holderId);
+        if (!masks) continue;
+        const refs = readDesignLayerMaskReferenceIds(tree.nodes[layerId]!);
+        if (!refs.length) continue;
+        const resolve = masks.resolveFrom(layerId);
+        for (const id of refs) {
+            const definition = resolve(id);
+            if (definition !== undefined && !Object.hasOwn(subtree.nodes, definition)) include(designDefinitionHolder(tree, definition));
+        }
     }
     return subtree;
 }
@@ -405,6 +440,7 @@ export function remapDesignLayerCopy(subtree: DesignLayerTreeV1, nextId: (index:
         if (layer.kind !== 'element' || layer.tag !== 'filter' || !isDesignGradeId(layer.attributes.id)) continue;
         grades.set(id, designGradeId(ids.get(id)!));
     }
+    const remapMasks = remapDesignCopyMasks(subtree, ids);
     const placements = new Map<string, { oldSuffix: string; newSuffix: string; base: z.infer<typeof designBlockBaseSchema> }>();
     const nodeSuffixRemaps = new Map<string, Array<{ oldSuffix: string; newSuffix: string }>>();
     for (const [id, layer] of Object.entries(subtree.nodes)) {
@@ -434,6 +470,7 @@ export function remapDesignLayerCopy(subtree: DesignLayerTreeV1, nextId: (index:
             const copy = structuredClone(layer);
             if (copy.kind === 'element') {
                 copy.children = copy.children.map(child => ids.get(child)!);
+                remapMasks?.(id, copy);
                 const definition = grades.get(id);
                 if (definition) copy.attributes.id = definition;
                 const grade = grades.size ? locateDesignGrade(subtree, id) : undefined;
@@ -453,12 +490,14 @@ export function remapDesignLayerCopy(subtree: DesignLayerTreeV1, nextId: (index:
                     for (const baseNodeId of Object.keys(base.tree.nodes)) {
                         baseIds.set(baseNodeId, ids.get(baseNodeId) ?? nextId(nextExtraIndex++));
                     }
+                    const remapBaseMasks = remapDesignCopyMasks(base.tree, baseIds);
                     const remappedBaseTree: DesignLayerTreeV1 = {
                         roots: base.tree.roots.map(rootId => baseIds.get(rootId)!),
                         nodes: Object.fromEntries(Object.entries(base.tree.nodes).map(([baseNodeId, baseLayer]) => {
                             const baseCopy = structuredClone(baseLayer);
                             if (baseCopy.kind === 'element') {
                                 baseCopy.children = baseCopy.children.map(child => baseIds.get(child)!);
+                                remapBaseMasks?.(baseNodeId, baseCopy);
                                 const baseGradeDef = grades.get(baseNodeId);
                                 if (baseGradeDef) baseCopy.attributes.id = baseGradeDef;
                                 const baseGrade = grades.size ? locateDesignGrade(base.tree, baseNodeId) : undefined;
