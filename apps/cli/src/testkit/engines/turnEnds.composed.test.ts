@@ -9,6 +9,7 @@ import { withCodexEngine } from './codex';
 import { openSession, startRun } from './host';
 import { withOpenCodeEngine } from './opencode';
 import { withPiEngine } from './pi';
+import claudeAutoUnchecked from './recordings/claude-auto-unchecked.json';
 import piOutputLimit from './recordings/pi-output-limit.json';
 import type { SimulatedEngine, WithSimulatedEngine } from './types';
 
@@ -152,6 +153,32 @@ describe.each(engines)('$name turn endings', ({ limit, empty, withEngine }) => {
     }), 25_000);
   }
 });
+
+it.each(surfaces)('completes the answered Claude turn after an unchecked Auto tool in a $name', ({ name }) => withClaudeEngine(async engine => {
+  const bounded = name === 'one-task Run';
+  const conversation = name === 'Session'
+    ? await openSession(engine, 'First prompt', undefined, undefined, undefined, 'workspace_write')
+    : await startRun(engine, 'First prompt', { ...(bounded ? { bounded: true } : {}), permissionMode: 'workspace_write', workflowRunId: 'workflow-auto' });
+  try {
+    await waitForPrompt(engine);
+    await engine.vendor.replay!(claudeAutoUnchecked.frames);
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    if ('readRun' in conversation) {
+      if (bounded) await conversation.waitForRunTerminal();
+      const run = conversation.readRun()!;
+      expect(run.status).toBe(bounded ? 'succeeded' : 'running');
+      const observation = await observeWorkflowDetachedExecutionRunInput({
+        runId: run.runId, localInputId: run.inputTurns!.last!.inputIds[0]!, get: conversation.readRunResponse,
+      });
+      expect(observation).toMatchObject({ kind: 'completed', result: expect.stringContaining('The full answer 2.') });
+    } else {
+      await vi.waitFor(() => {
+        expect(conversation.shown()).toContain('The full answer 2.');
+        expect(JSON.stringify(conversation.readAppTranscriptSources().rows)).toContain('Auto mode could not evaluate this action');
+      });
+    }
+  } finally { await conversation.dispose(); }
+}));
 
 it.each([true, false])('Pi does not hand the Workflow partial output (bounded=%s)', bounded => withPiEngine(async engine => {
   const run = await startRun(engine, 'First prompt', { bounded, workflowRunId: 'workflow-output-limit' });

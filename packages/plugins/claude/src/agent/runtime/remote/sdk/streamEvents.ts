@@ -41,8 +41,19 @@ export function readClaudeAgentSdkResultFailureCode(message: unknown): string | 
     const record = message as Record<string, unknown>;
     if (record.type !== 'result') return null;
     if (record.subtype === 'success') {
-        // A failed final tool retry can retain the SDK success subtype.
-        return record.is_error === true ? 'error_during_execution' : null;
+        if (record.is_error !== true) return null;
+        // An unchecked Auto tool can set is_error even after Claude answers and ends the turn.
+        if (record.terminal_reason === 'completed'
+            && record.stop_reason === 'end_turn'
+            && readClaudeAgentSdkResultText(message)
+            && Array.isArray(record.permission_denials)
+            && record.permission_denials.some((denial: unknown) =>
+                denial !== null && typeof denial === 'object'
+                && 'auto_mode_unchecked' in denial && denial.auto_mode_unchecked === 'no_verdict')) {
+            return null;
+        }
+        // A failed final tool retry can also retain the SDK success subtype.
+        return 'error_during_execution';
     }
     return (typeof record.subtype === 'string' && record.subtype.trim()) || 'result_error';
 }
