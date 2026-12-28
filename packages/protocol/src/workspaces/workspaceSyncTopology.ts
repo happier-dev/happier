@@ -131,6 +131,7 @@ export type WorkspaceSyncTopologyIssue = Readonly<{
 export type WorkspaceSyncTopology = Readonly<{
   sets: readonly DerivedWorkspaceSyncSet[];
   issues: readonly WorkspaceSyncTopologyIssue[];
+  setByWorkspaceRefId: ReadonlyMap<string, DerivedWorkspaceSyncSet>;
 }>;
 
 export type WorkspaceSyncTransferRoute =
@@ -285,7 +286,8 @@ export function deriveWorkspaceSyncTopology(input: Readonly<{
   workspaceRefs: readonly WorkspaceRefV1[];
   relationships: readonly WorkspaceSyncRelationshipV1[];
 }>, resolveRef?: ReturnType<typeof createWorkspaceRefResolverV1<WorkspaceRefV1>>): WorkspaceSyncTopology {
-  if (input.relationships.length === 0) return { sets: [], issues: [] };
+  const setByWorkspaceRefId = new Map<string, DerivedWorkspaceSyncSet>();
+  if (input.relationships.length === 0) return { sets: [], issues: [], setByWorkspaceRefId };
   const lookup = resolveRef ?? createWorkspaceRefResolverV1(input.workspaceRefs, input.context);
   const refs = new Map<string, WorkspaceRefV1>();
   const unresolvedRefs = new Map<string, 'missing' | 'ambiguous' | 'invalid'>();
@@ -376,14 +378,16 @@ export function deriveWorkspaceSyncTopology(input: Readonly<{
       issues.push({ code: 'unsupported_component', relationshipIds, workspaceRefIds });
       continue;
     }
-    sets.push({
+    const set = {
       hubWorkspaceRefId,
       controllerMachineId: [...controllers][0]!,
       relationships: component,
-    });
+    };
+    sets.push(set);
+    for (const id of workspaceRefIds) setByWorkspaceRefId.set(id, set);
   }
 
-  return { sets, issues };
+  return { sets, issues, setByWorkspaceRefId };
 }
 
 function relationshipContainsRef(relationship: WorkspaceSyncRelationshipV1, workspaceRefId: string): boolean {
@@ -446,14 +450,10 @@ export function resolveWorkspaceSyncTransferRoute(input: Readonly<{
   ));
   if (issue) return { ok: false, code: 'topology_invalid' };
 
-  const set = topology.sets.find((candidate) => {
-    const memberIds = new Set(candidate.relationships.flatMap((relationship) => [
-      relationship.alphaWorkspaceRefId,
-      relationship.betaWorkspaceRefId,
-    ]));
-    return memberIds.has(sourceWorkspaceRefId) && memberIds.has(targetWorkspaceRefId);
-  });
-  if (!set) return { ok: false, code: 'route_not_found' };
+  const set = topology.setByWorkspaceRefId.get(sourceWorkspaceRefId);
+  if (!set || set !== topology.setByWorkspaceRefId.get(targetWorkspaceRefId)) {
+    return { ok: false, code: 'route_not_found' };
+  }
 
   const direct = set.relationships.find((relationship) => (
     relationshipContainsRef(relationship, sourceWorkspaceRefId)
