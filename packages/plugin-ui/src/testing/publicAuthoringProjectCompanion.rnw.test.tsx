@@ -41,6 +41,36 @@ async function loadExternalAuthoringSemanticSurface(): Promise<RenderSurface> {
   return module.renderExternalAuthoringSemanticSurface;
 }
 
+const reviewPlugin = { id: 'examples.public-sdk-review-assistant', version: '0.1.0' };
+const reviewWidgetMount = { kind: 'embedded', role: 'widget', presentation: 'content' } as const;
+
+it.each(['overview', 'widget'] as const)('shows the returned summary and bullets in the portable %s', async (view) => {
+  const transcript = view === 'overview' ? 'Example review transcript' : 'Review the revised migration boundary.';
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: view, mountNonce: `${view}-summary` },
+    authorPlugin: reviewPlugin,
+    surface: renderSurface,
+    surfaceContext: createSurfaceContextFixture(view === 'widget' ? {
+      mount: reviewWidgetMount,
+      target: { kind: 'session', sessionId: 'session-1' },
+    } : {}),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      readResource: async () => ({ contentType: 'text/plain', digest: REVIEW_STATUS_DIGEST, bytes: new TextEncoder().encode(transcript) }),
+      executeAction: async ({ input }) => {
+        expect(input).toEqual({ transcript });
+        return { summary: 'The migration boundary is clear.', bullets: ['Review the rollout.', 'Verify the fallback.'] };
+      },
+    },
+  });
+  try {
+    await fixture.press(await fixture.findByRole('button', { name: 'Summarize review' }));
+    await vi.waitFor(() => fixture.getByText('The migration boundary is clear.'));
+    await fixture.getByText('Review the rollout.');
+    await fixture.getByText('Verify the fallback.');
+  } finally { await fixture.dispose(); }
+});
+
 describe('public authoring Project Companion activity surface', () => {
   let externalAuthoringSemanticSurface: RenderSurface;
 

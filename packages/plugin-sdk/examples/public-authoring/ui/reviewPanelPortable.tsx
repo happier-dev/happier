@@ -193,6 +193,39 @@ function ReviewFrame({
     );
 }
 
+function ReviewSummaryAction({ transcript }: Readonly<{ transcript: string }>) {
+    const [review, setReview] = React.useState<{ summary: string; bullets: readonly string[] }>();
+    return (
+        <>
+            <Action.Execute
+                action="review-summary"
+                input={{ transcript }}
+                title="Summarize review"
+                onSettled={(execution) => {
+                    if (execution.status !== 'success') return;
+                    const result = execution.result;
+                    if (result && typeof result === 'object' && 'summary' in result && typeof result.summary === 'string'
+                        && 'bullets' in result && Array.isArray(result.bullets)
+                        && result.bullets.every((bullet): bullet is string => typeof bullet === 'string')) {
+                        setReview({ summary: result.summary, bullets: result.bullets });
+                    }
+                }}
+            />
+            {review ? (
+                <Stack gap="small">
+                    <Text value={review.summary} selectable />
+                    {review.bullets.map((bullet, index) => (
+                        <Row key={index} gap="small">
+                            <Text value="•" />
+                            <Text value={bullet} selectable />
+                        </Row>
+                    ))}
+                </Stack>
+            ) : null}
+        </>
+    );
+}
+
 export function ReviewOverview({ pinnedArea }: Readonly<{ pinnedArea: boolean }>) {
     const [draft, setDraft] = React.useState('Example review transcript');
     return (
@@ -233,11 +266,7 @@ export function ReviewOverview({ pinnedArea }: Readonly<{ pinnedArea: boolean }>
                             onTranscription: (words) => setDraft((current) => current ? `${current}\n${words}` : words),
                             fallback: <Text value="Type your transcript when Dictation is unavailable." tone="secondary" />,
                         }} />
-                    <Action.Execute
-                        action="review-summary"
-                        input={{ transcript: draft }}
-                        title="Summarize review"
-                    />
+                    <ReviewSummaryAction transcript={draft} />
                 </Stack>
             </Card>
         </ReviewFrame>
@@ -567,11 +596,7 @@ function ReviewStatusWidget({
                     selectable
                     {...(view === 'summary' ? { numberOfLines: 3 } : {})}
                 />
-                <Action.Execute
-                    action="review-summary"
-                    input={{ transcript: summary }}
-                    title="Summarize review"
-                />
+                <ReviewSummaryAction transcript={summary} />
                 {refreshAction}
             </Stack>
         </Card>
