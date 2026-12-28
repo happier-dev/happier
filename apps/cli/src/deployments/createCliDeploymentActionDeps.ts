@@ -525,6 +525,10 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         ? DeploymentEnvironmentCreateResultV1Schema : DeploymentActionOutputSchemasV1[actionId]).safeParse(responseData);
       if (!parsed.success && providerVariables) return withProviderEffect(failure('outcome_unknown'));
       if (!parsed.success && (response.status === 401 || response.status === 403)) return projectUnsignedHomeAuthorizationHttpFailure(response.status);
+      // A proxy in front of a restarting Home answers with its own page.
+      if (!parsed.success && method === 'GET' && [502, 503, 504].includes(response.status) && !isRecord(responseData)) {
+        return homeTransportFailure(Object.assign(new Error('The Home did not answer'), { status: response.status }));
+      }
       if (!parsed.success && method === 'GET' && ![404, 405, 501].includes(response.status)) {
         return deploymentOutputValidationFailure(actionId, response.status, parsed.error);
       }
