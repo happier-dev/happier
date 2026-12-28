@@ -86,7 +86,7 @@ export function useSkillDetail(skillId: string | null) {
     state.skillId === skillId
       ? state
       : { skillId, read: null, status: 'loading' as const, errorCode: null };
-  readRef.current = current.read;
+  const updates = React.useRef<Promise<unknown>>(Promise.resolve());
 
   // A newer revision elsewhere (another device, an agent, the update tracker) refreshes the page.
   const newerKnown =
@@ -98,6 +98,8 @@ export function useSkillDetail(skillId: string | null) {
   React.useEffect(() => {
     if (!skillId || !ready) return;
     const controller = new AbortController();
+    const previous = readRef.current;
+    const superseded = () => controller.signal.aborted || readRef.current !== previous || (previous !== null && holdRef.current);
     void (async () => {
       try {
         const result = await execute(
@@ -105,12 +107,12 @@ export function useSkillDetail(skillId: string | null) {
           { skillId },
           { signal: controller.signal },
         );
-        if (controller.signal.aborted) return;
+        if (superseded()) return;
         const refusal = readSkillActionRefusal(result);
         if (refusal) {
           const locked = refusal !== 'not_found' && !readRef.current && serverId && accountId
             ? await readLockedSkill(skillId, { serverId, accountId }, controller.signal) : null;
-          if (controller.signal.aborted) return;
+          if (superseded()) return;
           setState((prev) => ({
             skillId,
             read: prev.skillId === skillId ? prev.read : null,
@@ -123,9 +125,10 @@ export function useSkillDetail(skillId: string | null) {
         const read = SkillReadResultV1Schema.parse(
           result.ok ? result.result : null,
         );
+        readRef.current = read;
         setState({ skillId, read, status: 'ready', errorCode: null });
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (superseded()) return;
         const code =
           error &&
           typeof error === 'object' &&
@@ -155,35 +158,39 @@ export function useSkillDetail(skillId: string | null) {
     holdRef.current = hold;
   }, []);
 
-  /** One `skills.update` against the revision the page last read; a newer one answers `revision_conflict`. */
+  /** This page has one update at a time, each using the latest acknowledged revision. */
   const update = React.useCallback(
-    async (change: SkillChange): Promise<SkillChangeResult> => {
-      const read = readRef.current;
-      if (!skillId || !read) return { ok: false, code: 'not_ready' };
-      try {
-        const result = await execute('skills.update', {
-          skillId,
-          expectedRevision: read.revision,
-          ...change,
-        });
-        const refusal = readSkillActionRefusal(result);
-        if (refusal) return { ok: false, code: refusal };
-        const { revision } = SKILL_ACTION_OUTPUT_SCHEMAS_V1[
-          'skills.update'
-        ].parse(result.ok ? result.result : null);
-        const updated = applyChange(read, change, revision);
-        // Done/blur can be followed by another action before React commits.
-        // The acknowledged revision belongs to this author immediately.
-        if (readRef.current?.skillId === skillId) readRef.current = updated;
-        setState((prev) =>
-          prev.skillId === skillId && prev.read
-            ? { ...prev, read: updated }
-            : prev,
-        );
-        return { ok: true, revision };
-      } catch {
-        return { ok: false, code: 'save_failed' };
-      }
+    (change: SkillChange): Promise<SkillChangeResult> => {
+      const next = updates.current.then(async (): Promise<SkillChangeResult> => {
+        const read = readRef.current;
+        if (!skillId || read?.skillId !== skillId) return { ok: false, code: 'not_ready' };
+        try {
+          const result = await execute('skills.update', {
+            skillId,
+            expectedRevision: read.revision,
+            ...change,
+          });
+          const refusal = readSkillActionRefusal(result);
+          if (refusal) return { ok: false, code: refusal };
+          const { revision } = SKILL_ACTION_OUTPUT_SCHEMAS_V1[
+            'skills.update'
+          ].parse(result.ok ? result.result : null);
+          const updated = applyChange(read, change, revision);
+          // Done/blur can be followed by another action before React commits.
+          // The acknowledged revision belongs to this author immediately.
+          if (readRef.current?.skillId === skillId) readRef.current = updated;
+          setState((prev) =>
+            prev.skillId === skillId && prev.read
+              ? { ...prev, read: updated }
+              : prev,
+          );
+          return { ok: true, revision };
+        } catch {
+          return { ok: false, code: 'save_failed' };
+        }
+      });
+      updates.current = next;
+      return next;
     },
     [execute, skillId],
   );

@@ -23,8 +23,6 @@ import { useSkillPlaces } from '../useSkillPlaces';
 import type { SkillDraft } from './useSkillDraft';
 
 const neverSaves = async () => ({ ok: true as const, revision: '' });
-const noTheirs = async () => null;
-const noAdopt = async () => {};
 const noDirty = () => {};
 
 type Props = Readonly<{
@@ -163,7 +161,7 @@ function SkillWriteSections(props: Readonly<{ draft: SkillDraft; state: DraftSta
   return <>
     <ArtifactCreateOwnerField serverId={draft.serverId} owner={state.owner} onChange={draft.setOwner} testID="skill.draft.owner" disabled={held} />
     <SkillInstructionsSection testID="skill.draft.instructions" skillId="new" skillMd={state.text} readOnly={held ? {} : false} draft={editorDraft}
-      onSave={neverSaves} onDirtyChange={noDirty} readTheirs={noTheirs} adoptTheirs={noAdopt} />
+      onSave={neverSaves} onDirtyChange={noDirty} />
     <WhereItsOnControl testID="skill.draft.where" kind="skill" presentation="section" rules={draft.reach.rules}
       {...(held ? { readOnlyReason: state.busy ? t('capabilities.skillDetail.draft.adding') : t('capabilities.add.added') } : {})}
       status="ready" projection={projection} places={{ agentIds: places.agentIds, machines: places.placeMachines, projects: places.projects }}

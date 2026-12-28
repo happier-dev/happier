@@ -247,8 +247,6 @@ export function SkillAddDetailView(props: SkillAddDetailProps & Readonly<{ place
           readOnly={NO_NOTE}
           onSave={neverSaves}
           onDirtyChange={noDirty}
-          readTheirs={noTheirs}
-          adoptTheirs={noAdopt}
         />
       ) : null}
       <ItemGroup title={t('capabilities.skillAdd.detail.nextTitle')}>
@@ -296,8 +294,6 @@ export function SkillAddDetailView(props: SkillAddDetailProps & Readonly<{ place
 
 const NO_NOTE = {};
 const neverSaves = async () => ({ ok: true as const, revision: '' });
-const noTheirs = async () => null;
-const noAdopt = async () => {};
 const noDirty = () => {};
 
 /**
