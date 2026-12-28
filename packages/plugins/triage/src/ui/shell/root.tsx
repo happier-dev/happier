@@ -55,7 +55,7 @@ import { TriageFailureLineAction, readTriageSourceAttention } from './sourceFail
 import { TriageSourceMark } from '../list/sourceMark.js';
 import { PullRequestFailureDetails } from '../../sessions/pullRequestGlance/PullRequestReadFailure.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
-import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { selectObservationInstance, type CorpusExplicitOpenSelectionV1 } from '../../corpus/selection/selectObservationInstance.js';
 import { buildTriageEntryDetailLaunchInput, type TriageEntryDetailLaunchInputV1 } from '../../composer/entryDetailLaunchInput.js';
 import { parseCorpusSmartPolicy, type CorpusSmartPolicyV1 } from '../../corpus/query/smartPolicy.js';
@@ -2202,8 +2202,17 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     selectedViewId: surface.selectedViewId,
     search: { query: surface.search.query },
   }), [surface.selection, surface.order, surface.sort, surface.smartPolicy, surface.filters, surface.selectedViewId, surface.search.query]);
-  const projectCurrentContext = React.useCallback((visibleRows: readonly TriageListRowV1[]) => projectTriageCurrentUiContextV1({
+  const openTaskRef = openEntry !== null && isInternalTaskReferenceV1(openEntry) ? openEntry : null;
+  const taskDetailRow = openTaskRef === null || readFailed ? null : selectedRow;
+  const projectCurrentContext = React.useCallback((
+    visibleRows: readonly TriageListRowV1[], currentSelectedRow?: TriageListRowV1,
+  ) => projectTriageCurrentUiContextV1({
     surface: currentContextSurface, visibleRows, mountedCommands,
+    ...(openTaskRef !== null ? { openTask: {
+      entryRef: openTaskRef,
+      row: taskDetailRow === null ? null : currentSelectedRow ?? taskDetailRow,
+      fallbackLabel: text('plugins.triage.text.task', 'Task'),
+    } } : {}),
     mountedAction: { action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 }, mountId },
     ...(detailSessions?.key !== selectedKey ? {} : { linkedSessions: {
       ids: detailSessions.sessions.map((session) => session.sessionId),
@@ -2211,7 +2220,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         ?? detailSessions.sessions[0]?.sessionId ?? null,
     } }),
     formatOpenEntryTitle: (title) => text('plugins.triage.currentContext.openEntry', 'Open {title}', { title }),
-  }), [detailSessions, detailTab, selectedKey, mountId, mountedCommands, currentContextSurface, text]);
+  }), [detailSessions, detailTab, selectedKey, mountId, mountedCommands, currentContextSurface, openTaskRef, taskDetailRow, text]);
   const currentUiContext = React.useMemo(() => {
     if (window.readOwner !== null) return null;
     return projectCurrentContext(state.kind === 'window'
@@ -2234,7 +2243,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       windowRowsRef.current = rows;
       const selected = selectedKey === null ? null : window.readOwner!.getRow(selectedKey);
       heldRow.current = retainTriageLastKnownRowV1(heldRow.current, currentContextSurface.selection, selected);
-      return projectCurrentContext(rows.filter(row => index.has(triageEntryRowKey(row.entryRef))));
+      return projectCurrentContext(rows.filter(row => index.has(triageEntryRowKey(row.entryRef))), selected ?? undefined);
     },
   }, [window.readOwner, state, rowsByKey, listPublication, currentContextSurface.selection, selectedKey, projectCurrentContext]);
   useTriageCurrentUiContextPublication(hostApi, currentUiContext, contextPublication);

@@ -7,6 +7,8 @@ import {
   CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1,
 } from '@happier-dev/plugin-sdk/ui';
 
+import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+
 import { triageEntryRowKey, type TriageListRowV1 } from '../projection/listWindow.js';
 import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1, TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../composer/openEntryDetails.js';
 import {
@@ -16,6 +18,7 @@ import {
 import { resolveTriageActionTargetV1 } from './state/actionTarget.js';
 import { readTriageLensNarrowingV1 } from './state/narrowing.js';
 import { projectTriageEntryDisplay } from './window/entryDisplay.js';
+import { readTriageSelectedObservationV1 } from './window/selectedObservation.js';
 
 type ContextDetailV1 = Readonly<{
   view: 'list' | 'selected-detail';
@@ -39,68 +42,60 @@ type ContextDetailV1 = Readonly<{
 /**
  * Project complete data-only context for the mounted aggregate page.
  *
- * Selection is read only through the aggregate action-target owner. Display
- * facts come only from the canonical row projection, while command locations
- * are built and preflighted only by the route owner. The resulting commands
+ * The action target comes from the aggregate selection. An opened Task can
+ * name the detail from its own read even before the list acquires that entry.
+ * Command locations are built and preflighted by the route owner. The resulting commands
  * are declarative `openSurface`/`executeAction` data; this module owns no callback, resolver,
  * navigation effect, Voice hook or currentness store.
  */
 export function projectTriageCurrentUiContextV1(input: Readonly<{
   surface: Parameters<typeof readTriageRouteLensV1>[0];
   visibleRows: readonly TriageListRowV1[];
+  openTask?: Readonly<{ entryRef: TriageEntryRefV1; row: TriageListRowV1 | null; fallbackLabel: string }>;
   formatOpenEntryTitle: (title: string) => string;
   mountedCommands?: readonly CurrentUiCommandDeclarationV1[];
   mountedAction?: Readonly<{ action: Readonly<{ pluginId: string; localId: string }>; mountId: string }>;
   linkedSessions?: Readonly<{ ids: readonly string[]; selectedId: string | null }>;
 }>): PluginUiContextEnrichmentV1 {
   const target = resolveTriageActionTargetV1(input.surface);
-  const selectedKey = target.kind === 'entry'
-    ? triageEntryRowKey(target.entryRef)
-    : null;
+  const entryRef = input.openTask?.entryRef ?? (target.kind === 'entry' ? target.entryRef : undefined);
+  const selectedKey = entryRef === undefined ? null : triageEntryRowKey(entryRef);
   const displayedRows = input.visibleRows
     .filter((row) => row.selected.kind === 'selected')
     .map((row) => ({ row, display: projectTriageEntryDisplay(row) }))
     .sort((left, right) => (
       left.display.key < right.display.key ? -1 : left.display.key > right.display.key ? 1 : 0
     ));
-  const selected = selectedKey === null
+  const taskRow = input.openTask?.row;
+  const taskSnapshot = taskRow == null
     ? undefined
-    : displayedRows.find(({ display }) => display.key === selectedKey);
-
-  // A retained selection remains the canonical action target even after its
-  // row leaves the mounted window (including a direct launch outside the
-  // current lens). Preserve that exact identity without inventing or
-  // remembering row display facts that are no longer mounted.
-  const selectionHasNoDisplay = target.kind === 'entry' && selected === undefined;
-  const base = selected === undefined
-    ? target.kind === 'entry'
-      ? Object.freeze({
-          entity: Object.freeze({
-            kind: target.entryRef.kindId,
-            label: `${target.entryRef.kindId} ${target.entryRef.entryId}`,
-            reference: target.entryRef,
-          }),
-        })
-      : Object.freeze({})
-    : Object.freeze({
-        entity: Object.freeze({
-          kind: selected.row.entryRef.kindId,
-          label: selected.display.title,
-          ...(selected.display.summary === null ? {} : { summary: selected.display.summary }),
-          reference: selected.row.entryRef,
-        }),
-      });
+    : readTriageSelectedObservationV1(taskRow)?.observation.snapshot;
+  const selected = input.openTask === undefined
+    ? (selectedKey === null ? undefined : displayedRows.find(({ display }) => display.key === selectedKey)?.display)
+    : taskSnapshot;
+  const selectionHasNoDisplay = entryRef !== undefined && selected === undefined;
+  const taskLabel = input.openTask?.fallbackLabel;
+  const base = entryRef === undefined ? Object.freeze({}) : Object.freeze({
+    entity: Object.freeze({
+      kind: entryRef.kindId,
+      label: taskLabel !== undefined && (selected?.title === undefined || selected.title === entryRef.entryId)
+        ? taskLabel
+        : selected?.title ?? `${entryRef.kindId} ${entryRef.entryId}`,
+      ...(selected?.summary == null ? {} : { summary: selected.summary }),
+      reference: entryRef,
+    }),
+  });
   // Read from the one narrowing owner, so the page's published context and the
   // page's own empty slot cannot disagree about whether the list is narrowed.
   const narrowed = readTriageLensNarrowingV1({
     filters: input.surface.filters,
     query: input.surface.search.query,
   }).narrowed;
-  const detail = target.kind === 'refused'
+  const detail = entryRef === undefined
     ? Object.freeze({ view: 'list', ...(narrowed ? { filtered: true } as const : {}) })
     : Object.freeze({
         view: 'selected-detail',
-        ...(selected === undefined ? {} : { scopeLabel: selected.display.scopeLabel }),
+        ...(selected === undefined ? {} : { scopeLabel: selected.scopeLabel }),
         ...(narrowed ? { filtered: true } as const : {}),
       }) satisfies ContextDetailV1;
 
@@ -110,7 +105,7 @@ export function projectTriageCurrentUiContextV1(input: Readonly<{
   const seen = new Set<string>();
   let routeOmitted = false;
   for (const { row, display } of displayedRows) {
-    if (display.key === selected?.display.key || seen.has(display.key)) continue;
+    if (display.key === selectedKey || seen.has(display.key)) continue;
     seen.add(display.key);
     const location = preflightEntryRoute(row.entryRef);
     if (location.kind === 'refused') {

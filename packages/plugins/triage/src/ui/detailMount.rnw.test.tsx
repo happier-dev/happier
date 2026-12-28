@@ -82,6 +82,8 @@ import { listTriagePinnedEntries, setTriageEntryPinned } from '../actions/userMa
 import { reobserveTriageEntry } from '../actions/reobserveEntry.js';
 import { findConfiguredSourceInstanceRow, readExactConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
+import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../internalTasks/contribution.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../internalTasks/identity.js';
 import { toTriageWireObservation } from '../projection/listWindowWire.js';
 import {
     TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1,
@@ -241,6 +243,9 @@ const OTHER_SOURCE = Object.freeze({
     pluginId: 'happier.example.another-source',
     localId: 'example-tracker',
 });
+const INTERNAL_TASK_CONTRIBUTOR = {
+    ...CONTRIBUTOR, pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, contributionId: INTERNAL_TASK_SOURCE_V1.localId,
+};
 const OTHER_CONTRIBUTOR = Object.freeze({
     pluginId: OTHER_SOURCE.pluginId,
     contributionId: OTHER_SOURCE.localId,
@@ -388,7 +393,7 @@ const OTHER_ADMITTED_MOUNT = Object.freeze({
 });
 
 function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean;
-    fixPullRequestState?: 'unprojected' | 'unreachable'; taskEdit?: boolean }> = {}) {
+    fixPullRequestState?: 'unprojected' | 'unreachable'; taskEdit?: boolean; sharedTask?: boolean }> = {}) {
     const contributesDetail = options.contributesDetail !== false;
     return createSurfaceContextFixture({
         mount: {
@@ -450,7 +455,10 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
                             contributor: CONTRIBUTOR, role, action: { pluginId: SOURCE.pluginId, localId: role },
                         })) : [],
                         surfaces: contributesDetail ? [DETAIL_SURFACE] : [],
-                    }],
+                    }, ...(options.sharedTask ? [{
+                        contributor: INTERNAL_TASK_CONTRIBUTOR, protocol: PROTOCOL,
+                        descriptor: INTERNAL_TASK_DESCRIPTOR_V1, operations: [], surfaces: [],
+                    }] : [])],
                 }],
             }],
         },
@@ -545,6 +553,7 @@ function createHarness(options: Readonly<{
     otherSourceEntry?: boolean;
     deferLinkedEntry?: boolean;
     taskEdit?: boolean;
+    sharedTask?: boolean;
     uninstalledSource?: boolean;
     noActiveSource?: boolean;
     unavailableSourceCode?: string;
@@ -604,6 +613,12 @@ function createHarness(options: Readonly<{
         descriptor: { ...DESCRIPTOR, displayName: 'Another source' },
         operations: { listInstances: {}, scan: { source: 'other' }, get: {} },
         surfaces: { detail: {} },
+    } as unknown as TriageAdmittedSourceV1] : []), ...(options.sharedTask ? [{
+        contributor: INTERNAL_TASK_CONTRIBUTOR,
+        protocol: PROTOCOL,
+        descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
+        operations: { listInstances: {}, scan: { role: 'scan' }, get: {} },
+        surfaces: {},
     } as unknown as TriageAdmittedSourceV1] : [])];
 
     const executeScan: TriageAdmittedOperationExecutorV1 = async (operation, input) => {
@@ -783,7 +798,9 @@ function createHarness(options: Readonly<{
                         locator: testkitLocator(options.nativeRoutingToken === undefined ? {} : { routingToken: options.nativeRoutingToken }),
                         snapshot: testkitSnapshot({
                             ...(options.taskEdit ? { projectionTruncated: true } : {}),
-                            title: isLongEntry
+                            title: options.sharedTask
+                                ? 'Review onboarding checklist'
+                                : isLongEntry
                                 ? LONG_REF_ROW_TITLE
                                 : isOtherSource
                                     ? 'Another source matching entry'
@@ -998,6 +1015,7 @@ async function mountShell(
         onDiagnostic?: (data: Readonly<{ code: string }>) => void;
         fixPullRequestState?: 'unprojected' | 'unreachable';
         taskEdit?: boolean;
+        sharedTask?: boolean;
         uninstalledSource?: boolean;
         onTaskEdit?: (input: unknown) => void;
         onTaskDraft?: (input: unknown) => void;
@@ -1031,6 +1049,7 @@ async function mountShell(
         ...(options.otherSourceEntry === undefined ? {} : { otherSourceEntry: options.otherSourceEntry }),
         ...(options.deferLinkedEntry === undefined ? {} : { deferLinkedEntry: options.deferLinkedEntry }),
         ...(options.taskEdit === undefined ? {} : { taskEdit: options.taskEdit }),
+        ...(options.sharedTask === undefined ? {} : { sharedTask: options.sharedTask }),
         ...(options.uninstalledSource === undefined ? {} : { uninstalledSource: options.uninstalledSource }),
         ...(options.noActiveSource === undefined ? {} : { noActiveSource: options.noActiveSource }),
         ...(options.unavailableSourceCode === undefined ? {} : { unavailableSourceCode: options.unavailableSourceCode }),
@@ -4044,6 +4063,34 @@ describe('opening a row into the source detail', () => {
         await act(async () => { await shell.press(await shell.getByRole('button', { name: closeLabel })); });
         await vi.waitFor(expectPopulatedList);
         expect(currentHarness?.initialScanInstanceIds).toEqual([INSTANCE]);
+    });
+
+    it.each(['readable', 'locked'] as const)('names an owner-qualified shared Task opened by link (%s)', async (access) => {
+        const entryId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const selection = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(entryId, 'task-owner') };
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection });
+        const labels: string[] = [];
+        let releaseDetail!: () => void;
+        const shell = await mountShell({
+            subPath, activeSurface: true, automaticDemandOnly: true, accountData: true,
+            noScannedEntries: true, sharedTask: true,
+            ...(access === 'locked' ? { exactReadFailure: { class: 'permission', code: 'task_content_unavailable' } } : {}),
+            onHarness: harness => { releaseDetail = harness.blockNextReobservation(entryId); },
+            publishCurrentUiContext: context => {
+                if (context?.entity?.kind === selection.kindId) labels.push(context.entity.label);
+            },
+        });
+        await vi.waitFor(() => expect(currentHarness?.exactReads[0]?.entryRef).toEqual(selection));
+        const loadingLabels = [...labels];
+        await act(async () => { releaseDetail(); });
+        if (access === 'readable') {
+            await expect(shell.getByRole('heading', { name: 'Review onboarding checklist' })).resolves.toBeDefined();
+        } else {
+            await expect(shell.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        }
+        expect(new Set(loadingLabels)).toEqual(new Set(['Task']));
+        expect(labels.at(-1)).toBe(access === 'readable' ? 'Review onboarding checklist' : 'Task');
+        expect(labels.every(label => !label.includes(entryId))).toBe(true);
     });
 
     it('opens an unloaded restored link exactly and leaves further pages to visible Load more', async () => {
