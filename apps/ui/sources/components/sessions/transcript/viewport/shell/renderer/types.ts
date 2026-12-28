@@ -53,6 +53,7 @@ export type TranscriptInitialPresentationSettlementRequest = Readonly<{
 export type TranscriptRendererVisibleSourceIndexRange = Readonly<{
     startIndex: number;
     endIndex: number;
+    newestFirst?: boolean;
 }>;
 
 export type TranscriptListShellRef<TItem = unknown> = Readonly<{

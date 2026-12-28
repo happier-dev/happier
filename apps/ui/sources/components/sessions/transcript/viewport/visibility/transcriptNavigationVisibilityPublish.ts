@@ -43,6 +43,7 @@ function normalizeVisibleSourceRange(
     return {
         firstSourceIndex: low,
         lastSourceIndex: Math.min(high, itemCount - 1),
+        newestFirst: range.newestFirst,
     };
 }
 

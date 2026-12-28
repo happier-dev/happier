@@ -1389,6 +1389,7 @@ function LegendListTranscriptRendererInner<TItem>(
         return {
             startIndex: Math.min(startIndex, endIndex),
             endIndex: Math.max(startIndex, endIndex),
+            newestFirst: projectChronologicalIndex,
         };
     }, [dataLength, projectChronologicalIndex]);
 

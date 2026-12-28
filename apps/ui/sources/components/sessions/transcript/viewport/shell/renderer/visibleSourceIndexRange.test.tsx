@@ -5,6 +5,11 @@ import { renderScreen } from '@/dev/testkit';
 import { createWebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
 import { resolveMainTranscriptListShellFrame } from '@/components/sessions/transcript/viewport/shell/transcriptListShellCapabilities';
 
+import { deriveTranscriptNavigationRuntimeAnchors } from '../../visibility/transcriptNavigationRuntimeAnchors';
+import { publishTranscriptNavigationVisibility, readRendererVisibleSourceIndexRange } from '../../visibility/transcriptNavigationVisibilityPublish';
+import { createTranscriptNavigationVisibilityStore } from '../../visibility/transcriptNavigationVisibilityStore';
+import { createTranscriptLeadingRowStore, isTranscriptRowAboveViewport, publishTranscriptLeadingRow } from '../../visibility/transcriptLeadingRowStore';
+
 import { legendListRenderer } from './legendListRenderer';
 import type { TranscriptListShellRef } from './types';
 
@@ -36,30 +41,79 @@ vi.mock('@legendapp/list/react-native', () => ({
     }),
 }));
 
-async function mountLegendRenderer(): Promise<React.RefObject<TranscriptListShellRef<Row> | null>> {
+async function mountLegendRenderer(
+    platformOS = 'web',
+    data: readonly Row[] = ROWS,
+): Promise<React.RefObject<TranscriptListShellRef<Row> | null>> {
     const Renderer = legendListRenderer.Component;
     const listRef = React.createRef<TranscriptListShellRef<Row>>();
     await renderScreen(
         <Renderer
             ref={listRef}
             webDomObservation={createWebDomScrollObservation()}
-            data={ROWS}
+            data={data}
             dataKey="session-1"
             keyExtractor={(item: Row) => item.id}
             renderItem={({ item }: { item: Row }) => React.createElement('Row', { id: item.id })}
-            frame={resolveMainTranscriptListShellFrame({ platformOS: 'web' })}
+            frame={resolveMainTranscriptListShellFrame({ platformOS })}
         />,
     );
     return listRef;
 }
 
 describe('renderer visible source index range', () => {
+    const chronologicalRows = ['older-turn', 'older-step', 'answer-start', 'answer-end', 'newer-step', 'newer-turn']
+        .map(id => ({ id }));
+
+    it.each(['web', 'ios'])('keeps Navigate on the older answer when the newer turn peeks in on %s', async (platformOS) => {
+        legendState = { start: 2, end: 5 };
+        const frame = resolveMainTranscriptListShellFrame({ platformOS });
+        const rows = frame.dataOrder === 'newest-first' ? [...chronologicalRows].reverse() : chronologicalRows;
+        const listRef = await mountLegendRenderer(platformOS, rows);
+        const prompts = ['older-turn', 'newer-turn'];
+        const anchors = deriveTranscriptNavigationRuntimeAnchors({
+            entries: prompts.map((id, index) => ({
+                id, sessionId: 'session-1', kind: 'user-turn', role: 'user', routeMessageId: id, seq: index + 1,
+                promptPreview: null, responsePreview: null,
+                transcriptBlockIndex: 0, label: id, pinned: false, pinnedAtMs: null, createdAtMs: index, loaded: true,
+            })),
+            renderedSources: rows.flatMap(({ id }, sourceIndex) => {
+                const promptIndex = prompts.indexOf(id);
+                return promptIndex === -1 ? [] : [{
+                    sourceIndex, messageIds: [id],
+                    messages: [{ messageId: id, routeMessageId: id, seq: promptIndex + 1, transcriptBlockIndex: 0, role: 'user' }],
+                }];
+            }),
+        });
+        const store = createTranscriptNavigationVisibilityStore(null);
+        store.subscribe(() => {});
+        publishTranscriptNavigationVisibility({
+            anchors, itemCount: rows.length, store,
+            readVisibleSourceRange: () => readRendererVisibleSourceIndexRange(listRef.current),
+        });
+        expect(store.get()).toEqual({ currentAnchorId: 'older-turn', visibleAnchorIds: ['newer-turn'] });
+    });
+
+    it.each(['web', 'ios'])('shows a plan step title only after its header scrolls above the answer on %s', async (platformOS) => {
+        legendState = { start: 2, end: 5 };
+        const frame = resolveMainTranscriptListShellFrame({ platformOS });
+        const rows = frame.dataOrder === 'newest-first' ? [...chronologicalRows].reverse() : chronologicalRows;
+        const listRef = await mountLegendRenderer(platformOS, rows);
+        const store = createTranscriptLeadingRowStore();
+        store.subscribe(() => {});
+        publishTranscriptLeadingRow({
+            store, readVisibleSourceRange: () => readRendererVisibleSourceIndexRange(listRef.current),
+        });
+        expect(isTranscriptRowAboveViewport(rows.findIndex(({ id }) => id === 'older-step'), store.get())).toBe(true);
+        expect(isTranscriptRowAboveViewport(rows.findIndex(({ id }) => id === 'newer-step'), store.get())).toBe(false);
+    });
+
     it('reads the Legend visible window through the renderer seam', async () => {
         legendState = { start: 1, end: 2 };
 
         const listRef = await mountLegendRenderer();
 
-        expect(listRef.current?.readVisibleSourceIndexRange?.()).toEqual({ startIndex: 1, endIndex: 2 });
+        expect(listRef.current?.readVisibleSourceIndexRange?.()).toEqual({ startIndex: 1, endIndex: 2, newestFirst: false });
     });
 
     // Legend sets `start`/`end` (its no-buffer visible window) to null whenever its
@@ -74,7 +128,7 @@ describe('renderer visible source index range', () => {
 
         const listRef = await mountLegendRenderer();
 
-        expect(listRef.current?.readVisibleSourceIndexRange?.()).toEqual({ startIndex: 1, endIndex: 3 });
+        expect(listRef.current?.readVisibleSourceIndexRange?.()).toEqual({ startIndex: 1, endIndex: 3, newestFirst: false });
     });
 
     it('still reports no measurement when Legend has neither a visible nor a buffered band', async () => {

@@ -2,6 +2,10 @@ import * as React from 'react';
 
 import type { TranscriptRendererVisibleSourceIndexRange } from '@/components/sessions/transcript/viewport/shell/renderer/types';
 
+import { toTranscriptVisibilityPosition } from './deriveCurrentTranscriptAnchor';
+
+type TranscriptLeadingRow = Readonly<{ position: number; newestFirst: boolean }>;
+
 /**
  * The first row of the renderer's visible window (`readVisibleSourceIndexRange`), published from the transcript's
  * one visibility publication point (`observeTranscriptNavigationVisibilityForSession`) while something reads it.
@@ -9,19 +13,19 @@ import type { TranscriptRendererVisibleSourceIndexRange } from '@/components/ses
  * Its one consumer is the pinned plan-step title, which shows while the active step's own header is scrolled away.
  */
 export type TranscriptLeadingRowStore = Readonly<{
-    get: () => number | null;
-    set: (leadingSourceIndex: number | null) => void;
+    get: () => TranscriptLeadingRow | null;
+    set: (row: TranscriptLeadingRow | null) => void;
     subscribe: (listener: () => void) => () => void;
     hasSubscribers: () => boolean;
 }>;
 
 export function createTranscriptLeadingRowStore(): TranscriptLeadingRowStore {
-    let leading: number | null = null;
+    let leading: TranscriptLeadingRow | null = null;
     const listeners = new Set<() => void>();
     return {
         get: () => leading,
         set(next) {
-            if (next === leading) return;
+            if (next?.position === leading?.position && next?.newestFirst === leading?.newestFirst) return;
             leading = next;
             for (const listener of listeners) listener();
         },
@@ -62,12 +66,16 @@ export function publishTranscriptLeadingRow(params: Readonly<{
         return;
     }
     if (!range || !Number.isFinite(range.startIndex) || !Number.isFinite(range.endIndex)) return;
-    params.store.set(Math.max(0, Math.trunc(Math.min(range.startIndex, range.endIndex))));
+    const newestFirst = range.newestFirst === true;
+    const start = toTranscriptVisibilityPosition(Math.max(0, Math.trunc(range.startIndex)), newestFirst);
+    const end = toTranscriptVisibilityPosition(Math.max(0, Math.trunc(range.endIndex)), newestFirst);
+    params.store.set({ position: Math.min(start, end), newestFirst });
 }
 
 /** The visibility rule: a row is above the viewport when it comes before the leading visible row. */
-export function isTranscriptRowAboveViewport(rowSourceIndex: number | null, leadingSourceIndex: number | null): boolean {
-    return rowSourceIndex !== null && leadingSourceIndex !== null && rowSourceIndex < leadingSourceIndex;
+export function isTranscriptRowAboveViewport(rowSourceIndex: number | null, leading: TranscriptLeadingRow | null): boolean {
+    return rowSourceIndex !== null && leading !== null
+        && toTranscriptVisibilityPosition(rowSourceIndex, leading.newestFirst) < leading.position;
 }
 
 const noopSubscribe = () => () => {};
