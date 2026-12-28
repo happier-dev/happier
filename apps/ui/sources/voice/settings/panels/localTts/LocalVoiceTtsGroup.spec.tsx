@@ -180,4 +180,20 @@ describe('LocalVoiceTtsGroup', () => {
     expect(body).not.toMatch(/_/);
     expect(body).not.toBe(t('settingsVoice.local.testTtsFailed'));
   });
+
+  it('only offers a web local-neural sample after changing the saved device route', async () => {
+    const previousPlatform = speechBoundary.platform.value;
+    speechBoundary.platform.value = 'web';
+    onTestFinished(() => { speechBoundary.platform.value = previousPlatform; });
+    const local = readLocalConversationVoiceSettings(voiceSettingsDefaults);
+    const cfgTts = { ...local.tts, provider: 'local_neural' as const,
+      localNeural: { ...local.tts.localNeural, execution: 'device' as const } };
+    const render = (tts: typeof local.tts) => <LocalVoiceTtsGroup cfgTts={tts} setTts={vi.fn()}
+      voice={voiceSettingsDefaults} setVoice={vi.fn()} networkTimeoutMs={15000} popoverBoundaryRef={null} />;
+    const screen = await renderScreen(render(cfgTts));
+    const sample = () => screen.findByTestId('settings.voice.local.testTts')?.props.disabled;
+    expect(sample()).toBe(true);
+    await screen.update(render({ ...cfgTts, localNeural: { ...cfgTts.localNeural, execution: 'daemon' } }));
+    expect(sample()).toBe(false);
+  });
 });

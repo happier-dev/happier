@@ -12,6 +12,7 @@ import { useDaemonVoiceModelCatalogController } from '@/voice/settings/panels/mo
 import { resolveDaemonTtsVoiceSelection } from './resolveDaemonTtsVoiceSelection';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
+import { useVoiceSettingsSearchPrerequisite } from '@/voice/settings/VoiceSettingsSearchPrerequisite';
 import { LocalNeuralTtsSpeedItem } from './LocalNeuralTtsSpeedItem';
 import { resolveLocalNeuralTtsOptions } from '@/voice/local/localVoiceSettings';
 
@@ -23,12 +24,12 @@ export function LocalNeuralTtsSettings(props: {
     daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
 }) {
     const [openMenu, setOpenMenu] = React.useState<null | 'voiceId'>(null);
+    const searchPrerequisite = useVoiceSettingsSearchPrerequisite();
 
     const executionPolicy = React.useMemo(() => resolveLocalNeuralExecutionPolicy({
         requestedExecution: props.cfgKokoro.execution,
         platformOs: 'web',
     }), [props.cfgKokoro.execution]);
-    const execution = executionPolicy.selectableExecution as 'auto' | 'daemon';
     const effectiveSpeed = resolveLocalNeuralTtsOptions(props.cfgKokoro).speed;
     const daemonPackId = React.useMemo(
         () => resolveKokoroDaemonTtsPackId(props.cfgKokoro.assetId),
@@ -63,12 +64,13 @@ export function LocalNeuralTtsSettings(props: {
         <>
             <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.ttsExecution}>
             <DaemonVoiceInferenceExecutionChoice
-                execution={execution}
+                execution={executionPolicy.selectableExecution}
                 setExecution={(nextExecution) => applyKokoroUpdate({ execution: nextExecution })}
                 allowDeviceSelection={executionPolicy.allowDeviceSelection}
             />
             </SettingAnchor>
 
+            {executionPolicy.preferredExecution === 'daemon' ? <>
             <SelectedDaemonModelPackRow
                 packId={daemonPackId}
                 kind="tts_sherpa"
@@ -108,6 +110,14 @@ export function LocalNeuralTtsSettings(props: {
             />
             </SettingAnchor>
             </SettingAnchor>
+            </> : searchPrerequisite({
+                settings: [VOICE_CONVERSATIONS_SETTINGS.settings.ttsAssetId, VOICE_CONVERSATIONS_SETTINGS.settings.ttsVoiceId,
+                    VOICE_CONVERSATIONS_SETTINGS.settings.ttsCatalog, VOICE_CONVERSATIONS_SETTINGS.settings.ttsCatalogRetry],
+                reason: t('settingsVoice.pages.search.select', {
+                    choice: t('settingsVoice.local.daemonInference.execution.options.daemon'),
+                    control: t('settingsVoice.local.daemonInference.execution.title'),
+                }),
+            })}
 
             <LocalNeuralTtsSpeedItem
                 speed={effectiveSpeed}

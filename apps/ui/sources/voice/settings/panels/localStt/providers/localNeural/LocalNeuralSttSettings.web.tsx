@@ -27,14 +27,13 @@ export function LocalNeuralSttSettings(props: {
     requestedExecution: props.cfg.localNeural.execution,
     platformOs: 'web',
   }), [props.cfg.localNeural.execution]);
-  const execution = executionPolicy.selectableExecution as 'auto' | 'daemon';
   const packOptions = purpose === 'dictation' ? getSherpaSttPackOptions({ streamingOnly: false })
     : getConversationSttPackOptions(executionPolicy.preferredExecution);
   return (
     <>
       <SettingAnchor setting={settings.sttExecution}>
       <DaemonVoiceInferenceExecutionChoice
-        execution={execution}
+        execution={executionPolicy.selectableExecution}
         setExecution={(execution) => props.setCfg({
           ...props.cfg,
           provider: 'local_neural',
@@ -80,11 +79,11 @@ export function LocalNeuralSttSettings(props: {
           localNeural: { ...props.cfg.localNeural, language },
         })}
       />}
-      <SelectedDaemonModelPackRow
+      {executionPolicy.preferredExecution === 'daemon' ? <SelectedDaemonModelPackRow
         packId={props.cfg.localNeural.assetId}
         kind="stt_sherpa"
         setting={settings.sttAssetId}
-      />
+      /> : null}
     </>
   );
 }

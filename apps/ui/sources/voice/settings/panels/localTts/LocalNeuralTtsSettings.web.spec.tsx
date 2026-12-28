@@ -87,20 +87,34 @@ describe('LocalNeuralTtsSettings (web)', () => {
         expect(setKokoro).toHaveBeenCalledWith({ ...cfgKokoro, speed: 1.2 });
     });
 
-    it('preserves stored web device authority while hiding device selection and stale browser Kokoro management', async () => {
+    it('preserves the displayed device choice on speed edits and changes it on explicit selection', async () => {
         const { LocalNeuralTtsSettings } = await import('./LocalNeuralTtsSettings.web');
 
-        const { tree } = await renderScreen(React.createElement(LocalNeuralTtsSettings, {
-            cfgKokoro: { model: 'kokoro', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', voiceId: 'af_heart', speed: 1, execution: 'device' },
-            setKokoro: vi.fn(),
+        const cfgKokoro = { model: 'kokoro' as const, assetId: 'kokoro-82m-v1.0-onnx-q8-wasm',
+            voiceId: 'af_heart', speed: 1, execution: 'device' as const };
+        const setKokoro = vi.fn();
+        const screen = await renderScreen(React.createElement(LocalNeuralTtsSettings, {
+            cfgKokoro,
+            setKokoro,
             networkTimeoutMs: 15_000,
             popoverBoundaryRef: null,
         }));
+        const { tree } = screen;
 
         const executionDropdown = tree.root.findByType(DaemonVoiceInferenceExecutionChoice);
         expect(executionDropdown.props.execution).toBe('device');
         expect(executionDropdown.props.allowDeviceSelection).toBe(false);
-        expect(executionDropdown.findByType(SegmentedChoiceItem).props.value).toBe('daemon');
+        const segments = executionDropdown.findByType(SegmentedChoiceItem);
+        expect(segments.props.value).toBe('device');
+        expect(tree.root.findAllByType(SelectedDaemonModelPackRow)).toHaveLength(0);
+        expect(tree.root.findAllByType(DropdownMenu).some((node) =>
+            node.props.itemTrigger?.title === t('settingsVoice.local.kokoro.voice.titleWeb'))).toBe(false);
+        await act(async () => { tree.root.findByType(Slider).props.onValueChange(1.2); });
+        expect(setKokoro).toHaveBeenLastCalledWith({ ...cfgKokoro, speed: 1.2 });
+        await act(async () => { segments.props.onChange('daemon'); });
+        expect(setKokoro).toHaveBeenLastCalledWith({ ...cfgKokoro, execution: 'daemon' });
+        await screen.update(<LocalNeuralTtsSettings cfgKokoro={{ ...cfgKokoro, execution: 'daemon' }}
+            setKokoro={setKokoro} networkTimeoutMs={15_000} popoverBoundaryRef={null} />);
 
         const daemonModelSections = tree.root.findAllByType(SelectedDaemonModelPackRow);
         expect(daemonModelSections).toHaveLength(1);

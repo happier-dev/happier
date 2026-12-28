@@ -94,7 +94,7 @@ describe('LocalNeuralSttSettings (web)', () => {
         expect(daemonModelSection[0]?.props.kind).toBe('stt_sherpa');
     });
 
-    it('preserves stored web device authority while hiding device selection', async () => {
+    it('displays the stored device choice on web', async () => {
         const { LocalNeuralSttSettings } = await import('./LocalNeuralSttSettings.web');
 
         const { tree } = await renderScreen(
@@ -115,7 +115,7 @@ describe('LocalNeuralSttSettings (web)', () => {
         const executionDropdown = tree.root.findByType(DaemonVoiceInferenceExecutionChoice);
         expect(executionDropdown.props.execution).toBe('device');
         expect(executionDropdown.props.allowDeviceSelection).toBe(false);
-        expect(executionDropdown.findByType(SegmentedChoiceItem).props.value).toBe('daemon');
-        expect(tree.root.findAllByType(SelectedDaemonModelPackRow)).toHaveLength(1);
+        expect(executionDropdown.findByType(SegmentedChoiceItem).props.value).toBe('device');
+        expect(tree.root.findAllByType(SelectedDaemonModelPackRow)).toHaveLength(0);
     });
 });
