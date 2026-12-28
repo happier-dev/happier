@@ -463,8 +463,9 @@ describe('useComposerKeyboardLayout native', () => {
         expect(hook.getCurrent().keyboardHeightLive.value).toBe(220);
     });
 
-    it('does not let the native keyboard hide fallback defeat retained overlay lift', async () => {
-        nativeHookState.platformOS = 'ios';
+    it.each(['ios', 'android'] as const)('keeps the composer and transcript lifted during a %s picker focus transfer', async (platform) => {
+        nativeHookState.platformOS = platform;
+        vi.useFakeTimers();
         const { useComposerKeyboardLayout } = await import('./useComposerKeyboardLayout.native');
         const hook = await renderHook(() => useComposerKeyboardLayout({
             headerHeight: 100,
@@ -492,9 +493,16 @@ describe('useComposerKeyboardLayout native', () => {
         expect(hook.getCurrent().listBottomInset.value).toBe(360);
 
         act(() => {
+            nativeHookState.keyboardHandlers?.onEnd?.({ height: 300, progress: 1 });
+            vi.runOnlyPendingTimers();
             release?.();
         });
+        expect(hook.getCurrent().bottomInset.value).toBe(220);
+        expect(hook.getCurrent().listBottomInset.value).toBe(360);
 
+        act(() => {
+            nativeHookState.keyboardListeners.get('keyboardDidHide')?.();
+        });
         expect(hook.getCurrent().bottomInset.value).toBe(0);
         expect(hook.getCurrent().keyboardHeightLive.value).toBe(0);
         expect(hook.getCurrent().keyboardHeightForInset.value).toBe(0);

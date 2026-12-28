@@ -373,8 +373,6 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
     }, [applyFinalKeyboardHeightFromJS, keyboardAnimation.height]);
 
     React.useEffect(() => {
-        if (Platform.OS === 'android') return undefined;
-
         const hideSubscription = Keyboard.addListener('keyboardDidHide', () => {
             if (keyboardRetentionCountRef.current > 0) {
                 // Retention holds the composer at the lifted SEAT across a hide so focus can
@@ -388,16 +386,14 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                 // mid-gesture value, so the retention release re-seated the composer at a keyboard
                 // height that no longer existed. Record the settled hide exactly as a zero-height
                 // `onEnd` does and let the retained-hide settle drop the lift, so a re-show inside
-                // the settle window still cancels it. Deliberately NOT the non-retained path: that
-                // one also latches `ignoreKeyboardFramesUntilComposerFocus` and collapses at once,
-                // which would defeat the retention the overlay is holding.
+                // the settle window still cancels it.
                 lastKeyboardEventHeightAbsoluteRef.current = 0;
                 isInteractiveDismissActive.value = false;
                 recomputeStaticLayout({ isInteractiveDismissActive: false });
                 scheduleRetainedKeyboardHideDrop();
                 return;
             }
-            ignoreKeyboardFramesUntilComposerFocus.value = true;
+            if (Platform.OS !== 'android') ignoreKeyboardFramesUntilComposerFocus.value = true;
             applyFinalKeyboardHeightFromJS(0);
         });
 
@@ -421,14 +417,7 @@ export function useComposerKeyboardLayout(options: ComposerKeyboardLayoutOptions
                 dimensions.height,
             ));
         });
-        const hideSubscription = Keyboard.addListener('keyboardDidHide', () => {
-            applyFinalKeyboardHeightFromJS(0);
-        });
-
-        return () => {
-            showSubscription.remove();
-            hideSubscription.remove();
-        };
+        return () => showSubscription.remove();
     }, [applyFinalKeyboardHeightFromJS, dimensions.height]);
 
     const wasKeyboardLiftSuppressedRef = React.useRef(keyboardLiftSuppressed);
