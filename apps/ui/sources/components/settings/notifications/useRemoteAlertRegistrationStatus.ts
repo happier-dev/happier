@@ -117,6 +117,7 @@ export function useRemoteAlertRegistrationStatus(input: Readonly<{
     const current = confirmed && areServerAccountScopesEqual(confirmed.scope, scope)
         && areServerProfileIdentifiersEquivalent(confirmed.scope.serverId, input.serverId) ? confirmed : null;
     const expectsPolicy = effectivePolicy !== null;
+    const expectsEnrollment = input.deviceEnabled && expectsPolicy;
     const pending = policySyncPending || Boolean(current && expectsPolicy !== ((policyStatus ?? current.policy.status) !== 'disabled'));
     const accountPolicy = !current ? (refreshing ? 'loading' : 'unavailable')
         : pending ? 'pending' : policyStatus ?? current.policy.status;
@@ -124,9 +125,9 @@ export function useRemoteAlertRegistrationStatus(input: Readonly<{
         ? 'unavailable'
         : !current
             ? (refreshing ? 'loading' : 'unavailable')
-            : input.deviceEnabled !== current.deviceEnrolled
-                ? (input.deviceEnabled ? 'enrolling' : 'removing')
-                : input.deviceEnabled ? 'enrolled' : 'disabled';
+            : expectsEnrollment !== current.deviceEnrolled
+                ? (expectsEnrollment ? 'enrolling' : 'removing')
+                : expectsEnrollment ? 'enrolled' : 'disabled';
 
     return {
         registration: input.enabled ? {

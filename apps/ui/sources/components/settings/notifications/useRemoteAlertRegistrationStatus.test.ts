@@ -117,7 +117,8 @@ describe('remote alert registration status', () => {
             if (url.pathname === '/v1/push-tokens') {
                 pushReads++;
                 return Response.json({ v: 2, accountRemoteAlerts: { settingsVersion: version,
-                    status: deriveAccountRemoteAlertPolicyV1(raw) === null ? 'disabled' : policyVersion === version ? 'current' : 'stale' }, tokens: [] });
+                    status: deriveAccountRemoteAlertPolicyV1(raw) === null ? 'disabled' : policyVersion === version ? 'current' : 'stale' },
+                    tokens: [{ id: 'ios-token', token: 'ExponentPushToken[test]', createdAt: 1, updatedAt: 1, remoteAlerts: null }] });
             }
             return new Response(null, { status: 404 });
         });
@@ -146,7 +147,8 @@ describe('remote alert registration status', () => {
             expect(hook.getCurrent().registration.accountPolicy).toBe('current');
 
             await act(async () => { await account.mutateRawSettings(current => ({ ...current, sessionRemoteAlertsEnabled: false })); });
-            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'disabled', refreshing: false }));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'disabled', refreshing: false,
+                deviceEnrollment: 'disabled' }));
             expect(pushReads).toBe(1);
             expect(readExpoPushTokenSpy).toHaveBeenCalledTimes(1);
             expect(posts).toHaveLength(2);
@@ -156,7 +158,8 @@ describe('remote alert registration status', () => {
             readExpoPushTokenSpy.mockClear();
             await act(async () => { await account.mutateRawSettings(current => ({ ...current,
                 machineOfflineAlertsV1: { machineIds: ['machine-enrolled'] } })); });
-            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'current', refreshing: false }));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({ accountPolicy: 'current', refreshing: false,
+                deviceEnrollment: 'enrolling' }));
             expect(pushReads).toBe(1);
             expect(readExpoPushTokenSpy).toHaveBeenCalledTimes(1);
             expect(posts[2]?.remoteAlertPolicy).not.toBeNull();
