@@ -9,7 +9,8 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { t } from '@/text';
 import { deploymentDatabaseAgentLevelLabel, deploymentDatabaseEditorsLabel } from './DeploymentDatabaseAccessSettings';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
-import { readDeploymentHomeWake, useDeploymentProject } from './useDeploymentProject';
+import { readDeploymentHomeWake } from './deploymentHomeWake';
+import { useDeploymentProject } from './useDeploymentProject';
 import { useDeploymentPresentationDemand } from './useDeploymentPresentationDemand';
 import { useDeploymentEnvironmentRecord } from './useDeploymentReads';
 

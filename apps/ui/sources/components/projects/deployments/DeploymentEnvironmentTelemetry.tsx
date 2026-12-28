@@ -12,7 +12,7 @@ import { createDeploymentReadTransport, readDeploymentEnvironmentTelemetryRoute,
 import { DeploymentTelemetryPanel, DeploymentTelemetryTabs, type TelemetryTab } from './DeploymentTelemetryPanel';
 import { deploymentReceiptAtMs } from './deploymentPresentation';
 import { readProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
-import { readDeploymentHomeWake } from './useDeploymentProject';
+import { readDeploymentHomeWake } from './deploymentHomeWake';
 
 type PanelProps = React.ComponentProps<typeof DeploymentTelemetryPanel>;
 type Props = Omit<PanelProps, 'detail' | 'appAuthoredSampling' | 'appCollectorServices' | 'servicesWithoutOtlp'
