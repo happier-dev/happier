@@ -7,6 +7,7 @@ import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks }
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { encodeBase64 } from '@/encryption/base64';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { adoptHomeProfile, getActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -19,14 +20,16 @@ import { t } from '@/text';
 import { executeHomeAuthentication } from '@/auth/flows/executeHomeAuthentication';
 import type { AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { getTempData, storeTempData } from '@/utils/sessions/tempDataStore';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { buildNewSessionDraftContinueRoute } from '@/components/sessions/drafts/newSessionDraftNavigation';
 
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('auth-home-return', { preserveGenerations: true });
-const boundary = vi.hoisted(() => ({ request: vi.fn(), params: {
+const boundary = vi.hoisted(() => ({ request: vi.fn(), entryParams: undefined as Record<string, string> | undefined, params: {
     provider: 'github', flow: 'auth', pending: 'provider-handle', purpose: '', admissionReference: '', accountMode: 'plain', code: 'mtls-code', error: '', error_description: '',
     status: '', username: '', teamId: '', target: '', mode: '', credentialTarget: '', endpointUrl: '', endpointServerIdentityId: '', canonicalServerUrl: '',
 } }));
@@ -34,7 +37,14 @@ vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harne
     .createSocketIoClientBoundary(original));
 vi.mock('expo-router', async () => ({
     ...(await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
-    useLocalSearchParams: () => boundary.params,
+    useLocalSearchParams: () => boundary.entryParams
+        ? Object.fromEntries(Object.entries(boundary.entryParams).map(([name, value]) => [name, decodeURIComponent(value)]))
+        : boundary.params,
+}));
+vi.mock('expo-router/build/react-navigation/native/index', async (original) => ({
+    ...await original<typeof import('expo-router/build/react-navigation/native/index')>(),
+    useRoute: () => ({ params: boundary.entryParams }),
+    useIsFocused: () => true,
 }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
@@ -44,6 +54,15 @@ await initializeAuthRouteRuntimeForTests();
 const { default: OAuthProviderReturn } = await import('./[provider]');
 const { default: MtlsCallbackScreen } = await import('../mtls');
 const { default: TeamSignInRoute } = await import('../teams/[teamId]/sign-in');
+const { HomesSignInRoute } = await import('@/components/navigation/accountEntry/HomesSignInRoute');
+const { AuthenticatedAccountEntryRouteSurface } = await import('@/components/navigation/accountEntry/AuthenticatedAccountEntryRouteSurface');
+const { AccountServiceContinuation } = await import('@/components/account/auth/AccountServiceContinuation');
+
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
+vi.mock('@/utils/web/reactDomCjs', async (original) => ({
+    ...await original<typeof import('@/utils/web/reactDomCjs')>(),
+    requireReactDOM: () => ({ createPortal: (children: React.ReactNode) => children }),
+}));
 
 beforeEach(() => {
     restore = installLocalStorageMock().restore;
@@ -56,6 +75,7 @@ beforeEach(() => {
 
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 let restore: (() => void) | undefined;
+let restoreBrowser: (() => void) | undefined;
 let createdCredentialTarget: Readonly<{ serverUrl: string; serverId: string }> | undefined;
 afterEach(async () => {
     await screen?.unmount();
@@ -64,8 +84,11 @@ afterEach(async () => {
         await TokenStorage.removeCredentialsForServerUrl(createdCredentialTarget.serverUrl, { serverId: createdCredentialTarget.serverId });
         createdCredentialTarget = undefined;
     }
+    restoreBrowser?.();
+    restoreBrowser = undefined;
     restore?.();
     restore = undefined;
+    boundary.entryParams = undefined;
     boundary.params.provider = 'github';
     boundary.params.flow = 'auth';
     boundary.params.pending = 'provider-handle';
@@ -145,6 +168,118 @@ it('goes back to Welcome with the opened link after canceling at the sign-in ser
     screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(linkedWelcome));
 });
+
+it.each(['enrolled_home', 'welcome_home', 'encryption_setup'] as const)(
+    'follows a successful Account Service provider callback through account entry (%s)',
+    async (journey) => {
+        if (journey === 'enrolled_home') {
+            restoreBrowser = (await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/' })).restore;
+        } else {
+            onTestFinished(installWebLockManagerMock().restore);
+        }
+        const directoryRecoverySecret = journey === 'enrolled_home' ? undefined : new Uint8Array(32).fill(23);
+        const fixture = createDirectoryHttpFixture({ sameServiceHome: journey !== 'welcome_home', directoryRecoverySecret });
+        fixture.state.approval = 'approved';
+        const { endpointUrl, serverIdentityId, canonicalServerUrl } = fixture.service;
+        const entryIntent = journey === 'welcome_home'
+            ? { kind: 'enter', target: { kind: 'explicit', homeServerIdentityId: fixture.home.homeServerIdentityId } } as const
+            : { kind: 'enroll', homeServerIdentityId: fixture.home.homeServerIdentityId } as const;
+        const accountEntryReturnTo = journey === 'welcome_home' ? linkedWelcome : '/';
+        const creatingAccount = journey !== 'enrolled_home';
+        const mode = creatingAccount ? 'keyed' : 'keyless';
+        const origin = 'https://invoking-home.test';
+        const invoking = await adoptHomeProfile({ descriptor: { canonicalServerUrl: origin, serverUrl: origin,
+            homeServerIdentityId: 'srv_invoking_home', displayName: 'Invoking Home' }, source: 'manual' });
+        await setActiveServerId(invoking.id, { scope: 'device' });
+        const invokingScope = getActiveServerId();
+        if (journey === 'welcome_home') {
+            fixture.state.homes = [];
+            fixture.state.preferredHomeServerIdentityId = null;
+        }
+        await TokenStorage.removeCredentialsForServerUrl(fixture.home.canonicalServerUrl, { serverId: fixture.home.homeServerIdentityId });
+        expect(await TokenStorage.setPendingAccountDirectoryAuth({
+            endpoint: endpointUrl, serverIdentityId, canonicalServerUrl,
+            provider: 'github', mode, credentialTarget: 'account_directory',
+            ...(directoryRecoverySecret ? { secret: encodeBase64(directoryRecoverySecret, 'base64url') } : { proof: 'test-proof' }),
+            purpose: 'account_directory', entryIntent, returnTo: '/homes/sign-in', accountEntryReturnTo,
+            createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+        })).toBe(true);
+        const returnParams = {
+            mode, purpose: 'account_directory', credentialTarget: 'account_directory',
+            endpointUrl, endpointServerIdentityId: serverIdentityId, canonicalServerUrl,
+        };
+        Object.assign(boundary.params, returnParams);
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            if (creatingAccount && endpoint === endpointUrl && path === '/v1/auth/challenge') {
+                return Response.json({
+                    challengeId: 'account-service-oauth-proof', nonce: 'cHJvb2Y', issuedAt: new Date().toISOString(),
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    audience: { origin: canonicalServerUrl, serverIdentityId },
+                });
+            }
+            if (creatingAccount && endpoint === endpointUrl && path === '/v1/auth/external/github/finalize') {
+                const accepted = await fixture.request(endpoint, path, init);
+                return Response.json({ ...await accepted.json(), accountCreated: true });
+            }
+            if (path === '/v1/account/encryption/currentness' && journey === 'encryption_setup') {
+                return Response.json({ error: 'migration-required',
+                    recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } }, { status: 400 });
+            }
+            if (path === '/v1/auth/ping') return Response.json({});
+            if (path.startsWith('/v1/features') && endpoint === origin) {
+                return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_invoking_home' } } }));
+            }
+            if (path === '/v1/kv/bulk') return Response.json({ values: [] });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            return fixture.request(endpoint, path, init);
+        });
+        screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(
+            expect.objectContaining({ pathname: '/homes/sign-in', params: expect.objectContaining({ accountServiceReturn: '1' }) })));
+        const destination = vi.mocked(router.replace).mock.calls.at(-1)?.[0];
+        if (!destination || typeof destination === 'string' || !destination.params) throw new Error('Expected the provider return destination');
+        await screen.unmount();
+        // Expo Router supplies the params of the route selected by the real callback.
+        boundary.entryParams = destination.params as Record<string, string>;
+        vi.mocked(router.replace).mockClear();
+        function EntryRoute() {
+            const focus = React.useSyncExternalStore(subscribeActiveServer, getActiveServerId, getActiveServerId);
+            if (journey === 'enrolled_home' && focus !== invokingScope) {
+                // A new route snapshot can spell the same typed intent differently.
+                boundary.entryParams = { ...boundary.entryParams, accountIntent: JSON.stringify(entryIntent, null, 2) };
+            }
+            return <AuthProvider initialCredentials={null}><HomesSignInRoute /></AuthProvider>;
+        }
+        screen = await renderScreen(<EntryRoute />);
+        if (journey === 'encryption_setup') {
+            await vi.waitFor(() => expect(screen?.findAllByType(AccountServiceContinuation)[0]?.props.result,
+                screen?.getTextContent()).toMatchObject({
+                    kind: 'failure', stage: 'material', targetHomeServerIdentityId: fixture.home.homeServerIdentityId,
+                    code: { source: 'home_auth', code: 'encryption_setup_required' },
+                    homeCredentialCommitted: true,
+                }), { timeout: 2_000 });
+        } else if (journey === 'welcome_home') {
+            await vi.waitFor(() => expect(screen?.findByTestId('account-service-continuation-explicit_target_not_linked-action'), screen?.getTextContent()).toBeTruthy(),
+                { timeout: 2_000 });
+            expect(getActiveServerId()).toBe(invokingScope);
+        } else {
+            await vi.waitFor(() => expect(screen?.findByTestId('account-service-continuation-home_enrolled-action'),
+                screen?.getTextContent()).toBeTruthy());
+            const entry = screen.findByType(AuthenticatedAccountEntryRouteSurface).props;
+            await act(async () => screen!.pressByTestId('account-service-continuation-home_enrolled-action'));
+            await vi.waitFor(() => expect(getServerProfileById(getActiveServerId())?.serverIdentityId).toBe(fixture.home.homeServerIdentityId),
+                { timeout: 2_000 });
+            expect(boundary.entryParams?.accountIntent).toBe(JSON.stringify(entryIntent, null, 2));
+            const afterFocus = screen.findByType(AuthenticatedAccountEntryRouteSurface).props;
+            expect(afterFocus.request).toEqual(entry.request);
+            expect(afterFocus.request).not.toBe(entry.request);
+            expect(afterFocus.transport).toBe(entry.transport);
+            await vi.waitFor(() => expect(router.replace, screen?.getTextContent()).toHaveBeenCalledWith(accountEntryReturnTo),
+                { timeout: 2_000 });
+        }
+        expect(fixture.state.calls.filter(({ path }) => path === '/v1/account-directory/homes')).toHaveLength(1);
+    },
+);
 
 async function mountTeamEntry() {
     const fixture = createDirectoryHttpFixture();

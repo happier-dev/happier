@@ -107,15 +107,18 @@ export function useAccountEntryFlow(props: Readonly<{
         recoveryAbortRef.current?.abort();
         onExitRef.current(props.request.returnTo, result);
     }, [props.request.returnTo]);
-    // expo-router hands out a fresh params object on every render. The return is
-    // keyed on its marker value; the latest object is read only when consuming.
-    const routeParamsRef = React.useRef(routeParams);
+    const { request, transport } = props;
+    const effectInput = React.useRef({ routeParams, request, transport });
     React.useLayoutEffect(() => {
-        routeParamsRef.current = routeParams;
+        effectInput.current = { routeParams, request, transport };
     });
-    const accountServiceReturn = typeof routeParams.accountServiceReturn === 'string'
-        ? routeParams.accountServiceReturn
-        : undefined;
+    const returnMarker = routeParams.accountServiceReturn;
+    const returnPath = routeParams.accountEntryReturnTo;
+    const { endpointUrl, serverIdentityId } = request.service;
+    const intent = JSON.stringify(request.intent);
+    // A verified return owns the transport it acquired. Its own Home opening
+    // can change the active Home and the transport offered to a new journey.
+    const discoveryTransport = returnMarker === '1' ? undefined : transport;
 
     React.useEffect(() => () => recoveryAbortRef.current?.abort(), []);
 
@@ -126,15 +129,17 @@ export function useAccountEntryFlow(props: Readonly<{
         recoveryAbortRef.current?.abort();
         recoveryAbortRef.current = controller;
         setState({ kind: 'loading' });
+        const { routeParams, request, transport } = effectInput.current;
         void (async () => {
-            if (await moveAccountCredentialJourneyToMain({ kind: 'account_directory', request: props.request })) {
-                if (!controller.signal.aborted) onExitRef.current(props.request.returnTo);
+            if (await moveAccountCredentialJourneyToMain({ kind: 'account_directory', request })) {
+                if (!controller.signal.aborted) onExitRef.current(request.returnTo);
                 return;
             }
-            const returned = await consumeAccountServiceOAuthReturn(routeParamsRef.current, {
+            if (controller.signal.aborted) return;
+            const returned = await consumeAccountServiceOAuthReturn(routeParams, {
                 invokingSurface: AUTHENTICATED_ACCOUNT_ENTRY_ROUTE,
                 signal: controller.signal,
-                transport: props.transport,
+                transport,
             });
             if (controller.signal.aborted || operation !== activeOperationRef.current) return;
             if (returned.kind === 'retryable') {
@@ -154,9 +159,9 @@ export function useAccountEntryFlow(props: Readonly<{
                 return;
             }
             const discovery = await accountDirectoryAuthClient.discoverAuthenticationMethods({
-                endpointUrl: props.request.service.endpointUrl,
-                expectedServerIdentityId: props.request.service.serverIdentityId,
-                ...props.transport,
+                endpointUrl: request.service.endpointUrl,
+                expectedServerIdentityId: request.service.serverIdentityId,
+                ...transport,
                 signal: controller.signal,
             });
             if (controller.signal.aborted || operation !== activeOperationRef.current) return;
@@ -164,7 +169,7 @@ export function useAccountEntryFlow(props: Readonly<{
                 setState(accountServiceDiscoveryFailure(discovery));
                 return;
             }
-            setState({ kind: 'methods', discovery, intent: props.request.intent });
+            setState({ kind: 'methods', discovery, intent: request.intent });
         })().catch(() => {
             if (!controller.signal.aborted && operation === activeOperationRef.current) setState({ kind: 'unavailable' });
         });
@@ -172,7 +177,7 @@ export function useAccountEntryFlow(props: Readonly<{
             controller.abort();
             if (activeOperationRef.current === operation) activeOperationRef.current = 0;
         };
-    }, [accountServiceReturn, completeAndExit, props.request, props.transport, retryGeneration]);
+    }, [returnMarker, returnPath, completeAndExit, endpointUrl, serverIdentityId, intent, discoveryTransport, retryGeneration]);
 
     const showExactServiceMethods = React.useCallback(async (input: AccountPostAuthInput) => {
         recoveryAbortRef.current?.abort();

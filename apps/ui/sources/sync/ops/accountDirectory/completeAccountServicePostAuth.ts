@@ -17,6 +17,7 @@ import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollment
 import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import { AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/accountEncryptionCurrentnessReadinessError';
 import { buildHomeConnectionDescriptorForProfile, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { parseToken } from '@/utils/auth/parseToken';
 import { encodeBase64 } from '@/encryption/base64';
@@ -29,7 +30,7 @@ import type { HomeLoginContinuationResult } from './homeLoginApproval';
 
 export type AccountPostAuthFailureCode =
     | { source: 'directory'; code: AccountDirectoryErrorCodeV1 }
-    | { source: 'home_auth'; code: 'restore_required' }
+    | { source: 'home_auth'; code: 'restore_required' | 'encryption_setup_required' }
     | { source: 'home'; code: Exclude<HomeLoginContinuationResult['kind'], 'enrolled' | 'approval_required'>;
         reason?: Extract<HomeLoginContinuationResult, { kind: 'failed' }>['reason'] }
     | { source: 'directory_validation'; code: Extract<AccountServiceDirectoryClassification, { kind: 'invalid' }>['reason'] }
@@ -133,6 +134,10 @@ function projectFailure(stage: Failure['stage'], error: unknown, homeCommitted =
                 ? 'use_home_auth'
                 : error.transient ? 'retry_stage' : 'stop';
         return failure(stage, error.code ? { source: 'directory', code: error.code } : fallback, recovery, homeCommitted, target, homeAccountId);
+    }
+    if (stage === 'material' && error instanceof AccountEncryptionCurrentnessReadinessError
+        && error.recipientEnvelopeReadiness.reason === 'encryption_setup_required') {
+        return failure(stage, { source: 'home_auth', code: error.recipientEnvelopeReadiness.reason }, 'stop', homeCommitted, target, homeAccountId);
     }
     if (stage === 'enroll' && error instanceof HappyError && error.kind === 'auth') {
         return failure(stage, { source: 'home', code: 'failed' }, 'use_home_auth', homeCommitted, target, homeAccountId);

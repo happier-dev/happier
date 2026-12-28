@@ -1,6 +1,7 @@
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router } from 'expo-router';
+import { useRoute } from 'expo-router/build/react-navigation/native/index';
 
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { useAuth } from '@/auth/context/AuthContext';
@@ -42,7 +43,9 @@ function resolveActiveHomeTransport(request: AuthenticatedAccountEntryRequest): 
 export function HomesSignInRoute() {
     const auth = useAuth();
     const windowWidth = useWindowWidth();
-    const params = useLocalSearchParams() as Readonly<Record<string, string | string[] | undefined>>;
+    // The router already decoded the outer query. Expo's search-param hook
+    // decodes values again, which changes percent escapes in the bound return path.
+    const params = (useRoute().params ?? {}) as Readonly<Record<string, string | string[] | undefined>>;
     const [hydrationAttempted, setHydrationAttempted] = React.useState(false);
     const request = React.useMemo(
         () => parseAuthenticatedAccountEntryRoute(params),

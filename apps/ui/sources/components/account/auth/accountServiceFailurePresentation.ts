@@ -92,7 +92,9 @@ export function describeAccountServiceFailure(code: AccountServiceFailureCode): 
                     return unreachable(code);
             }
         case 'home_auth':
-            return oauthError('homeEnrollment');
+            return code.code === 'encryption_setup_required'
+                ? { title: t('settingsAccount.firstKeyRecovery.title'), body: t('settingsAccount.encryptionModeDescription') }
+                : oauthError('homeEnrollment');
         case 'home':
             switch (code.code) {
                 case 'rejected':
