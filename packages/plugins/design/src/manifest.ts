@@ -12,14 +12,14 @@ import { designCommentActions } from './actions/designCommentActions.js';
 import { designPanelStartAction } from './actions/designPanelActions.js';
 import { designPanelResultActions } from './actions/designPanelResultActions.js';
 import { designPreviewActions, designPreviewSources } from './actions/designPreviewActions.js';
-import { designProposalActions } from './actions/designProposalActions.js';
+import { designProposalActions, DESIGN_REFINEMENT_ATTACHMENT } from './actions/designProposalActions.js';
 import { designRepoActions } from './actions/designRepoActions.js';
 import { designMediaActions } from './actions/designMediaActions.js';
 import { designBackgroundRemovalActions } from './actions/designBackgroundRemoval.js';
 import { designExportActions } from './actions/designExportActions.js';
 import { designFigmaImportActions } from './actions/designFigmaImportActions.js';
 import { designMixActions, DESIGN_MIX_ATTACHMENT } from './actions/designMixActions.js';
-import { DESIGN_MIX_ATTACHMENT_ID } from './actions/designAttachmentIds.js';
+import { DESIGN_MIX_ATTACHMENT_ID, DESIGN_REFINEMENT_ATTACHMENT_ID } from './actions/designAttachmentIds.js';
 import { designRenderActions } from './actions/designRenderDeclarations.js';
 import { designCheckoutAccess, designSessionImageAccess, designSourceActions } from './actions/designSourceActions.js';
 import { DesignEvidenceV1Schema } from './sources/designEvidenceV1.js';
@@ -158,7 +158,10 @@ export const plugin = definePlugin({
             contentClasses: ['text'], relativePathPattern: DESIGN_REPO_MANIFEST_PATH_PATTERN,
         },
     },
-    composer: { attachments: { [DESIGN_MIX_ATTACHMENT_ID]: DESIGN_MIX_ATTACHMENT } },
+    composer: { attachments: {
+        [DESIGN_MIX_ATTACHMENT_ID]: DESIGN_MIX_ATTACHMENT,
+        [DESIGN_REFINEMENT_ATTACHMENT_ID]: DESIGN_REFINEMENT_ATTACHMENT,
+    } },
     ui: { translations: [
       { locale: 'en', resourceId: 'i18n-en' },
       { locale: 'de', resourceId: 'i18n-de' },

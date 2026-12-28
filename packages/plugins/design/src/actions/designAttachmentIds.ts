@@ -1,1 +1,2 @@
 export const DESIGN_MIX_ATTACHMENT_ID = 'mix-selection';
+export const DESIGN_REFINEMENT_ATTACHMENT_ID = 'refinement-selection';

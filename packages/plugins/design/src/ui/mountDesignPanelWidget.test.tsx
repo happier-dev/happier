@@ -12,7 +12,9 @@ import { DesignExploreAttachmentValueSchema } from '../artifacts/designExplore.j
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { designActions } from '../actions/designActions.js';
 import { DesignFrameV1Schema, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
-import { designProposalActions } from '../actions/designProposalActions.js';
+import { designProposalActions, DESIGN_REFINEMENT_ATTACHMENT } from '../actions/designProposalActions.js';
+import { DESIGN_MIX_ATTACHMENT_ID, DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
+import { designSelectionAttachment } from './designWorkIntents.js';
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
@@ -987,6 +989,20 @@ describe('mounted Design panel result', () => {
         const newest = { serverId: session.serverId, sessionId: 'newest-refinement', createdAt: 2 };
         const text = 'Make the headline explain why.';
         let priorRecordChat = false;
+        const mixSelection = designSelectionAttachment({ destination: pinned('destination'), variants: [] }).value;
+        const compose: ComposerSnapshotV1 = {
+            revision: 3, text: 'Keep my unfinished note',
+            ref: { kind: 'session', sessionId: newest.sessionId }, references: [], layout: 'wrap',
+            attachments: [{
+                v: 1, instanceId: 'keep-mix-selection',
+                attachment: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_MIX_ATTACHMENT_ID },
+                ...mixSelection, presentation: { ...mixSelection.presentation, typeLabel: 'Design selection' },
+                availability: { status: 'ready' },
+            }],
+            capabilities: { text: true, references: true, attachments: true, submit: true },
+            state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+        };
+        const applyComposer = vi.fn<HostApi['applyComposer']>(async () => ({ status: 'applied', revision: 4 }));
         const send = vi.fn<NonNullable<Parameters<typeof runSessionInputHandoffV1>[1]['send']>>(async () => ({
             ok: true, result: { status: 'accepted', localId: 'refinement-note' },
         }));
@@ -1083,6 +1099,7 @@ describe('mounted Design panel result', () => {
             surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
                 accountScope },
             launchInput, signal, hostApi: { executeAction, openSideChat, deviceState, watchCurrentUiAction, publishCurrentUiContext,
+                readComposer: async () => ({ status: 'ready', snapshot: compose }), applyComposer,
                 // The open editor follows its Discussions for as long as it is mounted.
                 watchResource: async () => ({ dispose() {} }),
                 ...(improving ? { readResource: async () => ({ bytes: new TextEncoder().encode(JSON.stringify(invocations)) }) } : {}),
@@ -1134,6 +1151,19 @@ describe('mounted Design panel result', () => {
                 Extract<Parameters<HostApi['openSideChat']>[0], { kind: 'seed' }> | undefined;
             const guidance = seed?.seed.currentUiContext?.detail?.guidance;
             expect(guidance).toEqual(expect.stringContaining('Propose edits without applying them directly'));
+            expect(seed?.seed.attachments).toBeUndefined();
+            const transaction = ComposerTransactionV1Schema.parse(applyComposer.mock.lastCall?.[1]);
+            expect(applyComposer.mock.lastCall?.[0]).toEqual(compose.ref);
+            expect(transaction).toEqual({
+                expectedRevision: compose.revision,
+                operations: [{ kind: 'attachment.add', attachmentLocalId: DESIGN_REFINEMENT_ATTACHMENT_ID, value: {
+                    key: expect.any(String), presentation: expect.anything(), value: seed?.seed.currentUiContext?.detail,
+                } }],
+            });
+            const [added] = transaction.operations;
+            if (added?.kind !== 'attachment.add') throw new Error('Refine did not add its context badge');
+            expect(DESIGN_REFINEMENT_ATTACHMENT.value.parse(added.value.value)).toEqual(seed?.seed.currentUiContext?.detail);
+            expect(send).not.toHaveBeenCalled();
             expect(publishCurrentUiContext.mock.lastCall?.[0]).toMatchObject({
                 recordRef: { id: record.id }, detail: { frameId, guidance },
             });
@@ -1183,8 +1213,24 @@ describe('mounted Design panel result', () => {
         await act(async () => button('Send')!.click());
         expect(executeAction.mock.calls.filter(([id]) => id === SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(1);
         expect(send.mock.calls.map(([delivery]) => delivery)).toEqual([
-            expect.objectContaining({ session: { serverId: prior.serverId, sessionId: prior.sessionId }, input: { text } }),
+            expect.objectContaining({ session: { serverId: prior.serverId, sessionId: prior.sessionId }, input: expect.objectContaining({ text }) }),
         ]);
+        const received = send.mock.lastCall?.[0].input.attachments?.[0];
+        expect.soft(received).toBeDefined();
+        if (received) {
+            const [resolved] = (await proposalHome.resolveAttachment(received)).attachments;
+            expect(resolved?.status).toBe('ready');
+            const selected = (descriptor.command.input as { target: { nodeId: string } }).target.nodeId;
+            const selection = DESIGN_REFINEMENT_ATTACHMENT.value.parse(received.value.value);
+            expect(JSON.parse(resolved?.context ?? 'null')).toEqual(selection);
+            expect(selection).toMatchObject({
+                frameId, selection: [selected],
+                target: { ref: { serverId: variant.serverId, artifactId: variant.artifactId }, frameId, baseRevision: latest },
+                parentMessageRef: createdProposal!.firstMessage.messageRef,
+                guidance: expect.stringContaining('Propose edits without applying them directly'),
+                ...(improving ? { round: { runId: launchInput.panelRunId, round: 0 } } : {}),
+            });
+        }
         expect(openSideChat).toHaveBeenLastCalledWith(
             { kind: 'existing', serverId: prior.serverId, sessionId: prior.sessionId, record }, expect.anything());
         expect(executeAction.mock.calls.filter(([id]) => id === 'ui.side_chat.list')).toHaveLength(decision === 'accept' ? 2 : 1);

@@ -1,18 +1,49 @@
 import { isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { isRecord } from '@happier-dev/plugin-sdk';
+import { defineComposerAttachment, isRecord } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { CanvasEditDecisionInputV1Schema, CanvasEditProposeInputV1Schema,
     prepareCanvasDiscussionMutationV1, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import type { z } from 'zod/v4';
+import { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { conflict, decodeDesignWorkContent, defineDesignAccountAction, designActionJsonSchema, openDesignArtifactRef } from './designActions.js';
 import { groupDesignProposalOperations } from './designCommentActions.js';
 import { DesignProposalCreateInputSchema, DesignProposalCreateResultSchema } from './designProposalContracts.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
-import type { DesignImprovementRoundIdentity } from '../ui/designDisplayedRevision.js';
+import { DesignImprovementRoundIdentitySchema, type DesignImprovementRoundIdentity } from '../ui/designDisplayedRevision.js';
+import { designId } from '../artifacts/designMarkup.js';
 import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
+
+const refinementSelection = z.strictObject({
+    frameId: designId,
+    target: CanvasEditProposeInputV1Schema.shape.target,
+    selection: z.array(designId).min(1),
+    parentMessageRef: CanvasEditProposeInputV1Schema.shape.parentMessageRef,
+    round: DesignImprovementRoundIdentitySchema.optional(),
+    guidance: z.string().min(1),
+});
+
+export const DESIGN_REFINEMENT_ATTACHMENT = defineComposerAttachment({
+    title: { key: 'plugins.design.text.designSelection', fallback: 'Design selection' },
+    icon: 'preview',
+    cardinality: 'one',
+    display: { kind: 'badge' },
+    value: {
+        parse: value => refinementSelection.parse(value),
+        safeParse: value => refinementSelection.safeParse(value),
+        jsonSchema: designActionJsonSchema(refinementSelection),
+    },
+    runtime: {
+        async resolveForDispatch({ attachments }) {
+            return {
+                attachments: attachments.map(({ instanceId, value }) => ({
+                    instanceId, status: 'ready' as const, context: JSON.stringify(value),
+                })),
+            };
+        },
+    },
+});
 
 export async function proposeCanvasEdit(input: z.infer<typeof CanvasEditProposeInputV1Schema>,
     context: PluginAccountActionContext, summary?: { designName?: string; round?: DesignImprovementRoundIdentity }) {

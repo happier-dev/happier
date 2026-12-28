@@ -112,6 +112,7 @@ import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
 import { errorMessage, failureText, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignMarkupFailure, presentDesignHandoff, readDesignHandoff, readDesignMarkupApproval, type DesignHandoff } from './designMessages.js';
+import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
 import { DesignBulkRowOutcomesSchema, settleDesignBulkWriteFailure } from '../actions/designBulkApplyResult.js';
 import {
@@ -176,7 +177,7 @@ export type DesignEditorMountInput = Readonly<{
   element: HTMLElement;
   executeAction: ExecuteAction;
   initialDiscussions?: ReturnType<typeof readDesignCanvasDiscussions>;
-  hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
+  hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction' | 'readComposer' | 'applyComposer'>
     & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
   waitForMarkupApproval?: (approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) =>
     Promise<unknown>;
@@ -1402,14 +1403,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function openAgent(prompt: string, detail?: Readonly<Record<string, JsonValue>>,
-    { pinWork = false, selection: requestedSelection, reviewLayer }: {
-      pinWork?: boolean; selection?: Readonly<Record<string, JsonValue>>; reviewLayer?: Parameters<typeof nodeRef>[0];
+    { selection: requestedSelection, reviewLayer }: {
+      selection?: Readonly<Record<string, JsonValue>>; reviewLayer?: Parameters<typeof nodeRef>[0];
     } = {}) {
-    const saved = pinWork ? undefined : await savedWork({ leaveRetryVisible: true }).catch((error: unknown) => {
+    const saved = await savedWork({ leaveRetryVisible: true }).catch((error: unknown) => {
       if (error instanceof Error && isPluginError(error.cause)) throw error.cause;
       throw error;
     });
-    if (!pinWork && !saved) return false;
+    if (!saved) return false;
     const reviewFrame = reviewLayer && saved?.work.frames[reviewLayer.frameId];
     const linkedLayer = reviewFrame && reviewLayer && Object.hasOwn(reviewFrame.layerTree.nodes, reviewLayer.nodeId) ? reviewLayer : undefined;
     const selection = requestedSelection ?? (linkedLayer && !saved?.artifact ? { frameId: linkedLayer.frameId, nodeIds: [linkedLayer.nodeId] } : undefined);
@@ -1421,24 +1422,55 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...(linkedLayer && saved?.artifact ? { target: designCanvasNodeRef(saved.work, saved.artifact, linkedLayer) } : {}),
       ...(typeof frameId === 'string' && frame ? { frameId, expectedFrameRevision: frame.frameRevision } : {}),
     };
-    const revision = pinWork ? undefined : artifact ? artifact.revision.bodyVersion : repo?.basis;
+    const revision = artifact ? artifact.revision.bodyVersion : repo?.basis;
     const request: Parameters<PluginUiHostApi['openSideChat']>[0] = { kind: 'seed', record: refinementRecord, seed: {
       prompt,
       ...(selected ? { attachments: [designSelectionAttachment(selected)] } : {}),
       currentUiContext: designUiContext({ title, reference: workRef, ...(revision === undefined ? {} : { revision }), detail: contextDetail }),
     } };
-    return pinWork ? input.hostApi?.openSideChat(request, { signal: observationSignal }) : input.hostApi?.openSideChat(request);
+    return input.hostApi?.openSideChat(request);
   }
 
   const proposalGuidance = `Use the published “Propose a change” command. If unavailable, read the design with ${designActionName(DESIGN_ACTION_IDS.read)} for its layer ids, use ${designActionName(DESIGN_ACTION_IDS.proposalsCreate)} on the attached target and ask the person to reopen Refine. Propose edits without applying them directly and summarize the change without quoting the request.`;
 
-  function openRefinementDraft(prompt: string, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) {
-    return openAgent(prompt, {
+  function refinementSelection(target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) {
+    return {
       frameId: target.frameId,
       ...(input.refinementRound ? { round: input.refinementRound } : {}),
       target, selection: [target.nodeId], ...(parentMessageRef ? { parentMessageRef } : {}),
       guidance: proposalGuidance,
-    }, { pinWork: true });
+    };
+  }
+
+  function openRefinementDraft(prompt: string, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) {
+    return input.hostApi?.openSideChat({ kind: 'seed', record: refinementRecord, seed: {
+      prompt,
+      currentUiContext: designUiContext({ title, reference: target.ref, revision: target.baseRevision.bodyVersion,
+        detail: { ...(projectKey ? { projectKey } : {}), ...refinementSelection(target, parentMessageRef) } }),
+    } }, { signal: observationSignal });
+  }
+
+  async function openRefinementSession(host: Pick<PluginUiHostApi, 'openSideChat' | 'readComposer' | 'applyComposer'>,
+    session: { serverId: string; sessionId: string }, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) {
+    const options = { signal: observationSignal };
+    const { serverId, sessionId } = session;
+    await host.openSideChat({ kind: 'existing', serverId, sessionId, record: refinementRecord }, options);
+    if (observationSignal.aborted) return;
+    const ref = { kind: 'session' as const, sessionId };
+    const composer = await host.readComposer(ref, options);
+    if (observationSignal.aborted) return;
+    const message = say('plugins.design.ui.theSessionComposerCouldNot', 'The Session composer could not verify this Design badge.');
+    if (composer.status !== 'ready') throw new PluginError({ code: composer.status, message });
+    const applied = await host.applyComposer(ref, { expectedRevision: composer.snapshot.revision,
+      operations: [{ kind: 'attachment.add',
+        ...designSelectionAttachment(refinementSelection(target, parentMessageRef), DESIGN_REFINEMENT_ATTACHMENT_ID) }],
+    }, options);
+    if (applied.status !== 'applied') {
+      throw new PluginError({ code: applied.status === 'invalidOperation' ? applied.reason : applied.status,
+        details: applied, message: applied.status === 'conflict'
+          ? say('plugins.design.ui.theComposerChangedTryAdding', 'The composer changed. Try adding these parts again.')
+          : message });
+    }
   }
 
   async function tellAgent(target: { frameId: string; nodeId: string }, note: string): Promise<DesignCommentSubmissionResult | undefined> {
@@ -1536,7 +1568,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         sessionChoice: { kind: 'existing', session: { selector: 'sessions',
           addresses: [{ serverId: proposal.ref.discussion.serverId, sessionId: proposal.producerSessionId }] } },
         delivery: 'send',
-        input: { text },
+        input: { text, attachments: [designSelectionAttachment(refinementSelection(target, proposal.ref), DESIGN_REFINEMENT_ATTACHMENT_ID)] },
         idempotencyKey: `design-refinement:${globalThis.crypto.randomUUID()}`,
       }, { signal: observationSignal }));
     } catch (error) {
@@ -4258,9 +4290,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     }
   });
-  const refinementSelection = input.editorOptions?.initialSelection;
+  const initialRefinementSelection = input.editorOptions?.initialSelection;
   const refinementHost = input.hostApi;
-  if (artifact && !input.frozenPreview && input.startRefinement && refinementSelection && refinementHost && !observationSignal.aborted) void (async () => {
+  if (artifact && !input.frozenPreview && input.startRefinement && initialRefinementSelection && refinementHost && !observationSignal.aborted) void (async () => {
     try {
       if (typeof input.startRefinement === 'object') {
         const note = input.startRefinement;
@@ -4269,9 +4301,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       const session = await existingRefinementSession();
       if (observationSignal.aborted) return;
-      if (session) await refinementHost.openSideChat({ kind: 'existing', serverId: session.serverId, sessionId: session.sessionId,
-        record: refinementRecord }, { signal: observationSignal });
-      else await openRefinementDraft('Help me refine this Design.', nodeRef({ frameId: refinementSelection.frameId, nodeId: refinementSelection.layerId }));
+      const target = nodeRef({ frameId: initialRefinementSelection.frameId, nodeId: initialRefinementSelection.layerId });
+      if (session) await openRefinementSession(refinementHost, session, target);
+      else await openRefinementDraft('Help me refine this Design.', target);
     } catch (error) {
       if (!observationSignal.aborted) await presentActionFailure(error, say('plugins.design.ui.couldNotOpenSideChat', 'Could not open Side Chat.'));
     }
