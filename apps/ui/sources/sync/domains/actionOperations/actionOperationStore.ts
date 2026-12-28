@@ -250,12 +250,14 @@ export function createActionOperationStore(): ActionOperationStore {
         state = next.managedMachineReceiptIndex === index ? next : Object.freeze({ ...next, managedMachineReceiptIndex: index });
         if (previous.operationsByKey !== next.operationsByKey) workerStatusChanges.publish(previous.operationsByKey, next.operationsByKey, changedOperationKeys);
         publishReceiptChanges(changed);
-        if (requestListeners.size > 0 && previous.operationsByKey !== next.operationsByKey) {
+        if (requestListeners.size > 0 && (previous.operationsByKey !== next.operationsByKey
+            || previous.unavailableOperationKeys !== next.unavailableOperationKeys)) {
             const deliveries = new Set<() => void>();
             for (const key of changedOperationKeys) {
                 const before = previous.operationsByKey.get(key);
                 const after = next.operationsByKey.get(key);
-                if (before?.snapshot === after?.snapshot && before?.snapshotComplete === after?.snapshotComplete) continue;
+                if (before?.snapshot === after?.snapshot && before?.snapshotComplete === after?.snapshotComplete
+                    && previous.unavailableOperationKeys.has(key) === next.unavailableOperationKeys.has(key)) continue;
                 collectRequestListeners(before, deliveries);
                 collectRequestListeners(after, deliveries);
             }

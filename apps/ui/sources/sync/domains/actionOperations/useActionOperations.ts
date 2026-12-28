@@ -116,6 +116,7 @@ export function useActionOperationByRequestId(
     requestId: string | null,
     serverId: string | null,
     accountId?: string | null,
+    options?: Readonly<{ includeUnavailable?: boolean }>,
 ) {
     const normalizedRequestId = typeof requestId === 'string' ? requestId.trim() : '';
     const normalizedServerId = typeof serverId === 'string' ? serverId.trim() : '';
@@ -130,16 +131,17 @@ export function useActionOperationByRequestId(
         }
         return actionOperationStore.subscribe(listener);
     }, [normalizedAccountId, normalizedRequestId, normalizedServerId]);
-    const read = () => (
-        normalizedRequestId
-            ? actionOperationSelectors.selectSnapshotByRequestId(
-                actionOperationStore.getSnapshot(),
-                normalizedRequestId,
-                serverId,
-                accountId,
-            )
-            : null
-    );
+    const read = () => {
+        if (!normalizedRequestId) return null;
+        const operation = actionOperationSelectors.selectSnapshotByRequestId(
+            actionOperationStore.getSnapshot(), normalizedRequestId, serverId, accountId,
+        );
+        if (options?.includeUnavailable === false && normalizedServerId && operation && actionOperationStore.isOperationUnavailable(
+            { serverId: normalizedServerId, operationId: operation.operationId },
+            { ...operation.scope, actionId: operation.actionId },
+        )) return null;
+        return operation;
+    };
     return React.useSyncExternalStore(subscribe, read, read);
 }
 

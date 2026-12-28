@@ -452,6 +452,7 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
         launchUserAttemptId,
         draftScope?.serverId ?? null,
         draftScope?.accountId ?? null,
+        { includeUnavailable: false },
     );
     const launchInCustody = Boolean(draftScope && isNewSessionDraftLaunchOperationInCustody({
         accountId: draftScope.accountId,

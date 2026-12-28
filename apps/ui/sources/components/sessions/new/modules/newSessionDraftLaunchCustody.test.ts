@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { reconcileActionOperationsOnce } from '@/sync/domains/actionOperations/actionOperationRuntime';
+import { createActionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { createActionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import {
     isNewSessionDraftLaunchInCustody,
@@ -56,6 +60,40 @@ describe('new Session draft launch state', () => {
             launchUserAttemptId: ATTEMPT_ID,
             operations: [operation({ state: 'failed', error: { errorCode: 'E', error: 'boom' } })],
         })).toBe('failed');
+    });
+
+    it('keeps a running draft launch through a partial computer list and releases it after a complete miss', async () => {
+        const store = createActionOperationStore();
+        const selectors = createActionOperationSelectors();
+        const { snapshot, serverId } = operation({ startedAt: 2 });
+        const scope = { serverId, accountId: ACCOUNT_ID, machineId: 'machine-a' };
+        store.mergeSnapshots({ serverId, snapshots: [snapshot] });
+        const waitingForPage = createDeferred<void>();
+        const lastPage = createDeferred<{ items: ActionOperationSnapshotV1[]; nextCursor: null }>();
+        const reading = reconcileActionOperationsOnce({ scope, store, list: async ({ request }) => {
+            if (!request?.cursor) return { items: [], nextCursor: 'next-page' };
+            waitingForPage.resolve();
+            return lastPage.promise;
+        } });
+        const custody = () => {
+            const params = { accountId: ACCOUNT_ID, launchUserAttemptId: ATTEMPT_ID,
+                operations: selectors.selectAll(store.getSnapshot()) };
+            return [resolveNewSessionDraftLaunchState(params), isNewSessionDraftLaunchInCustody(params)];
+        };
+        const receivedCustody: Array<ReturnType<typeof custody>> = [];
+        const unsubscribe = store.subscribeRequest({ serverId, accountId: ACCOUNT_ID, requestId: ATTEMPT_ID },
+            () => receivedCustody.push(custody()));
+        try {
+            await waitingForPage.promise;
+            expect(custody()).toEqual(['launching', true]);
+            expect(receivedCustody).toEqual([]);
+        } finally {
+            lastPage.resolve({ items: [], nextCursor: null });
+            try { await reading; } finally { unsubscribe(); }
+        }
+        expect(selectors.selectById(store.getSnapshot(), { serverId, operationId: snapshot.operationId })?.isUnavailableProjection).toBe(true);
+        expect(custody()).toEqual([null, false]);
+        expect(receivedCustody).toEqual([[null, false]]);
     });
 
     it('says nothing once the launch succeeded, while its draft custody still holds', () => {
