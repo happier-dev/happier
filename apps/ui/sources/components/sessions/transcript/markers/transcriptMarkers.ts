@@ -4,6 +4,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import type { TranscriptMarker } from '@/components/sessions/chatListItems';
@@ -63,9 +64,54 @@ function readStartSeq(turn: SessionTurnV1): number | null {
   return readSeq(turn.transcriptAnchors?.startSeqInclusive) ?? readSeq(turn.transcriptAnchors?.startUserMessageSeq);
 }
 
+/**
+ * Match answered pool continuations against adjacent turns, starting at the answer so a
+ * successful move can also resolve the usage-limit failures from preceding moves.
+ */
+export function projectRecoveredUsageLimitTurnIds(
+  turns: readonly SessionTurnV1[] | null | undefined,
+  messageIds: readonly string[],
+  getMessageById: (id: string) => Message | undefined,
+): ReadonlySet<string> | undefined {
+  const failedWithUsageLimit = (turn: SessionTurnV1) =>
+    turn.status === 'failed' && turn.lastRuntimeIssue?.source === 'usage_limit';
+  if (!turns?.some(failedWithUsageLimit)) return;
+
+  const interruptionBeforeContinuation = new Map<number, number>();
+  let lastInterruption = -1;
+  for (const id of messageIds) {
+    const message = getMessageById(id);
+    if (message?.seq === undefined) continue;
+    if (message.kind === 'user-text') {
+      if (isContinuationLocalId(message.localId)) interruptionBeforeContinuation.set(message.seq, lastInterruption);
+      else lastInterruption = message.seq;
+    } else if (isStopRecord(message) || (message.kind === 'agent-event' && readSessionStopTranscriptRecordV1(message.event))) {
+      lastInterruption = message.seq;
+    }
+  }
+
+  const ordered = [...turns].sort((a, b) => a.startedAt - b.startedAt || (readStartSeq(a) ?? 0) - (readStartSeq(b) ?? 0));
+  const recovered = new Set<string>();
+  for (let i = ordered.length - 2; i >= 0; i--) {
+    const failed = ordered[i]!;
+    const next = ordered[i + 1]!;
+    if (!failedWithUsageLimit(failed) || failed.rollback?.state === 'rolled_back' || next.rollback?.state === 'rolled_back') continue;
+    const anchors = next.transcriptAnchors;
+    const answered = next.status === 'completed' && anchors?.finalAssistantMessageSeq != null;
+    if (!answered && !recovered.has(next.turnId)) continue;
+    const start = anchors?.startUserMessageSeq;
+    const end = failed.transcriptAnchors?.endSeqInclusive;
+    if (start === undefined || end == null || end >= start || anchors?.userMessageSeqs?.some(seq => seq !== start)) continue;
+    const interruption = interruptionBeforeContinuation.get(start);
+    if (interruption !== undefined && interruption < end) recovered.add(failed.turnId);
+  }
+  return recovered.size ? recovered : undefined;
+}
+
 /** The Session's settled turns as turn-end facts, oldest end first. */
 export function projectTranscriptTurnEnds(
   turns: readonly SessionTurnV1[] | null | undefined,
+  recoveredTurnIds?: ReadonlySet<string>,
 ): readonly TranscriptTurnEndFact[] {
   if (!turns || turns.length === 0) return EMPTY_TURN_ENDS;
   type TurnEnd = Omit<TranscriptTurnEndFact, 'nextTurnStartSeq' | 'endSeq'> & { nextTurnStartSeq: number | null; endSeq: number | null };
@@ -76,6 +122,7 @@ export function projectTranscriptTurnEnds(
     const startSeq = readStartSeq(turn);
     const startAnchor: (typeof orderedAnchors)[number] | null = startSeq === null ? null : { seq: startSeq };
     if (startAnchor) orderedAnchors.push(startAnchor);
+    if (recoveredTurnIds?.has(turn.turnId)) continue;
     const outcome =
       turn.status === 'completed'
         ? 'worked'

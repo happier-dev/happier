@@ -5,6 +5,8 @@ import { storage, useActiveServerAccountScope, useForkedTranscriptSnapshot } fro
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import { refreshWorkflowRunSummaries } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
+import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { buildForkAwareMessageDescriptors } from '@/components/sessions/transcript/forkContext/buildForkAwareMessageDescriptors';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -12,7 +14,13 @@ import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { collapseVoiceContinuationRuns } from '@/voice/transcript/collapseVoiceContinuationRuns';
 import { isMessageRolledBack, readSessionRollbackRangesV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 
-export function useTranscriptRootMessages(sessionId: string, options?: Readonly<{ liveText?: boolean }>) {
+import { projectRecoveredUsageLimitTurnIds, projectTranscriptTurnEnds } from '../markers/transcriptMarkers';
+
+export function useTranscriptRootMessages(sessionId: string, options?: Readonly<{
+    liveText?: boolean;
+    turns?: readonly SessionTurnV1[] | null;
+}>) {
+    const storedTurns = options?.turns;
     const source = useSessionTranscriptSource();
     const scope = useActiveServerAccountScope(source.kind === 'app' ? source.serverId ?? undefined : null);
     // Fork ancestry is an app-owned cross-session projection, never a snapshot fallback.
@@ -68,7 +76,7 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
     }, [forkAwareMessageDescriptors, childMessagesById]);
     // A run of Voice continuation notes is one event line; a text update that collapses nothing new keeps the list's identity.
     const collapsedIdsRef = React.useRef<readonly string[] | undefined>(undefined);
-    const messageIdsOldestFirst = React.useMemo(() => {
+    const baseMessageIds = React.useMemo(() => {
         const activeIds = rollbackRanges.length === 0 && !fork?.segments.some(segment => segment.rollbackRanges)
             ? sourceMessageIdsOldestFirst
             : sourceMessageIdsOldestFirst.filter(id => {
@@ -81,6 +89,25 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
         collapsedIdsRef.current = collapsed;
         return collapsed as string[];
     }, [sourceMessageIdsOldestFirst, messagesById, fork, forkAwareMessageDescriptors, rollbackRanges]);
+
+    const forkMetadata = forkAwareMessageDescriptors?.metadataByMessageId;
+    const recoveredTurnIds = React.useMemo(
+        () => projectRecoveredUsageLimitTurnIds(storedTurns, baseMessageIds,
+            id => forkMetadata?.[id]?.isReadOnlyContext ? undefined : messagesById[id]),
+        [storedTurns, baseMessageIds, messagesById, forkMetadata],
+    );
+    const messageIdsOldestFirst = React.useMemo(() => {
+        if (!recoveredTurnIds) return baseMessageIds;
+        const recoveredDiagnostics = new Set([...recoveredTurnIds].map(runtimeFailureDiagnosticLocalId));
+        return baseMessageIds.filter(id => {
+            const localId = messagesById[id]?.localId;
+            return !localId || !recoveredDiagnostics.has(localId) || forkMetadata?.[id]?.isReadOnlyContext;
+        });
+    }, [recoveredTurnIds, baseMessageIds, messagesById, forkMetadata]);
+    const turnEnds = React.useMemo(
+        () => projectTranscriptTurnEnds(storedTurns, recoveredTurnIds),
+        [storedTurns, recoveredTurnIds],
+    );
 
     React.useEffect(() => {
         if (source.kind !== 'app') return;
@@ -118,6 +145,7 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
         forkAwareMessageDescriptors,
         forkedTranscriptEnabled,
         isLoaded,
+        turnEnds,
         messageIdsOldestFirst,
         messagesById,
     };

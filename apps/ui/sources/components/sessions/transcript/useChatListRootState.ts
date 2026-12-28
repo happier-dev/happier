@@ -30,7 +30,6 @@ import { useTranscriptRootDerivedItems } from '@/components/sessions/transcript/
 import { normalizeTranscriptTurnToolCallsGroupStrategy } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import { useTranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/useTranscriptPlanSteps';
 import { useTranscriptMarkerInputs } from '@/components/sessions/transcript/markers/useTranscriptMarkerInputs';
-import { projectTranscriptTurnEnds } from '@/components/sessions/transcript/markers/transcriptMarkers';
 import { useTranscriptRootNavigationState } from '@/components/sessions/transcript/navigation/useTranscriptRootNavigationState';
 import { useTranscriptRootPendingRequests } from '@/components/sessions/transcript/items/useTranscriptRootPendingRequests';
 import { useTranscriptRootRollbackActions } from '@/components/sessions/transcript/items/useTranscriptRootRollbackActions';
@@ -123,9 +122,10 @@ export function useChatListRootState(props: ChatListProps) {
         forkAwareMessageDescriptors,
         forkedTranscriptEnabled,
         isLoaded,
+        turnEnds,
         messageIdsOldestFirst,
         messagesById,
-    } = useTranscriptRootMessages(props.session.id);
+    } = useTranscriptRootMessages(props.session.id, { turns: props.session.sessionTurns?.turns });
     const { messages: pendingMessages, discarded: discardedPendingMessages } = useSessionPendingMessages(props.session.id);
     const sessionServerId = usePreferredServerIdForSession({
         serverId: props.session.serverId,
@@ -144,8 +144,6 @@ export function useChatListRootState(props: ChatListProps) {
     const toolViewTimelineChromeMode = transcriptSessionCommon.toolChrome.toolViewTimelineChromeMode;
 
     const activeServerAccountScope = useActiveServerAccountScope();
-    const sessionTurns = props.session.sessionTurns?.turns;
-    const turnEnds = React.useMemo(() => projectTranscriptTurnEnds(sessionTurns), [sessionTurns]);
     const {
         sessionMessagePins,
         setRailHistoryDemand,

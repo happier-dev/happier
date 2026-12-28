@@ -23,7 +23,7 @@ import type { Message } from "@happier-dev/session-core/messages";
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
-import { projectTranscriptTurnEnds, type TranscriptTurnEndFact } from '../markers/transcriptMarkers';
+import type { TranscriptTurnEndFact } from '../markers/transcriptMarkers';
 import type { ForkAwareMessageDescriptors } from '../forkContext/buildForkAwareMessageDescriptors';
 
 export type TranscriptNavigationServerAccountScope = Readonly<{
@@ -252,16 +252,16 @@ const useNoSessionTurns = () => null;
  * itself is not mounted (the mobile right-panel route) or is frozen behind it.
  */
 export function useSessionTranscriptNavigationEntries(sessionId: string): SessionTranscriptNavigationEntriesResult {
+    const useSessionTurns = useSessionTranscriptSource().useSessionTurns ?? useNoSessionTurns;
+    const turns = useSessionTurns();
     const {
         forkAwareMessageDescriptors,
         forkedTranscriptEnabled,
         isLoaded,
+        turnEnds,
         messageIdsOldestFirst,
         messagesById,
-    } = useTranscriptRootMessages(sessionId, { liveText: true });
-    const useSessionTurns = useSessionTranscriptSource().useSessionTurns ?? useNoSessionTurns;
-    const turns = useSessionTurns();
-    const turnEnds = React.useMemo(() => projectTranscriptTurnEnds(turns), [turns]);
+    } = useTranscriptRootMessages(sessionId, { liveText: true, turns });
     const activeServerAccountScope = useActiveServerAccountScope();
     const state = useSessionTranscriptNavigationEntriesFromMessages({
         activeServerAccountScope,

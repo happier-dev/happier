@@ -8,6 +8,8 @@ import {
   SessionOwnerMetadataV1Schema,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { runtimeFailureDiagnosticLocalId, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { CONTINUATION_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import {
@@ -208,6 +210,79 @@ const messages = [
   agentText(4, 'Starting on attachments.'),
 ];
 
+type PoolScenario =
+  | 'answered continuation' | 'reopened continuation' | 'older page' | 'successive moves'
+  | 'unfinished continuation' | 'completed without a reply' | 'unrelated answer' | 'intervening message' | 'intervening Stop';
+function spentKeyRecovery(scenario: PoolScenario) {
+  const settled = scenario !== 'unfinished continuation';
+  const answered = settled && scenario !== 'completed without a reply';
+  const chained = scenario === 'successive moves';
+  const issue = {
+    v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+    code: 'usage_limit', occurredAt: T0 + 72_000,
+    failureCause: { phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'billing_error' },
+  } satisfies SessionRuntimeIssueV1;
+  const diagnostic = (seq: number, turnId: string): SessionMessageV1 => ({
+    ...wireMessage(seq, { role: 'agent', content: { type: 'acp', agentId: 'codex', data: {
+      type: 'message', message: 'Usage limit reached.',
+    } }, meta: { source: 'runtime', runtimeIssueV1: issue } }),
+    localId: runtimeFailureDiagnosticLocalId(turnId),
+  });
+  const failureMarker = (seq: number, turnId: string): SessionMessageV1 => wireMessage(seq, {
+    role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'turn_failed', id: turnId } },
+  });
+  const switchKey = (seq: number) => wireMessage(seq, {
+    role: 'agent', content: { type: 'event', id: `key-switch-${seq}`, data: {
+      type: 'connected-service-account-switch', serviceId: 'happier.voice.openai/openai', groupId: 'pool',
+      fromProfileId: 'spent', toProfileId: 'backup', reason: 'usage_limit', mode: 'restart_resume',
+    } },
+  });
+  const prompt = (seq: number): SessionMessageV1 => ({
+    ...userText(seq, 'Continue where you left off'),
+    localId: `${CONTINUATION_LOCAL_ID_PREFIX}pool-fixture-${seq}`,
+  });
+  const gap = scenario === 'intervening message' ? [userText(5, 'Wait, use a different file.')]
+    : scenario === 'intervening Stop' ? [wireMessage(5, {
+      role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'turn_cancelled', id: 'stopped', cause: 'user' } },
+    })] : [];
+  const start = 5 + gap.length;
+  const answerStart = chained ? 9 : start;
+  const recoveryMessages = [
+    messages[0]!, diagnostic(2, 'turn-a'), failureMarker(3, 'turn-a'), switchKey(4), ...gap,
+    scenario === 'unrelated answer' ? userText(start, 'A separate request') : prompt(start),
+    ...(chained ? [diagnostic(6, 'turn-b'), failureMarker(7, 'turn-b'), switchKey(8), prompt(answerStart)] : []),
+    ...(answered ? [agentText(answerStart + 1, 'The requested work is done.')] : []),
+  ];
+  const failed = (turnId: string, startSeq: number) => ({
+    ...projection.turns[0]!, turnId, status: 'failed', lastRuntimeIssue: issue,
+    startedAt: T0 + startSeq * 100_000,
+    terminalAt: T0 + startSeq * 100_000 + 72_000,
+    updatedAt: T0 + startSeq * 100_000 + 72_000,
+    transcriptAnchors: { startSeqInclusive: startSeq, startUserMessageSeq: startSeq, userMessageSeqs: [startSeq], endSeqInclusive: startSeq + 2 },
+  });
+  const latestTurnId = chained ? 'turn-c' : 'turn-b';
+  const turns = SessionTurnsProjectionV1Schema.parse({
+    ...projection, latestTurnId,
+    // Home can deliver turns in an order other than transcript order.
+    turns: [
+      {
+        ...projection.turns[1]!, turnId: latestTurnId, status: settled ? 'completed' : 'in_progress',
+        startedAt: T0 + answerStart * 100_000,
+        terminalAt: settled ? T0 + answerStart * 100_000 + 40_000 : undefined,
+        updatedAt: T0 + answerStart * 100_000 + 40_000,
+        transcriptAnchors: {
+          startSeqInclusive: answerStart, startUserMessageSeq: answerStart, userMessageSeqs: [answerStart],
+          endSeqInclusive: answered ? answerStart + 1 : null,
+          finalAssistantMessageSeq: answered ? answerStart + 1 : null,
+        },
+      },
+      failed('turn-a', 1),
+      ...(chained ? [failed('turn-b', start)] : []),
+    ],
+  });
+  return { turns, recoveryMessages };
+}
+
 type Row = Readonly<{
   kind: string;
   id: string;
@@ -222,7 +297,13 @@ function rowShape(data: readonly Row[] | undefined): string[] {
 afterEach(standardCleanup);
 
 describe('Session open → settled turns and read cursor → transcript markers', () => {
-  it.each([
+  const cases: Array<{
+    showTurnDuration: boolean | undefined;
+    turnsAtOpen: boolean;
+    cutOff: boolean;
+    disconnected?: boolean;
+    poolScenario?: PoolScenario;
+  }> = [
     { showTurnDuration: true, turnsAtOpen: true, cutOff: false },
     // Never chosen: the Account default draws the lines.
     { showTurnDuration: undefined, turnsAtOpen: true, cutOff: false },
@@ -233,11 +314,18 @@ describe('Session open → settled turns and read cursor → transcript markers'
     { showTurnDuration: false, turnsAtOpen: true, cutOff: true },
     { showTurnDuration: true, turnsAtOpen: false, cutOff: true },
     { showTurnDuration: false, turnsAtOpen: true, cutOff: true, disconnected: true },
-  ])(
-    'places New at the opened read cursor and each settled turn line (show duration: $showTurnDuration, turns at open: $turnsAtOpen, answer cut off: $cutOff, cloud disconnected: $disconnected)',
-    async ({ showTurnDuration, turnsAtOpen, cutOff, disconnected }) => {
-      const turns = cutOff ? withInterruptedTurn(disconnected
-        ? SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE : SESSION_HOST_LOST_TURN_ISSUE_CODE) : projection;
+    ...([
+      'answered continuation', 'reopened continuation', 'older page', 'successive moves',
+      'unfinished continuation', 'completed without a reply', 'unrelated answer', 'intervening message', 'intervening Stop',
+    ] satisfies PoolScenario[])
+      .map(poolScenario => ({ showTurnDuration: true, turnsAtOpen: true, cutOff: false, disconnected: false, poolScenario })),
+  ];
+  it.each(cases)(
+    'places New at the opened read cursor and each settled turn line (show duration: $showTurnDuration, turns at open: $turnsAtOpen, answer cut off: $cutOff, cloud disconnected: $disconnected, pool: $poolScenario)',
+    async ({ showTurnDuration, turnsAtOpen, cutOff, disconnected, poolScenario }) => {
+      const pool = poolScenario ? spentKeyRecovery(poolScenario) : null;
+      const turns = pool?.turns ?? (cutOff ? withInterruptedTurn(disconnected
+        ? SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE : SESSION_HOST_LOST_TURN_ISSUE_CODE) : projection);
       resetChatListHarness({ platformOs: 'web' });
       const locks = installWebLockManagerMock();
       let connection:
@@ -250,11 +338,21 @@ describe('Session open → settled turns and read cursor → transcript markers'
         locks.restore();
       });
       const http = createHomeHubArtifactHttpBoundary('reader');
+      let turnReads = 0;
+      const olderPage = poolScenario === 'older page';
+      const allMessages = pool?.recoveryMessages ?? messages;
+      const sessionRecord = pool ? {
+        ...wireSession(sessionId),
+        seq: allMessages.at(-1)!.seq,
+        latestTurnId: turns.latestTurnId,
+        latestTurnStatus: turns.turns.find(turn => turn.turnId === turns.latestTurnId)?.status,
+      } : wireSession(sessionId);
       connection = await restoreServerAccountForTest({
         serverUrl: 'https://turn-end.test',
         accountId: 'reader',
         request: createSessionReadBatchFetchBoundary(async (input, init) => {
-          const path = new URL(String(input)).pathname;
+          const url = new URL(String(input));
+          const path = url.pathname;
           if (path === '/v2/session-organization')
             return Response.json(
               SessionOrganizationSnapshotResponseSchema.parse({
@@ -273,23 +371,33 @@ describe('Session open → settled turns and read cursor → transcript markers'
             );
           if (path === '/v2/sessions' || path === '/v2/sessions/active')
             return Response.json({
-              sessions: [wireSession(sessionId)],
+              sessions: [sessionRecord],
               hasNext: false,
               nextCursor: null,
             });
           if (path === `/v2/sessions/${sessionId}`)
-            return Response.json({ session: wireSession(sessionId) });
+            return Response.json({ session: sessionRecord });
           if (path === '/v2/sessions/metadata-upgrades')
             return Response.json({ sessionIds: [] });
-          if (path === `/v1/sessions/${sessionId}/turns`)
+          if (path === `/v1/sessions/${sessionId}/turns`) {
+            turnReads += 1;
             return Response.json(turns);
-          if (path === `/v1/sessions/${sessionId}/messages`)
+          }
+          if (path === `/v1/sessions/${sessionId}/messages`) {
+            const before = url.searchParams.get('beforeSeq');
+            const after = url.searchParams.get('afterSeq');
+            const nextBeforeSeq = !olderPage || after !== null ? null : before === null ? 6 : Number(before) === 6 ? 4 : null;
+            const page = !olderPage ? allMessages : allMessages.filter(message =>
+              (nextBeforeSeq === null || message.seq >= nextBeforeSeq)
+              && (before === null || message.seq < Number(before))
+              && (after === null || message.seq > Number(after)));
             return Response.json({
-              messages,
-              hasMore: false,
-              nextBeforeSeq: null,
+              messages: page,
+              hasMore: nextBeforeSeq !== null,
+              nextBeforeSeq,
               nextAfterSeq: null,
             });
+          }
           return http.request(input, init);
         }),
       });
@@ -345,6 +453,51 @@ describe('Session open → settled turns and read cursor → transcript markers'
       });
       await flushHookEffects({ cycles: 40 });
       expect(storage.getState().sessions[sessionId]?.sessionTurns).toEqual(turns);
+
+      if (poolScenario) {
+        let rendered = screen;
+        if (poolScenario === 'reopened continuation') {
+          const readsAtFirstOpen = turnReads;
+          await screen.unmount();
+          await sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            serverId, includeTurnsProjection: true, forceRefresh: true,
+          });
+          rendered = await renderScreen(<OpenTranscript />);
+          await flushHookEffects({ cycles: 40 });
+          expect(turnReads).toBeGreaterThan(readsAtFirstOpen);
+        }
+        const stoppedTurn = () => rowShape(chatListHarnessState.legendListProps?.data as readonly Row[] | undefined)
+          .includes('marker:transcript-marker:turn-end:turn-a');
+        if (olderPage) {
+          expect(rendered.getTextContent()).not.toContain('Continue where you left off');
+          await act(async () => { await sync.loadOlderMessages(sessionId); });
+          await flushHookEffects({ cycles: 40 });
+          expect(rendered.getTextContent()).toContain('Continue where you left off');
+          expect(rendered.getTextContent()).not.toContain('Make composer drafts persist per session.');
+          expect(stoppedTurn()).toBe(false);
+          await act(async () => { await sync.loadOlderMessages(sessionId); });
+          await flushHookEffects({ cycles: 40 });
+          expect(rendered.getTextContent()).toContain('Make composer drafts persist per session.');
+        }
+        expect(rendered.findAllHostsByTestId('transcript-event-connected-service-account-switch'))
+          .toHaveLength(poolScenario === 'successive moves' ? 2 : 1);
+        const text = rendered.getTextContent();
+        if (poolScenario !== 'unrelated answer') expect(text).toContain('Continue where you left off');
+        if (poolScenario !== 'unfinished continuation' && poolScenario !== 'completed without a reply') {
+          expect(text).toContain('The requested work is done.');
+        }
+        const recovered = poolScenario === 'answered continuation' || poolScenario === 'reopened continuation'
+          || olderPage || poolScenario === 'successive moves';
+        if (recovered) {
+          expect(text).not.toContain('session.runtimeFailure.providerCreditExhausted');
+          expect(stoppedTurn()).toBe(false);
+          expect(rendered.findAllHostsByTestId('transcript-turn-failure-edit')).toHaveLength(0);
+        } else {
+          expect(text).toContain('session.runtimeFailure.providerCreditExhausted');
+          expect(rendered.findAllHostsByTestId('transcript-turn-failure-edit')).toHaveLength(1);
+        }
+        return;
+      }
 
       const rows = rowShape(
         chatListHarnessState.legendListProps?.data as
