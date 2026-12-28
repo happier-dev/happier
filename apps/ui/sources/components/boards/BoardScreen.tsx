@@ -677,6 +677,9 @@ const styles = StyleSheet.create((theme) => ({
     },
     actions: {
         flexDirection: 'row',
+        // A pane too narrow for one line of controls (a side list open beside it) gives them a second one.
+        flexWrap: 'wrap',
+        maxWidth: '100%',
         alignItems: 'center',
         gap: theme.space.s8,
     },
