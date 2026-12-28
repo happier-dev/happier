@@ -6494,8 +6494,8 @@ function deferActionPort<T>(create: () => T): () => T {
         ? current.metadata : null;
       const machineId = input.machineId?.trim() || metadata?.machineId;
       const directory = readWorkspacePathSpellingV1(input.directory) ?? readWorkspacePathSpellingV1(metadata?.path);
-      if (!machineId || !input.agentId) return { ok: false, items: [], preview: null };
-      const { projectSpawnMcpServersPreviewInventory } = await import('@happier-dev/session-core/state');
+      const { projectSpawnMcpServersPreviewInventory, refuseSpawnMcpServersPreview } = await import('@happier-dev/session-core/state');
+      if (!machineId || !input.agentId) return refuseSpawnMcpServersPreview(machineId ? 'agent' : 'machine');
       const result = await actionMachineRpc({
         machineId, serverId: accountContext?.serverId ?? context?.serverId, accountId: accountContext?.accountId,
         method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, operationTimeoutMs: null, signal: context?.signal,

@@ -1,5 +1,11 @@
 import { DaemonMcpServersPreviewResponseSchema, readPendingProjectMcpPreviewFailureV1 } from '@happier-dev/protocol/mcp/servers/previewV1';
 
+/** Nothing was asked: a preview needs a computer and an Agent, and must not look like an empty list. */
+export function refuseSpawnMcpServersPreview(missing: 'machine' | 'agent') {
+  const errorCode = missing === 'machine' ? 'machine_not_selected' : 'invalid_selection';
+  return { ok: false, errorCode, error: errorCode, items: [], preview: null } as const;
+}
+
 /** Released Action presentation is a projection of the canonical machine producer. */
 export function projectSpawnMcpServersPreviewInventory(raw: unknown, limit?: number) {
   const preview = DaemonMcpServersPreviewResponseSchema.parse(raw);

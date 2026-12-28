@@ -162,3 +162,18 @@ it.each([
     ]);
     expect(results).toMatchObject([direct, options]);
 });
+
+it('asks for a Machine when neither the MCP preview nor a Session names one', async () => {
+    const serverId = await homes.addHome({ name: 'Preview Home', serverUrl: 'https://preview-target.test',
+        accountId: 'reader', currentAccount: true, accountEncryptionMode: 'plain' });
+    network.respond(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, { ok: true, builtIn: [], managed: [], detected: [] });
+    const executor = createDefaultActionExecutor();
+    const context = { surface: 'ui', serverId, expectedAccountId: 'reader' } as const;
+    const input = { agentId: 'codex', directory: '/workspace' };
+    const calls = network.requests.length;
+    expect(await Promise.all([
+        executor.execute('sessions.spawn.mcp_servers.preview', input, context),
+        executor.execute('action.options.resolve', { optionsSourceId: 'sessions.spawn.mcp_servers.preview', draftInput: input }, context),
+    ])).toMatchObject([{ ok: false, errorCode: 'machine_not_selected' }, { ok: false, errorCode: 'machine_not_selected' }]);
+    expect(network.requests).toHaveLength(calls);
+});

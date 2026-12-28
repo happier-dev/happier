@@ -1147,8 +1147,9 @@ export function createCliActionInventoryDeps(params: Readonly<{
       const directory = readWorkspacePathSpellingV1(args.directory)
         || await readCurrentSessionValue('path')
         || sessionWorkingDirectory();
-      if (!params.callMachineAction || !machineId || !agentId) return { ok: false, items: [], preview: null };
-      const { projectSpawnMcpServersPreviewInventory } = await import("@happier-dev/session-core/state");
+      if (!params.callMachineAction) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:sessions.spawn.mcp_servers.preview', items: [], preview: null };
+      const { projectSpawnMcpServersPreviewInventory, refuseSpawnMcpServersPreview } = await import("@happier-dev/session-core/state");
+      if (!machineId || !agentId) return refuseSpawnMcpServersPreview(machineId ? 'agent' : 'machine');
       return projectSpawnMcpServersPreviewInventory(await params.callMachineAction({ machineId, serverId: context?.serverId ?? params.serverId,
         method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, request: { machineId, directory, agentId,
           ...((args as { selection?: unknown }).selection !== undefined ? { selection: args.selection } : {}) },

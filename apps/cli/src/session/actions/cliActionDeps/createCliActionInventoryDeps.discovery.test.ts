@@ -88,6 +88,26 @@ describe('native Action configuration discovery', () => {
     expect(results).toMatchObject([direct, options]);
   });
 
+  it('asks for a Machine when neither the preview nor a Session names one', async () => {
+    const machineIds: string[] = [];
+    const run = async (rawSession: { machineId: string } | null) => {
+      const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null, rawSession,
+        callMachineAction: async input => { machineIds.push(input.machineId); return { ok: true, builtIn: [], managed: [], detected: [] }; },
+      });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...inventory });
+      const context = { surface: 'cli', authority: 'present_user' } as const;
+      const input = { agentId: 'codex', directory: '/repo' };
+      return await Promise.all([
+        executor.execute('sessions.spawn.mcp_servers.preview', input, context),
+        executor.execute('action.options.resolve', { optionsSourceId: 'sessions.spawn.mcp_servers.preview', draftInput: input }, context),
+      ]);
+    };
+    expect(await run(null)).toMatchObject([{ ok: false, errorCode: 'machine_not_selected' }, { ok: false, errorCode: 'machine_not_selected' }]);
+    expect(machineIds).toEqual([]);
+    expect(await run({ machineId: 'worker' })).toMatchObject([{ ok: true, result: { ok: true, items: [] } }, { ok: true, result: { options: [] } }]);
+    expect(machineIds).toEqual(['worker', 'worker']);
+  });
+
   it('keeps complete Machine model discovery and honors a deliberate 201-row projection', async () => {
     const agentId = 'acme.discovery/assistant';
     const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null,
