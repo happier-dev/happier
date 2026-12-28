@@ -128,6 +128,11 @@ it.each([
   }
 });
 
+it.each([{}, { nextCursor: 'more' }])('shows a discovered Railway database on a result page %j', pagination => {
+  expect(managedDataResultRows({ databases: [{ id: 'database-one', name: 'Orders' }], ...pagination }, 'Railway'))
+    .toMatchObject([{ title: 'Orders' }]);
+});
+
 it('reads a provider answer as rows instead of its raw data', () => {
   expect(managedDataResultRows({ projects: [{ providerProjectId: 'fragrant-frost', name: 'shop', regionId: 'aws-eu-central-1' }], unavailableProjectIds: [] }, 'Neon'))
     .toEqual([{ title: 'shop', detail: 'aws-eu-central-1' }]);

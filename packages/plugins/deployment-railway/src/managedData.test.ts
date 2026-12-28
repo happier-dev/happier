@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
+import type { ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
+import { connectedAccountRuntime } from '../../machine-railway/src/account.js';
 import * as entry from './index.js';
 
 const credentialRef = { service: { pluginId: 'happier.machine.railway', localId: 'railway-account' }, accountId: 'connected' };
@@ -17,7 +19,11 @@ function preparation(localId: string) {
     providerAccountId: 'connected', providerEnvironment: { kind: 'native', selection: {} } };
 }
 
-async function host(...replies: readonly unknown[]) {
+function host(...replies: readonly unknown[]) {
+  return hostWithAccount('token', replies);
+}
+
+async function hostWithAccount(modeId: 'oauth' | 'token', replies: readonly unknown[]) {
   const calls: { query: string; variables: Record<string, unknown> }[] = [];
   const http = createPluginHttpFixture({ async request(request: HttpRequest) {
     expect(request.credentialBinding).toMatchObject({ kind: 'connectedAccountPurpose', purpose: 'cloud-api' });
@@ -27,7 +33,24 @@ async function host(...replies: readonly unknown[]) {
     expect(reply).toBeDefined();
     return { status: 200, body: new TextEncoder().encode(JSON.stringify(reply)), headers: {} };
   } });
-  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  const unavailable = (): never => { throw new Error('Unexpected Connected Account operation'); };
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http, connectedAccounts: {
+    requestSelection: unavailable, listAccounts: unavailable, materializeListedAccount: unavailable, watch: unavailable,
+    async getBinding(purpose) {
+      return { purpose, service: credentialRef.service, account: credentialRef,
+        target: { kind: 'account', displayName: 'Orders' } };
+    },
+    materialize(_purpose, request, options) {
+      // The host supplies the saved Connected Account configuration to the actual materializer.
+      const context = {
+        signal: new AbortController().signal,
+        configuration: { target: { modeId }, values: modeId === 'oauth' ? {
+          workspaceId: selection.workspaceId, projectId: selection.providerAccountId, environmentId: selection.railwayEnvironmentId,
+        } : {} },
+      } as ConnectedAccountReadContext;
+      return connectedAccountRuntime.materialize(request, context, options);
+    },
+  } } });
   return { calls, kit, invoke(localId: string, operands: Record<string, string>) {
     return kit.invokeAction(localId, { ...preparation(localId), ...operands });
   } };
@@ -51,10 +74,24 @@ describe('activated Railway managed database actions', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('does not replay a paid creation after losing the write response', async () => {
+  it('returns a definite refusal after Railway rejects creation with no data', async () => {
     const h = await host({ data: { template: { id: 'pg-template', serializedConfig: 'opaque-config' },
       environment: { id: 'production', projectId: 'project-one' }, project: { id: 'project-one', workspaceId: 'workspace-one' } } },
-      new TypeError('private response'));
+      { errors: [{ message: 'Not Authorized', extensions: { code: 'INTERNAL_SERVER_ERROR' } }] });
+    try {
+      await expect(h.invoke('postgresql-provision', selection)).rejects.toMatchObject({ code: 'railway_graphql_access_denied' });
+      expect(h.calls).toHaveLength(2);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it.each([
+    ['a lost reply', new TypeError('private response')],
+    ['a partial reply', { data: { templateDeployV2: null },
+      errors: [{ message: 'Not Authorized', extensions: { code: 'FORBIDDEN' } }] }],
+  ])('does not replay a paid creation after %s', async (_label, reply) => {
+    const h = await host({ data: { template: { id: 'pg-template', serializedConfig: 'opaque-config' },
+      environment: { id: 'production', projectId: 'project-one' }, project: { id: 'project-one', workspaceId: 'workspace-one' } } },
+      reply);
     try {
       await expect(h.invoke('postgresql-provision', selection)).resolves.toMatchObject({ status: 'outcome_unknown', ...selection });
       expect(h.calls).toHaveLength(2);
@@ -77,6 +114,37 @@ describe('activated Railway managed database actions', () => {
       expect(h.calls).toHaveLength(1);
       expect(h.calls[0]?.query).toContain('externalWorkspaces');
       expect(h.calls[0]?.query).not.toContain('projects');
+    } finally { await h.kit.dispose(); }
+  });
+
+  it.each(['postgresql-options', 'mysql-options'])('offers the OAuth project only in its saved workspace through %s', async action => {
+    const h = await hostWithAccount('oauth', []);
+    const inputs = { credentialRef, credentialPrincipal: preparation(action).credentialPrincipal, fieldPath: 'providerAccountId' };
+    try {
+      await expect(h.kit.invokeAction(action, { ...inputs, workspaceId: selection.workspaceId }))
+        .resolves.toEqual({ options: [{ value: selection.providerAccountId, label: 'Orders' }] });
+      await expect(h.kit.invokeAction(action, { ...inputs, workspaceId: 'workspace-two' }))
+        .resolves.toEqual({ options: [] });
+      expect(h.calls).toHaveLength(0);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('continues reading projects from the selected workspace for a token account', async () => {
+    const projectPage = (id: string, name: string, endCursor: string | null) => ({ data: { projects: {
+      edges: [{ node: { id, name } }], pageInfo: { hasNextPage: endCursor !== null, endCursor },
+    } } });
+    const h = await host(projectPage('project-one', 'Orders', 'more'), projectPage('project-two', 'Inventory', null));
+    const action = 'postgresql-options';
+    const inputs = { credentialRef, credentialPrincipal: preparation(action).credentialPrincipal,
+      fieldPath: 'providerAccountId', workspaceId: 'workspace-two' };
+    try {
+      const first = await h.kit.invokeAction(action, inputs);
+      expect(first).toEqual({ options: [{ value: 'project-one', label: 'Orders' }], nextCursor: 'more' });
+      await expect(h.kit.invokeAction(action, { ...inputs, cursor: 'more' }))
+        .resolves.toEqual({ options: [{ value: 'project-two', label: 'Inventory' }] });
+      expect(h.calls.map(call => call.variables)).toEqual([
+        { workspaceId: 'workspace-two', after: null }, { workspaceId: 'workspace-two', after: 'more' },
+      ]);
     } finally { await h.kit.dispose(); }
   });
 
@@ -164,17 +232,32 @@ describe('adopted Railway database removal', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('keeps the Railway DELETE cause when the exact database is still present', async () => {
+  it('returns a definite refusal after Railway rejects deletion with no data', async () => {
+    const h = await host(noVolumes, { data: null, errors: [{ message: 'Not Authorized' }] });
+    try {
+      const { providerAccountId: _account, ...prepared } = preparation(action);
+      await expect(h.kit.invokeAction(action, { ...prepared, ...linkedScope, targetLinkId: 'data-link',
+        expectedTargetLinkRevision: 1 })).rejects.toMatchObject({ code: 'railway_graphql_access_denied' });
+      expect(h.calls).toHaveLength(2);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it.each([
+    ['a vendor failure', { errors: [{ message: 'Internal Server Error', extensions: { code: 'INTERNAL_SERVER_ERROR' } }] },
+      { errorCode: 'railway_graphql_unavailable', httpStatus: 200, nativeErrorCode: 'INTERNAL_SERVER_ERROR' }],
+    ['a partial reply', { data: { serviceDelete: null }, errors: [{ message: 'Not Authorized', extensions: { code: 'FORBIDDEN' } }] },
+      { errorCode: 'railway_graphql_unavailable', httpStatus: 200, nativeErrorCode: 'FORBIDDEN' }],
+    ['a lost reply', new TypeError('private response'), { errorCode: 'railway_unavailable' }],
+  ])('keeps the Railway DELETE cause when the database is still present after %s', async (_label, reply, cause) => {
     const present = { data: { environment: { id: 'production', projectId: 'project-one',
       serviceInstances: { edges: [{ node: databaseService }], pageInfo: { endCursor: null, hasNextPage: false } } } } };
-    const h = await host(noVolumes, { errors: [{ extensions: { code: 'INTERNAL_SERVER_ERROR' } }] }, present);
+    const h = await host(noVolumes, reply, present);
     try {
       const { providerAccountId: _account, ...prepared } = preparation(action);
       await expect(h.kit.invokeAction(action, { ...prepared, ...linkedScope, targetLinkId: 'data-link',
         expectedTargetLinkRevision: 1 })).rejects.toMatchObject({
         code: 'outcome_unknown',
-        data: { failureCause: { phase: 'deployment.railway.data.delete', errorCode: 'railway_graphql_unavailable',
-          httpStatus: 200, nativeErrorCode: 'INTERNAL_SERVER_ERROR' } },
+        data: { failureCause: { phase: 'deployment.railway.data.delete', ...cause } },
       });
       expect(h.calls.map(call => call.variables)).toEqual([
         { projectId: 'project-one', after: null },

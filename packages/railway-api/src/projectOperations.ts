@@ -11,6 +11,7 @@ import {
 import { createRailwayGraphqlClient, NativeError } from './transport.js';
 
 export const RAILWAY_PROJECT_KEY = 'RAILWAY_PROJECT_ID';
+export const RAILWAY_WORKSPACE_KEY = 'RAILWAY_WORKSPACE_ID';
 
 const open = { policy: 'additive-open/drop' } as const;
 const text = defineProtocolString({ minLength: 1 });

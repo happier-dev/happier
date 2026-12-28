@@ -80,7 +80,7 @@ export async function connectionReference(engine: Engine, databaseSelection: Ser
 }
 
 function writeRefused(error: unknown): boolean {
-  return error instanceof RailwayNativeError && isMachineProvisionerCreateRefusal(error.status)
+  return error instanceof RailwayNativeError && (error.isGraphqlRefusal || isMachineProvisionerCreateRefusal(error.status))
     || isPluginError(error) && (error.code === 'credential_unavailable' || error.code === 'deployment_access_denied');
 }
 

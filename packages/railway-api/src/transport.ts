@@ -9,6 +9,11 @@ export class NativeError extends Error {
   constructor(readonly code: string, readonly status?: number, readonly nativeErrorCode?: string, readonly validationMessage?: string) {
     super(code);
   }
+
+  get isGraphqlRefusal(): boolean {
+    return this.code === 'railway_graphql_access_denied' || this.code === 'railway_commit_not_found'
+      || this.code === 'railway_project_not_found' || this.code === 'railway_invalid_request';
+  }
 }
 
 function readValidationMessage(message: unknown): string | undefined {

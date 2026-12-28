@@ -3,7 +3,7 @@ import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ConnectedAccountPortableRuntime, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
-  createRailwayGraphqlClient, RailwayNativeError, readRailwayAccountOrWorkspace, RAILWAY_PROJECT_KEY,
+  createRailwayGraphqlClient, RailwayNativeError, readRailwayAccountOrWorkspace, RAILWAY_PROJECT_KEY, RAILWAY_WORKSPACE_KEY,
 } from '@happier-dev/railway-api';
 import { ACCOUNT_PURPOSE, ORIGINS } from './requestAuth.js';
 import { railwayOAuthMode, railwayOAuthStatus, refreshRailwayOAuth, revokeRailwayOAuth } from './oauth.js';
@@ -64,12 +64,14 @@ export const connectedAccountRuntime: ConnectedAccountRuntime = {
     if (request.kind !== 'environment') return account.runtime.materialize(request, context, options);
     context.signal.throwIfAborted();
     options?.signal?.throwIfAborted();
-    const { environmentId, projectId } = context.configuration.values;
+    const { environmentId, projectId, workspaceId } = context.configuration.values;
     const oauth = context.configuration.target.modeId === 'oauth';
     const env: Record<string, string> = {};
     for (const key of request.keys) {
       if (key === RAILWAY_PROJECT_KEY) {
         if (typeof projectId === 'string' && projectId) env[key] = projectId;
+      } else if (key === RAILWAY_WORKSPACE_KEY) {
+        if (oauth && typeof workspaceId === 'string' && workspaceId) env[key] = workspaceId;
       } else if (key === RAILWAY_ENVIRONMENT_KEY) {
         // Token connections choose their environment in the machine form.
         if (!oauth) continue;

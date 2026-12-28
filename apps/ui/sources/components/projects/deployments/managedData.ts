@@ -63,7 +63,7 @@ export function isPersonManagedDataOperation(operation: ManagedDataOperation): b
 export function managedDataResultRows(value: unknown, provider: string): readonly Readonly<{ title: string; detail?: string }>[] {
   if (!isRecord(value)) return [];
   const text = (entry: unknown) => typeof entry === 'string' && entry ? entry : undefined;
-  const found = Array.isArray(value.branches) ? value.branches : value.projects;
+  const found = [value.branches, value.projects, value.databases].find(Array.isArray);
   if (Array.isArray(found)) return found.flatMap(entry => isRecord(entry) && text(entry.name)
     ? [{ title: text(entry.name)!, detail: text(entry.status) ?? text(entry.regionId) ?? text(entry.region) }] : []);
   if (text(value.plan)) return [{ title: provider, detail: text(value.plan) }];
