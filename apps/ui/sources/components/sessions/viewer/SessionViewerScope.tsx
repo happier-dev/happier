@@ -15,6 +15,7 @@ import { useSessionCockpitSurfaceNavigation } from '@/components/workspaceCockpi
 
 import { SessionViewerControllerProvider } from './SessionViewerControllerProvider';
 import type { SessionViewerSource } from './sessionViewerPresentation';
+import { useBrowserSurfaceFeatureEnabled } from '@/components/browser/surfaces/browserSurfaceAvailability';
 import { useSessionViewerMachineId } from './useSessionViewerMachine';
 
 /**
@@ -22,7 +23,7 @@ import { useSessionViewerMachineId } from './useSessionViewerMachine';
  * sources live on the Session's own machine (the Watch opener's rule); desktop dock presents the
  * same retained body in its pane (Computer in Details, Browser in the right pane). The Computer
  * is presentable whenever the Session has a Machine, reachable or not, so its viewer can say the
- * Machine isn't answering; the Browser needs a reachable one. A phone has no pane to dock into: its
+ * Machine isn't answering; the Browser needs a reachable one and its Home's Browser feature. A phone has no pane to dock into: its
  * dock is Chat's reading flow, and opening the viewer from another cockpit surface returns there.
  */
 const selectNoPaneScopeState = () => null;
@@ -48,10 +49,11 @@ export function SessionViewerScope(
   const paneRef = React.useRef({ pane, getReadState, scopeId });
   paneRef.current = { pane, getReadState, scopeId };
   const computerMachineId = useSessionViewerMachineId(props.sessionId, serverId);
+  const browserEnabled = useBrowserSurfaceFeatureEnabled(serverId);
   const canPresentSource = React.useCallback(
     (source: SessionViewerSource) =>
-      (source === 'computer' ? computerMachineId : machineId) !== null,
-    [computerMachineId, machineId],
+      source === 'computer' ? computerMachineId !== null : browserEnabled && machineId !== null,
+    [browserEnabled, computerMachineId, machineId],
   );
   const surfaceNavigation = useSessionCockpitSurfaceNavigation();
   const surfaceNavigationRef = React.useRef(surfaceNavigation);

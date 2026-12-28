@@ -11,7 +11,7 @@ import { selectPluginRightSidebarTabPlacements } from '@/sync/domains/plugins/ui
 import { resolveRightSidebarTabs } from './rightSidebarTabRegistry';
 import type { PluginUiInstanceKeyV1, PluginUiLaunchInputV1 } from '@happier-dev/protocol/plugins/ui';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { useBrowserSurfaceFeatureEnabled } from '@/components/browser/surfaces/browserSurfaceAvailability';
 
 /**
  * The App's own right-sidebar tabs (`rightSidebarTab × app`, design §3.3): every page's right sidebar
@@ -23,8 +23,7 @@ export function useAppRightSidebarTabInputs(serverId?: string | null): Readonly<
     appLocalize: PluginLocalizedTextResolver;
     browserFeatureEnabled: boolean;
 }> {
-    const browserFeatureEnabled = useFeatureDecision('browser', serverId
-        ? { scopeKind: 'spawn', serverId } : { scopeKind: 'runtime' })?.state === 'enabled';
+    const browserFeatureEnabled = useBrowserSurfaceFeatureEnabled(serverId);
     const projection = useAppShellPluginUiProjectionModel();
     const appLocalize = useProjectedPluginLocalizedTextResolver();
     const appPluginPlacements = React.useMemo(

@@ -2681,6 +2681,30 @@ describe('BrowserShell', () => {
     );
   });
 
+  it('registers composer Attach only while this retained Browser is presented', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+    const state = await createShellState();
+    const release = vi.fn();
+    const register = vi.fn(() => release);
+    const browserContext = {
+      state: createBrowserContextState(), contextCapabilities, onStateChange: vi.fn(),
+      onAttachPageReferenceChange: register,
+    };
+    const renderShell = (active: boolean) => (
+      <PluginSurfaceFocusEligibilityProvider active={active}>
+        <BrowserShell browserSessionId="browser_session_1" platform="web"
+          state={state} onCommand={vi.fn()} browserContext={browserContext} />
+      </PluginSurfaceFocusEligibilityProvider>
+    );
+    const screen = await renderScreen(renderShell(false));
+    expect.soft(register).not.toHaveBeenCalled();
+    await screen.update(renderShell(true));
+    expect.soft(register).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
+    await screen.update(renderShell(false));
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('does not re-register the composer page attachment handler when only browser context state changes', async () => {
     const { BrowserShell } = await import('./BrowserShell');
     const state = await createShellState();

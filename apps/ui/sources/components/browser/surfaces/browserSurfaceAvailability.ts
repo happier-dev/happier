@@ -1,9 +1,13 @@
-import type { FeatureDecisionScopeParams } from '@/hooks/server/useFeatureDecision';
+import { useFeatureDecision, type FeatureDecisionScopeParams } from '@/hooks/server/useFeatureDecision';
 
 import type { BrowserSurfaceUnavailableReason } from './BrowserSurfaceFallback';
 
 export function browserSurfaceFeatureScope(serverId?: string | null): FeatureDecisionScopeParams {
     return serverId ? { scopeKind: 'spawn', serverId } : { scopeKind: 'runtime' };
+}
+
+export function useBrowserSurfaceFeatureEnabled(serverId?: string | null): boolean {
+    return useFeatureDecision('browser', browserSurfaceFeatureScope(serverId))?.state === 'enabled';
 }
 
 export function resolveBrowserSurfaceUnavailableReason(policy: Readonly<{

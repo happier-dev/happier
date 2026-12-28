@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BrowserContextCapabilities} from '@happier-dev/protocol/features/payload/capabilities/browserCapabilities';
 import type { BrowserEventV1} from '@happier-dev/protocol/browser/events/v1';
 import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
@@ -117,7 +118,7 @@ export type BrowserShellContextState = Readonly<{
     ) => Promise<BrowserAnnotationAdapterResult> | BrowserAnnotationAdapterResult;
     nowMs?: () => number;
     onStateChange: (state: BrowserContextState) => void;
-    onAttachPageReferenceChange?: (handler: (() => void) | null) => void;
+    onAttachPageReferenceChange?: (handler: () => void) => (() => void) | void;
     onAttachUnavailable?: (reason: BrowserContextUnavailableReason | RuntimeActionFailureResult) => void;
 }>;
 
@@ -284,13 +285,13 @@ export function useBrowserAnnotationController(input: Readonly<{
     }, [dispatchAnnotation]);
 
     const onAttachPageReferenceChange = browserContext?.onAttachPageReferenceChange;
+    const presentation = useLayoutPresentationSignal();
     React.useEffect(() => {
-        if (!onAttachPageReferenceChange) return undefined;
-        onAttachPageReferenceChange(activeView ? attachPageReference : null);
-        return () => {
-            onAttachPageReferenceChange(null);
-        };
-    }, [activeView, attachPageReference, onAttachPageReferenceChange]);
+        if (!activeView || !onAttachPageReferenceChange) return;
+        return followSignal(presentation, presented => {
+            if (presented) return onAttachPageReferenceChange(attachPageReference);
+        });
+    }, [activeView, attachPageReference, onAttachPageReferenceChange, presentation]);
 
     React.useEffect(() => {
         if (!browserContext || !activeView) return;
