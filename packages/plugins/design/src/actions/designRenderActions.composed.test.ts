@@ -85,6 +85,32 @@ it('lints rendered repo geometry, unmeasured contrast, and a retained parameter 
     expect(effects.persist).not.toHaveBeenCalled();
 });
 
+it.each([ids.lint, ids.screenshot])('renders a required Fill mode inherited by a repository scene through %s', async id => {
+    const effects = renderFixture();
+    const filledEffects: DesignRenderEffects = {
+        ...effects,
+        openRepo: async () => ({
+            work: { ...work, parameters: [{ key: 'appearance', kind: 'mode', label: 'Appearance', required: true }] },
+            repoTokenModes: [
+                { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#112233' } },
+                { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#ddeeff' } },
+            ],
+        }),
+        async render([input]) {
+            if (input?.operation.kind === 'screenshot') {
+                expect(input).toMatchObject({ rasterExpression: expect.stringContaining('#ddeeff') });
+                return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'capture' }] };
+            }
+            expect(input).toMatchObject({ operation: { kind: 'lint/geometry' }, html: expect.stringContaining('#ddeeff') });
+            return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
+        },
+    };
+    const input = { ...repoTarget, modeId: 'light', filledValues: { appearance: 'dark' } };
+    await expect(runDesignRenderAction(id, input, filledEffects)).resolves.toMatchObject({
+        placement: 'daemon', ...(id === ids.screenshot ? screenshot : { issues: expect.any(Array) }),
+    });
+});
+
 it.each([
     { sourceId: 'launch-project', project: [760], account: [420], width: 760, foreignWidth: 420 },
     { sourceId: undefined, project: undefined, account: [520], width: 520, foreignWidth: 760 },

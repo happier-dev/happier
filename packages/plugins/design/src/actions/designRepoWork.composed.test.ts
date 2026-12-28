@@ -1301,6 +1301,63 @@ it('fills a repository template with an existing large image while its bytes sta
     }
 });
 
+it('fills a repository Work with a required inherited mode and keeps its tokens linked on reopen', async () => {
+    const io = await checkout();
+    const tokensPath = join(root, 'tokens.css');
+    const linkedCss = (ink: string) => projectDesignTokensCss([
+        { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#112233' } },
+        { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': ink } },
+    ]);
+    await writeFile(join(root, 'DESIGN.md'), '# Tokens\n');
+    await writeFile(tokensPath, linkedCss('#ddeeff'));
+    const manifest = await seed(io.port, { ...work,
+        parameters: [{ key: 'appearance', kind: 'mode', label: 'Appearance', required: true }] });
+    await writeFile(join(root, ref.path), encodeDesignRepoManifest({
+        ...manifest, designSystemRef: { kind: 'repo', designMdPath: 'DESIGN.md', tokensCssPath: 'tokens.css' },
+    }));
+
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: io.admit, readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const actions: ActionsService = {
+        async execute(id, input) {
+            if (typeof id !== 'object' || (id.localId !== DESIGN_ACTION_IDS.repoRead && id.localId !== DESIGN_ACTION_IDS.repoSave)) {
+                throw new Error(`Unexpected action ${JSON.stringify(id)}`);
+            }
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', accountScope });
+        },
+    };
+    const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    const invoke = (id: string, input: JsonValue) => account.invokeAction(id, input, { surface: 'ui', accountScope });
+    try {
+        const opened = DesignRepoWorkReadResultSchema.parse(await invoke(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }));
+        expect(opened.work.themeModes).toEqual([]);
+        expect(opened.repoTokenModes?.map(mode => mode.id)).toEqual(['light', 'dark']);
+        const fill = { ref, repoSaveBasis: opened.repoSaveBasis, title: 'Filled', frameIds: ['Frame'],
+            rows: [{ values: { appearance: 'dark' } }] };
+        await expect(invoke(DESIGN_ACTION_IDS.templateApply, fill)).resolves.toMatchObject({
+            works: [{ ref, frames: [{ sourceFrameId: 'Frame', modeId: 'dark' }] }],
+        });
+        expect(decodeDesignRepoManifest(await readFile(join(root, ref.path))).value.themeModes).toEqual([
+            { id: 'light', name: 'Light', kind: 'light', tokens: {} },
+            { id: 'dark', name: 'Dark', kind: 'dark', tokens: {} },
+        ]);
+
+        await writeFile(tokensPath, linkedCss('#abcdef'));
+        const reopened = DesignRepoWorkReadResultSchema.parse(await invoke(DESIGN_ACTION_IDS.read, { ref }));
+        const [filled] = Object.values(reopened.work.frames);
+        expect(filled).toMatchObject({ modeId: 'dark' });
+        expect(reopened.work.parameters).toMatchObject([{ key: 'appearance', defaultModeId: 'dark' }]);
+        expect(resolveDesignRenderScene(reopened.work, filled!, reopened.breakpointProjection, reopened.repoTokenModes))
+            .toMatchObject({ ok: true, modeId: 'dark', tokens: { '--sc-ink': '#abcdef' } });
+        await expect(invoke(DESIGN_ACTION_IDS.templateApply, fill)).rejects.toMatchObject({ code: 'version_mismatch' });
+    } finally {
+        await account.dispose();
+        await daemon.dispose();
+    }
+});
+
 it('saves a large recovered draft through the public Action and Artifact binary upload', async () => {
     const { port, admit, transfers } = await checkout();
     const bytes = new Uint8Array(26 * 1024 * 1024).fill(41);

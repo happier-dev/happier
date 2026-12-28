@@ -10,7 +10,7 @@ import { applyDesignParameters, inspectDesignParameterBindings } from '../artifa
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { designWorkWithEffectiveTokens, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designCheckHint } from './designActionIds.js';
 import { renderInput, type DesignPdfPage, type RenderActionId, type RepoRenderTarget } from './designRenderDeclarations.js';
 
@@ -177,7 +177,8 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
     if (filledValues !== undefined) {
         // A mounted renderer has the saved scene. Fill renders an unsaved variant of that exact source revision.
         resolveRenderFrame(content, requested);
-        const [filled] = applyDesignParameters(content.work, content.media, { rows: [{ values: filledValues }],
+        const effective = designWorkWithEffectiveTokens(content.work, content.repoTokenModes);
+        const [filled] = applyDesignParameters(effective, content.media, { rows: [{ values: filledValues }],
             frameIds: [requested.frameId] });
         const selected = filled!.frames[0]!;
         sceneTarget = { ...requested, frameId: selected.frameId, frameRevision: selected.frameRevision,

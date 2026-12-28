@@ -93,6 +93,7 @@ export { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js
 type WorkReadOptions = DesignPackageReadOptionsV1 & Readonly<{
     repoAssetDemand?: 'scene';
     includeAssetMimes?: true;
+    linkedTokens?: true;
     repoSaveBasis?: DesignRepoSaveBasis;
     verifyAllObserved?: boolean;
     requireSceneBasis?: true;
@@ -119,6 +120,7 @@ async function openRepoWorkEnvelope(context: PluginAccountActionContext, target:
     const repo = DesignRepoReadResultSchema.parse(await executeRepoAction(context, ids.repoRead, target.machineId, {
         ref: target, includeAssets: options?.repoAssetDemand ?? (options?.includeAssets !== false),
         ...(options?.includeAssetMimes ? { includeAssetMimes: true } : {}),
+        ...(options?.linkedTokens ? { linkedTokens: true } : {}),
         ...(options?.repoSaveBasis ? { repoSaveBasis: options.repoSaveBasis } : {}),
         ...(options?.requireSceneBasis ? { requireSceneBasis: true } : {}),
         ...(options?.verifyAllObserved === undefined ? {} : { verifyAllObserved: options.verifyAllObserved }),
@@ -773,7 +775,7 @@ export const designActions = {
         confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
         projectKey: z.optional(designId), projectSourceId: z.optional(designId),
     }), true, async ({ ref, revision, repoSaveBasis, confirmUnsupportedMarkup, title, projectKey, projectSourceId, ...batch }, context): Promise<JsonValue> => {
-        const basis = ref.kind === 'repo' ? await readMutation(context, { ref, repoSaveBasis, confirmUnsupportedMarkup, expectedRevision: revision }, { includeAssetMimes: true })
+        const basis = ref.kind === 'repo' ? await readMutation(context, { ref, repoSaveBasis, confirmUnsupportedMarkup, expectedRevision: revision }, { includeAssetMimes: true, linkedTokens: true })
             : revision ? await openDesignWorkRevision(context, ref, revision) : await openWork(context, ref);
         const { work, media } = basis;
         // Existing checkout assets are validated by the manifest and saved against the caller's file hashes.
@@ -782,14 +784,18 @@ export const designActions = {
         const viewports = batch.viewportId !== undefined && !work.viewports.some(viewport => viewport.id === batch.viewportId)
             ? designViewports(work, await readWorkBreakpoints(context, context.accountScope?.serverId ?? '', basis))
             : undefined;
-        const results = applyDesignParameters(work, media, batch, existingAssets, viewports);
+        const fill = (source: DesignWorkV1) => applyDesignParameters(source, media, batch, existingAssets, viewports);
         if ('expectedRepoSaveBasis' in basis) {
-            if (results.length !== 1) fail('design_invalid_edit', 'Apply one combined output to this repository Work.');
-            const result = results[0]!;
+            const result = editDesignWithLinkedTokens(work, basis.repoTokenModes, effective => {
+                const results = fill(effective);
+                if (results.length !== 1) fail('design_invalid_edit', 'Apply one combined output to this repository Work.');
+                return results[0]!;
+            });
             const saved = await save(context, basis, result.work, title, result.media);
             return { ...saved, works: [{ ref: basis.ref, title, frames: result.frames.map(frame => ({ ...frame,
                 frameRevision: saved.frameRevisions[frame.frameId] ?? frame.frameRevision })) }] };
         }
+        const results = fill(work);
         const { serverId } = context.accountScope ?? {};
         if (!serverId) fail('design_content_unavailable', 'Open Happier Home to save a Design copy.');
         const source = basis.artifact.header;
