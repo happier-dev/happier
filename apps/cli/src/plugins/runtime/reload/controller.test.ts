@@ -3,6 +3,8 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unexpectedProjectNativeAdapterResolution";
 import { unexpectedCaptureSourceResolution } from "@/plugins/testkit/unexpectedCaptureSourceResolution";
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { logger } from '@/ui/logger';
 
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
@@ -1698,6 +1700,53 @@ describe('createPluginReloadController', () => {
         expect(disposeInitial).not.toHaveBeenCalled();
         await secondLease.release();
         expect(disposeInitial).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['success', 'refusal'] as const)('reports predecessor cleanup once and preserves %s when the last lease closes', async (outcome) => {
+        const warning = vi.spyOn(logger, 'warn');
+        const dispose = vi.fn<ResolvedExecutablePluginRuntimeRegistry['dispose']>()
+            .mockRejectedValueOnce(new Error('Runtime cleanup failed'))
+            .mockResolvedValue(undefined);
+        const initial = await createRuntimeRegistry('initial', { dispose });
+        const controller = createPluginReloadController({ resolveRuntimeRegistry: async () => initial });
+        const [first, last] = await Promise.all([controller.acquireRuntimeRegistry(), controller.acquireRuntimeRegistry()]);
+        try {
+            await controller.adoptPreparedRuntimeRegistry({
+                registry: await createRuntimeRegistry('replacement'),
+                changedPluginIds: ['acme.plugin'], durableRevision: 1,
+                runningSessionDisposition: 'retainRunningSessions',
+            });
+            await first.release();
+            expect(dispose).not.toHaveBeenCalled();
+
+            const result = { ok: true, value: 'admitted result' };
+            const refusal = new PluginError({ code: 'permission_denied', message: 'Action refused' });
+            const effect = vi.fn(async () => {
+                if (outcome === 'refusal') throw refusal;
+                return result;
+            });
+            const invoke = async () => {
+                try {
+                    return await effect();
+                } finally {
+                    await last.release();
+                }
+            };
+            if (outcome === 'refusal') {
+                await expect(invoke()).rejects.toBe(refusal);
+            } else {
+                await expect(invoke()).resolves.toBe(result);
+            }
+            expect(effect).toHaveBeenCalledOnce();
+            await last.release();
+            expect(dispose).toHaveBeenCalledOnce();
+            expect(warning.mock.calls.filter(([message]) => message.includes('registry cleanup failed'))).toHaveLength(1);
+            await expect(controller.shutdown()).resolves.toBeUndefined();
+            expect(dispose).toHaveBeenCalledTimes(2);
+        } finally {
+            warning.mockRestore();
+            await controller.shutdown();
+        }
     });
 
     // Coordination ruling PLUGIN-ADOPT-1108: optional activation failures isolate the plugin.

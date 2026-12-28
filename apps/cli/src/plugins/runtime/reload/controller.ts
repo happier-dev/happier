@@ -457,7 +457,6 @@ export function createPluginReloadController(params?: Readonly<{
         const durableRevision = registry === activeRegistry
             ? (activeRegistryDurableRevision ?? registry.durableRevision ?? -1)
             : (registry.durableRevision ?? -1);
-        let released = false;
         let releasePromise: Promise<void> | null = null;
         return {
             registry,
@@ -476,17 +475,7 @@ export function createPluginReloadController(params?: Readonly<{
                 return activeRegistry?.resolveCurrentMediatorContributionMaterializationRef?.(mediator) ?? null;
             },
             release: async () => {
-                releasePromise ??= (async () => {
-                    if (!released) {
-                        released = true;
-                        await releaseRegistryLease(registry);
-                    } else if (pendingDisposal.has(registry) && !shutdown.signal.aborted) {
-                        await disposeRegistryWhenSafe(registry);
-                    }
-                })().catch((error: unknown) => {
-                    releasePromise = null;
-                    throw error;
-                });
+                releasePromise ??= releaseRegistryLease(registry);
                 await releasePromise;
             },
         };
@@ -525,16 +514,14 @@ export function createPluginReloadController(params?: Readonly<{
         if ((outstandingLeaseCounts.get(registry) ?? 0) > 0) {
             return;
         }
-        await registry.dispose();
-        pendingDisposal.delete(registry);
-    }
-
-    function disposeRegistryWhenSafeInBackground(registry: ResolvedExecutablePluginRuntimeRegistry): void {
-        void disposeRegistryWhenSafe(registry).catch((error: unknown) => {
+        try {
+            await registry.dispose();
+            pendingDisposal.delete(registry);
+        } catch (error) {
             logger.warn('[PLUGIN RUNTIME] Retiring plugin runtime registry cleanup failed', {
                 error: projectPluginFailureText(error),
             });
-        });
+        }
     }
 
     async function disposeRegistryForShutdown(
@@ -932,7 +919,7 @@ export function createPluginReloadController(params?: Readonly<{
                     // coordinator; the custody entry only covers the gap.
                     const custodyHeld = shutdownCustodyPredecessors.delete(previousRegistry);
                     if (custodyHeld && !shutdown.signal.aborted) {
-                        disposeRegistryWhenSafeInBackground(previousRegistry);
+                        void disposeRegistryWhenSafe(previousRegistry);
                     }
                 }
             }
