@@ -11,6 +11,8 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -54,11 +56,11 @@ const { AttachExistingMenu } = await import('@/components/sessions/work/instruct
 
 type Home = Awaited<ReturnType<typeof createPlainArtifactHomeFixture>>;
 const fixtures: Home[] = [];
-afterEach(() => {
-    standardCleanup();
+afterEach(async () => {
+    await standardCleanup();
     resetPromptLibraryCatalogEngineForTests();
     resetPromptLibraryCatalogSnapshotsForTests();
-    for (const fixture of fixtures.splice(0).reverse()) fixture.dispose();
+    for (const fixture of fixtures.splice(0).reverse()) await fixture.dispose();
     vi.restoreAllMocks();
     promptStacksRouterPushSpy.mockClear();
 });
@@ -144,6 +146,66 @@ describe('qualified Context presentation', () => {
             expect(promptRow(projectScreen, 'project-context.personal.project')?.props.unavailable).toBe(true);
         });
     });
+    it('settles a signed-out Voice Context Home and reads its title when the Home signs in again', async ({ onTestFinished }) => {
+        const browserStorage = installLocalStorageMock();
+        onTestFinished(browserStorage.restore);
+        const foreign = await createPlainArtifactHomeFixture('https://voice-context-reference.test');
+        fixtures.push(foreign);
+        const releaseHeader = createDeferred<void>();
+        let holdHeaders = false;
+        let readingHeader = false;
+        const active = await createPlainArtifactHomeFixture('https://voice-context-editor.test', {
+            async handleExternalRequest(input, init) {
+                const url = new URL(input);
+                if (url.origin !== foreign.home.serverUrl) return null;
+                if (holdHeaders && url.pathname === '/v1/artifacts/read') {
+                    readingHeader = true;
+                    await releaseHeader.promise;
+                }
+                return foreign.boundary.handle(`${url.pathname}${url.search}`, init);
+            },
+        });
+        fixtures.push(active);
+        const serverUrl = foreign.home.serverUrl;
+        const serverOptions = { serverId: foreign.home.id };
+        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, serverOptions);
+        if (!credentials) throw new Error('Missing fixture credentials');
+        await seed(foreign, 'prompt_doc.v2', 'Remote voice instructions', 'voice-doc');
+        const scope = { serverId: active.home.id, accountId: 'artifact-account' };
+        storage.setState({ isDataReady: true, settingsVersion: 7 });
+        applyPromptLibraryCatalogSnapshot(scope, { catalog: { status: 'ready', rows: [{ revision: 1,
+            record: { key: 'voice', value: { v: 1, scope: { kind: 'voice' }, entries: [{
+                id: 'foreign-voice', ref: { kind: 'doc', artifactId: 'voice-doc', serverId: foreign.home.id },
+                enabled: true, placement: 'system_append',
+            }] } } }], tombstones: [], diagnostics: [] }, rawSettings: {}, sourceSettingsVersion: 7 }, true);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+            <PromptStackEditorScreen surface="voice" title="Voice" />
+        </InjectedAuthProvider>);
+        const row = () => screen.findAllByType(PromptStackEntryRow)
+            .find(node => node.props.testID === 'promptStack.entry.foreign-voice');
+        await vi.waitFor(() => expect(row()?.props.title).toBe('Remote voice instructions'));
+
+        await React.act(async () => { await TokenStorage.removeCredentialsForServerUrl(serverUrl, serverOptions); });
+        await vi.waitFor(() => expect(row()?.props).toMatchObject({ loading: false, unavailable: true }));
+        expect(row()?.props.title).not.toBe('Remote voice instructions');
+
+        holdHeaders = true;
+        try {
+            await React.act(async () => {
+                expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, serverOptions, credentials)).toBe(true);
+            });
+            await vi.waitFor(() => {
+                expect(readingHeader).toBe(true);
+                expect(row()?.props.loading).toBe(true);
+                expect(row()?.props.unavailable).not.toBe(true);
+            });
+            expect(row()?.props.title).not.toBe('Remote voice instructions');
+        } finally {
+            await React.act(async () => releaseHeader.resolve());
+        }
+        await vi.waitFor(() => expect(row()?.props.title).toBe('Remote voice instructions'));
+    });
+
     it.each(['memory_doc.v1', 'prompt_doc.v2'] as const)('says why an Account with Home-managed storage cannot open a %s document in Project Context and Memory', async kindHint => {
         const active = await createPlainArtifactHomeFixture(`https://context-locked-${kindHint.slice(0, 6).replace('_', '-')}.test`); fixtures.push(active);
         const locked = { id: 'team-item', kind: 'other', kindHint, ownerAccountId: 'manager', access: 'view', encryptionMode: 'e2ee',

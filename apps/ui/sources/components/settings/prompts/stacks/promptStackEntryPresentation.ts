@@ -11,7 +11,7 @@ import { memoryDocumentHref } from '@/components/memory/memoryDocumentRoutes';
 import { promptCollectionItemHref } from '@/components/settings/prompts/collection/promptCollectionRoutes';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
-import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 import { promptStackArtifactPresentation, UNKNOWN_PROMPT_STACK_PRESENTATION as UNKNOWN, type PromptStackEntryPresentation } from './promptStackDocumentChoices';
 export { promptStackArtifactPresentation, type PromptStackEntryPresentation } from './promptStackDocumentChoices';
@@ -58,7 +58,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
     }
     const requestKey = JSON.stringify([...requested.values()]);
     const refs = React.useMemo(() => [...requested.values()], [requestKey]);
-    const bindings = useServerCredentialAccountScopeBindings(refs.map(ref => ref.serverId));
+    const scopeStates = useServerCredentialAccountScopeStates(refs.map(ref => ref.serverId));
     const scopeKey = JSON.stringify([activeScope?.serverId, activeScope?.accountId, serverId]);
     type Fact = Readonly<{
         value: PromptStackEntryPresentation;
@@ -103,7 +103,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
         if (lifetime) retirements.push(lifetime.onRetire(reload));
         void Promise.all([...byHome].map(async ([target, group]) => {
             try {
-                const binding = bindings.get(target);
+                const binding = scopeStates.get(target)?.binding;
                 if (!binding?.isCurrent()) return;
                 const [{ captureLazyActionAccountContext, readLockedArtifact }, { withUiPromptLibraryArtifactReader }] = await Promise.all([
                     import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/promptLibrary/promptLibraryArtifactStore'),
@@ -196,7 +196,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
             controller.abort(); for (const request of requests) request.abort();
             for (const account of accounts) account.dispose();
         };
-    }, [refs, bindings, scopeKey, serverId, lifetime, refresh]);
+    }, [refs, scopeStates, scopeKey, serverId, lifetime, refresh]);
     const presentation = React.useCallback((entry: PromptStackEntryV1) => {
         if (lifetime && !lifetime.isCurrent()) return UNKNOWN;
         const target = home(entry);
@@ -216,17 +216,21 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
         const key = JSON.stringify([active ? activeScope.serverId : target, entry.ref.artifactId]);
         if (!requested.has(key)) return 'ready';
         const remote = read?.key === scopeKey ? read.facts.get(key) : undefined;
-        if (!remote?.isCurrent()) return 'loading';
+        if (!remote?.isCurrent()) {
+            const resolution = scopeStates.get(target)?.resolution.kind;
+            return !resolution || resolution === 'resolving' || resolution === 'bound' ? 'loading' : 'unavailable';
+        }
         if (remote.status === 'missing') return 'missing';
         return remote.status === 'ready' && presentationIsAvailable(entry, remote.value) ? 'ready' : 'unavailable';
-    }, [activeHeaders, activeScope, lifetime, read, scopeKey, serverId, requestKey]);
+    }, [activeHeaders, activeScope, lifetime, read, scopeKey, scopeStates, serverId, requestKey]);
     const locked = React.useCallback((entry: PromptStackEntryV1): PromptStackLockedEntry | null => {
         if (status(entry) !== 'unavailable') return null;
         const target = home(entry);
         const active = activeScope && areServerProfileIdentifiersEquivalent(target, activeScope.serverId);
-        return (active ? activeLocked.get(entry.ref.artifactId) : undefined)
-            ?? read?.facts.get(JSON.stringify([active ? activeScope.serverId : target, entry.ref.artifactId]))?.locked ?? null;
-    }, [activeLocked, activeScope, read, serverId, status]);
+        const local = active && lifetime?.isCurrent() ? activeLocked.get(entry.ref.artifactId) : undefined;
+        const remote = read?.key === scopeKey ? read.facts.get(JSON.stringify([active ? activeScope.serverId : target, entry.ref.artifactId])) : undefined;
+        return local ?? (remote?.isCurrent() ? remote.locked : null);
+    }, [activeLocked, activeScope, lifetime, read, scopeKey, serverId, status]);
     return React.useMemo(() => Object.assign(presentation, { status, locked }), [presentation, status, locked]);
 }
 
