@@ -128,7 +128,6 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
     it('migrates legacy language, picker search, compact view, and feature toggle compatibility in one pass', () => {
         const legacyFeatureToggles: Record<string, boolean> = {
             'inbox.friends': true,
-            'files.editor': false,
         };
         const { settings: migrated } = applyAccountSettingsCompatibilityMigrations({
             input: {
@@ -155,7 +154,6 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
         expect(migrated.usePathPickerSearch).toBe(true);
         expect(migrated.featureToggles?.['inbox.friends']).toBeUndefined();
         expect(migrated.featureToggles?.['social.friends']).toBe(true);
-        expect(migrated.featureToggles?.['files.editor']).toBeUndefined();
         expect(migrated.schemaVersion).toBe(settingsDefaults.schemaVersion);
     });
 

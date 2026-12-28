@@ -1,10 +1,6 @@
-export function migrateAccountFeatureToggles(params: {
-    featureToggles: unknown;
-    inputSchemaVersion: number;
-    supportedSchemaVersion: number;
-}): Record<string, boolean> {
-    const map = params.featureToggles && typeof params.featureToggles === 'object' && !Array.isArray(params.featureToggles)
-        ? { ...(params.featureToggles as Record<string, unknown>) }
+export function migrateAccountFeatureToggles(featureToggles: unknown): Record<string, boolean> {
+    const map = featureToggles && typeof featureToggles === 'object' && !Array.isArray(featureToggles)
+        ? { ...(featureToggles as Record<string, unknown>) }
         : {};
 
     const next: Record<string, boolean> = {};
@@ -19,11 +15,6 @@ export function migrateAccountFeatureToggles(params: {
         next['social.friends'] = legacyFriendsToggle;
     }
     delete next['inbox.friends'];
-
-    // Promotion boundaries are fixed: later schema upgrades must preserve opt-outs.
-    if (params.inputSchemaVersion < 7 && next['files.editor'] === false) {
-        delete next['files.editor'];
-    }
 
     return next;
 }
