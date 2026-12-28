@@ -14,6 +14,11 @@ function readNonNegativeInteger(value: unknown): number | null {
     : null;
 }
 
+function readMeasuredPiAssistantUsage(usage: unknown, stopReason: unknown) {
+  const paid = normalizePiPaidUsage(usage, stopReason);
+  return paid && (paid.cost || Object.values(paid.tokens).some(value => value !== null)) ? paid : null;
+}
+
 export function projectPiAssistantUsage(params: Readonly<{
   record: Readonly<Record<string, unknown>>;
   turnId: string;
@@ -23,8 +28,8 @@ export function projectPiAssistantUsage(params: Readonly<{
   const nativeSessionId = readString(record.nativeSessionId);
   const inferenceId = readString(record.inferenceId);
   if (!nativeSessionId || !inferenceId) return null;
-  const paid = normalizePiPaidUsage(record.usage, record.stopReason);
-  if (!paid || !paid.cost && Object.values(paid.tokens).every(value => value === null)) return null;
+  const paid = readMeasuredPiAssistantUsage(record.usage, record.stopReason);
+  if (!paid) return null;
   const modelId = readString(record.model);
   return {
     kind: 'usage-observed',
@@ -48,7 +53,7 @@ export function createPiSessionStatsUsageProjector() {
       const record = readRecord(value);
       const message = readRecord(record?.message);
       if (record?.type !== 'message_end' || message?.role !== 'assistant') return;
-      const paid = normalizePiPaidUsage(message.usage, message.stopReason);
+      const paid = readMeasuredPiAssistantUsage(message.usage, message.stopReason);
       if (!paid) return;
       const model = typeof message.model === 'string' && message.model.trim() ? message.model.trim() : null;
       modelId = modelId === undefined ? model : modelId === model ? modelId : null;
