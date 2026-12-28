@@ -1,5 +1,7 @@
 import * as React from 'react';
 
+import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { InboxActionReadHost } from '@/hooks/inbox/InboxActionReadHost';
 
 import { useVoiceProviderRuntimeDemand } from './useVoiceProviderRuntimeDemand';
@@ -30,14 +32,17 @@ function loadVoiceSessionRuntime(): Promise<VoiceSessionRuntimeComponent> {
     return voiceSessionRuntimeLoadPromise;
 }
 
-/** Discovery stays synchronous; an admitted call or Settings operation loads the runtime. */
+const isVoicePrivacyRoute = (pathname: string) => pathname === SETTINGS_ROUTES.voicePrivacy;
+
+/** Privacy opens the same runtime that applies diagnostics policy during calls. */
 export function VoiceSessionRuntimeHost(): React.ReactElement | null {
     const [activated, setActivated] = React.useState(false);
     const [Runtime, setRuntime] = React.useState<VoiceSessionRuntimeComponent | null>(() => cachedVoiceSessionRuntime);
-    const demanded = useVoiceProviderRuntimeDemand({ enabled: !activated }).size > 0;
-    // Adjust our own state during render so the admitting commit already owns
-    // the activation, with the observer retired once Voice has been demanded.
-    if (demanded && !activated) setActivated(true);
+    const providerDemand = useVoiceProviderRuntimeDemand({ enabled: !activated, includeRetainedAdapter: false });
+    const privacyDemanded = useCurrentRoutePathnameSelector(isVoicePrivacyRoute);
+    const demanded = providerDemand.size > 0 || privacyDemanded;
+    // Retire the observer only when the loaded runtime is ready to mount.
+    if (Runtime && demanded && !activated) setActivated(true);
     const shouldMount = activated || demanded;
 
     React.useEffect(() => {
@@ -48,6 +53,7 @@ export function VoiceSessionRuntimeHost(): React.ReactElement | null {
                 if (!cancelled) setRuntime(() => LoadedRuntime);
             },
             (error) => {
+                if (cancelled) return;
                 rejectVoiceSessionRuntimeRequest(error);
                 rejectVoiceProviderRuntimeDemands(error);
             },
@@ -55,7 +61,7 @@ export function VoiceSessionRuntimeHost(): React.ReactElement | null {
         return () => {
             cancelled = true;
         };
-    }, [Runtime, shouldMount]);
+    }, [Runtime, providerDemand, shouldMount]);
 
     // Keep the one lifecycle owner mounted after activation: turning Voice off or
     // switching Accounts still needs its existing retirement and media cleanup.

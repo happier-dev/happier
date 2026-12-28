@@ -257,6 +257,7 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolean; startGate?: Promise<void>; selectedProviderId?: string; local?: boolean; localPlatform?: 'ios' | 'web'; codex?: boolean;
   nativeAgent?: boolean;
   coldShell?: boolean;
+  retryColdShell?: boolean;
   transcriptResponse?: (body: Readonly<{ localId: string }>) => Promise<Response | null>;
 }> = {}) {
   platformOsMock.value = input.local ? input.localPlatform ?? 'ios' : 'web';
@@ -653,8 +654,29 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
     const idle = await execute('ui.voice_global.get', {});
     expect(idle).toMatchObject({ voice: { status: 'disconnected', canStart: true, canStop: false } });
     expect(getVoiceSessionLifecycleController()).toBeNull();
-    let starting!: ReturnType<typeof execute>;
-    await act(async () => { starting = execute('ui.voice_global.start', { target: { kind: 'global' }, expectedAttempt: null }); });
+    if (input.retryColdShell) {
+      vi.doMock('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort', () => {
+        throw new Error('Voice runtime module unavailable');
+      });
+      try {
+        let failedStart!: ReturnType<typeof execute>;
+        await act(async () => { failedStart = execute('ui.voice_global.start', { target: { kind: 'global' }, expectedAttempt: null }); });
+        await act(async () => { await failedStart; });
+        expect(voiceSessionManager.getSnapshot()).toMatchObject({
+          adapterId: ELEVENLABS_PROVIDER_ID, status: 'error', canStop: false, errorRecoveryAction: 'retry',
+        });
+        expect(getVoiceSessionLifecycleController()).toBeNull();
+        expect(sdk.startSession).not.toHaveBeenCalled();
+      } finally {
+        vi.doUnmock('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+      }
+    }
+    let starting!: Promise<unknown>;
+    await act(async () => {
+      starting = input.retryColdShell
+        ? voiceSessionManager.retry(VOICE_AGENT_GLOBAL_SESSION_ID)
+        : execute('ui.voice_global.start', { target: { kind: 'global' }, expectedAttempt: null });
+    });
     const { getVoiceSessionPresentedAttemptId } = await import('./voiceSessionStore');
     let attemptId: string | null = null;
     try {
@@ -666,7 +688,8 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
       coldStart?.resolve();
     }
     // Start waits for the runtime's own React commits, which an open act() scope would hold back.
-    expect(await starting).toMatchObject({ status: 'completed' });
+    const started = await starting;
+    if (!input.retryColdShell) expect(started).toMatchObject({ status: 'completed' });
     expect(getVoiceSessionPresentedAttemptId()).toBe(attemptId);
     // First Start owns executable demand and waits for the real registration.
     const registry = getVoiceAdapterRegistry();
@@ -899,6 +922,15 @@ describe('VoiceSessionRuntime', () => {
   afterAll(async () => {
     await nativeSpeech.disposeAudioSession();
     nativeSpeech.disposeNativeSdkBridge();
+  });
+
+  it('connects after retrying a failed Voice runtime load in the same shell', async () => {
+    browserBoundaries.push(installVoiceWebRtcBrowserBoundary());
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', createMountedBrowserDocument());
+    const { lifecycle } = await prepareGeneratedVoiceRuntime({ coldShell: true, retryColdShell: true });
+    expect(lifecycle.getSnapshot()).toMatchObject({ adapterId: ELEVENLABS_PROVIDER_ID, status: 'connected', canStop: true });
+    expect(sdk.startSession).toHaveBeenCalledOnce();
   });
 
   it('keeps a configured Home shell cold until public Start with a saved credential, then connects that same attempt and supports Stop', async () => {
