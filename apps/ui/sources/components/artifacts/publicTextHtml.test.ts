@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { parseMarkdown } from '../markdown/parseMarkdown';
+import { artifactDocumentMarkdown } from './artifactCodeLanguage';
 import { renderPublicTextHtml } from './publicTextHtml';
 
 describe('renderPublicTextHtml', () => {
@@ -20,6 +22,16 @@ describe('renderPublicTextHtml', () => {
     it('reads code and emphasis inside table cells, as a message does in the app', () => {
         expect(renderPublicTextHtml('| Type | Example |\n| --- | --- |\n| **Fix** | `bugfix/login` |')).toContain(
             '<td><strong>Fix</strong></td><td><code>bugfix/login</code></td>');
+    });
+
+    it('keeps literal fences, headings and links inside one code block in both readers', () => {
+        const body = "cat <<'EOF'\n````\n# Literal heading\n\n[link](https://example.test)\nEOF";
+        expect(parseMarkdown(artifactDocumentMarkdown(body, 'Shell'))).toEqual([
+            expect.objectContaining({ type: 'code-block', content: body }),
+        ]);
+        expect(renderPublicTextHtml(body, { title: 'setup.sh', mime: undefined })).toBe(
+            "<pre><code>cat &lt;&lt;&#39;EOF&#39;\n````\n# Literal heading\n\n[link](https://example.test)\nEOF</code></pre>",
+        );
     });
 
     it('reads a code document as code, as its own page does', () => {

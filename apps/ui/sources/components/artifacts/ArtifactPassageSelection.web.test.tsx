@@ -2,6 +2,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseMarkdown } from 'react-native-enriched-markdown/src/web/parseMarkdown';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { View } from 'react-native';
@@ -321,6 +322,43 @@ type TextNode = Readonly<{ children: ReadonlyArray<TextNode | string> }>;
 const textOf = (node: TextNode): string => node.children.map(child => typeof child === 'string' ? child : textOf(child)).join('');
 
 describe('web painted suggestion', () => {
+  it('preserves a reference link and its source selection when a later paragraph is painted', async () => {
+    const destination = 'https://example.test/guide';
+    const doc = `Read the [guide][handbook] first.\n\nA replay shows two rows.\n\n[handbook]: ${destination}`;
+    const start = doc.indexOf('two rows');
+    const { planDocSuggestionPaint } = await import('./docSuggestionPaint');
+    const paint = planDocSuggestionPaint({ markdown: doc, suggestions: [{ id: 'sug', range: { start, end: start + 8 }, after: 'one row' }] });
+    const complete = vi.fn();
+    const renderBody = (painted: boolean) => <ArtifactPassageSelection artifactId="runbook" markdown={doc}
+      revision={{ headerVersion: 1, bodyVersion: 1 }} margin={{
+        passages: [], focusedId: null, onFocus: vi.fn(), onOpen: vi.fn(), renderCard: () => null,
+        attach: { discussionId: 'discussion', complete }, paint: painted ? paint : null,
+      }} />;
+    const prose = document.createElement('div');
+    body.replaceChildren(prose);
+    vi.spyOn(prose, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 50, 600, 30));
+    const screen = await renderScreen(renderBody(false), { createNodeMock: element =>
+      element.props.testID === 'artifact:passage-body' ? body : prose });
+    for (const painted of [false, true]) {
+      if (painted) await screen.update(renderBody(true));
+      const proseRun = screen.findAllByType('EnrichedMarkdownText').find(node => node.props.markdown.includes('Read the'));
+      const parsed = await parseMarkdown(proseRun!.props.markdown);
+      const link = parsed.children?.find(node => node.type === 'Paragraph')?.children?.find(node => node.type === 'Link');
+      expect(link?.attributes?.url, painted ? 'painted document link' : 'unpainted document link').toBe(destination);
+      prose.textContent = painted ? 'Read the guide first.' : 'Read the guide first.A replay shows two rows.';
+      const selection = document.createRange();
+      selection.setStart(prose.firstChild!, 9);
+      selection.setEnd(prose.firstChild!, 14);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(selection);
+      await act(async () => { document.dispatchEvent(new Event('selectionchange')); });
+      await screen.pressByTestIdAsync('artifact:passage-comment');
+      expect(complete).toHaveBeenLastCalledWith(expect.objectContaining({
+        range: { start: doc.indexOf('guide'), end: doc.indexOf('guide') + 5 }, quote: 'guide',
+      }));
+    }
+  });
+
   it('paints a current suggestion in the body, struck and inserted, and shows its thread when pressed', async () => {
     const doc = 'Keep the key.\n\nA replay shows two rows.\n\nClose it.';
     const start = doc.indexOf('two rows');

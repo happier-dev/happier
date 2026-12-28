@@ -19,5 +19,9 @@ export function resolveArtifactCodeLanguage(document: Readonly<{ mime: unknown; 
 
 /** A code document reads as one fenced block, prose as it is written. */
 export function artifactDocumentMarkdown(body: string, language: string | null): string {
-    return language && body.length > 0 ? `\`\`\`${language.toLowerCase()}\n${body}\n\`\`\`` : body;
+    if (!language || body.length === 0) return body;
+    let fenceLength = 3;
+    for (const run of body.matchAll(/`+/g)) fenceLength = Math.max(fenceLength, run[0].length + 1);
+    const fence = '`'.repeat(fenceLength);
+    return `${fence}${language.toLowerCase()}\n${body}\n${fence}`;
 }

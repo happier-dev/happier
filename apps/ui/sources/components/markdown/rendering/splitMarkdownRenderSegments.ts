@@ -2,6 +2,7 @@ import { parseMarkdownBlockSource } from '../streaming/parseMarkdownBlockSource'
 import { readMarkdownOption } from '../parseMarkdownBlock';
 import { preprocessStreamingMarkdown } from '../streaming/preprocessStreamingMarkdown';
 import {
+    markdownReferenceDefinitionPrefix,
     splitMarkdownIntoBlockSources,
     type MarkdownBlockSource,
 } from '../streaming/splitMarkdownIntoBlockSources';
@@ -70,10 +71,6 @@ function isSpecialSource(source: LocatedMarkdownBlockSource, imagesEnabled = fal
         || (source.source.includes('<option>') && source.source.split('\n').some((line) => readMarkdownOption(line) !== null));
 }
 
-function withReferenceDefinitions(markdown: string, definitions: string): string {
-    return definitions ? `${definitions}\n\n${markdown}` : markdown;
-}
-
 function buildGroupMarkdown(markdown: string, sources: readonly LocatedMarkdownBlockSource[]): string {
     const firstSource = sources[0];
     const lastSource = sources[sources.length - 1];
@@ -128,7 +125,7 @@ function buildEnrichedSegment(source: LocatedMarkdownBlockSource, nextSegmentKey
         sourceHash: source.sourceHash,
         sourceRange: source.sourceRange,
         markdown: source.source,
-        renderMarkdown: withReferenceDefinitions(source.source, source.referenceDefinitions),
+        renderMarkdown: markdownReferenceDefinitionPrefix(source.referenceDefinitions) + source.source,
     };
 }
 
@@ -194,7 +191,7 @@ function buildSegmentsFromSources(params: Readonly<{
             sourceHash: group.sourceHash,
             sourceRange: group.sourceRange,
             markdown: group.markdown,
-            renderMarkdown: withReferenceDefinitions(group.markdown, group.sources[0]?.referenceDefinitions ?? ''),
+            renderMarkdown: markdownReferenceDefinitionPrefix(group.sources[0]?.referenceDefinitions ?? '') + group.markdown,
         });
     };
 

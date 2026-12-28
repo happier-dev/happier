@@ -55,9 +55,8 @@ function readImageParagraph(markdown: string, node: ReturnType<typeof parseMarkd
     };
 }
 
-/** One grammar owns boundaries for both grouped rendering and source-range measurement. */
-export function splitMarkdownIntoBlockSources(markdown: string): MarkdownBlockSource[] {
-    const tree = parseMarkdownSyntax(markdown);
+/** Reference definitions belong to the document, including when its prose is rendered in separate runs. */
+export function readMarkdownReferenceDefinitions(markdown: string, tree = parseMarkdownSyntax(markdown)): string {
     const definitions: string[] = [];
     tree.iterate({ enter(node) {
         if (node.name !== 'LinkReference') return;
@@ -70,7 +69,17 @@ export function splitMarkdownIntoBlockSources(markdown: string): MarkdownBlockSo
         }
         definitions.push(definition + markdown.slice(cursor, node.to));
     } });
-    const referenceDefinitions = definitions.join('\n');
+    return definitions.join('\n');
+}
+
+export function markdownReferenceDefinitionPrefix(definitions: string): string {
+    return definitions ? `${definitions}\n\n` : '';
+}
+
+/** One grammar owns boundaries for both grouped rendering and source-range measurement. */
+export function splitMarkdownIntoBlockSources(markdown: string): MarkdownBlockSource[] {
+    const tree = parseMarkdownSyntax(markdown);
+    const referenceDefinitions = readMarkdownReferenceDefinitions(markdown, tree);
     const sources: MarkdownBlockSource[] = [];
     for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
         if (node.name === 'LinkReference') continue;
