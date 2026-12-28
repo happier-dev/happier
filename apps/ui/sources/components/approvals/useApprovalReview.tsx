@@ -978,6 +978,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         {parsed.kind === 'built_in' ? <ApprovalReviewFacts
           actionId={parsed.request.actionId} actionArgs={parsed.request.actionArgs} preview={parsed.request.preview}
           execution={parsed.request.execution}
+          executionOriginV1={parsed.request.v === 2 ? parsed.request.executionOriginV1 : undefined}
           status={parsed.request.status} serverId={approvalServerId} testID="approvals" summaryPlacement="host"
           artifactId={props.artifactId}
           decided={parsed.request.status !== 'open' || answeredWhileOpen !== null}

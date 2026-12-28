@@ -20,7 +20,7 @@ import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/s
 import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveConnectedServiceProfileActionRoute } from '@/sync/domains/connectedServices/resolveConnectedServiceProfileActionRoute';
 import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
-import { resolveInboxNoticePageRoute } from '@/components/inbox/inboxItemFocus';
+import { resolveInboxItemPageRoute, resolveInboxNoticePageRoute } from '@/components/inbox/inboxItemFocus';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -79,6 +79,7 @@ export type ParsedNotificationTap = Readonly<{
     dedupeKey: string | null;
     actionIdentifier?: string;
     accountId?: string | null;
+    noticeKind?: 'managed_machine_deletion';
 }>;
 
 function readPluginButtonPress(actionIdentifier: string, notification: PluginNotificationPushContextV1 | undefined) {
@@ -159,6 +160,18 @@ export function parseNotificationTap(params: Readonly<{
         return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId,
             route: resolveHref(resolveConnectedServiceProfileActionRoute({ serviceId, profileId }, getConnectedServiceRegistrySnapshot().entries)) },
             dedupeKey, accountId };
+    }
+
+    // Scheduled local reminders carry IDs from this device. Rebuild the route from the saved Home.
+    if (isRecord(data) && data.topic === undefined && typeof data.managedId === 'string' && data.managedId
+        && typeof data.serverId === 'string' && data.serverId.trim() && typeof data.accountId === 'string' && data.accountId.trim()) {
+        if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
+        const home = resolveNotificationSavedHome({ serverId: data.serverId, serverUrl: '' });
+        if (!home) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
+        const accountId = data.accountId.trim();
+        return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId,
+            route: resolveInboxItemPageRoute({ kind: 'managed_machine', serverId: home.id, id: data.managedId }) },
+            dedupeKey, accountId, noticeKind: 'managed_machine_deletion' };
     }
 
     const machineAlert = resolveIncomingMachineRemoteAlert(data);

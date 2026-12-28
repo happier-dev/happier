@@ -208,7 +208,10 @@ afterAll(async () => { restoreExecutor?.(); await app?.close(); await database?.
 async function homeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const url = new URL(String(input));
     const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
-    if (url.pathname === refusedPath) return new Response(JSON.stringify({ code: 'credential_unavailable' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+    if (url.pathname === refusedPath) {
+        homeRequests.push(`${method} ${url.pathname} 409`);
+        return new Response(JSON.stringify({ code: 'credential_unavailable' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+    }
     const start = observeHome ? performance.now() : 0;
     const result = await app.inject({ method, url: url.pathname + url.search, headers: Object.fromEntries(new Headers(init?.headers)),
         ...(init?.body ? { payload: String(init.body) } : {}) });
@@ -1777,12 +1780,14 @@ async function withHomeComputer(run: (view: Readonly<{
     turnOff: () => Promise<void>; screen: Awaited<ReturnType<typeof renderSettingsView>>;
     alert: MockInstance<typeof Modal.alertAsync>; confirm: MockInstance<typeof Modal.confirm>;
     row: (id?: string) => Promise<{ desired: string; allocation: string }>; settle: (ids?: readonly string[]) => Promise<void>; mode: () => Promise<string>;
-}>) => Promise<void>) {
+    first: string; accountId: string; teamId?: string; request: CurrentAccount['request'];
+}>) => Promise<void>, teamPays = false) {
     await withCurrentAccount(async fixture => {
         const { accountId, serverId } = fixture.scope;
         const presetId = randomUUID();
         const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
-        const chosen = { v: 1, name: 'Build box', funding: { kind: 'home', size: 'small' } };
+        const team = teamPays ? await db.team.create({ data: { name: 'Build Team', memberships: { create: { accountId, role: 'member' } } } }) : null;
+        const chosen = { v: 1, name: 'Build box', funding: { kind: 'home', size: 'small', ...(team ? { teamId: team.id } : {}) } };
         const stored = (v: object) => ({ contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v } });
         // What the Home keeps of a computer it made: the provider it chose and the computer there.
         const launch = (name: string) => stored({ ...chosen, launch: { provider, schemaVersion: 1, name, choices: {} },
@@ -1808,7 +1813,8 @@ async function withHomeComputer(run: (view: Readonly<{
             })));
         };
         const row = (id = first) => db.managedMachine.findUniqueOrThrow({ where: { id }, select: { desired: true, allocation: true } });
-        await withEncryptionSettings(fixture, (toggle, alert, screen) => run({ screen, alert, add, addWorkingSessions,
+        await withEncryptionSettings(fixture, (toggle, alert, screen) => run({ screen, alert, add, addWorkingSessions, first, accountId, teamId: team?.id,
+            request: fixture.request,
             press: async question => {
                 let work: Promise<void> | undefined;
                 await toggle(true, { ...question, running: started => { work = started; } });
@@ -2042,6 +2048,68 @@ it('leaves everything as it is when the person keeps their cloud computers', asy
         expect(askedAgain(confirm)).toEqual([]);
         expect(await row()).toMatchObject({ desired: 'start', allocation: 'bound' });
         expect(migrations).toEqual([]);
+        expect(await mode()).toBe('plain');
+    });
+});
+
+it('deletes a Team-funded personal rental after approval while preserving the Team’s own computer', async () => {
+    await withHomeComputer(async ({ press, first, accountId, teamId, row, settle, mode, request }) => {
+        const controller = await createEnrolledComputerFixture(accountId);
+        const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+        const launch = { provider, schemaVersion: 1, name: 'Team box', choices: {} };
+        const content = { v: 1, name: launch.name, launch };
+        const stored = (v: object) => ({ contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v } });
+        const target = { controllerMachineId: controller.id, controllerInstallationId: controller.installationId };
+        const preset = await db.managedMachinePreset.create({ data: { homeId, name: '', teamId: teamId!, ...target, launch: stored(content) } });
+        const teamComputer = await db.managedMachine.create({ data: { homeId, ...target, custodianAccountId: accountId,
+            presetId: preset.id, presetRevision: 0, admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: accountId },
+            launch: stored({ ...content, nativeResult: { kind: 'bound', resource: {
+                contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'team-box' },
+            } } }), allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        const visible = await request('/v1/machines/managed/actions/list', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ homeId }),
+        });
+        expect(visible.status).toBe(200);
+        expect(await visible.json()).toMatchObject({ machines: expect.arrayContaining([
+            expect.objectContaining({ machine: expect.objectContaining({ id: first, custodianAccountId: accountId }) }),
+            expect.objectContaining({ machine: expect.objectContaining({ id: teamComputer.id, custodianAccountId: accountId }) }),
+        ]) });
+        const inspectReview = (summary: string | undefined) => {
+            expect(summary).toContain('Build box');
+            expect(summary).not.toContain('Team box');
+        };
+        const cancelled = await press({ approve: false, inspectReview });
+        await act(async () => { await cancelled.work; });
+        expect(await row(first)).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(await row(teamComputer.id)).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(migrations).toEqual([]);
+
+        const accepted = await press({ inspectReview });
+        await vi.waitFor(async () => expect(await row(first)).toMatchObject({ desired: 'delete' }));
+        expect(await mode()).toBe('plain');
+        await settle();
+        await act(async () => { await accepted.work; });
+        expect(await row(first)).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent' });
+        expect(await row(teamComputer.id)).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(migrations).toEqual([400, 200]);
+        expect(await mode()).toBe('e2ee');
+    }, true);
+});
+
+it('releases the encryption switch when the final cloud computer read fails', async () => {
+    await withHomeComputer(async ({ press, screen, row, settle, mode }) => {
+        const { work } = await press();
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }));
+        refusedPath = '/v1/machines/managed/actions/list';
+        await settle();
+        await vi.waitFor(() => expect(homeRequests).toContain('POST /v1/machines/managed/actions/list 409'));
+        await vi.waitFor(() => expect(screen.findByTestId('settings-account-encryption-cloud-problem')).not.toBeNull());
+        await act(async () => { await work; });
+        expect(screen.findAllByTestId('settings-account-encryption-mode-switch')
+            .find(node => typeof node.props.onValueChange === 'function')?.props).toMatchObject({ disabled: false, value: false });
+        expect(screen.getTextContent()).toContain('Build box');
+        expect(screen.getTextContent()).toContain(t('session.startFailure.cause.credential_unavailable'));
+        expect(migrations).toEqual([400]);
         expect(await mode()).toBe('plain');
     });
 });

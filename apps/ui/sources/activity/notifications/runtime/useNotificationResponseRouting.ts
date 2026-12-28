@@ -33,7 +33,7 @@ import { loadExpoNotifications, type ExpoNotificationsModule } from '@/utils/pla
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { desktopHostKind, isDesktopHost } from '@/utils/platform/desktopHost';
 
-import { isUnsafeNotificationServerUrl, parseNotificationTap } from '../notificationRouting';
+import { isUnsafeNotificationServerUrl, parseNotificationTap, type ParsedNotificationTap } from '../notificationRouting';
 // The same saved-Home rule names the Home of an arriving foreground notification.
 import { resolveNotificationSavedHome as findSavedServerProfile } from '../resolveNotificationSavedHome';
 import type { ActivityInteractionCommand } from '@/activity/actions/resolveActivityInteractionCommand';
@@ -297,11 +297,7 @@ export function useNotificationResponseRouting(params: Readonly<{
 
         const restoredSavedNavigation = restorePendingNavigation(() => cancellation.signal.aborted, false);
 
-        const maybeRedirectFromResponse = (response: unknown, defaultActionIdentifier: string, allowExecution = true, expectedAccountId?: string) => {
-            const parsed = parseNotificationTap({
-                response,
-                defaultActionIdentifier,
-            });
+        const maybeRedirectFromResponse = (parsed: ParsedNotificationTap | null, allowExecution = true, expectedAccountId?: string) => {
             if (!parsed) return;
             let command: NotificationResponseCommand = parsed.command;
             if (isNotificationExecutionAction(parsed)) {
@@ -461,16 +457,16 @@ export function useNotificationResponseRouting(params: Readonly<{
             fireAndForget(subscribeDesktopNotificationResponses(response => {
                 const content = response?.notification?.request?.content;
                 // URI activation is public input. Guard keeps its action authority;
-                // ordinary Activity permits only a default Session navigation.
+                // Other clicks may navigate to a Session or a managed computer reminder.
                 if (!content?.accountId) return;
+                const tap = parseNotificationTap({ response, defaultActionIdentifier: 'default' });
                 if (content.data?.topic === 'guard_stop_warning') {
-                    maybeRedirectFromResponse(response, 'default', true, content.accountId);
+                    maybeRedirectFromResponse(tap, true, content.accountId);
                     return;
                 }
-                const tap = parseNotificationTap({ response, defaultActionIdentifier: 'default' });
-                if (response.actionIdentifier !== 'default' || tap?.command.kind !== 'openSession'
-                    || !tap.accountId || tap.accountId !== content.accountId) return;
-                maybeRedirectFromResponse(response, 'default', false, content.accountId);
+                if (response.actionIdentifier !== 'default' || tap?.accountId !== content.accountId) return;
+                if (tap.command.kind !== 'openSession' && tap.noticeKind !== 'managed_machine_deletion') return;
+                maybeRedirectFromResponse(tap, false, content.accountId);
             }, cancellation.signal).then(remove => {
                 if (disposed) remove();
                 else subscription = { remove };
@@ -483,7 +479,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                     void Notifications.getLastNotificationResponseAsync()
                         .then(async (response) => {
                             if (!response) return;
-                            maybeRedirectFromResponse(response, defaultActionIdentifier, false);
+                            maybeRedirectFromResponse(parseNotificationTap({ response, defaultActionIdentifier }), false);
                             const clearLastNotificationResponseAsync = (Notifications as ExpoNotificationsWithClear).clearLastNotificationResponseAsync;
                             if (typeof clearLastNotificationResponseAsync === 'function') {
                                 await clearLastNotificationResponseAsync();
@@ -493,7 +489,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                 }
 
                 subscription = Notifications.addNotificationResponseReceivedListener((response) => {
-                    maybeRedirectFromResponse(response, defaultActionIdentifier);
+                    maybeRedirectFromResponse(parseNotificationTap({ response, defaultActionIdentifier }));
                 });
             })
             .catch(() => {});

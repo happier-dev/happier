@@ -3,7 +3,7 @@ import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accou
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { DeploymentRailpackReviewFacts } from '@/components/projects/deployments/DeploymentRailpackReviewFacts';
-import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { ApprovalRequest, ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { MachineDeploymentReferencesResultV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
@@ -98,6 +98,7 @@ export type ApprovalReviewFactsInput = Readonly<{
   authoredCompose?: string;
   status?: ApprovalRequest['status'];
   execution?: ApprovalRequest['execution'];
+  executionOriginV1?: ApprovalRequestV2['executionOriginV1'];
   serverId: string | null;
   testID: string;
 }>;
@@ -121,7 +122,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   /** The person's own confirmation (`diagnostics`) keeps Technical details only for what they can act on. */
   technical?: React.ComponentProps<typeof ActionApprovalFieldsCard>['technical'];
 }>) {
-  const { actionId, actionArgs, preview, serverId, testID } = props;
+  const { actionId, actionArgs, preview, executionOriginV1, serverId, testID } = props;
   const botRelease = React.useMemo(() => {
     if (actionId !== BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) return null;
     const parsed = BotTemplateReleaseV1Schema.safeParse(readRecord(readRecord(preview).hostReviewedContent).release);
@@ -133,8 +134,8 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     const parsed = WorkflowRepositoryRunReviewV1Schema.safeParse({ files: carried.files });
     return parsed.success ? parsed.data : null;
   }, [actionId, preview]);
-  const request = React.useMemo(() => ({ actionId, actionArgs, preview, status: props.status, execution: props.execution }),
-    [actionId, actionArgs, preview, props.status, props.execution]);
+  const request = React.useMemo(() => ({ actionId, actionArgs, preview, executionOriginV1, status: props.status, execution: props.execution }),
+    [actionId, actionArgs, preview, executionOriginV1, props.status, props.execution]);
   const sessionHookInstallReview = React.useMemo(() => actionId === PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1
     ? PluginSessionHookInstallPreparedInputV1Schema.safeParse(actionArgs).data?.installPreview
     : undefined, [actionId, actionArgs]);

@@ -438,6 +438,44 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
     });
 
     it.each([
+        { transport: 'Expo', rebound: false },
+        { transport: 'Expo', rebound: true },
+        { transport: 'Tauri', rebound: false },
+        { transport: 'Tauri', rebound: true },
+    ])('binds a $transport deletion reminder to its Machine and Account (rebound: $rebound)', async ({ transport, rebound }) => {
+        desktop.enabled = transport === 'Tauri';
+        const { homeA, homeB, setActiveServerId } = await setupHomes();
+        await saveNotificationAccount(homeA); await saveNotificationAccount(homeB);
+        await setActiveServerId(homeB.id);
+        if (rebound) await rpcBoundary!.setAccount(homeA.serverUrl, 'replacement-account');
+        const managedId = 'build box/1';
+        const accountId = 'notification-account';
+        const url = `/settings/machines/managed/${encodeURIComponent(managedId)}?serverId=${encodeURIComponent(homeA.id)}`;
+        const response = {
+            actionIdentifier: desktop.enabled ? 'default' : 'expo.modules.notifications.actions.DEFAULT',
+            notification: { request: { identifier: 'managed-deletion', content: {
+                ...(desktop.enabled ? { accountId } : {}),
+                data: { serverId: homeA.id, accountId, managedId, url },
+            } } },
+        };
+        if (desktop.enabled) desktop.pending = [response];
+        await mountRouting();
+        if (!desktop.enabled) {
+            await waitFor(() => notifications.listener !== null);
+            await act(async () => { notifications.listener!(response); });
+        }
+        if (rebound) {
+            await waitFor(() => nativeUI.alerts.mock.calls.length === 1);
+            expect(pushSpy).not.toHaveBeenCalled();
+            expect((await import('@/sync/domains/server/serverProfiles')).getActiveServerId()).toBe(homeB.id);
+        } else {
+            await waitFor(() => pushSpy.mock.calls.length === 1);
+            expect(pushSpy).toHaveBeenCalledWith(url);
+        }
+        expect(rpc.calls).toEqual([]);
+    });
+
+    it.each([
         { action: PUSH_NOTIFICATION_ACTION_IDS.permissionAllowV1, envelopeAccount: 'notification-account' },
         { action: 'default', envelopeAccount: 'forged-account' },
         { action: 'open-settings:notifications', envelopeAccount: 'notification-account' },

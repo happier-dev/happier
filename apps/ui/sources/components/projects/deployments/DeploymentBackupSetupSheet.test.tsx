@@ -50,17 +50,15 @@ const configured = async (draft: Parameters<ConfigureProps['configure']>[0], env
     : { kind: 'configured' as const, environmentId, revision: 2, configuration: DeploymentBackupConfigurationV1Schema.parse(draft.configuration) };
 
 describe('Backup destination setup fields', () => {
-    it('passes first-use consent to the Vault configuration Action', async () => {
+    it('releases Save when the Terms dialog closes and passes consent only after Continue', async () => {
         const serverId = await homes.addHome({ name: 'Hosted Home', serverUrl: 'https://api.happier.dev' });
         const otherServerId = await homes.addHome({ name: 'Self-hosted Home', serverUrl: 'https://self-hosted.example' });
         const path = '/v1/account/legal/terms-acceptance';
         homes.answer(serverId, `GET ${path}?context=backup_vault`, { body: { accepted: false } });
         homes.answer(serverId, `POST ${path}`, { body: { accepted: true } });
         const { Modal } = await import('@/modal');
-        vi.mocked(Modal.show).mockImplementationOnce(config => {
-            queueMicrotask(() => (config.props as { onDecision: (accepted: boolean) => void }).onDecision(true));
-            return 'vault-terms';
-        });
+        const showTerms = vi.mocked(Modal.show);
+        showTerms.mockReturnValueOnce('first-terms').mockReturnValueOnce('second-terms');
         const baseDetail = environmentDetail();
         const detail = { ...baseDetail, environment: { ...baseDetail.environment, serverId } };
         const vault = { ...destination, pluginId: BACKUP_VAULT_DESTINATION_REF_V1.pluginId,
@@ -72,10 +70,23 @@ describe('Backup destination setup fields', () => {
             onChanged={() => {}} onClose={() => {}} testID="setup" />);
         await act(async () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!.props.onChange('modern'));
         await screen.pressByTestIdAsync('setup.save');
-        expect(configure).toHaveBeenCalledWith(expect.objectContaining({
+        await vi.waitFor(() => expect(showTerms).toHaveBeenCalledTimes(1));
+        await act(async () => { showTerms.mock.calls[0]![0].onRequestClose?.(); });
+        expect(configure).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(screen.findAllByType(RoundButton)
+            .find(button => button.props.testID === 'setup.save')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('setup.save');
+        await vi.waitFor(() => expect(showTerms).toHaveBeenCalledTimes(2));
+        await act(async () => {
+            const terms = showTerms.mock.calls[1]![0];
+            (terms.props as { onDecision: (accepted: boolean) => void }).onDecision(true);
+            terms.onRequestClose?.();
+        });
+        expect(configure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
         }));
         expect(homes.requests.map(request => request.path).filter(value => value.includes(path))).toEqual([
+            `${path}?context=backup_vault`,
             `${path}?context=backup_vault`,
         ]);
         expect(homes.requests.some(request => request.serverId === otherServerId && request.path.includes(path))).toBe(false);

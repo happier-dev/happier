@@ -105,7 +105,12 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
                     return machine ? !isManagedMachineGoneForGood(machine) : now.status !== 'ready';
                 });
                 if (remaining.length === 0) return 'gone';
-                const failed = remaining.flatMap(row => problems.has(row.id) ? [{ ...row, problem: problems.get(row.id)! }] : []);
+                const readProblem = now.status === 'ready' || now.status === 'loading' ? undefined
+                    : resolveActionExecutionErrorMessage({ code: now.errorCode }, t('managedMachines.detail.loadFailed'));
+                const failed = remaining.flatMap(row => {
+                    const problem = problems.get(row.id) ?? readProblem;
+                    return problem ? [{ ...row, problem }] : [];
+                });
                 if (failed.length > 0) {
                     shown = { kind: 'problem', computers: failed };
                     return 'stopped';

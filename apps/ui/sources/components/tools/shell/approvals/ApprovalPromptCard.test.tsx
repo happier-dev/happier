@@ -22,11 +22,12 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { deriveTranscriptInteraction, deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -42,6 +43,8 @@ import { SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@h
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
+import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
+import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { t } from '@/text';
 import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
@@ -110,6 +113,9 @@ vi.mock('@/text', async () => {
             if (key === 'workflows.triggers.checks.consentFacts' && params && 'name' in params) return `Set up by ${params.name}`;
             if (key === 'workflows.triggers.checks.consentTitle' && params && 'workflow' in params) return String(params.workflow);
             if (key === 'approvals.failureNotRun' && params && 'action' in params) return `approvals.failureNotRun:${String(params.action)}`;
+            if (key === 'projects.scripts.adhocFilesCopy' && typeof params?.machine === 'string') {
+                return actualText.t(key, { machine: params.machine });
+            }
             return key;
         },
     });
@@ -358,6 +364,52 @@ describe('ApprovalPromptCard', () => {
             toolOutput={options.toolOutput} settledPresentation={options.settledPresentation}
         />, createApprovalTestSource());
     }
+
+    it.each(['projects.compute.exec', 'projects.script.run'] as const)('shows the saved worker and source checkout for %s after preferences change', async actionId => {
+        const source = createMachineFixture({ id: 'checkout-source', metadata: createMachineMetadataFixture({ displayName: 'Source laptop' }) });
+        const worker = createMachineFixture({ id: 'saved-worker', metadata: createMachineMetadataFixture({ displayName: 'Saved build worker' }) });
+        storage.getState().applyMachines([source, worker], true, { sourceServerId: homeId });
+        const workspace = { serverId: homeId, machineId: source.id, workspaceId: 'checkout', rootPath: '/work/repo' };
+        const address = { serverId: homeId, refId: workspace.workspaceId };
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { openWorkspaceExecutionConfigClient } = await import('@/sync/api/workspaces/workspaceExecutionConfigClient');
+        const account = await captureLazyActionAccountContext(homeId);
+        onTestFinished(() => account.dispose());
+        const preferences = await openWorkspaceExecutionConfigClient(account, 'identity');
+        if ('status' in preferences) throw new Error(`Workspace preferences are ${preferences.status}`);
+        const primary = { ...createDefaultWorkspaceExecutionSettingsV1(), allowAdHoc: true };
+        const enabled = { ...primary, enabled: true as const, destination: { kind: 'machine' as const, machineId: worker.id } };
+        home.answer(homeId, '/v1/projects/execution/config/read', { body: { status: 'present', revision: 1, content: { t: 'plain', v: enabled } } });
+        const selected = await preferences.get({ workspace: address });
+        if (selected.status !== 'ready' || selected.preference.destination?.kind !== 'machine') throw new Error('Expected the saved worker preference');
+        const prior = localUiApprovalRequest(homeId);
+        const actionArgs = actionId === 'projects.compute.exec'
+            ? { workspace, executable: 'tool', argv: [], cwd: workspace.rootPath }
+            : { workspace, selection: { kind: 'named', name: 'check' } };
+        const approval = ApprovalRequestV2Schema.parse({ ...prior, actionId,
+            actionArgs,
+            executionOriginV1: buildApprovalExecutionOriginV1({
+                actionId, input: actionArgs, targetSessionId: null,
+                context: { serverId: homeId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    executionRunTargetMachineId: selected.preference.destination.machineId, actionRequestId: 'project-command-review' },
+            }),
+        });
+        await seedApproval(approval);
+        home.answer(homeId, '/v1/projects/execution/config/read', { body: { status: 'present', revision: 2, content: { t: 'plain', v: primary } } });
+        expect(await preferences.get({ workspace: address })).toMatchObject({ status: 'ready', revision: 2, preference: { enabled: false } });
+        const { ApprovalDetailScreen } = await import('@/components/approvals/ApprovalDetailScreen');
+        const prompt = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={approvalArtifact(homeId)} approval={readApproval()} sessionId="session-1" canApprove
+        />, createApprovalTestSource());
+        const review = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" serverId={homeId} />);
+        expect(prompt.getTextContent()).toContain('Saved build worker');
+        const copy = 'A fresh copy of Source laptop’s checkout. Nothing copies back.';
+        expect(prompt.getTextContent()).toContain(copy);
+        await vi.waitFor(() => {
+            expect(review.getTextContent()).toContain('Saved build worker');
+            expect(review.getTextContent()).toContain(copy);
+        });
+    });
 
     it('withdraws from the mounted Home when the saved Home also has that approval', async () => {
         const saved = localUiApprovalRequest(homeId);
