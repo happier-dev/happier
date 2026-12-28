@@ -817,6 +817,53 @@ describe('DesktopActivityOverlayExpanded', () => {
         expect(screen.findByTestId('desktop-activity-overlay-bot-row-session-4-ask-count')).toBeNull();
     });
 
+    it('keeps a Status only Session openable below quota and lists each Bot once', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const statusRow = { sessionId: 'session-1', serverId: 'server-1', title: 'Review changes',
+            subtitle: null, statusText: 'Needs you', previewText: null, tone: 'attention' as const };
+        const statusSession = { ...createSessionOverviewCard(), ...statusRow, askHeadline: undefined };
+        const face = {
+            serverId: 'server-1', accountId: 'account-1', sessionId: 'bot-1', face: { seed: 'bot-1', face: null },
+            name: 'Docs Bot', activity: 'working' as const, currentLine: null, meaningfulActivityAt: 0,
+            live: true, agentId: 'claude', machineId: null,
+        };
+        const botRow = { ...statusRow, sessionId: face.sessionId, title: face.name, statusText: 'Working' };
+        const quota = { id: 'quota', title: 'Usage', summary: '75% remaining' };
+        const onOpenSession = vi.fn();
+        const element = (showQuota: boolean, showBot = false) => {
+            const rows = showBot ? [statusRow, botRow] : [statusRow];
+            const cards = buildDesktopActivityOverlayExpandedCards({
+                version: 1, generatedAt: 1, state: 'content', primary: statusSession, sessions: [statusSession],
+                conversation: null, bots: { faces: [], overflowCount: 0 },
+                counts: { unread: 0, permissionRequired: 1, actionRequired: 0, thinking: 0, totalAttention: 1 },
+                summaryCounts: { attentionCount: 1, runningCount: 0, permissionCount: 1 },
+                permissionRequests: [], userQuestions: [], quotaSummaries: showQuota ? [quota] : [], completionStates: [],
+                defaultTarget: 'open-session:session-1', labels: { sessionsTitle: 'Sessions', emptyTitle: 'No active sessions' },
+            }, rows);
+            return <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel({ expanded: { title: 'Sessions', rows, cards } })}
+                bots={showBot ? { faces: [face], handlers: { onOpen: () => {}, onOpenIn: () => {} } } : undefined}
+                onOpenSession={onOpenSession}
+            />;
+        };
+        const screen = await renderScreen(element(false));
+        const rowId = 'desktop-activity-overlay-session-row-session-1';
+        screen.pressByTestId(rowId);
+
+        await screen.update(element(true));
+        expect(screen.getTextContent()).toContain(quota.summary);
+        screen.pressByTestId(rowId);
+        expect(onOpenSession.mock.calls).toEqual([['session-1', 'server-1'], ['session-1', 'server-1']]);
+        expect(screen.getTextContent()).not.toContain('Need your approval');
+        expect(screen.findByTestId(resolveDesktopActivityOverlayCardKindTestID('permission_request'))).toBeNull();
+
+        await screen.update(element(true, true));
+        expect(screen.findByTestId('desktop-activity-overlay-bot-row-bot-1')).toBeTruthy();
+        expect(screen.findByTestId('desktop-activity-overlay-session-row-bot-1')).toBeNull();
+        expect(screen.findByTestId(rowId)).toBeTruthy();
+    });
+
     it('answers a decision in place: the chosen action replaces the buttons until the ask leaves', async () => {
         const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
         const card = createPermissionRequestCard();
