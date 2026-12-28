@@ -2698,7 +2698,20 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally { await view.dispose(); }
   });
 
-  it('reads backup history once on open, shows it, and Back up now runs the same Action an agent uses', async () => {
+  it.each([
+    { sibling: null, laterFailure: false, verified: false },
+    { sibling: 'failed', laterFailure: false, verified: false },
+    { sibling: 'succeeded', laterFailure: false, verified: true },
+    { sibling: 'succeeded', laterFailure: true, verified: false },
+  ] as const)('shows snapshot verification in the backup row and summary ($sibling, later failure: $laterFailure)', async ({
+    sibling, laterFailure, verified,
+  }) => {
+    const completedAt = Date.parse('2026-11-05T03:04:00Z');
+    const snapshotIds = ['f'.repeat(64), 'a'.repeat(64)];
+    const check = (operationId: string, snapshotId: string, state: 'succeeded' | 'failed', after: number) => ({
+      action: 'verify', operationId, snapshotIds: [snapshotId], state, configRevision: 1,
+      startedAt: completedAt + after - 1, completedAt: completedAt + after,
+    });
     const view = await renderDatabase({
       answers: {
         history: {
@@ -2707,23 +2720,28 @@ describe('Environment → Data → Database page (P9)', () => {
           configRevision: 1,
           lastSuccessfulBackup: {
             operationId: 'nightly-2',
-            completedAt: Date.parse('2026-11-05T03:04:00Z'),
+            completedAt,
             configRevision: 1,
-            snapshotIds: ['f'.repeat(64)],
+            snapshotIds,
           },
           schemaVersion: 2,
           lastVerification: {
-            operationId: 'verify-2', completedAt: Date.parse('2026-11-05T03:10:00Z'), configRevision: 1,
-            backupOperationId: 'nightly-2', snapshotId: 'f'.repeat(64), level: 'manifestReadBack', result: 'verified',
+            operationId: laterFailure ? 'verify-3' : 'verify-2', completedAt: completedAt + (laterFailure ? 4 : 3),
+            configRevision: 1, backupOperationId: 'nightly-2',
+            snapshotId: laterFailure ? snapshotIds[1] : snapshotIds[0], level: 'manifestReadBack',
+            result: laterFailure ? 'failed' : 'verified',
           },
           history: {
             entries: [
+              ...(laterFailure ? [check('verify-3', snapshotIds[1], 'failed', 4)] : []),
+              check('verify-2', snapshotIds[0], 'succeeded', 3),
+              ...(sibling ? [check('verify-1', snapshotIds[1], sibling, 2)] : []),
               {
                 operationId: 'nightly-3',
                 action: 'backup',
                 state: 'failed',
-                startedAt: 10,
-                completedAt: 20,
+                startedAt: completedAt,
+                completedAt: completedAt + 1,
                 configRevision: 1,
                 snapshotIds: [],
                 code: 'backup_failed',
@@ -2733,10 +2751,10 @@ describe('Environment → Data → Database page (P9)', () => {
                 operationId: 'nightly-2',
                 action: 'backup',
                 state: 'succeeded',
-                startedAt: 1,
-                completedAt: 2,
+                startedAt: completedAt - 1,
+                completedAt,
                 configRevision: 1,
-                snapshotIds: ['f'.repeat(64)],
+                snapshotIds,
                 excludedPostgresSchemas: [{ name: 'auth', projectObjectCount: 0 }, { name: 'extensions', projectObjectCount: 3 }],
               },
             ],
@@ -2756,7 +2774,12 @@ describe('Environment → Data → Database page (P9)', () => {
       const { t } = await import('@/text');
       const strip = view.screen.findAllByProps({ testID: `${page}.facts.strip` })[0];
       expect((strip?.props.facts as readonly { key: string; detail?: string }[]).find(fact => fact.key === 'lastBackup')?.detail)
-        .toBe(t('projects.deployments.databaseBackupVerified'));
+        .toBe(verified ? t('projects.deployments.databaseBackupVerified') : undefined);
+      const row = view.screen.findAll(node => node.props.testID === `${page}.history.nightly-2`
+        && typeof node.props.subtitle === 'string')[0];
+      expect(row?.props.subtitle ?? '').toContain(t('projects.deployments.databaseHistorySnapshots', { count: 2 }));
+      expect(row.props.subtitle.includes(t('projects.deployments.databaseBackupVerified'))).toBe(verified);
+      if (!verified) return;
       // One history read per opening, sized to this target; the page never polls.
       expect(view.effects.filter((effect) => effect.actionId === 'deployments.backups.history')).toHaveLength(1);
       const history = view.effects.find((effect) => effect.actionId === 'deployments.backups.history')!.input;

@@ -585,9 +585,7 @@ export function DeploymentDatabasePage(
       ?? (sizeReadUnavailable ? { status: 'unavailable' as const, reason: dataRead.failure?.code ?? 'deployment_content_unavailable' } : null)
     : null;
   // The facts row under the header (pfc-redesign dDb), led by Last backup; each fact only as its owner reports it.
-  // A readback that checked this very backup is said beside it (lab dDb "verified"); an older check is not.
-  const verification = ready?.history?.lastVerification;
-  const lastVerified = !!lastGood && verification?.backupOperationId === lastGood.operationId && verification.result === 'verified';
+  const lastVerified = !!lastGood && ready?.verifiedOperationIds.has(lastGood.operationId) === true;
   const restorePointFailure = backup.restorePoints?.status === 'unavailable' ? backup.restorePoints.failure : null;
   const restorePointReason = restorePointFailure ? presentActionFailureOutcome(restorePointFailure, 'deployment').reason : null;
   const headerFacts: FactStripFact[] = !redacted && canBackup ? [

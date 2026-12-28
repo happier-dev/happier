@@ -227,7 +227,6 @@ export function DeploymentBackupControls(props: Readonly<{
   const { open: openSetup, change: setupChange } = useDeploymentBackupSetupOpener(props.setup?.props ?? null, projection, props.setup?.configuration);
   if (!operations.deployed) return <Item title={t('projects.deployments.backupNeedsDeployment')} mode="info" />;
   const ready = facts?.status === 'ready' ? facts : null;
-  const verification = ready?.history?.lastVerification;
   const backups = (ready?.entries ?? []).filter(entry => entry.action === 'backup')
     .sort((a, b) => b.completedAt - a.completedAt);
   const { banner } = operations.change;
@@ -254,7 +253,7 @@ export function DeploymentBackupControls(props: Readonly<{
             onPress: () => controller.openRecovery?.('backupSetup') } : undefined} />
       ) : backups.map((entry, index) => (
         <BackupRow key={entry.operationId} entry={entry} operations={operations} latest={index === 0}
-          verified={verification?.backupOperationId === entry.operationId && verification.result === 'verified'}
+          verified={ready?.verifiedOperationIds.has(entry.operationId) === true}
           testID={`${props.testID}.history.${entry.operationId}`} />
       ))}
     </>,

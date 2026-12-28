@@ -24,7 +24,7 @@ it('says which service a finished backup left out, on the result and on its row,
   const actions = { async runBackup() { return { kind: 'verified', operationId, manifests: [{}], missingServices: ['database-2'] }; } } as unknown as Operations['actions'];
   const entry = { operationId, action: 'backup' as const, state: 'succeeded' as const, configRevision: 1, startedAt: 1, completedAt: 2,
     snapshotIds: ['snapshot'], missingServices: ['database-2'] };
-  const facts = { status: 'ready' as const, missed: [], restorePoints: null, entries: [entry, { ...entry, operationId: 'older', completedAt: 1 }],
+  const facts = { status: 'ready' as const, missed: [], verifiedOperationIds: new Set<string>(), entries: [entry, { ...entry, operationId: 'older', completedAt: 1 }],
     history: { kind: 'history' as const, environmentId: 'environment', configRevision: 1, history: { entries: [entry] } } };
   function Page() {
     const operations = useDeploymentBackupOperations({ detail: null, configuration: null, backupInput: input, actions, review: null, onSettled: () => {} });

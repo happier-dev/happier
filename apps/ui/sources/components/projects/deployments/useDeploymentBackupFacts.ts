@@ -18,6 +18,7 @@ export type DeploymentBackupFacts =
   | Readonly<{ status: 'ready'; history: DeploymentBackupHistoryResult | null; missed: readonly MissedSchedule[];
       /** The history of the sources asked for: a run made before they joined the backups holds nothing of them. */
       entries: readonly BackupHistoryEntry[];
+      verifiedOperationIds: ReadonlySet<string>;
       /** Backups made with earlier settings exist and this destination holds none of them. Known only beside its inventory. */
       backupsElsewhere?: boolean }>
   | Readonly<{ status: 'unavailable' }>;
@@ -28,6 +29,32 @@ const NO_MISSED: readonly MissedSchedule[] = Object.freeze([]);
 export function deploymentBackupsMadeEarlier(entries: readonly BackupHistoryEntry[], configRevision: number | undefined) {
   return entries.filter(entry => entry.action === 'backup' && entry.state === 'succeeded' && entry.snapshotIds.length > 0
     && configRevision !== undefined && entry.configRevision !== configRevision);
+}
+
+/** History is newest first. A run is verified when every snapshot's latest matching check succeeded. */
+function readVerifiedBackupOperations(entries: readonly BackupHistoryEntry[]): ReadonlySet<string> {
+  const checksByRevision = new Map<number, Map<string, BackupHistoryEntry>>();
+  for (const entry of entries) {
+    if (entry.action !== 'verify') continue;
+    const [snapshotId] = entry.snapshotIds;
+    if (snapshotId === undefined) continue;
+    let checks = checksByRevision.get(entry.configRevision);
+    if (!checks) {
+      checks = new Map();
+      checksByRevision.set(entry.configRevision, checks);
+    }
+    if (!checks.has(snapshotId)) checks.set(snapshotId, entry);
+  }
+  const verified = new Set<string>();
+  for (const entry of entries) {
+    if (entry.action !== 'backup' || entry.state !== 'succeeded' || entry.snapshotIds.length === 0) continue;
+    const checks = checksByRevision.get(entry.configRevision);
+    if (checks && entry.snapshotIds.every(snapshotId => {
+      const check = checks.get(snapshotId);
+      return check?.state === 'succeeded' && check.completedAt >= entry.completedAt;
+    })) verified.add(entry.operationId);
+  }
+  return verified;
 }
 
 /** Read the existing Action owners on presentation and explicit reload, without timers or polling.
@@ -82,6 +109,7 @@ export function useDeploymentBackupFacts(
         setHistoryRead({ key, actions, facts: { status: 'unavailable' } });
         return;
       }
+      const entries = history.status === 'fulfilled' ? history.value.history.entries : [];
       setHistoryRead({
         key,
         actions,
@@ -89,7 +117,8 @@ export function useDeploymentBackupFacts(
           status: 'ready',
           history: history.status === 'fulfilled' ? history.value : null,
           missed: missed.status === 'fulfilled' ? missed.value ?? NO_MISSED : NO_MISSED,
-          entries: history.status === 'fulfilled' ? history.value.history.entries : [],
+          entries,
+          verifiedOperationIds: readVerifiedBackupOperations(entries),
         },
       });
     });

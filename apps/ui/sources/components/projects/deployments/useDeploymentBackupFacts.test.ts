@@ -22,7 +22,7 @@ it('never calls a backup that left a service out that service’s last backup', 
     ...(missingServices ? { missingServices } : {}) });
   const entries = [run('partial', 20, ['database-2']), run('full', 10)];
   const { action: _action, state: _state, startedAt: _startedAt, ...lastSuccessfulBackup } = entries[0]!;
-  const facts = { status: 'ready' as const, missed: [], entries,
+  const facts = { status: 'ready' as const, missed: [], entries, verifiedOperationIds: new Set<string>(),
     history: { kind: 'history' as const, environmentId: 'environment', configRevision: 1, lastSuccessfulBackup, history: { entries } } };
   expect(deploymentBackupAttention(facts)).toMatchObject({ failed: null, incomplete: { operationId: 'partial' }, lastGood: { operationId: 'partial' } });
   expect(deploymentBackupAttention(facts, 'database-2')).toMatchObject({ incomplete: { operationId: 'partial' }, lastGood: { operationId: 'full' } });
