@@ -10,6 +10,8 @@ import type { HappierPortableStyle, HappierTextHostProps } from '../portableType
 export type HappierWorkflowRunFoldPresentation = Readonly<{
   verb: string;
   details: readonly string[];
+  /** A lifecycle detail that must stay readable when the rest of the line truncates. */
+  statusDetailIndex?: number;
   meta: string | null;
 }>;
 
@@ -68,23 +70,33 @@ export function HappierWorkflowRunFoldHeader(props: HappierWorkflowRunFoldHeader
     rowWidthPx: headerWidth,
     accessoryWidthPx: actionsWidth,
   });
-  const { verb, details, meta } = props.presentation;
+  const { verb, details, meta, statusDetailIndex = -1 } = props.presentation;
   const line = [verb, ...details].join(' · ');
-  // The outcome is the fact the row exists for: on a narrow row it wraps rather than ellipsizes, and the
-  // trailing workflow/trigger fact is what gives way.
+  const status = details[statusDetailIndex];
+  const lineLimit = narrow || stacked ? 3 : 1;
+  const renderDetails = (parts: readonly string[]) => parts.map((part, index) => (
+    <Text key={index} style={styles.detail}>{` · ${part}`}</Text>
+  ));
+  const titleAndDetails = (
+    <Text numberOfLines={lineLimit} ellipsizeMode="tail" style={styles.line}>
+      <Text style={styles.verb}>{verb}</Text>
+      {renderDetails(status === undefined ? details : details.slice(0, statusDetailIndex))}
+    </Text>
+  );
   const summary = (
     <>
       <View style={styles.glyph}>{props.leading}</View>
-      <Text
-        numberOfLines={narrow || stacked ? 3 : 1}
-        ellipsizeMode="tail"
-        style={styles.line}
-      >
-        <Text style={styles.verb}>{verb}</Text>
-        {details.map((part, index) => (
-          <Text key={index} style={styles.detail}>{` · ${part}`}</Text>
-        ))}
-      </Text>
+      {status === undefined ? titleAndDetails : (
+        <View style={styles.statusLine}>
+          {titleAndDetails}
+          <Text style={styles.status}>{` · ${status}`}</Text>
+          {statusDetailIndex < details.length - 1 ? (
+            <Text numberOfLines={lineLimit} ellipsizeMode="tail" style={styles.line}>
+              {renderDetails(details.slice(statusDetailIndex + 1))}
+            </Text>
+          ) : null}
+        </View>
+      )}
       {meta && !narrow && !stacked ? (
         <Text numberOfLines={1} ellipsizeMode="tail" style={styles.meta}>
           {meta}
@@ -201,6 +213,8 @@ function createStyles(theme: HappierWorkflowRunFoldHeaderTheme, textStyle: Happi
     borderRadius: theme.borderRadius.md,
   },
   glyph: { flexShrink: 0 },
+  statusLine: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0 },
+  status: { ...textStyle.meta, color: theme.colors.text.secondary, flexShrink: 0, maxWidth: '100%' },
   line: {
     ...textStyle.meta,
     color: theme.colors.text.secondary,
