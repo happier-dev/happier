@@ -7,6 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { selectEnvironmentScheduleAuthoring } from './environmentScheduleAuthoring';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -358,8 +359,27 @@ export const SubjectTriggersSectionContent = React.memo(
       && (!scopedSession || !read.attachedPage?.nextCursor);
     const widget = props.presentation === 'widget';
     const description = scopedSession ? '' : describeAutomationsSection(props.subject.kind, empty && !unsettled);
-    const revealedRow = rows.find(row => !row.readOnly && row.automationId === props.revealAutomationId
-      && (props.revealTriggerId === undefined || row.triggerId === props.revealTriggerId));
+    const { revealAutomationId, revealTriggerId, revealTriggerIntent } = props;
+    const revealedRow = rows.find(row => !row.readOnly && row.automationId === revealAutomationId
+      && (revealTriggerId === undefined || row.triggerId === revealTriggerId));
+    const revealAddress = React.useMemo(() => ({ subjectContextKey, revealAutomationId, revealTriggerId, revealTriggerIntent }),
+      [subjectContextKey, revealAutomationId, revealTriggerId, revealTriggerIntent]);
+    const consumedReveal = React.useRef<typeof revealAddress | null>(null);
+    const openTrigger = editor.open;
+    const revealTrigger = React.useCallback((row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'>, anchor: React.RefObject<View | null>) => {
+      if (!presented || consumedReveal.current === revealAddress) return;
+      consumedReveal.current = revealAddress;
+      void openTrigger(row, anchor, revealAddress.revealTriggerIntent ?? 'review');
+    }, [presented, revealAddress, openTrigger]);
+    const selectedRows = props.automations.selectedRows;
+    React.useEffect(() => {
+      if (!presented || status !== 'ready' || subjectKind !== 'session' || revealTriggerId === undefined
+        || consumedReveal.current === revealAddress) return;
+      if (selectedRows.some(row => row.automationId === revealAutomationId && row.triggerId === revealTriggerId)) return;
+      // The exact trigger may be outside the visible page.
+      const reference = AutomationTriggerReferenceV1Schema.safeParse({ automationId: revealAutomationId, triggerId: revealTriggerId });
+      if (reference.success) revealTrigger(reference.data, addAnchor);
+    }, [presented, status, subjectKind, selectedRows, revealAddress, revealTrigger, revealAutomationId, revealTriggerId]);
     const openFailedRun = props.showFailedRunLinks && serverId ? openRun : undefined;
     const sectionRows = refusal ? <SurfaceStateCard testID="subject-triggers-read" size="line" kind="unavailable"
       title={t('workflows.triggers.section.automationsLoadFailed')} diagnosticCode={DEMO_UNAVAILABLE} />
@@ -376,7 +396,7 @@ export const SubjectTriggersSectionContent = React.memo(
             key={`${row.automationId}:${row.triggerId ?? 'manual'}`}
             row={row}
             pending={editor.pending.has(row.automationId)}
-            reveal={row === revealedRow ? props.revealTriggerIntent ?? 'review' : undefined}
+            onReveal={row === revealedRow ? revealTrigger : undefined}
             onOpen={editor.open}
             onToggle={editor.toggle}
             onRemove={editor.remove}
@@ -548,7 +568,7 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
     row: AccountTriggerRow;
     pending: boolean;
     /** Deep-linked: the row opens its editor once it is shown. */
-    reveal?: TriggerEditorIntent;
+    onReveal?: (row: AccountTriggerRow, anchor: React.RefObject<View | null>) => void;
     onOpen: (row: AccountTriggerRow, anchor: React.RefObject<View | null>, intent?: TriggerEditorIntent) => unknown;
     onToggle: (row: AccountTriggerRow, next: boolean) => unknown;
     /** The editor's stable remover; the Action owns its confirmation. */
@@ -562,12 +582,8 @@ const SubjectTriggerRowView = React.memo(function SubjectTriggerRowView(
   const { onOpen, onOpenWorkflow, onRemove, onToggle, row } = props;
   const openRef = React.useRef(onOpen);
   openRef.current = onOpen;
-  const revealed = React.useRef<TriggerEditorIntent | undefined>(undefined);
-  React.useEffect(() => {
-    if (revealed.current === props.reveal) return;
-    revealed.current = props.reveal;
-    if (props.reveal) void openRef.current(row, anchorRef, props.reveal);
-  }, [props.reveal, row]);
+  const { onReveal } = props;
+  React.useEffect(() => { onReveal?.(row, anchorRef); }, [onReveal, row]);
   const handleToggle = React.useCallback((next: boolean) => { void onToggle(row, next); }, [onToggle, row]);
   const handlePress = React.useCallback(() => { void openRef.current(row, anchorRef); }, [row]);
   // 05 S5: Open workflow, Edit trigger, then the destructive one. A saved workflow's trigger here is a link (Unlink keeps

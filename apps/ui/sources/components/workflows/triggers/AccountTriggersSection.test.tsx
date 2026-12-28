@@ -762,7 +762,7 @@ describe('Account Workflow Library and settings', () => {
             await screen.unmount();
         } finally { physicalContext.dispose(); }
     });
-    it.each(['account', 'session', 'session-cold'] as const)('hydrates only an interacted selected attachment and uses its set revision through the mounted shared section (%s)', async scope => {
+    it.each(['account', 'session', 'session-cold', 'session-stale-link', 'session-linked-removal'] as const)('hydrates only the addressed attachment through the mounted shared section (%s)', async scope => {
         const { useResourceAutomationsSection } = await import('./useResourceAutomationsSection');
         const { SubjectTriggersSectionContent } = await import('./SubjectTriggersSection');
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
@@ -795,11 +795,11 @@ describe('Account Workflow Library and settings', () => {
             if (input !== null && typeof input === 'object' && 'details' in input && input.details === true) await lifetimePage.promise;
             const saved = rows.find(row => row.id === set.automationId);
             const savedTrigger = saved?.triggers.find(trigger => trigger.id === selected.triggerId);
-            if (!saved || !savedTrigger) throw new Error('Expected the persisted selected trigger');
+
             return { body:
             input !== null && typeof input === 'object' && 'subject' in input
-                ? AutomationDefinitionListResponseSchema.parse({ automations: [], attached: [{ ...selected,
-                    enabled: saved.enabled && savedTrigger.enabled, revision: savedTrigger.revision }], nextCursor: null, skippedNotSharedCount: 0 })
+                ? AutomationDefinitionListResponseSchema.parse({ automations: [], attached: saved && savedTrigger ? [{ ...selected,
+                    enabled: saved.enabled && savedTrigger.enabled, revision: savedTrigger.revision }] : [], nextCursor: null, skippedNotSharedCount: 0 })
                 : input !== null && typeof input === 'object' && 'details' in input && input.details === true
                     ? selectWorkflowAutomationDetailsFixture(rows, input) : selectWorkflowAutomationListFixture(rows, input),
             };
@@ -807,10 +807,39 @@ describe('Account Workflow Library and settings', () => {
         let current!: ReturnType<typeof useResourceAutomationsSection>;
         function SharedSection() {
             current = useResourceAutomationsSection({ subject });
-            return <SubjectTriggersSectionContent subject={subject} subjectName="Selected resource" automations={current} />;
+            return <SubjectTriggersSectionContent subject={subject} subjectName="Selected resource" automations={current}
+                {...(scope === 'session-stale-link' || scope === 'session-linked-removal'
+                    ? { revealAutomationId: set.automationId, revealTriggerId: scope === 'session-stale-link' ? 'removed' : 't1' } : {})} />;
         }
-        const screen = await renderAccountScreen(<PluginSurfaceFocusEligibilityProvider active><SharedSection /></PluginSurfaceFocusEligibilityProvider>);
+        const view = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}><SharedSection /></PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderAccountScreen(view(true));
         await waitForHomeGovernance(() => expect(current.rows).toHaveLength(1));
+        if (scope === 'session-linked-removal') {
+            const remove = 'workflows-column-trigger-popover-delete';
+            const approve = 'actions.confirmation-review.decision-approve';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(remove)).not.toBeNull());
+            await act(async () => screen.pressByTestId(remove));
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(approve)).not.toBeNull());
+            await screen.pressByTestIdAsync(approve);
+            await waitForHomeGovernance(() => {
+                expect(rows.some(row => row.id === set.automationId)).toBe(false);
+                expect(current.rows).toHaveLength(0);
+                expect(screen.findByTestId(remove)).toBeNull();
+            });
+            expect(screen.findAllByType(WebAlertModal)).toHaveLength(0);
+            const readsAfterRemoval = exactReads().length;
+            await act(async () => screen.update(view(false)));
+            await act(async () => screen.update(view(true)));
+            expect(screen.findAllByType(WebAlertModal)).toHaveLength(0);
+            expect(exactReads()).toHaveLength(readsAfterRemoval);
+            return;
+        }
+        if (scope === 'session-stale-link') {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.triggers.legacy.notAvailable')));
+            expect(screen.findByTestId('workflows-column-trigger-popover-submit')).toBeNull();
+            expect(writes()).toHaveLength(0);
+            return;
+        }
         if (scope === 'session') await waitForHomeGovernance(() => expect(current.session?.sets).toHaveLength(2));
         if (scope === 'session-cold') expect(current.session?.sets).toEqual([]);
         expect(exactReads()).toEqual([]);
@@ -3626,6 +3655,67 @@ describe('Account Workflow Library and settings', () => {
             expect(listRequests().length).toBeGreaterThan(listsBefore);
         });
     });
+    it('opens and saves the pressed schedule when two triggers write into the same Session', async () => {
+        const { ScheduledWorkflowRows } = await import('./ScheduledWorkflowSection');
+        const { projectScheduledWorkflowRows } = await import('./scheduledWorkflowRows');
+        const sessionId = 'session-1';
+        const set = { ...fixture(false, [trigger('t1'), trigger('t2', 19)]),
+            destinations: { targetSessionIds: [sessionId], usesOriginSession: false, unresolvedWorkflowRefs: [], leaves: [] } };
+        serve(set);
+        const scheduled = await renderAccountScreen(<ScheduledWorkflowRows sessionId={sessionId}
+            read={{ available: true, rows: projectScheduledWorkflowRows([set], sessionId), status: 'ready', retry: () => {}, serverId }} />);
+        await scheduled.pressByTestIdAsync('scheduled-workflow:digest:t2');
+        const destination = routerPush.mock.lastCall?.[0];
+        expect(destination).toEqual({ pathname: '/workflows', params: { serverId, trigger: 'digest', triggerId: 't2' } });
+        routeState.params = destination?.params ?? {};
+        await scheduled.unmount();
+
+        const editor = await renderAccountScreen(<LinkedAccountTriggers />);
+        await waitForHomeGovernance(() => expect(editor.findAllByType(TriggerPopover)[0]?.props.initial?.when)
+            .toMatchObject({ kind: 'schedule', expression: '0 19 * * *' }));
+        const time = (value: string) => editor.findByProps({ accessibilityLabel: 'workflows.triggers.popover.at', value });
+        await act(async () => time('19:00').props.onChangeText('20:30'));
+        await act(async () => time('20:30').props.onBlur());
+        await editor.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+        await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
+        expect(rows[0]?.triggers).toMatchObject([
+            { id: 't1', revision: 1, schedule: { scheduleExpr: '0 9 * * *' } },
+            { id: 't2', revision: 2, schedule: { scheduleExpr: '30 20 * * *' } },
+        ]);
+    });
+
+    it('reports the same unavailable trigger from a stale schedule row and its saved link', async () => {
+        const { ScheduledWorkflowRows } = await import('./ScheduledWorkflowSection');
+        const { projectScheduledWorkflowRows } = await import('./scheduledWorkflowRows');
+        const sessionId = 'session-1';
+        const set = { ...fixture(), destinations: { targetSessionIds: [sessionId], usesOriginSession: false,
+            unresolvedWorkflowRefs: [], leaves: [] } };
+        serve(set);
+        const scheduled = await renderAccountScreen(<ScheduledWorkflowRows sessionId={sessionId}
+            read={{ available: true, rows: projectScheduledWorkflowRows([set], sessionId), status: 'ready', retry: () => {}, serverId }} />);
+        rows = [];
+        home.answer(serverId, 'GET /v3/automations/digest', { status: 404, body: { error: 'not_found' } });
+        await scheduled.pressByTestIdAsync('scheduled-workflow:digest:t1');
+        const destination = routerPush.mock.lastCall?.[0];
+        expect(destination).toEqual({ pathname: '/workflows', params: { serverId, trigger: 'digest', triggerId: 't1' } });
+        await scheduled.unmount();
+        routeState.params = destination?.params ?? {};
+        const editor = await renderAccountScreen(<LinkedAccountTriggers />);
+        await waitForHomeGovernance(() => expect(editor.findAllByType(WebAlertModal)).toHaveLength(1));
+        expect(editor.getTextContent()).toContain(t('workflows.triggers.legacy.notAvailable'));
+        expect(editor.findByTestId('workflows-column-trigger-popover-submit')).toBeNull();
+        expect(writes()).toHaveLength(0);
+    });
+
+    it('says an addressed schedule is unavailable when only its sibling remains', async () => {
+        serve(fixture(false, [trigger('t1')]));
+        routeState.params = { serverId, trigger: 'digest', triggerId: 'removed' };
+        const editor = await renderAccountScreen(<LinkedAccountTriggers />);
+        await waitForHomeGovernance(() => expect(editor.getTextContent()).toContain(t('workflows.triggers.legacy.notAvailable')));
+        expect(editor.findByTestId('workflows-column-trigger-popover-submit')).toBeNull();
+        expect(writes()).toHaveLength(0);
+    });
+
     it('opens an addressed legacy trigger only through the Library host and retains edits across refreshes', async () => {
         const set = fixture(true); serve(set);
         routeState.params = { serverId, trigger: 'digest' };

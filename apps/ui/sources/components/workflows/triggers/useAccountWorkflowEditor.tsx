@@ -161,12 +161,22 @@ export function useAccountWorkflowEditor(props: Readonly<{
         const lifetime = captureLifetime();
         let set: WorkflowTriggerSetV1;
         try {
-            set = sets.find(candidate => candidate.automationId === row.automationId) ?? await readSet(row.automationId);
+            set = await readSet(row.automationId);
         } catch (error) {
-            if (lifetime?.isCurrent()) void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
+            if (!lifetime?.isCurrent()) return;
+            if (row.triggerId !== null && error instanceof WorkflowActionError
+                && (error.code === 'content_unavailable' || error.code === 'source_unavailable')) {
+                void Modal.alert(t('workflows.triggers.legacy.notAvailable'));
+            } else {
+                void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
+            }
             return;
         }
         if (!lifetime?.isCurrent()) return;
+        if (row.triggerId !== null && !set.triggers.some(trigger => trigger.id === row.triggerId)) {
+            void Modal.alert(t('workflows.triggers.legacy.notAvailable'));
+            return;
+        }
         if (isWorkflowTriggerSourceGone(set)) {
             // A Broker may still start this one.
             if (set.turnOffPending && !set.contentLost) setOpen({ set, triggerId: row.triggerId, anchor, refusal: t('workflows.triggers.custody.turnOffPending.reason') });
@@ -174,7 +184,7 @@ export function useAccountWorkflowEditor(props: Readonly<{
             else void remove(row);
             return;
         }
-        if (intent === 'history' && set.triggers.some(trigger => trigger.id === row.triggerId)) {
+        if (intent === 'history' && row.triggerId !== null) {
             setOpen({ set, triggerId: row.triggerId, anchor, history: true });
             return;
         }
