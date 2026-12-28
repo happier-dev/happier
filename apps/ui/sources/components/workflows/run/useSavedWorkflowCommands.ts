@@ -30,7 +30,7 @@ export function useSavedWorkflowKeyboardCommands(enabled: boolean, options?: Rea
     return { commands, definitions: library.definitions };
 }
 
-/** Palette and key share exact revision lookup, declared defaults, preparation and ordinary admission. */
+/** Palette and key share Home placement and Session-origin admission. */
 export function useSavedWorkflowCommands(enabled: boolean, configuredIds: readonly string[], options?: Readonly<{ demanded?: boolean }>) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const library = useSavedWorkflowKeyboardCommands(enabled, options);
@@ -39,17 +39,16 @@ export function useSavedWorkflowCommands(enabled: boolean, configuredIds: readon
     const router = useRouter();
     const invoke = React.useCallback(async (definitionId: string, originSession?: ActionSessionAddressV1) => {
         try {
-            if (originSession && !areServerProfileIdentifiersEquivalent(originSession.serverId, lifetime?.scope.serverId)) {
+            if (!originSession) {
+                if (lifetime?.isCurrent()) openWorkflowToRun(router, definitionId);
+                return;
+            }
+            if (!areServerProfileIdentifiersEquivalent(originSession.serverId, lifetime?.scope.serverId)) {
                 throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
             }
             const saved = await getWorkflowDefinition({ definitionId, accountLifetime: lifetime });
             if (!lifetime?.isCurrent()) return;
-            // Home's existing editor owns placement selection when there is no invoking Session.
             const prepared = prepareSavedWorkflowInputs(saved.definition.inputs, originSession);
-            if (!prepared.complete && !originSession) {
-                openWorkflowToRun(router, definitionId);
-                return;
-            }
             if (!prepared.complete) {
                 preparation.start({ id: saved.definitionId, name: saved.metadata.title, description: '', definition: saved.definition,
                     source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision } }, { originSession });
@@ -57,7 +56,7 @@ export function useSavedWorkflowCommands(enabled: boolean, configuredIds: readon
             }
             await runNow.runNow({ source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
                 reviewedDefinition: saved.definition, metadata: { title: saved.metadata.title },
-                inputs: prepared.inputs, originSessionId: originSession?.sessionId });
+                inputs: prepared.inputs, originSessionId: originSession.sessionId });
         } catch (error) {
             const problem = resolveWorkflowProblemPresentation(error);
             await Modal.alertAsync(t('workflows.start.workflow'), problem.message);

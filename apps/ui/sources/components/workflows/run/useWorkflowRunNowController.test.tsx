@@ -34,6 +34,12 @@ import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
+const push = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => {
+  const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+  return createExpoRouterMock({ router: { push } }).module;
+});
+
 const executeMock = vi.hoisted(() =>
   vi.fn<
     (
@@ -177,6 +183,45 @@ describe('useWorkflowRunNowController', () => {
       expect(modals.length).toBeGreaterThan(0);
     } finally { release(); }
   });
+  it('opens placement from the Home command and starts the same input-free Workflow from a Session folder', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const session = createSessionFixture({ id: 'placement-session' });
+    homes.answer(homeA, '/v2/sessions/placement-session', { body: createPlainSessionByIdResponseFixture(session) });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const definitionId = '00000000-0000-4000-8000-000000001131';
+    const saved = await createWorkflowDefinition({ definitionId, metadata: { title: 'Release check' },
+      definition: createWorkflowDefinitionFixture({ defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      } }) });
+    const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
+    const { takeWorkflowRunPress } = await import('./workflowRunPress');
+    const hook = await renderHook(() => useSavedWorkflowCommands(false, [`workflow:${definitionId}`]));
+    const command = hook.getCurrent().build()[0]!;
+    push.mockClear();
+    const artifactReads = homes.requestsFor('/v1/artifacts/read').length;
+
+    await act(async () => { await command.action(); });
+    expect(push).toHaveBeenCalledWith({ pathname: '/workflows/[id]', params: { id: definitionId, intent: 'run' } });
+    expect(takeWorkflowRunPress(definitionId)).toBe(true);
+    expect(homes.requestsFor('/v1/artifacts/read')).toHaveLength(artifactReads);
+    expect(executeMock).not.toHaveBeenCalled();
+
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    await act(async () => { await hook.getCurrent().build({ serverId: homeA, sessionId: session.id })[0]!.action(); });
+    expect(startInput()).toMatchObject({
+      source: { kind: 'saved', definitionId, revision: saved.revision },
+    });
+    expect(executeMock.mock.calls[0]?.[0].target).toMatchObject({
+      kind: 'machine', machineId: 'machine-1', project: { directory: '/Users/tester/project' },
+    });
+
+    await act(async () => { setAccountScope({ serverId: 'server-b', accountId: 'account-b' }); });
+    push.mockClear();
+    await act(async () => { await command.action(); });
+    expect(push).not.toHaveBeenCalled();
+  });
+
   it('prepares missing saved inputs, then refuses the deleted recipe visibly without a fallback', async () => {
     savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
     const session = createSessionFixture({ id: 'invoking-session' });

@@ -1059,6 +1059,27 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         await pressed.unmount();
     });
 
+    it('opens placement from a Home Run command until a Machine and folder are selected', async () => {
+        const { WorkflowEditorHostScreen } = await import('./WorkflowEditorHostScreen');
+        const { useSavedWorkflowCommands } = await import('../run/useSavedWorkflowCommands');
+        storage.setState({ authoringMemory: authoringMemoryDefaults, machines: {} });
+        await createWorkflowDefinition({ definitionId: SECOND_DEFINITION_ID, definition: { ...savedDefinition().definition, inputs: [] },
+            metadata: { title: 'Second release check' } });
+        home.requests.splice(0);
+        const commands = await renderHook(() => useSavedWorkflowCommands(false, [`workflow:${SECOND_DEFINITION_ID}`]));
+        await act(async () => { await commands.getCurrent().build()[0]!.action(); });
+        expect(pushSpy()).toHaveBeenCalledWith({ pathname: '/workflows/[id]', params: { id: SECOND_DEFINITION_ID, intent: 'run' } });
+        const screen = await renderScreen(
+            <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SECOND_DEFINITION_ID, intent: 'run' }} />,
+            { wrapper: EditorPaneWrapper },
+        );
+        const chip = (testID: string) => screen.root.findAll((node) => node.props?.testID === testID && typeof node.props?.accessibilityLabel === 'string')[0]?.props;
+        await waitForHomeGovernance(() => expect(chip('agent-input-machine-chip')?.expanded).toBe(true));
+        expect(chip('agent-input-path-chip')?.disabled).toBe(true);
+        expectNoWorkflowWrites();
+        expect(home.requests.filter(request => request.path.startsWith('/v1/machines/') && request.path.includes('/access'))).toEqual([]);
+    });
+
     it('opens When it runs for a Schedule intent without creating an Automation', async () => {
         const { WorkflowEditorHostScreen } = await import('./WorkflowEditorHostScreen');
         const source = { kind: 'saved', definitionId: DEFINITION_ID, intent: 'schedule' } as const;
