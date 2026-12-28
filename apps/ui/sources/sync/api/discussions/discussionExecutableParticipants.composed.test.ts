@@ -104,9 +104,10 @@ async function answerModelSpawn(input: unknown): Promise<SessionSpawnNewResultV1
     onSpawnRequest?.();
     await spawnResponseGate;
     if (spawnResultOverride) return spawnResultOverride;
-    boundModelSessionId = 'owned-model-session';
+    const sessionId = parsed.data.creationKey === 'second-mention-slot' ? 'second-owned-model-session' : 'owned-model-session';
+    if (parsed.data.creationKey !== 'second-mention-slot') boundModelSessionId = sessionId;
     return SessionSpawnNewResultV1Schema.parse({
-        type: 'success', disposition: 'created', sessionId: boundModelSessionId,
+        type: 'success', disposition: 'created', sessionId,
         executionTarget: { serverId: spawnServerId, machineId: 'machine-a' },
         organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
     });
@@ -520,7 +521,7 @@ it('reconciles an unknown model reservation with the retained explicit slot befo
         .toEqual(Array.from({ length: 2 }, () => ({ participant: { kind: 'model', participantSlotId: 'retained-slot', launch } })));
 });
 
-it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'removed', 'bound', 'edited', 'birth_edited', 'unmounted', 'disabled', 'unavailable', 'retired', 'context', 'superseded'] as const)(
+it.each(['success', 'repeated', 'multiple', 'multiple-passage', 'failed', 'pending', 'unknown', 'approval', 'removed', 'bound', 'edited', 'birth_edited', 'unmounted', 'disabled', 'unavailable', 'retired', 'context', 'superseded'] as const)(
     'offers a reserved model slot in the actual composer and starts it only on Send before posting a real Session mention (%s)', async scenario => {
     await loadSyncSingletonForTests();
     const serverUrl = 'https://model-mention.test';
@@ -547,17 +548,39 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
     const model = { participant: { kind: 'model' as const, participantSlotId: 'saved-mention-slot' }, launch,
         sessionId: null, answerPolicy: 'reads_only' as const, createdAt: 1 };
     const roster = DiscussionParticipantsListResponseV1Schema.parse({ discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], participants: [model] });
+    const secondModel = { ...model, participant: { kind: 'model' as const, participantSlotId: 'second-mention-slot' } };
+    const throughPassage = scenario === 'multiple-passage';
+    const multiple = scenario === 'multiple' || throughPassage;
+    const additionalModels = multiple ? [secondModel] : [];
     let currentPolicy: (typeof roster.participants)[number]['answerPolicy'] = model.answerPolicy;
     let loseInvite = false;
     const currentModel = () => ({ ...model, sessionId: boundModelSessionId, answerPolicy: currentPolicy });
-    homes.answer(serverId, `${path}/participants`, { select: () => ({ body: { ...roster, participants: [currentModel()] } }) });
+    const currentModels = () => [currentModel(), ...additionalModels.map(reserved => ({
+        ...reserved, sessionId: spawnRequests.some(request => request.creationKey === reserved.participant.participantSlotId)
+            ? 'second-owned-model-session' : null,
+    }))];
+    homes.answer(serverId, `${path}/participants`, { select: () => ({ body: { ...roster, participants: currentModels() } }) });
     homes.answer(serverId, `POST ${path}/participants/invite`, { select: input => {
-        expect(DiscussionInviteRequestV1Schema.parse(input)).toEqual({ participant: { ...model.participant, launch }, answerPolicy: currentPolicy });
+        const request = DiscussionInviteRequestV1Schema.parse(input);
+        const reserved = request.participant.kind === 'model' && request.participant.participantSlotId === secondModel.participant.participantSlotId
+            ? secondModel : currentModel();
+        expect(request).toEqual({ participant: { ...reserved.participant, launch }, answerPolicy: currentPolicy });
         if (loseInvite) { loseInvite = false; return { dispatchThenFail: true }; }
         return { body: { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], changed: false,
-            modelParticipant: currentModel() } };
+            modelParticipant: reserved } };
     } });
-    const repository = createDiscussionRepository({ scope, address: { serverId }, client });
+    let repository: ReturnType<typeof createDiscussionRepository>;
+    if (throughPassage) {
+        const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const resolution = await resolveServerCredentialAccountScope(serverId);
+        if (resolution.kind !== 'bound') throw new Error(`Passage Home credentials: ${resolution.kind}`);
+        const { scope: passageScope } = resolution;
+        const { getDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepositoryRegistry');
+        repository = getDiscussionRepository({ scope: passageScope, address: { serverId: passageScope.serverId },
+            client: createDiscussionClient({ scope: passageScope, availability: 'available' }) });
+    } else {
+        repository = createDiscussionRepository({ scope, address: { serverId }, client });
+    }
     await repository.refreshDiscussion(discussionId);
     const { DiscussionComposer } = await import('@/components/discussions/DiscussionComposer');
     const { AgentInput } = await import('@/components/sessions/agentInput');
@@ -590,7 +613,7 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
             onSend: content => { posted = repository.post({ discussionId, localId: 'model-question', content }); },
         });
     }
-    const throughDetails = ['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'removed', 'bound'].includes(scenario);
+    const throughDetails = ['success', 'repeated', 'multiple', 'failed', 'pending', 'unknown', 'approval', 'removed', 'bound'].includes(scenario);
     const { DiscussionDetailsView } = throughDetails
         ? await import('@/components/discussions/DiscussionDetailsView') : { DiscussionDetailsView: null };
     const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
@@ -604,38 +627,56 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     }
-    const element = () => DiscussionDetailsView ? React.createElement(DiscussionDetailsView, {
-        target: { kind: 'discussion', address: { serverId }, discussionId }, active: true, standaloneSurface: true,
-    }) : React.createElement(Harness);
-    const screen = await renderScreen(element(), throughDetails ? { wrapper: AppPaneProvider } : {});
+    const { ArtifactPassageThreadReply } = throughPassage
+        ? await import('@/components/artifacts/ArtifactPassageThreadReply') : { ArtifactPassageThreadReply: null };
+    const element = () => {
+        if (ArtifactPassageThreadReply) return React.createElement(ArtifactPassageThreadReply, {
+            serverId, discussionId, resolveAccountLabel: () => null, resolveSessionLabel: () => null, onOpen: () => {},
+        });
+        return DiscussionDetailsView ? React.createElement(DiscussionDetailsView, {
+            target: { kind: 'discussion', address: { serverId }, discussionId }, active: true, standaloneSurface: true,
+        }) : React.createElement(Harness);
+    };
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const screen = await renderScreen(throughPassage
+        ? React.createElement(InjectedAuthProvider, { credentials: connection.credentials, authenticatedDisplay: true, children: element() })
+        : element(), throughDetails || throughPassage ? { wrapper: AppPaneProvider } : {});
     const entered = createDeferred<void>();
     const release = createDeferred<void>();
     let unmounted = false;
     try {
         const input = () => screen.root.findByType(AgentInput);
-        await vi.waitFor(() => expect(screen.root.findAllByType(AgentInput)).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.root.findAllByType(AgentInput),
+            JSON.stringify({ summary: repository.getSnapshot().threads[discussionId]?.summary?.id,
+                composers: screen.root.findAllByType(DiscussionComposer).length })).toHaveLength(1));
         const suggestions = await input().props.autocompleteSuggestions('@', new AbortController().signal);
         const selected = suggestions.find((item: { structuredInput?: { ref?: string } }) => item.structuredInput?.ref?.includes('saved-mention-slot'));
         expect(selected, JSON.stringify(suggestions)).toBeDefined();
         expect(selected.label).toContain('gpt-6-luna');
         homes.answer(serverId, `${path}/participants`, { select: () => ({ body: DiscussionParticipantsListResponseV1Schema.parse({ ...roster,
             participants: [...Array.from({ length: 24 }, (_, index) => ({ participant: { kind: 'session', sessionId: `unrelated-session-${index}` },
-                answerPolicy: 'when_addressed', createdAt: 1 })), currentModel()],
+                answerPolicy: 'when_addressed', createdAt: 1 })), ...currentModels()],
         }) }) });
         const narrowed = await input().props.autocompleteSuggestions('@gpt-6-luna', new AbortController().signal);
-        expect(narrowed).toMatchObject([{ structuredInput: { ref: selected.structuredInput.ref } }]);
+        expect(narrowed).toEqual(expect.arrayContaining([expect.objectContaining({ structuredInput: expect.objectContaining({ ref: selected.structuredInput.ref }) })]));
+        expect(narrowed).toHaveLength(multiple ? 2 : 1);
+        const second = narrowed.find((item: { structuredInput?: { ref?: string } }) => item.structuredInput?.ref?.includes('second-mention-slot'));
+        if (multiple) expect(second).toBeDefined();
         expect(await input().props.autocompleteSuggestions('@file:gpt-6-luna', new AbortController().signal)).toEqual([]);
         expect(await input().props.autocompleteSuggestions('/gpt-6-luna', new AbortController().signal)).toEqual([]);
         expect(spawnRequests).toEqual([]);
         expect(homes.requestsFor(`${path}/participants/invite`)).toEqual([]);
         await act(async () => {
-            const text = scenario === 'repeated' ? `${selected.text} ${selected.text}` : selected.text;
+            const extra = multiple ? [second!, selected] : scenario === 'repeated' ? [selected] : [];
+            const text = [selected, ...extra].map(mention => mention.text).join(' ');
+            let start = 0;
             input().props.onChangeText(text);
-            input().props.onStructuredInputMentionsChange([
-                { ...selected.structuredInput, tokenText: selected.text, start: 0, end: selected.text.length },
-                ...(scenario === 'repeated' ? [{ ...selected.structuredInput, tokenText: selected.text,
-                    start: selected.text.length + 1, end: text.length }] : []),
-            ]);
+            input().props.onStructuredInputMentionsChange([selected, ...extra].map(mention => {
+                const end = start + mention.text.length;
+                const range = { ...mention.structuredInput, tokenText: mention.text, start, end };
+                start = end + 1;
+                return range;
+            }));
         });
         expect(spawnRequests).toEqual([]);
         expect(input().props.disabled, JSON.stringify(homes.requests.map(request => request.path))).toBe(false);
@@ -696,7 +737,7 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
         await act(async () => { await sending; });
         // Under Ask, the person's own Send is confirmed in place and then goes on.
         expect(vi.mocked(Modal.confirm).mock.calls.length - confirmsBefore).toBe(scenario === 'approval' ? 1 : 0);
-        if (!['success', 'repeated', 'bound', 'approval'].includes(scenario)) {
+        if (!multiple && !['success', 'repeated', 'bound', 'approval'].includes(scenario)) {
             expect(thread.messages).toHaveLength(1);
             if (scenario !== 'retired' && !unmounted) expect(input().props.value).toBe(scenario === 'edited' || scenario === 'birth_edited' ? `${selected.text} newer question` : selected.text);
             if (throughDetails) {
@@ -724,15 +765,19 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
         }
         await posted;
         await vi.waitFor(() => expect(thread.messages).toHaveLength(2));
-        expect(spawnRequests).toHaveLength(scenario === 'bound' ? 0 : 1);
+        expect(spawnRequests).toHaveLength(scenario === 'bound' ? 0 : multiple ? 2 : 1);
+        if (multiple) expect(spawnRequests.map(request => request.creationKey)).toEqual(
+            [model.participant.participantSlotId, secondModel.participant.participantSlotId]);
         expect(spawnParseIssues).toEqual([]);
         for (const request of spawnRequests) expect(request).toMatchObject({
-            discussionParticipant: { discussionId, participantSlotId: model.participant.participantSlotId }, initialTriggers: [],
+            discussionParticipant: { discussionId, participantSlotId: request.creationKey }, initialTriggers: [],
         });
         for (const request of spawnRequests) expect(request.initialInput).toBeUndefined();
+        const mention = (sessionId: string, label = 'gpt-6-luna') => ({ t: 'mention', participant: { kind: 'session', sessionId }, label });
         expect(thread.messages.at(-1)?.content).toEqual({ t: 'plain', v: { v: 1, parts: [
-            { t: 'mention', participant: { kind: 'session', sessionId: scenario === 'bound' ? 'already-bound-session' : 'owned-model-session' } },
-            ...(scenario === 'repeated' ? [{ t: 'text', text: ' ' }, { t: 'mention', participant: { kind: 'session', sessionId: 'owned-model-session' } }] : []),
+            mention(scenario === 'bound' ? 'already-bound-session' : 'owned-model-session'),
+            ...(multiple ? [{ t: 'text', text: ' ' }, mention('second-owned-model-session', 'gpt-6-luna 2')] : []),
+            ...(scenario === 'repeated' || multiple ? [{ t: 'text', text: ' ' }, mention('owned-model-session')] : []),
         ] } });
         expect(thread.messages).toHaveLength(2);
     } finally { release.resolve(); if (!unmounted) await screen.unmount(); }

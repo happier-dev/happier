@@ -59,19 +59,14 @@ export async function prepareDiscussionParticipantMentions(input: Readonly<{
             if (!('launch' in participant)) return refuse('discussion_invalid_mention');
             toLaunch.push(participant);
         }
-        if (toLaunch.length > 0) {
-            const launched = await Promise.all(toLaunch.map(async ({ participant: { participantSlotId: slot }, launch, answerPolicy }) => ({
-                slot,
-                started: await input.inviteExecutable({ kind: 'model', launch }, { participantSlotId: slot, answerPolicy }),
-            })));
+        for (const { participant: { participantSlotId: slot }, launch, answerPolicy } of toLaunch) {
+            const started = await input.inviteExecutable({ kind: 'model', launch }, { participantSlotId: slot, answerPolicy });
             if (!input.isCurrent()) return refuse('canceled');
-            for (const { slot, started } of launched) {
-                if (!started) return { kind: 'refused', outcome: { kind: 'checking' } };
-                if (started.kind !== 'succeeded') return { kind: 'refused', outcome: started };
-                const bound = 'modelParticipant' in started.value ? started.value.modelParticipant : undefined;
-                if (bound?.participant.participantSlotId !== slot || !bound.sessionId) return { kind: 'refused', outcome: { kind: 'checking' } };
-                sessions.set(slot, bound.sessionId);
-            }
+            if (!started) return { kind: 'refused', outcome: { kind: 'checking' } };
+            if (started.kind !== 'succeeded') return { kind: 'refused', outcome: started };
+            const bound = 'modelParticipant' in started.value ? started.value.modelParticipant : undefined;
+            if (bound?.participant.participantSlotId !== slot || !bound.sessionId) return { kind: 'refused', outcome: { kind: 'checking' } };
+            sessions.set(slot, bound.sessionId);
         }
         const participants = roster.value.participants.map(row => 'sessionId' in row && row.sessionId === null
             ? { ...row, sessionId: sessions.get(row.participant.participantSlotId) ?? null }

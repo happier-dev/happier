@@ -124,7 +124,7 @@ function Reply(props: Readonly<{
                 : { label: t('session.collaboration.discussion.retry'), onPress: () => { void repository.retry(mutation.localId); } }} /> : null}
         {guestNotice}
         <DiscussionComposer scope={binding.scope} accountLifetime={binding} address={address} discussionId={discussionId}
-            roster={roster} onRefreshParticipants={participants.refresh} availability="available"
+            roster={roster} onRefreshParticipants={participants.refresh} ensureParticipantRoster={participants.ensureRoster} availability="available"
             disabled={composerDisabled} isSendDisabled={sendDisabled} value={value} onChange={draft.setComposer} externalComment={externalComment}
             onSend={(content, attachments) => { void send(content, attachments); }} draftAddress={draftAddress}
             prepareParticipantMentions={prepareParticipantMentions} recipients={recipients} contextItems={contextItems} focusOnOpen
