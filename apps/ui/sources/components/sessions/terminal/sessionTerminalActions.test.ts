@@ -24,7 +24,7 @@ const machineRpc = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
 
 describe('mounted terminal Actions', () => {
-    it('closes only the actual Session and cwd even when another process copies its terminal key', async () => {
+    it('closes only the shell of its own computer and cwd even when another process copies its terminal key', async () => {
         const scopeId = 'session:address:home-identity:session-a';
         let state = appPaneReduce(createAppPaneState({ maxScopesInMemory: 3 }), { type: 'activateScope', scopeId });
         state = appPaneReduce(state, { type: 'terminalWorkspace', scopeId, command: { type: 'open', terminal: {
@@ -34,8 +34,9 @@ describe('mounted terminal Actions', () => {
         const terminalKey = `${scopeId}:terminal:owned`;
         const processes = [
             { terminalId: 'other-session', terminalKey, sessionId: 'session-b', cwd: '/repo', ended: false, exit: null },
-            { terminalId: 'other-root', terminalKey, sessionId: 'session-a', cwd: '/other', ended: false, exit: null },
-            { terminalId: 'owned-process', terminalKey, sessionId: 'session-a', cwd: '/repo', ended: false, exit: null },
+            { terminalId: 'other-root', terminalKey, cwd: '/other', ended: false, exit: null },
+            // A plain shell on a chosen computer belongs to that computer, which lists it without a Session.
+            { terminalId: 'owned-process', terminalKey, cwd: '/repo', ended: false, exit: null },
         ];
         const running = new Set(processes.map(process => process.terminalId));
         machineRpc.mockImplementation(async ({ method, payload }: { method: string; payload: { terminalId?: string } }) => {
@@ -194,7 +195,7 @@ describe('mounted terminal Actions', () => {
             if (request.method === `daemon.terminal.${operation}`) return await new Promise((resolve) => {
                 setTimeout(() => { running = true; resolve({ ok: true, terminalId: 'connecting-pty', reused: false }); }, 25);
             });
-            if (request.method === 'daemon.terminal.list') return { ok: true, terminals: running ? [{ terminalId: 'connecting-pty', terminalKey, sessionId: `session-connect-${operation}`, cwd: '/repo', ended: false, exit: null }] : [] };
+            if (request.method === 'daemon.terminal.list') return { ok: true, terminals: running ? [{ terminalId: 'connecting-pty', terminalKey, cwd: '/repo', ended: false, exit: null }] : [] };
             running = false;
             return { ok: true };
         });
@@ -242,7 +243,7 @@ describe('mounted terminal Actions', () => {
         let closeStarted: (() => void) | undefined;
         const started = new Promise<void>((resolve) => { closeStarted = resolve; });
         machineRpc.mockImplementation(async (request: { method: string }) => {
-            if (request.method === 'daemon.terminal.list') return { ok: true, terminals: [{ terminalId: 'pty-stop', terminalKey: `${scopeId}:terminal:stop`, sessionId: 'session-race', cwd: '/repo', ended: false, exit: null }] };
+            if (request.method === 'daemon.terminal.list') return { ok: true, terminals: [{ terminalId: 'pty-stop', terminalKey: `${scopeId}:terminal:stop`, cwd: '/repo', ended: false, exit: null }] };
             return await new Promise<{ ok: true }>((resolve) => { completeClose = () => resolve({ ok: true }); closeStarted?.(); });
         });
         try {
@@ -262,7 +263,7 @@ describe('mounted terminal Actions', () => {
             id: 'owned-shell', target: { kind: 'machine_shell', machineId: 'machine-close', cwd: '/repo' },
         } } });
         const retire = registerSessionTerminalWorkspaceOwner({ getState: () => state, dispatch: (action) => { state = appPaneReduce(state, action); } });
-        const process = { terminalId: 'pty-owned', terminalKey: `${scopeId}:terminal:owned-shell`, sessionId: 'session-close', cwd: '/repo', ended: false, exit: null };
+        const process = { terminalId: 'pty-owned', terminalKey: `${scopeId}:terminal:owned-shell`, cwd: '/repo', ended: false, exit: null };
         let deny = true;
         machineRpc.mockImplementation(async (request: { method: string }) => {
             if (request.method === 'daemon.terminal.list') return { ok: true, terminals: [process] };
