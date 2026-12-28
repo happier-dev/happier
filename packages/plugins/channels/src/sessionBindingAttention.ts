@@ -98,6 +98,15 @@ export function projectConversationSessionBindingAttention(input: Readonly<{
   if (connection.deletionState !== 'none') return attention('connectionDeleting');
   if (!connection.enabled) return attention('connectionDisabled');
   if (!binding.enabled) return attention('bindingDisabled');
+  const pollFailure = connection.attention.pollFailure;
+  if (pollFailure?.phase === 'blocked' && pollFailure.evidence.kind === 'provider') {
+    switch (pollFailure.evidence.reason) {
+      case 'permissionMissing':
+        return attention('providerPermissionMissing');
+      case 'invalidConfiguration':
+        return attention('providerConfigurationInvalid');
+    }
+  }
   if (input.transcriptHistoryGap === true) return attention('transcriptHistoryGap');
   return null;
 }
