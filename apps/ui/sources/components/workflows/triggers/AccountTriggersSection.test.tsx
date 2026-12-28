@@ -2445,7 +2445,11 @@ describe('Account Workflow Library and settings', () => {
             : { initialView: 'sentence', eventSeed });
         expect(rows).toHaveLength(0);
     });
-    it('edits a saved task target from Stop to Delete while preserving its exact Run and trigger removal', async () => {
+    it.each([
+        { from: 'stop', to: 'delete', supportedIntents: ['stop', 'delete'], expectedIntent: 'delete' },
+        { from: 'delete', to: 'stop', supportedIntents: ['suspend', 'resume', 'delete'], expectedIntent: 'suspend' },
+        { from: 'delete', to: 'delete', supportedIntents: ['delete'], expectedIntent: 'delete' },
+    ] as const)('edits a saved task target from $from to $to ($supportedIntents) while preserving its exact Run', async ({ from, to, supportedIntents, expectedIntent }) => {
         const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
         const { buildManagedCreationScopeTriggerTarget } = await import('@/sync/domains/machines/managedCreationScopeTrigger');
         const { readManagedMachineTriggerAction } = await import('@happier-dev/protocol/actions/executor/workflowTriggerActions');
@@ -2475,20 +2479,25 @@ describe('Account Workflow Library and settings', () => {
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
         storage.setState({ profileScope: { serverId, accountId: 'account-a' }, settingsScope: { serverId, accountId: 'account-a' } });
         const source = { kind: 'workflow_run', runId: 'task-birth-run' } as const;
-        const actionTargets = (['stop', 'delete'] as const).map(effect => buildManagedCreationScopeTriggerTarget({
-            homeId, managedId: 'managed-exact', effect, supportedIntents: ['stop', 'delete'],
-        }));
+        const afterMs = 180_000;
+        const target = buildManagedCreationScopeTriggerTarget({ homeId, managedId: 'managed-exact', effect: from, supportedIntents, afterMs });
+        const provider = from === 'delete' && to === 'stop' ? { pluginId: 'happier.machine.e2b', localId: 'e2b' }
+            : { pluginId: 'acme.compute', localId: 'guest' };
+        const launch = { provider, schemaVersion: 1, name: 'Task guest', choices: {} };
         const machine = ManagedMachineV1Schema.parse({ id: 'managed-exact', homeId, custodianAccountId: 'account-a',
-            launch: { provider: { pluginId: 'acme.compute', localId: 'guest' }, schemaVersion: 1, name: 'Task guest', choices: {} },
+            launch,
             controller: { machineId: project.machineId, installationId: 'controller-installation' }, enrolledMachineId: 'task-guest',
             allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
-            resource: { contributionRef: { pluginId: 'acme.compute', localId: 'guest' }, schemaVersion: 1, value: {} },
+            resource: { contributionRef: provider, schemaVersion: 1, value: {} },
+            reviewedFacts: { launch, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'not-billed' },
+                prerequisites: [], retentionCapabilities: { supportedIntents }, retention: { kind: 'until-delete' },
+                wakeOnAcceptedMessage: false },
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
         home.answer(serverId, 'POST /v1/machines/managed/actions/get', { body: machine });
         home.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { body: { run: createWorkflowRunSummaryFixture({
             id: source.runId, ownerAccountId: 'account-a', machineId: project.machineId,
         }) } });
-        serve(WorkflowTriggerSetV1Schema.parse({ ...fixture(), target: actionTargets[0], context: { workspace: { directory: project.directory }, executionTarget: { kind: 'detached_run' } }, triggers: [{ id: 'task-terminal',
+        serve(WorkflowTriggerSetV1Schema.parse({ ...fixture(), target, context: { workspace: { directory: project.directory }, executionTarget: { kind: 'detached_run' } }, triggers: [{ id: 'task-terminal',
             revision: 1, createdAt: 1, updatedAt: 1, enabled: true, kind: 'runLifecycle', source, condition: 'terminal',
             triggerDefinitionEnvelope: null, remainingOccurrences: 1, status: { state: 'waiting', runId: null } }] }));
         const screen = await renderAccountScreen(<AccountTriggersSection />);
@@ -2499,14 +2508,24 @@ describe('Account Workflow Library and settings', () => {
         expect(rows).toHaveLength(1);
         const actionMenu = () => screen.findAllByType(DropdownMenu)
             .find(menu => menu.props.testID === 'workflows-column-trigger-popover-action');
+        const actionId = to === 'stop' ? 'machines.managed.power.set' : 'machines.managed.delete';
         await waitForHomeGovernance(() => expect(actionMenu()?.props.items).toEqual(expect.arrayContaining([
-            expect.objectContaining({ id: 'machines.managed.delete' }),
+            expect.objectContaining({ id: actionId }),
         ])));
-        await act(async () => actionMenu()!.props.onSelect('machines.managed.delete'));
+        if (from === to) {
+            expect(actionMenu()!.props.items).not.toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: 'machines.managed.power.set' }),
+            ]));
+            return;
+        }
+        await act(async () => actionMenu()!.props.onSelect(actionId));
         const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
         const fields = screen.findByType(ActionInputFields);
         expect(fields.props.input).toMatchObject({ homeId, managedId: 'managed-exact',
-            intent: 'delete', when: 'after-idle', reviewedDependencies: true });
+            intent: expectedIntent, when: 'after-idle', afterMs, ...(to === 'delete' ? { reviewedDependencies: true } : {}) });
+        if (to === 'stop') {
+            expect(fields.props.fields).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'intent', disabled: true })]));
+        }
         expect(rows).toHaveLength(1);
         await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
         await waitForHomeGovernance(() => expect(mutations, screen.getTextContent()).toHaveLength(1));
@@ -2519,7 +2538,7 @@ describe('Account Workflow Library and settings', () => {
         if (!workflow.inlineDefinition) throw new Error('Expected the authored inline managed target');
         expect(workflow.executionTarget).toEqual({ kind: 'detached_run' });
         expect(readManagedMachineTriggerAction({ kind: 'inline', definition: workflow.inlineDefinition })).toMatchObject({
-            actionId: 'machines.managed.delete', input: { homeId: machine.homeId, managedId: machine.id },
+            actionId, input: { homeId: machine.homeId, managedId: machine.id, intent: expectedIntent, afterMs },
         });
         await screen.unmount();
         routeState.params = { trigger: saved.id };

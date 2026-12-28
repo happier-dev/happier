@@ -14,7 +14,11 @@ import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol
 import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
+import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { buildManagedCreationScopeTriggerTarget } from '@/sync/domains/machines/managedCreationScopeTrigger';
+import { managedControlRetentionIntents } from '@/components/settings/machines/managed/managedRetentionPresentation';
+import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
+import { useManagedProvisionerPresentation } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 
 import { ReviewHabitLaunchProfileField } from '@/components/reviews/habit/ReviewHabitLaunchProfileField';
 import { findAccountReviewHabit, readReviewHabitLaunchProfile, setReviewHabitLaunchProfile } from '@/components/reviews/habit/reviewHabit';
@@ -66,7 +70,7 @@ import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnR
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
 import { HostedDataViewPicker, type HostedDataViewSelection } from './HostedDataViewPicker';
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
-import { buildTriggerExecutionTarget, isSessionLifecycleWhen, readWorkflowTriggerSetForm, type SessionTriggerWhenKind, type TriggerWhenValue } from './sessionTriggerForm';
+import { buildTriggerExecutionTarget, isSessionLifecycleWhen, readTriggerThen, readWorkflowTriggerSetForm, type SessionTriggerWhenKind, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
@@ -81,6 +85,7 @@ import { readTriggerScheduleHold } from './scheduleHoldPresentation';
  * unscoped row changes (an agent wrote a trigger, a run finished) the list is read again.
  */
 const ACCOUNT_TRIGGER_QUERY = { scope: 'account_inline' } as const;
+const MANAGED_END_FIXED_FIELDS = ['homeId', 'managedId', 'intent', 'when'] as const;
 
 /**
  * The standalone trigger-set list: a retained addressed-Home link (`?serverId=`) and the testkit
@@ -445,11 +450,27 @@ function AccountTriggerPopover(props: Readonly<{
     const [actionApproval, setActionApproval] = React.useState<'automatic' | 'ask' | undefined>();
     const savedActionApproval = set.context?.actionApprovals?.some(approval => approval.triggerId === triggerId) ? 'automatic' : 'ask';
     const managed = set.target && readManagedMachineTriggerAction(set.target);
-    const actionTargets = managed ? (['stop', 'delete'] as const).map(effect => buildManagedCreationScopeTriggerTarget({
-        homeId: managed.input.homeId, managedId: managed.input.managedId, effect,
-        supportedIntents: [managed.input.intent],
-        ...('afterMs' in managed.input ? { afterMs: managed.input.afterMs } : {}),
-    })) : undefined;
+    const activeAccountScope = useActiveServerAccountScope();
+    const accountScope = props.accountLifetime === undefined ? activeAccountScope : props.accountLifetime?.scope;
+    const serverId = accountScope?.serverId ?? '';
+    const inventory = useManagedMachineInventory(managed && serverId && !props.pushedPage ? [serverId] : [], managed?.input.managedId);
+    const entry = inventory.entries[serverId];
+    const machine = managed && entry?.status === 'ready' && entry.homeId === managed.input.homeId && entry.accountId === accountScope?.accountId
+        && entry.machines[0]?.archivedAt === undefined ? entry.machines[0] : undefined;
+    const reviewedCapabilities = machine?.reviewedFacts?.retentionCapabilities;
+    const fallbackLaunch = reviewedCapabilities ? undefined : machine?.launch;
+    const { descriptor } = useManagedProvisionerPresentation({
+        serverId, purpose: 'mark', controller: fallbackLaunch ? machine?.controller : undefined,
+        accountScope: fallbackLaunch ? accountScope : undefined, provider: fallbackLaunch?.provider, schemaVersion: fallbackLaunch?.schemaVersion,
+    });
+    const supportedIntents = machine ? managedControlRetentionIntents(machine, reviewedCapabilities ?? descriptor?.retention) : [];
+    const actionChoices = managed ? {
+        fixedInputFields: MANAGED_END_FIXED_FIELDS,
+        actions: supportedMachineRetentionEffectsV1(supportedIntents).map(effect => readTriggerThen(buildManagedCreationScopeTriggerTarget({
+            homeId: managed.input.homeId, managedId: managed.input.managedId, effect, supportedIntents,
+            ...('afterMs' in managed.input ? { afterMs: managed.input.afterMs } : {}),
+        }))).filter(action => action.kind === 'doAction'),
+    } : undefined;
     const effectiveInitialEventSeed = React.useMemo<PluginEventAutomationSetupSeed | undefined>(() => {
         if (deploymentTrigger === undefined || savedTrigger?.kind !== 'pluginEvent' || savedTrigger.observation.kind === 'durablePush') {
             return props.initialEventSeed;
@@ -483,7 +504,7 @@ function AccountTriggerPopover(props: Readonly<{
             initialEventSeed={effectiveInitialEventSeed}
             autoOpenEventEditor={Boolean(props.initialEventSeed)}
             initialEventEditSeed={props.initialEventEditSeed}
-            initialActionTargets={actionTargets}
+            actionChoices={actionChoices}
             manual={triggerId === null}
             submitNotice={set.legacy ? [t(needsReview ? 'workflows.triggers.legacy.reviewReason' : 'workflows.triggers.legacy.editNotice'),
                 ...(props.refusal !== undefined ? [] : [t(needsReview ? 'workflows.triggers.legacy.reviewConversionNotice' : 'workflows.triggers.legacy.conversionBoundary')])].join('\n') : undefined}

@@ -72,7 +72,7 @@ import { ManagedMachineControllerSection, ManagedMachinePolicySection, ManagedCo
 import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { describeKeepCosts, describeRetention, describeRetentionConsequence, describeStopDeletion, formatRetentionDuration, isDeleteNobodyCarriesOut,
-    isManagedMachineLeftToItsPerson, offeredRetentionEffects, retentionParking } from './managedRetentionPresentation';
+    isManagedMachineLeftToItsPerson, managedControlRetentionIntents, offeredRetentionEffects, retentionParking } from './managedRetentionPresentation';
 import { describeManagedActionFailureDiagnostic, presentManagedReadFailure } from './managedNativeFailurePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
@@ -369,8 +369,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const attached = machine.workspaceAttachment !== undefined;
     // A provider that doesn't answer never takes controls off a computer it made: its own description still says what it can do.
     const capabilities = policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities ?? provisionerPresentation.descriptor?.retention;
-    const supportedIntents = (capabilities?.supportedIntents ?? [])
-        .filter(intent => !attached || intent !== 'delete' && intent !== 'rebuild');
+    const supportedIntents = managedControlRetentionIntents(machine, capabilities);
     const canManage = canPresentManagedMachineControl(props.binding?.accountId, machine, requiredController);
     const mayStart = canStartManagedMachine(props.binding?.accountId, machine, requiredController);
     const creatorScoped = isManagedMachineEnrollmentRequester(machine, props.binding?.accountId);

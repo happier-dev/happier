@@ -170,6 +170,7 @@ type TriggerPopoverBaseProps = Readonly<{
     initialWhen?: TriggerWhenValue;
     /** Contextual Action targets prefill the existing Action fields without creating a trigger. */
     initialActionTargets?: readonly TriggerTargetV1[];
+    actionChoices?: ActionChoices;
     /** A new trigger's starting Then ("Add to a workflow…" starts on Run a workflow); defaults to Send a prompt. */
     initialThenKind?: TriggerThenKind;
     initialEventSeed?: PluginEventAutomationSetupSeed;
@@ -828,6 +829,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                         testID={props.testID}
                                         then={then}
                                         onChange={changeThen}
+                                        actionChoices={props.actionChoices}
                                         workflowOptions={props.workflowOptions}
                                         sendToOptions={notifyChannels.result?.kind === 'failed' ? EMPTY_SEND_TO_OPTIONS : notifyChannels.result?.options ?? EMPTY_SEND_TO_OPTIONS}
                                         sendToFailure={sendToFailure}
@@ -1027,11 +1029,18 @@ export function ScheduleRows(props: Readonly<{
     );
 }
 
+type ActionThenValue = Extract<TriggerThenValue, { kind: 'doAction' }>;
+type ActionChoices = Readonly<{
+    actions: readonly ActionThenValue[];
+    fixedInputFields: readonly string[];
+}>;
+
 /** The chosen Then's own rows (07 S16b); "kept" steps show no editor and stay as they are. */
 export function ThenRows(props: Readonly<{
     testID: string;
     then: TriggerThenValue;
     onChange: (next: TriggerThenValue) => void;
+    actionChoices?: ActionChoices;
     workflowOptions: readonly TriggerWorkflowOption[];
     /** Null where the host shows **Send to** itself. */
     sendToOptions: readonly SendToOption[] | null;
@@ -1089,6 +1098,7 @@ export function ThenRows(props: Readonly<{
                 <DoActionRows
                     testID={props.testID}
                     value={then}
+                    choices={props.actionChoices}
                     machineId={props.machineId}
                     runsOnPreset={props.sessionPlacement?.kind === 'preset'}
                     serverId={props.serverId}
@@ -1299,13 +1309,14 @@ export function useStoredSessionItem(params: Readonly<{ sessionId: string; serve
  */
 function DoActionRows(props: Readonly<{
     testID: string;
-    value: Extract<TriggerThenValue, Readonly<{ kind: 'doAction' }>>;
+    value: ActionThenValue;
+    choices?: ActionChoices;
     machineId: string | null;
     runsOnPreset: boolean;
     serverId: string | null;
     onChange: (next: TriggerThenValue) => void;
 }>) {
-    const { value } = props;
+    const { value, choices } = props;
     const catalog = useWorkflowActionCatalog({ kind: 'machine', machineId: props.machineId, serverId: props.serverId,
         ...(props.runsOnPreset ? { runsOnPreset: true } : {}) });
     const specs = React.useMemo(
@@ -1314,8 +1325,10 @@ function DoActionRows(props: Readonly<{
     );
     const spec = value.actionId === null ? null : findWorkflowActionSpec(value.actionId, specs, { authored: true });
     const fields = React.useMemo(
-        () => (spec === null ? [] : resolveEffectiveActionInputFields(spec, value.input).filter((field) => !field.path.includes('.'))),
-        [spec, value.input],
+        () => (spec === null ? [] : resolveEffectiveActionInputFields(spec, value.input)
+            .filter(field => !field.path.includes('.'))
+            .map(field => choices?.fixedInputFields.includes(field.path) ? { ...field, disabled: true } : field)),
+        [spec, value.input, choices?.fixedInputFields],
     );
     const activeServerId = useActiveServerAccountScope()?.serverId ?? null;
     const resolveFieldOptions = useActionFieldOptionsForMachine({
@@ -1334,13 +1347,21 @@ function DoActionRows(props: Readonly<{
                     : catalog.phase === 'error' ? t('common.requestFailed')
                     : catalog.phase === 'loading' ? t('workflows.triggers.card.actionsLoading')
                     : t('common.unavailable')}
-                items={specs.map((candidate) => ({
+                items={(choices ? specs.filter(candidate => choices.actions.some(action => action.actionId === candidate.id)) : specs)
+                    .map((candidate) => ({
                     id: candidate.id,
                     title: candidate.title,
                     ...(candidate.description ? { subtitle: candidate.description } : {}),
                 }))}
                 selectedId={value.actionId}
-                onSelect={(actionId) => props.onChange({ kind: 'doAction', actionId, input: {} })}
+                onSelect={(actionId) => {
+                    if (!choices) {
+                        props.onChange({ kind: 'doAction', actionId, input: {} });
+                        return;
+                    }
+                    const action = choices.actions.find(candidate => candidate.actionId === actionId);
+                    if (action) props.onChange(action);
+                }}
             />
             {spec === null || fields.length === 0 ? null : (
                 <ActionInputFields

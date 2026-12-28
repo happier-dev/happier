@@ -38,6 +38,11 @@ const UNUSED_DURATIONS_MS: readonly number[] = [
 
 export type RetentionEffect = 'stop' | 'delete';
 
+export function managedControlRetentionIntents(machine: ManagedMachineV1, capabilities: RetentionCapabilitiesV1 | undefined) {
+  const intents = capabilities?.supportedIntents ?? [];
+  return machine.workspaceAttachment ? intents.filter(intent => intent !== 'delete' && intent !== 'rebuild') : intents;
+}
+
 /**
  * Whether a computer is left to its person: no machine of theirs manages it and their Home doesn't look after it. Its
  * own Happier can stop it, but nobody deletes it, and only one of the person's devices starts it again, for a message.
