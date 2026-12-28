@@ -533,6 +533,63 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
     }
   });
 
+  it('keeps the moved check in the same workspace window and reopens its saved address', async () => {
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { resolveCompactAppDestinations, resolveDestinationRefFromHref } =
+      await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+    const { createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+    const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
+    const { parseWorkspaceLayout, serializeWorkspaceLayout } = await import('@/components/appShell/workspace/workspacePersistence');
+    const { SERVICE_CHECK_ROUTE } = await import('./deploymentNavigation');
+    const setup = await mount('pro');
+    await setup.screen.unmount();
+
+    const tabId = 'check-window';
+    const catalog = resolveCompactAppDestinations({
+      pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false },
+    });
+    const from = buildServiceCheckHref({ automationId: id, triggerId, checkId: check.checkId });
+    const ref = resolveDestinationRefFromHref(catalog, from);
+    if (!ref) throw new Error('Expected the saved check to be a workspace destination');
+    let workspace = createWorkspaceState({ id: tabId, target: ref, pinned: false, preview: false });
+    const adapter = createWorkspaceNavigationAdapter({
+      getState: () => workspace,
+      getCatalog: () => catalog,
+      getScope: () => setup.scope,
+      dispatch: action => { workspace = reduceWorkspaceState(workspace, action); },
+      transport: { commit: () => {} },
+      createId: () => 'new-window',
+      onChange: () => {},
+    });
+    const host = (target: typeof ref) => (
+      <DestinationInstanceHost tabId={tabId} ref={target} pathname={SERVICE_CHECK_ROUTE} focused visible
+        navigation={{ push: () => {}, back: () => {}, replace: href => {
+          if (typeof href !== 'string') throw new Error('Expected a check href');
+          adapter.openHref(href, { tabId, replace: true });
+        } }}>
+        <ServiceCheckPage />
+      </DestinationInstanceHost>
+    );
+    const window = await renderAccountScreen(host(ref));
+    try {
+      const choice = () => window.root.findAll(node => node.props.testIDPrefix === 'services.check.settings.placement'
+        && typeof node.props.onChange === 'function')[0];
+      await vi.waitFor(() => expect(choice()).toBeDefined());
+      await act(async () => choice()!.props.onChange('alwaysOn'));
+      await window.pressByTestIdAsync('services.check.settings.placement.apply');
+      await vi.waitFor(() => expect(workspace.tabs[tabId]?.target.params.trigger).toBe(setup.homeChecks()[0]?.triggerId));
+      expect(Object.keys(workspace.tabs)).toEqual([tabId]);
+    } finally { await window.unmount(); }
+
+    const restored = parseWorkspaceLayout(serializeWorkspaceLayout(workspace))?.tabs[tabId]?.target;
+    expect(restored?.params).toMatchObject({ automation: id, trigger: setup.homeChecks()[0]!.triggerId, check: setup.homeChecks()[0]!.triggerId });
+    const reopened = await renderAccountScreen(host(restored!));
+    try {
+      await vi.waitFor(() => expect(reopened.findHostByTestId('services.check.settings.placement')).toBeTruthy());
+      expect(reopened.findHostByTestId('services.check.page.missing')).toBeNull();
+    } finally { await reopened.unmount(); }
+  });
+
   it('pauses a linked Home check while a different Home is focused', async () => {
     const view = await mount('pro', cameFromMachine);
     let page: Awaited<ReturnType<typeof renderAccountScreen>> | undefined;

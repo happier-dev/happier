@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import {
   AlwaysOnPlacementChoice,
@@ -9,6 +8,7 @@ import {
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { alwaysOnOutcomeLine, useAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/managedOperationalInventory';
