@@ -335,6 +335,23 @@ describe('shared flat reorder UI binding', () => {
         expect(resolveAnchoredListMoveV1(f.model.ids, 'a', f.model.writes[0]!.position)).toEqual(['b', 'c', 'a']);
     });
 
+    it('cancels a keyboard reorder with Escape and moves to the chosen gap with Enter', async () => {
+        const f = fixture();
+        const screen = await mount(f);
+        await key(screen, 'c', ' ');
+        await key(screen, 'c', 'ArrowUp');
+        await key(screen, 'c', 'Escape');
+        expect(f.model.writes).toEqual([]);
+
+        await key(screen, 'c', 'Enter');
+        await key(screen, 'c', 'ArrowUp');
+        await key(screen, 'c', 'ArrowDown');
+        await key(screen, 'c', 'ArrowUp');
+        await key(screen, 'c', 'Enter');
+        expect(f.model.writes).toHaveLength(1);
+        expect(resolveAnchoredListMoveV1(f.model.ids, 'c', f.model.writes[0]!.position)).toEqual(['a', 'c', 'b']);
+    });
+
     it('gives neighboring descriptions of one effective gap the same identity', async () => {
         const f = fixture();
         const screen = await mount(f);

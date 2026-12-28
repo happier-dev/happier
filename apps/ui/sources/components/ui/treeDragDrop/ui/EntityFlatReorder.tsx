@@ -702,12 +702,19 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
             }
             void latest.current.measure().then(() => { activeAdapter.update(point); runtime.autoscroll(); });
         })
+        .onTouchesUp(event => {
+            // Web pan end uses the last move. The final touch-up carries the release position.
+            if (Platform.OS !== 'web' || event.numberOfTouches !== 0) return;
+            const touch = event.changedTouches[0];
+            if (touch) adapter.current?.update({ x: touch.absoluteX, y: touch.absoluteY });
+        })
         .onEnd((event, success) => {
             endStarted.current = true;
             const activeAdapter = adapter.current;
             if (!activeAdapter) return;
             if (!success) { void activeAdapter.end(false); return; }
-            void latest.current.measure().then(() => activeAdapter.end(true, { x: event.absoluteX, y: event.absoluteY }));
+            const point = Platform.OS === 'web' ? undefined : { x: event.absoluteX, y: event.absoluteY };
+            void latest.current.measure().then(() => activeAdapter.end(true, point));
         })
         .onFinalize(() => { if (!endStarted.current) adapter.current?.finalize(); }), [runtime, sourceId, reorderable]);
     const gesture = React.useMemo(() => createGesture(true), [createGesture]);
