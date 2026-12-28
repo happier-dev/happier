@@ -8379,13 +8379,13 @@ describe('startDaemonSessionControlRuntime', () => {
         /** The usage-limit wait the Home shows for the Session. */
         readWait: () => string | undefined;
         retryAfterDaemonRestart: () => Promise<unknown>;
-        parkOnUsedUpPool: (resetsAtMs: number) => Promise<string | undefined>; switchByHand: (accountId: string) => Promise<unknown>;
+        parkOnUsedUpPool: (resetsAtMs: number) => Promise<string>; switchByHand: (accountId: string) => Promise<unknown>;
         /** The owner asks for another account by the App, the CLI or an Action. */
         switchAccountNow: (request?: Readonly<{ accountId?: string | null; resumePromptMode?: 'standard' | 'off' }>) => Promise<unknown>;
         onPoolSwitch: (effect: () => void) => void;
         readLimitWait: () => import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
         enableLimitWait: () => Promise<unknown>;
-        checkLimitNow: (attemptId: string | undefined, resumePromptMode: 'standard' | 'off') => Promise<unknown>;
+        checkLimitNow: (attemptId: string, resumePromptMode: 'standard' | 'off') => Promise<unknown>;
         refreshPoolQuota: (accountId: string, spent: boolean) => Promise<void>;
         resumedPiRequests: readonly string[];
         advancePastPoolCooldown: () => void;
@@ -9118,13 +9118,14 @@ describe('startDaemonSessionControlRuntime', () => {
                         const recoveries = controlServerInput.runtimeAuthRecoveryScheduler;
                         if (!recoveries?.settleResultByKey) throw new Error('Expected the daemon recovery scheduler');
                         const failed = { serviceId: 'acme.accounts/keys', profileId: active, groupId: 'two-keys' } as const;
-                        const { attemptId } = await recoveries.beginClassifiedFailure({ sessionId: 'pool-session', switchesThisTurn: 0,
+                        const { attemptId } = await recoveries.beginClassifiedFailure({ reportId: 'used-up-pool', sessionId: 'pool-session', switchesThisTurn: 0,
                             classification: { ...failed, kind: 'usage_limit', limitCategory: 'usage_limit', groupGeneration: generation,
                                 expectedCredentialRevision: credentialRevision, resetsAtMs, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'weekly', action: null, planType: null,
                                 rateLimits: null, source: 'structured_provider_error' } });
                         await recoveries.settleResultByKey({ sessionId: 'pool-session', ...failed, expectedAttemptId: attemptId,
                             result: { status: 'no_eligible_member', generation, groupExhausted: true, retryAtMs: resetsAtMs, excluded: [] },
                             classificationFailureKind: 'usage_limit', classificationResetsAtMs: resetsAtMs });
+                        if (!attemptId) throw new Error('Expected a recorded recovery attempt');
                         return attemptId;
                     },
                     switchByHand: async (accountId) => {
