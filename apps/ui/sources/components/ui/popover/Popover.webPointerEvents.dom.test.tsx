@@ -114,7 +114,7 @@ describe('Popover web pointer-events ownership', () => {
         }
     });
 
-    it('keeps a dismissing touch outside the menu from activating what lies under it', async () => {
+    it.each(['page', 'dialog'])('keeps a dismissing touch outside the menu from activating what lies under it on a %s', async (place) => {
         const container = document.createElement('div');
         document.body.append(container);
         const root = createRoot(container);
@@ -129,13 +129,14 @@ describe('Popover web pointer-events ownership', () => {
         function Harness() {
             const [open, setOpen] = React.useState(true);
             const anchorRef = React.useRef<HTMLButtonElement>(null);
-            return <>
+            // A dialog's menu may hang at the page body, beside its dialog.
+            return <div {...(place === 'dialog' ? { 'data-happy-modal-layer': '' } : {})}>
                 <button ref={anchorRef} onClick={() => setOpen(true)}>Add</button>
                 <a href="#row" data-testid="row-under-menu" onClick={(event) => { event.preventDefault(); onRowPress(); }}>Row</a>
                 <Popover open={open} anchorRef={anchorRef} backdrop={false} portal={{ web: true }} onRequestClose={() => setOpen(false)}>
                     {() => <span data-testid="add-menu">Menu</span>}
                 </Popover>
-            </>;
+            </div>;
         }
         try {
             await act(async () => root.render(<Harness />));

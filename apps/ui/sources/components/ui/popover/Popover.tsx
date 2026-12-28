@@ -410,7 +410,8 @@ function getWebPopoverTargetScope(
     const targetElement = target instanceof Element ? target : target.parentElement;
     // A notice floats above the menu in the same way: its Undo works while the menu stays open.
     const modalLayer = targetElement?.closest('[data-happy-modal-layer], [data-happy-notice-layer]');
-    if (modalLayer && content && !modalLayer.contains(content)) return 'modal';
+    // The dialog this popover hangs from is its own page: a press there is beside the menu, wherever the menu portals.
+    if (modalLayer && content && !modalLayer.contains(content) && modalLayer !== resolveWebPopoverDialog(entry)) return 'modal';
     // So does the menu of a dialog opened above this popover, which the dialog portals beside itself.
     const targetPopover = modalLayer ? undefined : OPEN_WEB_POPOVERS.find(other => other !== entry && other.getContentElement()?.contains(target));
     const targetDialog = targetPopover ? resolveWebPopoverDialog(targetPopover) : null;
