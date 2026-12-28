@@ -566,8 +566,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             const waiting = Boolean(next.run.usageLimitRecovery);
             const waitChanged = waiting !== Boolean(attachedRun?.run.usageLimitRecovery);
             setState(waitChanged ? { ...next, usageLimitRecoveryTarget: undefined } : next);
-            // Public activity tells us the wait changed. The exact read supplies its private target.
-            if (waitChanged) {
+            // A settled failure's cause and a changed wait's recovery target come from the exact read.
+            const failedTurnNeedsRead = !next.run.inputTurns?.current && next.run.inputTurns?.last?.state === 'failed';
+            if (waitChanged || failedTurnNeedsRead) {
                 if (presented) void load();
                 else lastAutomaticLoad.current = null;
             }

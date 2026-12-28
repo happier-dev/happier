@@ -1745,9 +1745,11 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
                 phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
             } } as const;
         const model = { agentTargetKey: 'agent:codex', providerConnectionId: ProviderConnectionIdSchema.parse('pc_run'), modelId: 'gpt-test' };
-        runState = liveRun({ intent: 'agent', resolvedSelection: { source: 'explicit', modelSelection: model },
-            inputTurns: { occurrenceId: 'occurrence', last: { turnId: 'refused', inputIds: ['input'], state: 'failed',
-                error: { code: issue.code, runtimeIssueV1: issue } } } });
+        const selection = { intent: 'agent', resolvedSelection: { source: 'explicit', modelSelection: model } } as const;
+        const turn = { turnId: 'refused', inputIds: ['input'] };
+        const occurrenceId = 'occurrence';
+        runState = liveRun({ ...selection, turnInFlight: true,
+            inputTurns: { occurrenceId, current: { ...turn, state: 'active' } } });
         const store = getStorage().getState();
         const session = store.sessions.s1!;
         store.applySessions([{ ...session, updatedAt: session.updatedAt + 1, metadata: { ...session.metadata!,
@@ -1757,38 +1759,60 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
                     connectionRole: 'default', connectionDisplayNameMode: 'automatic' } },
         } }]);
         if (marker) publishMarker();
-        store.applyMessages('s1', [{
-            id: 'key-refused', localId: null, createdAt: 3, seq: 3, role: 'agent', isSidechain: true, sidechainId: 'toolu_1',
-            content: [{ type: 'text', text: 'Provider rejected the key', uuid: 'key-refusal', parentUUID: marker ? 'run-marker' : null }],
-            meta: { source: 'runtime', runtimeIssueV1: issue },
+        const publishNotice = (occurredAt: number, text: string) => store.applyMessages('s1', [{
+            id: 'key-refused-' + occurredAt, localId: null, createdAt: occurredAt, seq: occurredAt,
+            role: 'agent', isSidechain: true, sidechainId: 'toolu_1',
+            content: [{ type: 'text', text, uuid: 'key-refusal-' + occurredAt,
+                parentUUID: marker ? 'run-marker' : null }],
+            meta: { source: 'runtime', runtimeIssueV1: { ...issue, occurredAt } },
         }]);
+        const olderAt = 2;
+        publishNotice(olderAt, 'The API key is invalid');
         store.applyMessagesLoaded('s1');
 
         const { router } = await import('expo-router');
+        const { TranscriptFailureNotice } = await import('@/components/sessions/transcript/events/TranscriptEventRow');
         vi.mocked(router.push).mockClear();
         await mount({ presentation }); await loaded();
         const buttons = () => screen.findAllHostsByTestId('provider-key-recovery');
-        const notice = () => screen.findHostByTestId('transcript-event-runtime-issue');
-        await vi.waitFor(() => expect(notice()).not.toBeNull());
-        expect(buttons()).toHaveLength(1);
-        const { TranscriptFailureNotice } = await import('@/components/sessions/transcript/events/TranscriptEventRow');
-        expect(screen.findAllByType(TranscriptFailureNotice).some(row =>
-            row.findAll(node => node.props.testID === 'provider-key-recovery').length > 0)).toBe(true);
+        const notice = (occurredAt: number) => screen.findAllByType(TranscriptFailureNotice)
+            .find(row => row.props.issue?.occurredAt === occurredAt);
+        await vi.waitFor(() => expect(notice(olderAt)).toBeDefined());
+        expect(buttons()).toHaveLength(0);
+
+        const accountSocket = boundary.accountSockets.find(socket =>
+            socket.serverUrl === home.homes.home!.serverUrl && socket.isConnected());
+        expect(accountSocket, 'the active Home sync Socket.IO connection').toBeDefined();
+        const failedWitness = { ...turn, state: 'failed' } as const;
+        const activityRun = liveRun({ ...selection, turnInFlight: false,
+            inputTurns: { occurrenceId, last: failedWitness } });
+        runState = liveRun({ ...activityRun, inputTurns: { occurrenceId, last: {
+            ...failedWitness, error: { code: issue.code, runtimeIssueV1: issue },
+        } } });
+        await act(async () => {
+            publishNotice(issue.occurredAt, 'The API key was revoked');
+            accountSocket!.trigger('ephemeral', { type: 'execution-run-updated', sessionId: 's1', run: activityRun });
+        });
+
+        await vi.waitFor(() => expect(notice(issue.occurredAt)).toBeDefined());
+        await vi.waitFor(() => expect(buttons(), 'recovery in the already-open Run Details').toHaveLength(1));
+        expect(notice(olderAt)?.findAll(node => node.props.testID === 'provider-key-recovery')).toHaveLength(0);
+        expect(notice(issue.occurredAt)?.findAll(node => node.props.testID === 'provider-key-recovery').length).toBeGreaterThan(0);
         await screen.pressByTestIdAsync('provider-key-recovery');
         expect(router.push).toHaveBeenCalledWith(expect.stringContaining('/(app)/settings/providers/pc_run?'));
         await screen.unmount();
         await mount({ presentation }); await loaded();
-        await vi.waitFor(() => expect(notice()).not.toBeNull());
+        await vi.waitFor(() => expect(notice(issue.occurredAt)).toBeDefined());
         expect(buttons()).toHaveLength(1);
 
         runState = liveRun({ intent: 'agent', resolvedSelection: { source: 'explicit', modelSelection: model },
             inputTurns: { occurrenceId: 'occurrence', last: { turnId: 'recovered', inputIds: ['retry'], state: 'completed' } } });
         await refresh();
         expect(buttons()).toHaveLength(0);
-        expect(notice()).not.toBeNull();
+        expect(notice(issue.occurredAt)).toBeDefined();
         await screen.unmount();
         await mount({ presentation }); await loaded();
-        await vi.waitFor(() => expect(notice()).not.toBeNull());
+        await vi.waitFor(() => expect(notice(issue.occurredAt)).toBeDefined());
         expect(buttons()).toHaveLength(0);
     });
 
