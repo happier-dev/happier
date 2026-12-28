@@ -21,8 +21,8 @@ function readUpdate(message: Message | undefined): WorkerUpdateV1 | null {
 
 function readStartedRun(message: Message | null | undefined): string | null {
     if (message?.kind !== 'tool-call') return null;
-    const { name, state, result } = message.tool;
-    return resolveTranscriptWorkflowRunReference({ toolName: name, state, result })?.runId ?? null;
+    const { name, state, input, result } = message.tool;
+    return resolveTranscriptWorkflowRunReference({ toolName: name, state, input, result })?.runId ?? null;
 }
 
 export function readTranscriptWorkflowRunStarts(messages: Iterable<Message>): TranscriptWorkflowRunStarts | undefined {

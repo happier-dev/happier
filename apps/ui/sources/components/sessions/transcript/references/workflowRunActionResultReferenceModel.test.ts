@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
@@ -33,6 +34,7 @@ function resolve(overrides: Partial<Parameters<typeof resolveTranscriptWorkflowR
     return resolveTranscriptWorkflowRunReference({
         toolName: START_TOOL,
         state: 'completed',
+        input: undefined,
         result: JSON.stringify(startResult()),
         ...overrides,
     });
@@ -71,6 +73,10 @@ describe('resolveTranscriptWorkflowRunReference', () => {
         expect(resolve({ toolName: 'workflow_run_start' })?.runId).toBe(RUN_ID);
         expect(resolve({ toolName: 'happier__workflow_run_start' })?.runId).toBe(RUN_ID);
         expect(resolve({ toolName: 'mcp__acme__workflow_run_start' })).toBeNull();
+        expect(resolve({
+            toolName: 'mcp__acme__action_execute',
+            input: { actionId: WORKFLOW_RUN_START_ACTION_ID_V1 },
+        })).toBeNull();
     });
 
     it('ignores a call that has not truthfully admitted a Run', () => {
@@ -87,11 +93,15 @@ describe('resolveTranscriptWorkflowRunReference', () => {
                 result: { ok: false, errorCode, error: errorCode, details: { runId: RUN_ID } },
             })).toBeNull();
         }
+        const deferred = {
+            ok: true,
+            result: { kind: 'approval_request_created', artifactId: 'artifact-1', actionId: WORKFLOW_RUN_START_ACTION_ID_V1 },
+        };
+        expect(resolve({ result: deferred })).toBeNull();
         expect(resolve({
-            result: {
-                ok: true,
-                result: { kind: 'approval_request_created', artifactId: 'artifact-1', actionId: 'workflow.run.start' },
-            },
+            toolName: 'mcp__happier__action_execute',
+            input: { actionId: WORKFLOW_RUN_START_ACTION_ID_V1 },
+            result: deferred,
         })).toBeNull();
     });
 

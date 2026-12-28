@@ -1,8 +1,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
-    WorkflowRunListRequestV1Schema} from '@happier-dev/protocol/workflows/actionsV1';
+    WorkflowRunListRequestV1Schema,
+    WorkflowRunStartRequestV1Schema,
+    WorkflowRunStartResultV1Schema,
+} from '@happier-dev/protocol/workflows/actionsV1';
 import {
     WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import {
@@ -472,9 +476,24 @@ describe('inline transcript workflow Run result', () => {
         expect(collectHostText(saved.tree)).not.toContain('workflows.transcriptCard.writtenForTask');
     });
 
-    it('opens the exact Run route, never a latest-run lookup', async () => {
+    it.each(['dedicated', 'generic'] as const)('opens the exact Run route for a %s start', async (carrier) => {
         await answerRun('running');
-        const screen = await renderCardRow();
+        const tool = startToolCall();
+        const screen = await renderCardRow(carrier === 'dedicated' ? tool : {
+            ...tool,
+            name: 'mcp__happier__action_execute',
+            input: {
+                actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+                input: WorkflowRunStartRequestV1Schema.parse({
+                    runId: RUN_ID,
+                    source: { kind: 'inline', definition: createWorkflowDefinitionFixture() },
+                }),
+            },
+            result: { content: [{ type: 'text', text: JSON.stringify({
+                ok: true,
+                result: WorkflowRunStartResultV1Schema.parse(JSON.parse(startResult())),
+            }) }] },
+        });
         await settle();
 
         await screen.pressByTestIdAsync(`transcript-workflow-run-${RUN_ID}-open`);

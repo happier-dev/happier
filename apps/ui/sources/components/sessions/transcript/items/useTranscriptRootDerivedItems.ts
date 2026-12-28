@@ -122,6 +122,19 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
     const needsTurns = React.useMemo(() => groupingMode === 'turns'
         || (hasWorkflowPrompt ?? messageIdsOldestFirst.some(id => readWorkflowTurnProvenance(messagesById[id]) !== null)),
     [groupingMode, hasWorkflowPrompt, messageIdsOldestFirst, messagesById]);
+    const forkMetadataByMessageId = forkAwareMessageDescriptors?.metadataByMessageId;
+    const workflowOriginRunMembership = React.useMemo(() => readWorkflowOriginRunMembership({
+        sessionId,
+        sessionTurns,
+        triggerRuns,
+        reviewRuns,
+        messageIdsOldestFirst,
+        getMessageById: (id) => messagesById[id] ?? null,
+        isOwnMessage: forkMetadataByMessageId
+            ? (id) => (forkMetadataByMessageId[id]?.originSessionId ?? sessionId) === sessionId
+            : undefined,
+    }), [forkMetadataByMessageId, messageIdsOldestFirst, messagesById, reviewRuns, sessionId, sessionTurns, triggerRuns]);
+    const workflowOriginRunMembersByMessageId = workflowOriginRunMembership?.byMessageId;
     const turnsCache = React.useMemo(() => {
         if (!needsTurns) return null;
         return measureTranscriptDerivation('ui.sessions.transcript.derived.turns', () => ({
@@ -140,8 +153,9 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
                 toolCallsGroupStrategy,
                 forkBoundaryBeforeMessageIds: forkAwareMessageDescriptors?.forkBoundaryBeforeMessageIds,
                 forkBoundarySignature: forkAwareMessageDescriptors?.forkBoundarySignature,
-                forkMetadataByMessageId: forkAwareMessageDescriptors?.metadataByMessageId,
+                forkMetadataByMessageId,
                 workflowRunStarts,
+                workflowOriginRunMembersByMessageId,
                 planSteps,
             });
         });
@@ -150,12 +164,14 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         derivedItemsCacheEntry.turnsCache,
         discardedPendingMessages,
         forkAwareMessageDescriptors,
+        forkMetadataByMessageId,
         groupToolCalls,
         needsTurns,
         messageIdsOldestFirst,
         messagesById,
         pendingMessages,
         toolCallsGroupStrategy,
+        workflowOriginRunMembersByMessageId,
         workflowRunStarts,
     ]);
 
@@ -165,19 +181,6 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
             turnsCache,
         });
     }, [derivedItemsCacheMaxSessions, sessionId, turnsCache]);
-
-    const forkMetadataByMessageId = forkAwareMessageDescriptors?.metadataByMessageId;
-    const workflowOriginRunMembership = React.useMemo(() => readWorkflowOriginRunMembership({
-        sessionId,
-        sessionTurns,
-        triggerRuns,
-        reviewRuns,
-        messageIdsOldestFirst,
-        getMessageById: (id) => messagesById[id] ?? null,
-        isOwnMessage: forkMetadataByMessageId
-            ? (id) => (forkMetadataByMessageId[id]?.originSessionId ?? sessionId) === sessionId
-            : undefined,
-    }), [forkMetadataByMessageId, messageIdsOldestFirst, messagesById, reviewRuns, sessionId, sessionTurns, triggerRuns]);
 
     const linearCache = React.useMemo(() => {
         if (groupingMode === 'turns') return null;

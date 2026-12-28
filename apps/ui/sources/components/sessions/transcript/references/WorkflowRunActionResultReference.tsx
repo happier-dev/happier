@@ -92,8 +92,9 @@ export const WorkflowRunActionResultReference = React.memo(function WorkflowRunA
     const reference = React.useMemo(() => resolveTranscriptWorkflowRunReference({
         toolName: props.tool.name,
         state: props.tool.state,
+        input: props.tool.input,
         result: props.tool.result,
-    }), [props.tool.name, props.tool.result, props.tool.state]);
+    }), [props.tool.name, props.tool.state, props.tool.input, props.tool.result]);
     const serverId = props.serverId ?? null;
 
     // Only a row that truthfully acknowledged a Run on an exact Home subscribes

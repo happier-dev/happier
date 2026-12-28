@@ -381,7 +381,9 @@ export function foldWorkflowOriginRuns<T extends FoldableItem>(
         const turnItem = item.kind === 'turn' ? item as unknown as WorkflowTranscriptTurnItem : null;
         if (turnItem && !turnItem.workflowRun && !turnItem.linearItems) {
             const turn = turnItem.turn;
-            if (!turn.content.some((content) => memberOfContent(content, membership)
+            const headRunIds = turn.userMessageId === null ? EMPTY_ZERO_TURN_RUN_IDS
+                : membership.zeroTurnRunIdsAfterMessageId.get(turn.userMessageId) ?? EMPTY_ZERO_TURN_RUN_IDS;
+            if (headRunIds.length === 0 && !turn.content.some((content) => memberOfContent(content, membership)
                 || zeroTurnRunIdsAfter(contentMessageIds(content), membership).length > 0)) { output.push(item); continue; }
             let segment: TranscriptTurnContent[] = [];
             let headEmitted = false;
@@ -399,6 +401,10 @@ export function foldWorkflowOriginRuns<T extends FoldableItem>(
                 }
                 segment = [];
             };
+            if (headRunIds.length > 0) {
+                flush();
+                for (const runId of headRunIds) draftFor(runId);
+            }
             for (const content of turn.content) {
                 const member = memberOfContent(content, membership);
                 if (!member) {
