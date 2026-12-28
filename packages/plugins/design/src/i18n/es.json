@@ -346,6 +346,8 @@
   "plugins.design.ui.forANewRound": " para una ronda nueva",
   "plugins.design.ui.selectAPartOfAny": "Selecciona una parte de cualquier diseño.",
   "plugins.design.ui.yourRefinementRevision": "Tu refinamiento · versión {revision}",
+  "plugins.design.ui.draftRenderedBestStructure": "Vio una imagen de esta ronda, pero solo la estructura del mejor diseño anterior.",
+  "plugins.design.ui.bestRenderedDraftStructure": "Vio una imagen del mejor diseño anterior a esta ronda, pero solo la estructura de esta ronda.",
   "plugins.design.ui.structureOnly": "solo estructura",
   "plugins.design.ui.1Note": "1 nota",
   "plugins.design.ui.notes": "{count} notas",

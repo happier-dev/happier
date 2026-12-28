@@ -346,6 +346,8 @@
   "plugins.design.ui.forANewRound": "來開始新一輪",
   "plugins.design.ui.selectAPartOfAny": "選擇任一設計的一個部分。",
   "plugins.design.ui.yourRefinementRevision": "你的調整 · 版本 {revision}",
+  "plugins.design.ui.draftRenderedBestStructure": "模型看到了本輪的圖像，但只看到了本輪之前最佳設計的結構。",
+  "plugins.design.ui.bestRenderedDraftStructure": "模型看到了本輪之前最佳設計的圖像，但只看到了本輪的結構。",
   "plugins.design.ui.structureOnly": "僅結構",
   "plugins.design.ui.1Note": "1 則備註",
   "plugins.design.ui.notes": "{count} 則備註",

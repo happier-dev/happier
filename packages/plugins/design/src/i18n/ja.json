@@ -346,6 +346,8 @@
   "plugins.design.ui.forANewRound": "（新しいラウンドを作成）",
   "plugins.design.ui.selectAPartOfAny": "いずれかのデザインのパーツを選んでください。",
   "plugins.design.ui.yourRefinementRevision": "あなたの調整 · バージョン {revision}",
+  "plugins.design.ui.draftRenderedBestStructure": "このラウンドは画像で確認しましたが、それ以前の最良のデザインは構造だけを確認しました。",
+  "plugins.design.ui.bestRenderedDraftStructure": "このラウンドより前の最良のデザインは画像で確認しましたが、このラウンドは構造だけを確認しました。",
   "plugins.design.ui.structureOnly": "構造のみ",
   "plugins.design.ui.1Note": "メモ 1 件",
   "plugins.design.ui.notes": "メモ {count} 件",

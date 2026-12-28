@@ -346,6 +346,8 @@
   "plugins.design.ui.forANewRound": " do nowej rundy",
   "plugins.design.ui.selectAPartOfAny": "Wybierz część dowolnego projektu.",
   "plugins.design.ui.yourRefinementRevision": "Twoje dopracowanie · wersja {revision}",
+  "plugins.design.ui.draftRenderedBestStructure": "Model zobaczył tę rundę jako obraz, a z najlepszego projektu sprzed tej rundy poznał tylko strukturę.",
+  "plugins.design.ui.bestRenderedDraftStructure": "Model zobaczył najlepszy projekt sprzed tej rundy jako obraz, a z tej rundy poznał tylko strukturę.",
   "plugins.design.ui.structureOnly": "tylko struktura",
   "plugins.design.ui.1Note": "1 notatka",
   "plugins.design.ui.notes": "Notatki: {count}",

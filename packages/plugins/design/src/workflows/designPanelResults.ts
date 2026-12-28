@@ -89,13 +89,14 @@ export const DesignPanelImproveAuthoringBestSchema = DesignPanelImproveBestSchem
     scene: DesignWorkV1Schema,
 });
 
-export const DesignPanelImproveEvaluationSchema = DesignPanelImproveReviewSchema.extend({
-    best: DesignPanelImproveBestSchema,
-    basis: z.enum(['rendered', 'structure']),
-    notePublications: z.array(notePublication).optional(),
-});
 const designPanelImproveReviewProjection = DesignPanelImproveReviewSchema.extend({
-    basis: z.enum(['rendered', 'structure']),
+    basis: z.enum(['rendered', 'structure', 'draft-rendered', 'best-rendered']),
+});
+export type DesignPanelImproveReviewBasis = z.output<typeof designPanelImproveReviewProjection.shape.basis>;
+
+export const DesignPanelImproveEvaluationSchema = designPanelImproveReviewProjection.extend({
+    best: DesignPanelImproveBestSchema,
+    notePublications: z.array(notePublication).optional(),
 });
 // Stored results are historical input. Deliberately strip fields beyond the projection,
 // including the pre-compact `best.scene` payload retained by earlier rounds.

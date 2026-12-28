@@ -346,6 +346,8 @@
   "plugins.design.ui.forANewRound": " для нового раунда",
   "plugins.design.ui.selectAPartOfAny": "Выберите часть любого дизайна.",
   "plugins.design.ui.yourRefinementRevision": "Ваша доработка · версия {revision}",
+  "plugins.design.ui.draftRenderedBestStructure": "Модель увидела изображение этого раунда, а у лучшего дизайна до этого раунда — только структуру.",
+  "plugins.design.ui.bestRenderedDraftStructure": "Модель увидела изображение лучшего дизайна до этого раунда, а у этого раунда — только структуру.",
   "plugins.design.ui.structureOnly": "только структура",
   "plugins.design.ui.1Note": "1 заметка",
   "plugins.design.ui.notes": "Заметки: {count}",

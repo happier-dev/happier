@@ -126,7 +126,9 @@ export const designPanelResultActions = {
             z.union([variantSaveInput, improveEvaluationInput]), true, async (input, context) => {
                 if ('decision' in input) {
                     const { source, bestRef, bestRevision, saveRevision, bestImage, draft, title, decision: { value: decision, consumedImageCount }, draftImage } = input;
-                    const basis = draftImage && consumedImageCount > 0 ? 'rendered' : 'structure';
+                    const basis = consumedImageCount === 0 ? 'structure'
+                        : bestImage && draftImage && consumedImageCount === 2 ? 'rendered'
+                        : bestImage ? 'best-rendered' : draftImage ? 'draft-rendered' : 'structure';
                     const best = { ref: bestRef, revision: bestRevision, ...(bestImage ? { image: bestImage } : {}) };
                     if (!decision.better) return { ...decision, basis, best: { ...best, ...(saveRevision ? { saveRevision } : {}) } };
                     const { frameRevision: _frameRevision, ...frame } = draft.frames[source.frameId]!;

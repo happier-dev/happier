@@ -43,8 +43,8 @@ it('opens each distinct same-Home judge candidate in one read wave and preserves
 
 it.each([
     { base: false, draft: false, basis: 'structure' },
-    { base: true, draft: false, basis: 'structure' },
-    { base: false, draft: true, basis: 'rendered' },
+    { base: true, draft: false, basis: 'best-rendered' },
+    { base: false, draft: true, basis: 'draft-rendered' },
     { base: true, draft: true, basis: 'rendered' },
 ])('labels the improvement review $basis with base=$base and draft=$draft captures', async ({ base, draft, basis }) => {
     const home = await createDesignMixFixture();

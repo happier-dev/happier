@@ -346,6 +346,8 @@
   "plugins.design.ui.forANewRound": " for a new round",
   "plugins.design.ui.selectAPartOfAny": "Select a part of any design.",
   "plugins.design.ui.yourRefinementRevision": "Your refinement · version {revision}",
+  "plugins.design.ui.draftRenderedBestStructure": "It saw this round as a picture, but only the structure of the best design before it.",
+  "plugins.design.ui.bestRenderedDraftStructure": "It saw the best design before this round as a picture, but only the structure of this round.",
   "plugins.design.ui.structureOnly": "structure only",
   "plugins.design.ui.1Note": "1 note",
   "plugins.design.ui.notes": "{count} notes",

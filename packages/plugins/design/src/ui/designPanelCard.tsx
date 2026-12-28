@@ -37,6 +37,7 @@ import { designFrameViewports, designViewports } from './editor/designWorkProjec
 import { resolveDesignFrameModeId } from '../render/resolveDesignRenderScene.js';
 import { say, sayCount, inSentence } from './designText.js';
 import { sayNodes } from './designTextNodes.js';
+import type { DesignPanelImproveReviewBasis } from '../workflows/designPanelResults.js';
 
 export type DesignPanelPreview = Readonly<{
   work: DesignWorkV1;
@@ -75,7 +76,7 @@ export type DesignPanelReviewNote = Readonly<{ id: string; text: string; anchor?
 
 export type DesignPanelReview = Readonly<{
   /** `structure`: nothing could render the design, so the review read its markup. */
-  basis: 'rendered' | 'structure';
+  basis: DesignPanelImproveReviewBasis;
   /** The Machine that had no renderer. */
   machine?: string;
   /** The review's choice between rounds, in its own words. */
@@ -822,6 +823,10 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
         ? review.machine
           ? say('plugins.design.ui.noRendererWasAvailableOn', 'No renderer was available on {machine}, so it read the markup, not the rendering.', { machine: review.machine })
           : say('plugins.design.ui.noRendererWasAvailableSo', 'No renderer was available, so it read the markup, not the rendering.') : null);
+      const coverage = review.basis === 'draft-rendered'
+        ? say('plugins.design.ui.draftRenderedBestStructure', 'It saw this round as a picture, but only the structure of the best design before it.')
+        : review.basis === 'best-rendered'
+          ? say('plugins.design.ui.bestRenderedDraftStructure', 'It saw the best design before this round as a picture, but only the structure of this round.') : null;
       const more = notes.length - 1;
       reviewBlock = (
         <div className={`dpc-rvw${notesOpen ? ' open' : ''}`} role="group" aria-label={say('plugins.design.ui.designReview', 'Design review')}>
@@ -838,6 +843,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
             ) : null}
           </div>
           {line ? <p className="vd">{line}</p> : null}
+          {coverage ? <p className="vd">{coverage}</p> : null}
           {notes.length ? (
             <ol className="ns" onKeyDown={(event) => { if (event.key === 'Escape' && shown) { event.stopPropagation(); setShownNote(null); } }}>
               {notes.map(({ note, part: pin }, at) => {

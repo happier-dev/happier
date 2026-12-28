@@ -346,6 +346,8 @@
   "plugins.design.ui.forANewRound": " para uma nova rodada",
   "plugins.design.ui.selectAPartOfAny": "Selecione uma parte de qualquer design.",
   "plugins.design.ui.yourRefinementRevision": "Seu refinamento · versão {revision}",
+  "plugins.design.ui.draftRenderedBestStructure": "O modelo viu uma imagem desta rodada, mas só a estrutura do melhor design anterior.",
+  "plugins.design.ui.bestRenderedDraftStructure": "O modelo viu uma imagem do melhor design antes desta rodada, mas só a estrutura desta rodada.",
   "plugins.design.ui.structureOnly": "somente estrutura",
   "plugins.design.ui.1Note": "1 nota",
   "plugins.design.ui.notes": "{count} notas",
