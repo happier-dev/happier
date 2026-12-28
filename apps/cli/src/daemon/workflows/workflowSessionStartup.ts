@@ -703,6 +703,13 @@ export async function runObservedWorkflowSessionStartup(
   const observation = new AbortController();
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
   let address = input.retainedOperation;
+  let cancelAcceptedStartup: (() => void) | undefined;
+  const cancelStartup = async () => {
+    // The local owner admitted this exact start before the Workflow claim ended.
+    // Sending Stop through that claim would require its now-expired requester context.
+    if (cancelAcceptedStartup) cancelAcceptedStartup();
+    else if (address) await host.cancelOperation(address);
+  };
   const read = async (waitForTerminal: boolean, includeSetupReview: boolean, readSignal = observation.signal) => {
     if (!address || address.serverId !== host.serverId || address.machineId !== host.machineId) {
       throw new Error('workflow_invocation_fact_conflict');
@@ -732,14 +739,14 @@ export async function runObservedWorkflowSessionStartup(
     throw readWorkflowSessionStartupError(operation);
   };
   const abort = () => {
-    if (address && classifyWorkflowAbort(signal) !== 'interrupted') void host.cancelOperation(address).catch(() => undefined);
+    if (address && classifyWorkflowAbort(signal) !== 'interrupted') void cancelStartup().catch(() => undefined);
     observation.abort();
   };
   signal?.addEventListener('abort', abort, { once: true });
   try {
     if (signal?.aborted) {
       if (classifyWorkflowAbort(signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
-      if (address) await host.cancelOperation(address);
+      await cancelStartup();
       signal.throwIfAborted();
     }
     let initialOperation: ActionOperationSnapshotV1 | undefined;
@@ -759,8 +766,9 @@ export async function runObservedWorkflowSessionStartup(
           executionTarget: { serverId: host.serverId, machineId: host.machineId },
           agentTarget: input.request.agentTarget, observeSessionCommit: true },
         actionRequestId: input.creationKey, rpcContext: { ...host.rpcContext, signal: observation.signal },
-        onOperation: operation => {
+        onOperation: (operation, cancel) => {
           address = { key: 'startup', serverId: host.serverId, machineId: host.machineId, operationId: operation.operationId };
+          cancelAcceptedStartup = cancel;
           if (signal?.aborted) abort();
           if (operation.state === 'running') {
             // An active same-key launch skips this caller's execute callback.
@@ -777,7 +785,7 @@ export async function runObservedWorkflowSessionStartup(
           if (!operationId) return { ok: false, errorCode: 'workflow_session_startup_observation_unavailable', error: 'workflow_session_startup_observation_unavailable' };
           address = { key: 'startup', serverId: host.serverId, machineId: host.machineId, operationId };
           if (signal?.aborted && classifyWorkflowAbort(signal) !== 'interrupted') {
-            await host.cancelOperation(address);
+            await cancelStartup();
             return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
           }
           try {
@@ -795,7 +803,7 @@ export async function runObservedWorkflowSessionStartup(
             // Workflow stop authority, or the operation's own cancellation,
             // may stop the admitted launch after that durable handoff.
             if (signal?.aborted && classifyWorkflowAbort(signal) !== 'interrupted') {
-              await host.cancelOperation(address);
+              await cancelStartup();
               signal.throwIfAborted();
             }
             operation.signal.throwIfAborted();

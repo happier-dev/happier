@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
@@ -26,6 +27,8 @@ import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountS
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createProductionFreshWorkflowSessionConversation } from './sessionStepExecutor';
 import { runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
+import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
+import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 
 function makeToken(accountId: string): string {
   return `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
@@ -221,6 +224,61 @@ function installFreshStartupSuccessBoundaries(credentials: persistence.StoredCre
 }
 
 describe('workflowSessionStartup observation and pre-spawn concurrency contracts', () => {
+  it.each(['stop', 'disconnect'] as const)('settles an admitted startup when the Workflow claim ends by %s', async reason => {
+    const accountId = 'starting-reviewer-account';
+    const credentials = { token: makeToken(accountId), encryption: null };
+    installFreshStartupSuccessBoundaries(credentials);
+    const machineId = 'machine-1';
+    const serverId = 'server-1';
+    const installationId = 'installation-1';
+    const custodianAccountId = 'machine-custodian';
+    const scope = { accountId, machineId };
+    const machineAdmission = { actorAccountId: accountId, custodianAccountId, machineId, installationId,
+      role: 'use' as const, encryptionMode: 'plain' as const };
+    const operations = createHostActionOperationRuntime({ machineId, serverId, custodyBinding: { serverId, installationId },
+      resolveAccountId: async () => custodianAccountId, generateOperationId: () => 'starting-reviewer',
+      supportsCoreCancellation: () => true });
+    const claim = new AbortController();
+    const atProcess = createDeferred<void>();
+    const processEnds = createDeferred<void>();
+    const requesterTransport = createWorkflowRunMachineTransport({ runId: 'workflow-test', credentials, machineAdmission,
+      requesterWorkAttributionV1: { accountId, machineId, serverId, installationId }, signal: claim.signal,
+      isCurrent: async () => !claim.signal.aborted,
+      boundary: { serverId, serverHttpBaseUrl: 'http://home', happyHomeDir: process.cwd(), getObservedServerIdentityId: () => null },
+      transport: { machineId, invoke: async (_method, input, options) => operations.handlers.cancel(input, options?.rpcContext) } });
+    const requestId = 'workflow:reviewer-start';
+    try {
+      const startup = runAdmittedObservedWorkflowSessionStartup({ creationKey: requestId, request: {
+        credentials, serverId, machineId, directory: process.cwd(), spawnNonce: requestId, signal: claim.signal,
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }, machineAdmissionTransport: vi.fn(),
+      } }, {
+        serverId, machineId, observeExecution: operations.observeExecution, rpcContext: { machineAdmission },
+        transport: () => ({ spawn: async () => {
+          atProcess.resolve();
+          await processEnds.promise;
+          return { type: 'error', errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK', errorMessage: 'The Agent process ended' };
+        }, resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); } }),
+        observeOperation: (target, options) => operations.handlers.getV2({ operationId: target.operationId,
+          ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+          ...(options.includeSetupReview ? { includeSetupReview: true } : {}) },
+        { machineAdmission, signal: options.signal }),
+        cancelOperation: target => requesterTransport.transport.invoke(ACTION_OPERATION_RPC_METHODS_V1.cancel,
+          { operationId: target.operationId }),
+        cleanupOnFailure: async () => {},
+      });
+      void startup.catch(() => {});
+      await Promise.race([atProcess.promise, startup]);
+      const terminal = operations.runner.waitForCompletion(scope, 'starting-reviewer');
+      claim.abort(reason === 'stop' ? WORKFLOW_CANCEL_REQUESTED_ABORT_REASON : new Error('Machine disconnected'));
+      processEnds.resolve();
+      expect(await terminal).toMatchObject({ state: reason === 'stop' ? 'cancelled' : 'failed' });
+    } finally {
+      processEnds.resolve();
+      await requesterTransport.dispose();
+    }
+  });
+
   it('skips duplicate initial action.operation.get RPC and redundant succeeded onObservation on fresh startup success', async () => {
     const credentials: persistence.StoredCredentials = { token: makeToken('account-opt-2-ok'), encryption: null };
     installFreshStartupSuccessBoundaries(credentials);

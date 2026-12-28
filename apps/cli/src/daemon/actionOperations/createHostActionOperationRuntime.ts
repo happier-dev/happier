@@ -146,7 +146,7 @@ type HostActionExecutionRequest = Readonly<{
   /** Existing domain owner opens and validates the exact candidate before returning correspondence. */
   recoverPendingDeployment?: () => Promise<import('@happier-dev/protocol/deployments/deploymentActionsV1').DeploymentPendingAdmissionV1 | undefined>;
   existingDeploymentOperationId?: string;
-  onOperation?: (operation: ActionOperationSnapshotV1) => void;
+  onOperation?: (operation: ActionOperationSnapshotV1, cancel: () => void) => void;
   resumeRetained?: true;
   resume?: HostActionOperationExecute;
   execute: HostActionOperationExecute;
@@ -463,7 +463,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
         observedOperationId = operation.operationId;
         if (teardown?.success && 'contentArtifactId' in teardown.data) store.retainTeardownExecution(scope, operation.operationId,
           { execute: request.execute, ...(request.resume ? { resume: request.resume } : {}) });
-        request.onOperation?.(operation);
+        request.onOperation?.(operation, () => { runner.cancel(scope, operation.operationId); });
       },
       ...(domainRef ? { domainRef } : {}),
       cancellation: request.actionId === 'workspace.files.replace'
