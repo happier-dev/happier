@@ -223,7 +223,7 @@ import { assertRequesterSessionAccountContextCurrent, findRequesterSessionCreden
 import { captureOrdinaryAccountOperationContext, captureOrdinaryRequesterSessionAccountCustodyForHost, readOrdinaryRequesterSessionAccountCustodyForHost } from '../sessionEncryption/ordinaryRequesterSessionAccountCustody';
 import { hasInstalledRuntimeAccountCustody, projectRpcRequesterWorkAttribution, resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
 import { canTargetConnectedServiceQuotaResetV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
-import { projectRequesterHomeReadFailure, captureRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, readRequesterSessionCustodyRefusalCode,
+import { projectRequesterHomeReadFailure, captureRequesterCurrentnessRefusal, recordRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, readRequesterSessionCustodyRefusalCode,
   type RequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { checkRuntimeAuthUsageLimitRecovery } from '@/daemon/connectedServices/runtimeAuth/checkRuntimeAuthUsageLimitRecovery';
@@ -13389,8 +13389,10 @@ export async function startDaemonSessionControlRuntime(
             const privatePurpose = purpose ?? { kind: 'external_action' as const };
             // Installed custody follows this control runtime, not its socket publication. While a fresh daemon
             // takes over, the owner of each effect decides: a Session start waits there and names its refusal.
+            // This daemon stopping ends the work without taking anybody's access away, so it is named as a stop.
             const isRetainedCustodyCurrent = async () => !controlRuntimeResourcesDisposed
-              && !shutdownCancellationDomains.daemonWorkSignal.aborted;
+              && !shutdownCancellationDomains.daemonWorkSignal.aborted
+              || recordRequesterCurrentnessRefusal('local_abort_signal');
             let executeManagedFiniteWake: ((request: ManagedMachinePolicyRequest) => Promise<ActionExecuteResult>) | undefined;
             const resolveRequesterSessionBootstrap: NonNullable<Parameters<typeof prepareInstalledRequesterAccountActionContext>[0]['resolveRequesterSessionBootstrap']> = async (sessionId, attribution) => {
               const runtime = await params.resolveRequesterSessionRuntimeContext?.(sessionId, attribution);
