@@ -28,6 +28,8 @@ function boundary(options: {
     billing?: 'on-demand' | 'capacity' | 'unavailable';
     statementType?: 'SELECT' | 'DELETE';
     dryRunAccuracy?: 'PRECISE' | 'UPPER_BOUND' | 'LOWER_BOUND' | 'UNKNOWN';
+    metadataError?: (jobId: string) => Response;
+    insertError?: () => Response;
     refuse?: boolean; failAfterSubmit?: boolean; omitBilling?: boolean; pendingInsert?: PendingInsert; cancelNotFound?: boolean; pause?: ReturnType<typeof Promise.withResolvers<void>> } = {}) {
     const calls: { method: string; path: string; params: URLSearchParams; body: JobRequest }[] = [];
     let jobId: string;
@@ -70,7 +72,7 @@ function boundary(options: {
                 }) : undefined;
                 await (aborted ? Promise.race([aborted, options.pendingInsert.released.promise]) : options.pendingInsert.released.promise);
             }
-            return Response.json({ jobReference: body.jobReference });
+            return options.insertError?.() ?? Response.json({ jobReference: body.jobReference });
         }
         if (url.pathname.endsWith('/jobs/' + jobId + '/cancel')) {
             if (options.cancelNotFound) return Response.json({ error: { errors: [{ reason: 'notFound' }] } }, { status: 404 });
@@ -92,7 +94,7 @@ function boundary(options: {
                 ...(next ? {} : { pageToken: 'provider-next' }),
             });
         }
-        if (url.pathname.endsWith('/jobs/' + jobId)) return Response.json({
+        if (url.pathname.endsWith('/jobs/' + jobId)) return options.metadataError?.(jobId) ?? Response.json({
             ...(options.failAfterSubmit ? { status: { errorResult: { reason: 'bytesBilledLimitExceeded', message: 'private late refusal' } } } : {}),
             statistics: {
                 ...(options.billing === 'capacity' ? { reservation_id: 'billing:EU.warehouse', edition: 'ENTERPRISE' } : {}),
@@ -232,6 +234,89 @@ describe('BigQuery over the vendor REST boundary', () => {
         expect(calls.map(call => call.body.configuration?.dryRun)).toEqual([true]);
     });
 
+    it.each([
+        { status: 404, reason: 'notFound', resource: 'Project fixture-project' },
+        { status: 404, reason: 'notFound', resource: 'Dataset fixture-project:orders' },
+        { status: 404, reason: 'notFound', resource: 'Job fixture-project:US.other-job' },
+        { status: 404, reason: 'notFound', resource: 'Job without location' },
+        { status: 401, reason: 'notFound', resource: 'Job' },
+        { status: 403, reason: 'notFound', resource: 'Job' },
+        { status: 429, reason: 'notFound', resource: 'Job' },
+        { status: 503, reason: 'notFound', resource: 'Job' },
+    ])('keeps billing unresolved for a $status on $resource', async ({ status, reason, resource }) => {
+        boundary({ metadataError: jobId => Response.json({ error: { errors: [{
+            reason, message: 'Not found: ' + (resource === 'Job' ? 'Job fixture-project:EU.' + jobId
+                : resource === 'Job without location' ? 'Job fixture-project:' + jobId : resource),
+        }] } }, { status }) });
+        const runtime = adapter();
+        const connection = await runtime.open({ connectionString: 'bigquery://fixture@fixture-project?location=EU', access: 'read' });
+        const result = await runtime.execute(connection, input);
+        if (!result.ok || result.operation !== 'statement.run' || !result.cost?.billingPending) {
+            throw new Error('Expected the query result to retain its pending bill');
+        }
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(result.cost.billingPending.observedAt + 60_000);
+        try {
+            expect(await runtime.execute(connection, { ...input, pricing: { kind: 'billing', cursor: result.cost.billingPending.cursor } }))
+                .toMatchObject({ ok: false, code: 'database_target_unavailable' });
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it.each([{ status: 408, reason: 'backendError' }, { status: 409, reason: 'duplicate' }])(
+        'retains billing and requests cancellation of the same job after insert $status', async ({ status, reason }) => {
+            const calls = boundary({ insertError: () => Response.json({ error: { errors: [{ reason }] } }, { status }) });
+            const runtime = adapter();
+            const connection = await runtime.open({ connectionString: 'bigquery://fixture@fixture-project?location=EU', access: 'read' });
+            const result = await runtime.execute(connection, input);
+            const inserts = calls.filter(call => call.path.endsWith('/jobs') && !call.body.configuration?.dryRun);
+            expect(inserts).toHaveLength(1);
+            const job = inserts[0]?.body.jobReference?.jobId;
+            expect(result).toMatchObject({ ok: false, code: 'database_engine_error', cause: { code: reason },
+                cost: { billingPending: { id: 'bigquery:' + job } } });
+            expect(calls.at(-1)).toMatchObject({ method: 'POST', path: inserts[0]?.path + '/' + job + '/cancel' });
+            expect(calls.at(-1)?.params.get('location')).toBe('EU');
+        },
+    );
+
+    it.each([
+        { code: 'ECONNREFUSED', syscall: 'connect', sent: false },
+        { code: 'ENETUNREACH', syscall: 'connect', sent: false },
+        { code: 'EHOSTUNREACH', syscall: 'connect', sent: false },
+        { code: 'ENOTFOUND', syscall: 'getaddrinfo', sent: false },
+        { code: 'ECONNREFUSED', syscall: 'read', sent: true },
+        { code: 'ENOTFOUND', syscall: undefined, sent: true },
+    ])('classifies insert transport errors from the $code and $syscall pair', async ({ code, syscall, sent }) => {
+        const calls = boundary({ insertError: () => {
+            throw new TypeError('fetch failed', { cause: Object.assign(new Error('fixture transport'), { code, syscall }) });
+        } });
+        const runtime = adapter();
+        const connection = await runtime.open({ connectionString: 'bigquery://fixture@fixture-project?location=EU', access: 'read' });
+        const result = await runtime.execute(connection, input);
+        expect(result).toMatchObject({ ok: false, code: 'database_target_unavailable' });
+        if (sent) {
+            const job = calls.at(-1)?.body.jobReference?.jobId;
+            expect(result).toMatchObject({ cost: { billingPending: { id: 'bigquery:' + job } } });
+        } else {
+            expect(result).not.toHaveProperty('cost');
+        }
+    });
+
+    it('ends a receipt without a price when its access token changes', async () => {
+        const calls = boundary({ omitBilling: true });
+        const runtime = adapter();
+        const connection = await runtime.open({ connectionString: 'bigquery://fixture@fixture-project?location=EU', access: 'read' });
+        const result = await runtime.execute(connection, input);
+        if (!result.ok || result.operation !== 'statement.run' || !result.cost?.billingPending) {
+            throw new Error('Expected the query result to retain its pending bill');
+        }
+        const rotated = await runtime.open({ connectionString: 'bigquery://rotated-fixture@fixture-project?location=EU', access: 'read' });
+        const previousCalls = calls.length;
+        expect(await runtime.execute(rotated, { ...input, pricing: { kind: 'billing', cursor: result.cost.billingPending.cursor } }))
+            .toEqual({ ok: true, operation: 'statement.run', results: [], cost: {} });
+        expect(calls).toHaveLength(previousCalls);
+    });
+
     it('passes through the provider’s billed-byte refusal without revealing its diagnostic', async () => {
         const calls = boundary({ refuse: true });
         const runtime = adapter();
@@ -243,6 +328,7 @@ describe('BigQuery over the vendor REST boundary', () => {
             kind: 'execute', preview, maximumBytesBilled: '17179869184',
         } });
         expect(refused).toMatchObject({ ok: false, code: 'database_engine_error', cause: { code: 'bytesBilledLimitExceeded' } });
+        expect(refused).not.toHaveProperty('cost');
         expect(JSON.stringify(refused)).not.toContain('private vendor diagnostic');
         expect(calls.at(-1)?.body).toMatchObject({ configuration: { query: { maximumBytesBilled: '17179869184' } } });
     });

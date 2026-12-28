@@ -1,5 +1,4 @@
 import { EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
 import { ExecutionRunWaitResultSchema } from '../execution/runs/responseSchemas.js';
@@ -17,6 +16,7 @@ import {
   type ActionFailureCauseV1,
 } from '../actions/actionExecutionResult.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
+import { readWorkflowPaidWorkAction } from './workflowPaidWorkActionV1.js';
 
 export type WorkflowActionOutputRefusalV1 = Readonly<{
   code: string;
@@ -112,9 +112,11 @@ export function readWorkflowActionOutputRefusalV1(
     return { code: 'review_output_unavailable' };
   }
   const record = output as Readonly<Record<string, unknown>>;
-  if (actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1
-    && record.ok === false && record.code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON) {
-    return { code: record.code, ...(typeof record.reason === 'string' ? { message: record.reason } : {}) };
+  if (record.ok === false && record.cost === undefined && typeof record.code === 'string') {
+    const effect = readWorkflowPaidWorkAction(actionId, input);
+    if (effect?.kind === 'statement' || effect?.kind === 'view' || effect?.kind === 'view_series') {
+      return { code: record.code, ...(typeof record.reason === 'string' ? { message: record.reason } : {}) };
+    }
   }
   if (actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return readUncheckedRestoreRefusal(record, input);
   // Source control Actions answer a failed push, commit or pull request as data; the step did not do its work.

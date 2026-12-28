@@ -26,6 +26,8 @@ const { describeWorkflowRunProgress } = await import('../../../../ui/sources/com
 const { resolveWorkflowRunProblemPresentation } = await import('../../../../ui/sources/components/workflows/presentation/workflowProblemPresentation');
 const { t } = await import('../../../../ui/sources/text');
 
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import axios from 'axios';
 import { x25519 } from '@noble/curves/ed25519';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -527,6 +529,18 @@ it.each([
   { name: 'retains the original bill when the first Data View source result request fails',
     mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, firstResultsFail: true, dataView: true,
     metadataUnavailable: true, billed: ['32212254720'] },
+  { name: 'settles a BigQuery job after its insert reply is lost',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, lostInsert: true, billed: ['32212254720'] },
+  { name: 'settles a BigQuery job after its lost insert reply and an early job 404',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, lostInsert: true, earlyJob404: true, billed: ['32212254720'] },
+  { name: 'fails the step with the original reason after insert 403',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, insertDenied: true, billed: ['32212254720'] },
+  { name: 'ends the Run when a BigQuery job with a lost insert reply is missing',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, lostInsert: true, missingJob: true, billed: ['32212254720'] },
+  { name: 'ends the Run after insert 503 when the exact job is missing',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, insertUnavailable: true, missingJob: true, billed: ['32212254720'] },
+  { name: 'ends the Run when the BigQuery insert connection is refused',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, refusedInsert: true, billed: [] },
   { name: 'stopping a Statement with an accepted BigQuery job interrupts its first results and retains its bill',
     mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopDuringResults: true, billed: ['32212254720'] },
   { name: 'stopping an ordinary Data View interrupts its first results and retains the source bill',
@@ -601,8 +615,9 @@ it.each([
   let providerMetadataReads = 0;
   let providerResultReads = 0;
   let providerCancels = 0;
+  let refusedInserts = 0;
   let stopDuringResults: (() => Promise<void>) | undefined;
-  vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+  const vendorResponse = async (url: URL, init: RequestInit) => {
     if ('clickhouse' in scenario) {
       expect(url.hostname).toBe('fixture-clickhouse');
       const sql = String(init.body);
@@ -624,6 +639,9 @@ it.each([
       } } });
       billed.push(job.configuration.query.maximumBytesBilled);
       providerJob = job.jobReference.jobId;
+      if ('lostInsert' in scenario) return undefined;
+      if ('insertUnavailable' in scenario) return Response.json({ error: { errors: [{ reason: 'backendError' }] } }, { status: 503 });
+      if ('insertDenied' in scenario) return Response.json({ error: { errors: [{ reason: 'accessDenied' }] } }, { status: 403 });
       return Response.json({ jobReference: job.jobReference });
     }
     if (url.pathname.endsWith('/queries/' + providerJob)) {
@@ -647,8 +665,16 @@ it.each([
       providerCancels++;
       return Response.json({ job: { jobReference: { jobId: providerJob }, status: { state: 'RUNNING' } } });
     }
-    expect(url.pathname.endsWith('/jobs/' + providerJob)).toBe(true);
     providerMetadataReads++;
+    expect(url.pathname.endsWith('/jobs/' + providerJob)).toBe(true);
+    if ('lostInsert' in scenario || 'missingJob' in scenario) {
+      expect(url.pathname).toBe('/bigquery/v2/projects/fixture-project/jobs/' + providerJob);
+      expect(url.searchParams.get('location')).toBe('EU');
+    }
+    if ('insertUnavailable' in scenario && providerMetadataReads === 1) return Response.json({}, { status: 503 });
+    if ('missingJob' in scenario || ('earlyJob404' in scenario && providerMetadataReads === 1)) return Response.json({ error: { errors: [{
+      reason: 'notFound', message: 'Not found: Job fixture-project:EU.' + providerJob,
+    }] } }, { status: 404 });
     if (metadataUnavailable || ('metadataPendingAtStop' in scenario && providerMetadataReads === 1)) {
       return Response.json({ error: { errors: [{ reason: 'backendError' }] } }, { status: 503 });
     }
@@ -656,9 +682,57 @@ it.each([
       ...('stopDuringResults' in scenario ? { status: { state: 'DONE', errorResult: { reason: 'stopped' } } } : {}),
       statistics: { query: { totalBytesBilled: '17179869184' } },
     });
-  });
+  };
+  const standIn = 'lostInsert' in scenario || 'missingJob' in scenario || 'refusedInsert' in scenario || 'insertDenied' in scenario ? createServer(async (request, response) => {
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const url = new URL('https:/' + request.url);
+      const reply = await vendorResponse(url, { method: request.method, body: Buffer.concat(chunks).toString() });
+      if (!reply) {
+        request.socket.destroy();
+        return;
+      }
+      response.writeHead(reply.status, Object.fromEntries(reply.headers));
+      response.end(await reply.text());
+    } catch (error) {
+      response.writeHead(500).end(String(error));
+    }
+  }) : undefined;
   const ownerId = 'owner';
   try {
+    if (standIn) {
+      standIn.listen(0, '127.0.0.1');
+      await once(standIn, 'listening');
+      const address = standIn.address();
+      if (!address || typeof address === 'string') throw new Error('Expected the stand-in TCP address');
+      let refusedPort: number | undefined;
+      if ('refusedInsert' in scenario) {
+        const refusing = createServer().listen(0, '127.0.0.1');
+        await once(refusing, 'listening');
+        const bound = refusing.address();
+        await new Promise<void>(resolve => refusing.close(() => resolve()));
+        if (!bound || typeof bound === 'string') throw new Error('Expected the refused TCP address');
+        refusedPort = bound.port;
+      }
+      const fetchOverHttp = globalThis.fetch;
+      vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+        const refuse = refusedPort !== undefined && url.pathname.endsWith('/jobs') && init.method === 'POST'
+          && !JSON.parse(String(init.body)).configuration.dryRun;
+        const port = refuse ? refusedPort : address.port;
+        const endpoint = new URL('/' + url.hostname + url.pathname + url.search, 'http://127.0.0.1:' + port);
+        if (!refuse) return await fetchOverHttp(endpoint, init);
+        try {
+          return await fetchOverHttp(endpoint, init);
+        } catch (error) {
+          expect(error).toMatchObject({ cause: { code: 'ECONNREFUSED' } });
+          refusedInserts++;
+          throw error;
+        }
+      });
+    } else {
+      vi.stubGlobal('fetch', vendorResponse);
+    }
     await withReopenedWorkbenchEngineQuery(engine, {
       connectionString: 'clickhouse' in scenario
         ? 'clickhouse://fixture@fixture-clickhouse:8123/default?transport=http'
@@ -878,6 +952,53 @@ it.each([
           await recover('control', undefined, runId);
           return runStorage.run();
         }
+        if ('earlyJob404' in scenario) {
+          await expect(launch()).rejects.toThrow('workflow_usage_settlement_pending');
+          expect(runStorage.run()).toMatchObject({ state: 'running', workflowCustodyState: 'pending' });
+          expect(providerMetadataReads).toBe(1);
+          expect(deliveredObservationIds).toEqual([]);
+          const acceptedEnvelope = runStorage.acceptedEnvelope();
+          if (!acceptedEnvelope) throw new Error('Expected the retained Workflow Run');
+          return await coordinate({ runId, attempt: 0, expectedRevision: runStorage.run().revision, accountCurrentness,
+            acceptedEnvelope, automationId, automationCause });
+        }
+        if ('missingJob' in scenario || 'refusedInsert' in scenario) {
+          const terminal = { state: 'interrupted', reason: 'insertUnavailable' in scenario ? 'database_engine_error' : 'database_target_unavailable' };
+          const launched = await (async () => {
+            if (!('missingJob' in scenario)) return await launch();
+            const now = Date.now();
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+            try {
+              await expect(launch()).rejects.toThrow('workflow_usage_settlement_pending');
+              expect(runStorage.run()).toMatchObject({ state: 'running', workflowCustodyState: 'pending' });
+              expect(providerMetadataReads).toBe(1);
+              clock.mockReturnValue(now + 60_000);
+              const acceptedEnvelope = runStorage.acceptedEnvelope();
+              if (!acceptedEnvelope) throw new Error('Expected the retained Workflow Run');
+              return await coordinate({ runId, attempt: 0, expectedRevision: runStorage.run().revision, accountCurrentness,
+                acceptedEnvelope, automationId, automationCause });
+            } finally {
+              clock.mockRestore();
+            }
+          })();
+          expect(launched).toMatchObject(terminal);
+          expect(runStorage.run()).toMatchObject({ state: terminal.state, errorCode: terminal.reason });
+          expect(deliveredObservationIds).toEqual([]);
+          const expectedLookups = 'missingJob' in scenario ? 2 : 0;
+          expect(providerMetadataReads).toBe(expectedLookups);
+          expect(refusedInserts).toBe('refusedInsert' in scenario ? 1 : 0);
+          const { createWorkflowRunRecoveryReader } = await import('./recovery');
+          const recover = createWorkflowRunRecoveryReader({ accountId: ownerId, machineId, serverIdentityId: 'srv_home',
+            storage, paidWorkActionExecutor: executor, resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+            resolveReviewServices: async () => ({}), onReviewEntered: async () => {},
+            reconcileInvocation: async () => { throw new Error('Already returned Action must not run again'); },
+          });
+          await recover('control', undefined, runId);
+          expect(runStorage.run()).toMatchObject({ state: terminal.state, errorCode: terminal.reason });
+          expect(providerMetadataReads).toBe(expectedLookups);
+          expect(deliveredObservationIds).toEqual([]);
+          return launched;
+        }
         if (!('settlementUnavailable' in scenario) && !('metadataUnavailable' in scenario)) return await launch();
         await expect(launch()).rejects.toThrow('workflow_usage_settlement_pending');
         expect(runStorage.run()).toMatchObject({ state: 'running', workflowCustodyState: 'pending' });
@@ -942,6 +1063,28 @@ it.each([
         expect(providerResultReads).toBe(1);
         expect(providerCancels).toBe('stopDuringResults' in scenario ? 1 : 0);
         expect(providerMetadataReads).toBe('metadataPendingAtStop' in scenario ? ('indexedStop' in scenario ? 4 : 2) : 1);
+      } else if ('insertDenied' in scenario) {
+        expect(result).toMatchObject({ state: 'interrupted', reason: 'database_engine_error' });
+        const row = runStorage.rows().find(row => row.index.parentRecordId !== null && row.index.lifecycle === 'failed');
+        if (!row) throw new Error('Expected the refused step to be failed');
+        const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'invocation_progress', accountId: ownerId, runId,
+            recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
+            memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
+          envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+        });
+        expect(progress).toMatchObject({ kind: 'available', content: { reason: { code: 'database_engine_error' },
+          result: { ok: false, code: 'database_engine_error', cause: { code: 'accessDenied' } } } });
+        expect(deliveredObservationIds).toEqual([]);
+        expect(providerMetadataReads).toBe(0);
+      } else if ('missingJob' in scenario || 'refusedInsert' in scenario) {
+        expect(providerResultReads).toBe(0);
+      } else if ('lostInsert' in scenario) {
+        expect(billed).toEqual(scenario.billed);
+        expect(providerResultReads).toBe(0);
+        expect(deliveredObservationIds).toEqual(['bigquery:' + providerJob]);
+        expect(providerMetadataReads).toBe('earlyJob404' in scenario ? 2 : 1);
+        expect(result).toMatchObject({ state: 'interrupted', reason: 'database_target_unavailable' });
       } else if ('firstResultsFail' in scenario || 'malformedRows' in scenario) {
         expect(result).toMatchObject({ state: 'interrupted', reason: 'database_engine_error' });
         expect(deliveredObservationIds).toEqual(['bigquery:' + providerJob]);
@@ -996,10 +1139,14 @@ it.each([
           id: 'query-1', input: expect.not.objectContaining({ pricing: expect.anything() }),
         }));
       }
-      const expectedSettlements = 'interactive' in scenario || 'clickhouse' in scenario ? 0 : billed.length;
+      const expectedSettlements = 'interactive' in scenario || 'clickhouse' in scenario || 'missingJob' in scenario
+        || 'insertDenied' in scenario ? 0 : billed.length;
       expect([...settledJobs.values()]).toEqual(Array<number>(expectedSettlements).fill(0.09765625));
     });
-  } finally { vi.unstubAllGlobals(); }
+  } finally {
+    vi.unstubAllGlobals();
+    if (standIn?.listening) await new Promise<void>(resolve => standIn.close(() => resolve()));
+  }
 });
 
 it('settles an available Board bill while another source still needs provider metadata', async () => {
