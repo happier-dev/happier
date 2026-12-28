@@ -358,6 +358,22 @@ function projectSpawn(
     };
 }
 
+export function projectActionOperationHandoffResume(snapshot: ActionOperationSnapshot):
+    Extract<NonNullable<ActionOperationDetailProjection['nextAction']>, { kind: 'resume_handoff' }> | null {
+    if (isActionOperationTerminal(snapshot.state)
+        || snapshot.progress?.kind !== 'phase'
+        || snapshot.progress.phase !== 'awaiting_user_resume'
+        || snapshot.domainRef?.kind !== 'handoff'
+        || !snapshot.domainRef.targetMachineId
+        || !snapshot.scope.sessionId) return null;
+    return {
+        kind: 'resume_handoff',
+        handoffId: snapshot.domainRef.id,
+        sessionId: snapshot.scope.sessionId,
+        targetMachineId: snapshot.domainRef.targetMachineId,
+    };
+}
+
 function projectHandoff(snapshot: ActionOperationSnapshot): Omit<ActionOperationDetailProjection, 'canCancel'> {
     const result = unwrapResult(snapshot);
     const statusRecord = readRecord(result?.status);
@@ -382,18 +398,7 @@ function projectHandoff(snapshot: ActionOperationSnapshot): Omit<ActionOperation
         fields,
         warning: warningCode && warningMessage ? { code: warningCode, message: warningMessage } : null,
         recovery: recoveryActions.length > 0 ? { kind: 'handoff', actions: recoveryActions } : null,
-        nextAction: snapshot.progress?.kind === 'phase'
-            && snapshot.progress.phase === 'awaiting_user_resume'
-            && snapshot.domainRef?.kind === 'handoff'
-            && snapshot.domainRef.targetMachineId
-            && snapshot.scope.sessionId
-            ? {
-                kind: 'resume_handoff',
-                handoffId: snapshot.domainRef.id,
-                sessionId: snapshot.scope.sessionId,
-                targetMachineId: snapshot.domainRef.targetMachineId,
-            }
-            : null,
+        nextAction: projectActionOperationHandoffResume(snapshot),
     };
 }
 

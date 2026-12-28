@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installSessionHandoffCommonModuleMocks } from './sessionHandoffTestHelpers';
@@ -542,28 +543,45 @@ describe('SessionHandoffProgressModal', () => {
         expect(screen.getTextContent()).toContain('Transferring workspace');
     });
 
-    it('offers Resume for an interrupted handoff but never invokes it during passive render', async () => {
-        const onResume = vi.fn();
+    it('resumes the observed handoff on its target only after a press', async () => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const status = {
+            handoffId: 'handoff-1',
+            jobId: 'job-1',
+            status: 'awaiting_user_resume',
+            phase: 'staging_target',
+            recoveryActions: [],
+        };
+        network.respond(RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3,
+            { handoffId: status.handoffId, transitionRevision: 7, status });
+        network.respond(RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESUME_V3,
+            { ok: true, handoffId: status.handoffId, jobId: status.jobId, transitionRevision: 8,
+                status: { ...status, status: 'in_progress' } });
 
-        const screen = await renderScreen(
-            <SessionHandoffProgressModal
-                onClose={() => {}}
-                status={{
-                    handoffId: 'handoff_interrupted_1',
-                    jobId: 'prepare_job_1',
-                    status: 'awaiting_user_resume',
-                    phase: 'staging_target',
-                    recoveryActions: [],
-                }}
-                onResume={onResume}
-            />,
-        );
+        const screen = await renderScreen(<SessionHandoffProgressModal
+            onClose={vi.fn()}
+            serverId={home.id}
+            operation={{
+                version: 1, operationId: 'operation-1', requestId: 'request-1', revision: 1,
+                actionId: 'session.handoff', state: 'running', title: 'Hand off session',
+                scope: { accountId: home.accountId, machineId: 'source', sessionId: 'session-1' },
+                domainRef: { kind: 'handoff', id: status.handoffId, targetMachineId: 'target' },
+                progress: { kind: 'phase', phase: 'awaiting_user_resume', label: 'Waiting for Resume' },
+                createdAt: 1, startedAt: 1, cancellation: 'supported',
+            }}
+        />);
 
-        expect(onResume).not.toHaveBeenCalled();
+        const resumeRequests = () => network.requests.filter(request =>
+            request.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESUME_V3);
+        expect(resumeRequests()).toEqual([]);
         expect(screen.findByTestId('session-handoff-progress-resume')).toBeTruthy();
         await screen.pressByTestIdAsync('session-handoff-progress-resume');
-        expect(onResume).toHaveBeenCalledTimes(1);
+        await act(async () => vi.waitFor(() => {
+            expect(resumeRequests()).toEqual([expect.objectContaining({
+                serverUrl: home.serverUrl, targetId: 'target',
+                payload: { handoffId: 'handoff-1', jobId: 'job-1', expectedRevision: 7, attemptId: expect.any(String) },
+            })]);
+        }));
     });
 
     it('renders a full checkpoint timeline that matches the protocol checkpoint enum', async () => {

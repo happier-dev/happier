@@ -478,7 +478,7 @@ describe('tracked session handoff coordinator', () => {
     });
   });
 
-  it('waits for explicit user Resume and continues the parent sequence exactly once after recovery', async () => {
+  it.each([false, true])('waits for explicit user Resume and continues once (saved progress: %s)', async (savedProgress) => {
     let releaseWait: (() => void) | undefined;
     const waitForResume = new Promise<void>((resolve) => {
       releaseWait = resolve;
@@ -493,6 +493,13 @@ describe('tracked session handoff coordinator', () => {
           ...status('staging_target'),
           jobId: 'prepare_handoff-1',
           status: 'awaiting_user_resume',
+          ...(savedProgress ? { progress: {
+            updatedAtMs: 123,
+            checkpoint: 'import_session',
+            planned: { totalBytes: 4096 },
+            transferred: { bytes: 1024 },
+            resumable: true,
+          } } : {}),
         });
         await waitForResume;
         return prepared;
@@ -508,19 +515,21 @@ describe('tracked session handoff coordinator', () => {
       settled = true;
     });
 
-    await vi.waitFor(() => {
-      expect(deps.publishOwnerUpdate).toHaveBeenCalledWith({
-        progress: {
-          phase: 'awaiting_user_resume',
-          label: 'Waiting for Resume',
-        },
+    try {
+      await vi.waitFor(() => {
+        expect(deps.publishOwnerUpdate).toHaveBeenCalledWith({
+          progress: {
+            phase: 'awaiting_user_resume',
+            label: 'Waiting for Resume',
+          },
+        });
       });
-    });
-    expect(settled).toBe(false);
-    expect(deps.prepareTarget).toHaveBeenCalledTimes(1);
-    expect(calls).toEqual([]);
-
-    releaseWait?.();
+      expect(settled).toBe(false);
+      expect(deps.prepareTarget).toHaveBeenCalledTimes(1);
+      expect(calls).toEqual([]);
+    } finally {
+      releaseWait?.();
+    }
     const result = await resultPromise;
 
     expect(result.ok).toBe(true);

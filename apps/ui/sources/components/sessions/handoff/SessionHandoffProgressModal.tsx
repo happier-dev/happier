@@ -13,7 +13,7 @@ import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/op
 import type { HandoffWorkspaceOutcomeV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 
-import type { CustomModalInjectedProps } from '@/modal';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { hasSessionChangedPlace, type SessionDisplayIdentity } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { useSessionMachineDisplayIdentity } from '@/components/sessions/model/useSessionMachineTarget';
@@ -34,6 +34,8 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ActionOperationDetailControls } from '@/components/inbox/actionOperations/ActionOperationDetailControls';
+import { projectActionOperationHandoffResume } from '@/components/inbox/actionOperations/actionOperationDetailPresentation';
+import { resumeActionOperationHandoff } from '@/components/inbox/actionOperations/resumeActionOperationHandoff';
 import { acknowledgeActionOperationPresented } from '@/sync/domains/actionOperations/acknowledgeActionOperationPresented';
 import { isActionOperationTerminal, type ActionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { presentWorkspaceSyncFailure } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
@@ -70,7 +72,6 @@ type Props = CustomModalInjectedProps & Readonly<{
     targetMachineId?: string;
     /** Where the Session was when this move began. */
     movedFrom?: SessionDisplayIdentity;
-    onResume?: () => Promise<void> | void;
     workspaceSyncEnabled?: boolean;
     requestFailure?: Extract<ExecuteSessionHandoffActionResult, { ok: false }>;
     machineCreation?: SessionHandoffMachineCreationProgress;
@@ -480,7 +481,7 @@ function translateCheckpoint(checkpoint: SessionHandoffProgressCheckpoint): stri
     }
 }
 
-export function SessionHandoffProgressModal({ onClose, setChrome, title, message, status: observedStatus, requestResult, operation, operationStore, serverId, sourceSessionId, targetMachineId, movedFrom, onResume, requestFailure: observedRequestFailure, onOpenConflicts, machineCreation, onRetry, route }: Props) {
+export function SessionHandoffProgressModal({ onClose, setChrome, title, message, status: observedStatus, requestResult, operation, operationStore, serverId, sourceSessionId, targetMachineId, movedFrom, requestFailure: observedRequestFailure, onOpenConflicts, machineCreation, onRetry, route }: Props) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
     const status = requestResult?.status ?? observedStatus;
@@ -626,7 +627,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const canOpenSource = Boolean((movedTo || hasStoppedSource) && sourceSessionId && serverId);
     const sourceResumeAvailable = useSessionResumeRequestAvailable(sourceSessionId ?? '', canOpenSource ? serverId : null);
     const router = useRouter();
-    const isAwaitingUserResume = effectiveStatus?.status === 'awaiting_user_resume';
+    const handoffResume = operation ? projectActionOperationHandoffResume(operation) : null;
+    const isAwaitingUserResume = Boolean(handoffResume) || effectiveStatus?.status === 'awaiting_user_resume';
     const currentDetailLabel =
         effectiveStatus?.progress?.current?.relativePath
         ?? effectiveStatus?.progress?.current?.phaseDetail
@@ -730,7 +732,13 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
         }
         if (await emitSessionResumeRequest(sourceSessionId, serverId)) onClose();
     }, [onClose, router, serverId, sourceResumeAvailable, sourceSessionId]);
-    const resume = canOpenSource ? resumeSource : isAwaitingUserResume ? onResume : undefined;
+    const resume = canOpenSource ? resumeSource : handoffResume && serverId ? async () => {
+        const { handoffId, sessionId, targetMachineId } = handoffResume;
+        const result = await resumeActionOperationHandoff({ serverId, handoffId, sessionId, targetMachineId });
+        if (result.kind === 'requested') return;
+        Modal.alert(t('common.error'), result.kind === 'failed'
+            ? result.message : t('inbox.actionOperations.recovery.resumeNoLongerAvailable'));
+    } : undefined;
     const handleResume = React.useCallback(() => {
         if (!resume || resumeInFlightRef.current) return;
         resumeInFlightRef.current = true;

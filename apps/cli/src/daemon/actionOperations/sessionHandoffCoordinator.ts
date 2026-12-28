@@ -147,6 +147,10 @@ function publishTargetStatusProgress(
   publishOwnerUpdate: CoordinatorInput['publishOwnerUpdate'],
   status: SessionHandoffStatus,
 ): boolean {
+  if (status.status === 'awaiting_user_resume') {
+    publishPhase(publishOwnerUpdate, 'awaiting_user_resume', 'Waiting for Resume');
+    return true;
+  }
   const { progress } = status;
   if (!progress) return false;
   const labels: Readonly<Record<typeof progress.checkpoint, string>> = {
@@ -469,11 +473,7 @@ export async function coordinateTrackedSessionHandoff(
       handoffId, ...(prepared.success ? { after: prepared.data.status } : {}),
     }, input.signal, status => {
       if (!publishTargetStatusProgress(input.publishOwnerUpdate, status)) {
-        input.publishOwnerUpdate({
-          progress: status.status === 'awaiting_user_resume'
-            ? { phase: 'awaiting_user_resume', label: 'Waiting for Resume' }
-            : { phase: 'preparing_target', label: status.phase },
-        });
+        publishPhase(input.publishOwnerUpdate, 'preparing_target', status.phase);
       }
     }).catch(readLostAnswer);
     const resultFailure = readFailure(resultRaw, 'session_handoff_prepare_failed');
