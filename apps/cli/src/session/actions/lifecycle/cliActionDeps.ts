@@ -19,7 +19,6 @@ import type { setSessionArchivedState } from '@/session/services/setSessionArchi
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
 import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -50,7 +49,7 @@ export function createCliSessionLifecycleActionDeps(
     normalizeStringValue: (value: unknown) => string | null;
     notSupported: () => never;
     readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
-    readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport) => ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
+    readTransportSessionOwnerMetadata: CliSessionActionTransport['readTransportSessionOwnerMetadata'];
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<ResolvedSessionTransport | Readonly<{
     ok: false;
@@ -106,7 +105,6 @@ export function createCliSessionLifecycleActionDeps(
       }));
     },
     sessionOpen: async ({ sessionId, serverId, resumeRequest, actionRequestId, signal, approvedNewDirectoryCreation }, context) => {
-      if (!params.credentials) return notSupported();
       const exactServerId = normalizeStringValue(serverId);
       const boundServerId = normalizeStringValue(params.serverId);
       if (!exactServerId || !boundServerId || exactServerId !== boundServerId
@@ -121,7 +119,7 @@ export function createCliSessionLifecycleActionDeps(
       if (resumeRequest) {
         const request = SessionResumeRequestV1Schema.safeParse(resumeRequest);
         const machineId = normalizeStringValue(transport.rawSession.machineId)
-          ?? normalizeStringValue(readTransportSessionOwnerMetadata(transport)?.machineId);
+          ?? normalizeStringValue(readTransportSessionOwnerMetadata(transport, context)?.machineId);
         if (!request.success || request.data.sessionId !== transport.sessionId
           || !params.machineActionDirectTargetTransport || params.machineActionDirectTargetTransport.machineId !== machineId) {
           return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };

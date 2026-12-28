@@ -112,11 +112,11 @@ export function createCliSessionActionTransport(
   // Another person's work runs only as their own admitted Account; the installed Account never stands in.
   // Without their custody the refusal names that cause, as the Session's own lifecycle owner does.
   const credentialsForRequester = (context?: ActionExecutorContext) => {
-    const requester = readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization);
-    if (requester) return { credentials: requester.credentials, code: 'not_authenticated' } as const;
-    return resolveReceivedSessionRequester(context) === 'unavailable'
+    const requester = readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization)
+      ?? resolveReceivedSessionRequester(context);
+    return requester === 'unavailable'
       ? { credentials: null, code: 'requester_session_custody_unavailable' } as const
-      : { credentials: params.credentials ?? null, code: 'not_authenticated' } as const;
+      : { credentials: requester?.credentials ?? params.credentials ?? null, code: 'not_authenticated' } as const;
   };
 
   const readTransportSessionOwnerMetadata = (transport: ResolvedSessionTransport, context?: ActionExecutorContext) => {
@@ -222,18 +222,19 @@ export function createCliSessionActionTransport(
     waitForReady?: boolean;
     approvedNewDirectoryCreation?: boolean;
     resumeRequest?: SessionResumeRequestV1;
-  }>): Promise<InactiveSessionResumeResult> => {
+  }>): Promise<InactiveSessionResumeResult> => withProjectHome(async () => {
     if (input.transport.rawSession.active === true && !input.resumeRequest) {
       return { ok: true } as const;
     }
-    if (!params.credentials) {
+    const { credentials, code } = credentialsForRequester(input.context);
+    if (!credentials) {
       return {
         ok: false,
-        code: 'unsupported',
+        code,
         message: 'Inactive session resume requires authentication',
       } as const;
     }
-    const metadata = readTransportSessionOwnerMetadata(input.transport) ?? {};
+    const metadata = readTransportSessionOwnerMetadata(input.transport, input.context) ?? {};
     const selectedWorkspaceDirectory = input.effectActionId === 'session.open' && input.context?.authority === 'present_user'
       && input.resumeRequest?.attachMetadataIdentityPolicy === 'replace_with_runtime_identity'
       ? input.resumeRequest.directory : undefined;
@@ -259,7 +260,7 @@ export function createCliSessionActionTransport(
       ...(!automaticWake && input.context ? { actionContext: input.context } : {}) };
     const { projectResumeActionFailure, requestInactiveSessionResume } = await import("@/session/services/requestInactiveSessionResume");
     const resumed = await requestInactiveSessionResume({
-      credentials: params.credentials,
+      credentials,
       sessionId: input.transport.sessionId,
       localId: input.localId,
       rawSession: input.transport.rawSession,
@@ -294,7 +295,6 @@ export function createCliSessionActionTransport(
     const signal = input.signal ? { signal: input.signal } : {};
     // Nothing answers on a computer that is off, and the Home's words for that differ by whose it is. Its own row says so for both.
     const { describeOfflineSessionMachine, formatOfflineSessionResumeMessage } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
-    const { credentials } = params;
     const describeOffline = () => describeOfflineSessionMachine({ credentials, machineId,
       serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), ...signal });
     const offline = await describeOffline();
@@ -306,7 +306,7 @@ export function createCliSessionActionTransport(
     if (params.machineActionDirectTargetTransport) return resumed;
     const requestId = normalizeStringValue(input.context?.actionRequestId) ?? randomUUID();
     const { prepareOriginalAccountPendingSessionResume } = await import('@/api/externalActionExecutionAuthorization');
-    const preparation = await prepareOriginalAccountPendingSessionResume({ credentials: params.credentials, sessionId,
+    const preparation = await prepareOriginalAccountPendingSessionResume({ credentials, sessionId,
       machineId, requestId, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
       personStopHeld: readSessionStopHoldCauseV1(metadata) !== null,
       ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
@@ -318,7 +318,7 @@ export function createCliSessionActionTransport(
       return projectResumeActionFailure(await preparation.deliver()) ?? { ok: true };
     }
     if (preparation !== 'pending-activation' && !isActionRefusedWithoutRequesterSignInV1(preparation)) return resumed;
-    const request = { token: params.credentials.token, sessionId, localId: requestId, ...signal };
+    const request = { token: credentials.token, sessionId, localId: requestId, ...signal };
     await enqueueSessionOpenRequest({ crypto: input.transport, ...request,
       executionAuthority: intent === 'person' ? 'present_user' : 'account_automation' });
     if (input.waitForReady) return await waitForRequestedSessionStart({ ...request, machineId, describeOffline });
@@ -327,7 +327,7 @@ export function createCliSessionActionTransport(
       if (hold) return hold;
     }
     return { ok: true };
-  };
+  });
 
   const callSessionRpcForTransport = async (
     transport: ResolvedSessionTransport,
