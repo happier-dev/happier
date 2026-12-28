@@ -125,7 +125,7 @@ export type ManagedMachineEnrollmentDependencies = Readonly<{
   deliverAuthApproval?: NativeTaskOptions['deliverAuthApproval'];
   createPairingDelivery?(enrollmentAccountId: string): NativeTaskOptions['deliverAuthApproval'];
   runSshTask?(input: Readonly<{
-    configuration: NativeTaskOptions['configuration'];
+    configuration: NativeTaskOptions['configuration'] & Pick<ManagedMachineEnrollmentInput, 'channel'>;
     reviewedChild?: HostReviewedChildPortV1;
     carrier: Extract<import('@happier-dev/protocol/machines/managed/providerFactsV1').ManagedBootstrapCarrierV1, { kind: 'ssh' }>;
     trustedHostKey?: string;
