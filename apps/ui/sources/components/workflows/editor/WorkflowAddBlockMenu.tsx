@@ -268,6 +268,11 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                 },
             };
         };
+        const libraryAction = library.status === 'failed'
+            ? { testID: optionId('workflow-retry'), label: t('common.retry'), onPress: library.retry }
+            : library.hasMore && !library.loadingMore
+                ? { testID: optionId('workflow-more'), label: t(library.loadMoreFailed ? 'common.retry' : 'common.more'), onPress: library.loadMore }
+                : undefined;
         const workflowsStep: SelectionListStep = {
             id: 'add-workflow',
             title: t('workflows.page.blocks.menuRun'),
@@ -280,19 +285,15 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                     title: t('workflows.page.blocks.builtin'),
                     options: listBuiltinWorkflowReferenceOptions().map(workflowOption),
                 },
-                ...(libraryOptions.length === 0 ? [] : [{
+                ...(libraryOptions.length > 0 || libraryAction !== undefined || library.loadingMore ? [{
                     kind: 'static' as const,
                     id: 'library',
                     title: t('workflows.page.blocks.libraryGroup'),
+                    ...(libraryAction === undefined ? {} : { action: libraryAction }),
+                    ...(library.status === 'failed' ? { resultHint: library.failure?.title ?? t('workflows.loadFailedTitle') } : {}),
+                    ...(library.loadingMore ? { note: t('common.loading') } : {}),
                     options: libraryOptions.map(workflowOption),
-                }]),
-                ...(library.hasMore ? [{ kind: 'static' as const, id: 'more-workflows', options: [{
-                    id: optionId('workflow-more'), label: t(library.loadingMore ? 'common.loading' : 'common.more'),
-                    disabled: library.loadingMore, onSelect: library.loadMore,
-                }] }] : []),
-                ...(library.status === 'failed' ? [{ kind: 'static' as const, id: 'retry-workflows', options: [{
-                    id: optionId('workflow-retry'), label: t('common.retry'), onSelect: library.retry,
-                }] }] : []),
+                }] : []),
             ],
         };
         const actionOption = (spec: (typeof catalog.specs)[number]): SelectionListOption => ({
@@ -450,7 +451,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                 actionSearch(['webhooks.call', 'machines.command.run']),
             ],
         };
-    }, [searchingRoot, libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.retry, library.status,
+    }, [searchingRoot, libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.loadMoreFailed, library.retry, library.status, library.failure,
         catalog.specs, catalog.phase, catalog.retry, onAdd, onClose, props.currentWorkflowRef, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
 
     return (

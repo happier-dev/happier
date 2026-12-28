@@ -297,6 +297,67 @@ describe('workflow Add Action picker', () => {
             expect(screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'trigger-workflow')!.props.selectedId).toBeNull();
         } finally { await dispose(); }
     });
+    it('retries the workflow library without closing the picker or inserting anything', async () => {
+        let attempts = 0;
+        onTestFinished(await serveDefinitions('http://retry-add-workflow.test', [{
+            kind: 'workflow-definition.v1', definitionId: 'readable', metadata: { title: 'Release rehearsal' },
+            revision: { headerVersion: 1, bodyVersion: 1 }, contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+        }], () => { if (++attempts === 1) throw new Error('Temporary library outage'); }));
+        const onAdd = vi.fn();
+        const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} />);
+        await screen.pressByTestIdAsync('add');
+        await screen.pressByTestIdAsync('selection-list:add-root:option:add-workflow');
+
+        const retry = await vi.waitFor(() => {
+            const id = ['add-workflow-retry', 'selection-list:add-workflow:option:add-workflow-retry']
+                .find(testID => screen.findByTestId(testID) !== null);
+            expect(id).toBeDefined();
+            return id!;
+        });
+        await screen.pressByTestIdAsync(retry);
+        expect(onAdd).not.toHaveBeenCalled();
+        expect(screen.findByType(SelectionListSearchHeader).props.placeholder).toBe(t('workflows.page.blocks.workflowSearch'));
+        const choice = 'selection-list:add-workflow:option:add-workflow:readable';
+        await vi.waitFor(() => expect(screen.findByTestId(choice)).not.toBeNull());
+        await screen.pressByTestIdAsync(choice);
+        expect(onAdd).toHaveBeenCalledExactlyOnceWith({ kind: 'workflow', workflowRef: 'readable' });
+        expect(screen.findByTestId(choice)).toBeNull();
+    });
+
+    it('loads another workflow page without closing the picker and adds a workflow once', async () => {
+        const { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } = await import('@happier-dev/protocol/actions/externalActionLimits');
+        const pageTwoId = 'page-two-workflow';
+        // The Action follows physical Artifact pages. Its public byte budget determines when the picker gets a continuation.
+        const description = 'x'.repeat(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES / 2);
+        const definitions: WorkflowDefinitionListResultV1['definitions'] = [
+            { kind: 'workflow-definition.v1', definitionId: 'page-one-workflow', metadata: { title: 'First rehearsal', description },
+                revision: { headerVersion: 1, bodyVersion: 1 }, contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null },
+            { kind: 'workflow-definition.v1', definitionId: pageTwoId, metadata: { title: 'Last rehearsal', description },
+                revision: { headerVersion: 1, bodyVersion: 1 }, contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null },
+        ];
+        onTestFinished(await serveDefinitions('http://paginated-add-workflow.test', definitions));
+        const onAdd = vi.fn();
+        const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} />);
+        await screen.pressByTestIdAsync('add');
+        await screen.pressByTestIdAsync('selection-list:add-root:option:add-workflow');
+
+        const more = await vi.waitFor(() => {
+            const id = ['add-workflow-more', 'selection-list:add-workflow:option:add-workflow-more']
+                .find(testID => screen.findByTestId(testID) !== null);
+            expect(id).toBeDefined();
+            return id!;
+        });
+        await screen.pressByTestIdAsync(more);
+        expect(onAdd).not.toHaveBeenCalled();
+        expect(screen.findByType(SelectionListSearchHeader).props.placeholder).toBe(t('workflows.page.blocks.workflowSearch'));
+        await act(async () => screen.changeTextByTestId('selection-list:header:input', 'Last rehearsal'));
+        const choice = 'selection-list:add-workflow:option:add-workflow:' + pageTwoId;
+        await vi.waitFor(() => expect(screen.findByTestId(choice)).not.toBeNull());
+        await screen.pressByTestIdAsync(choice);
+        expect(onAdd).toHaveBeenCalledExactlyOnceWith({ kind: 'workflow', workflowRef: pageTwoId });
+        expect(screen.findByTestId(choice)).toBeNull();
+    });
+
     it('shows unavailable workflow sources with their reason and refuses inserting them', async () => {
         const listRequests = vi.fn();
         const dispose = await serveDefinitions('http://unavailable-add.test', [unavailableDefinition,
