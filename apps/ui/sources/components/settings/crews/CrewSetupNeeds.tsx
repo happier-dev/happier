@@ -14,10 +14,29 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { useScopedConnectedAccounts } from '@/hooks/server/connectedServices/useScopedConnectedAccounts';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import type { ActionOperationAddress } from '@/sync/domains/actionOperations/qualifiedActionOperation';
+import { useActionOperation, type AcceptedActionOperationRead } from '@/sync/domains/actionOperations/useActionOperations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 import type { CrewNeedReadinessByKind } from './crewRecipientSetup';
+
+export type CrewSoftwareInstall = Readonly<{
+    address: ActionOperationAddress;
+    machineId: string;
+    lifetime: AcceptedActionOperationRead['lifetime'];
+}>;
+
+function CrewSoftwareInstallRow({ receipt, renderRow }: Readonly<{
+    receipt: CrewSoftwareInstall;
+    renderRow: (installing: boolean) => React.ReactNode;
+}>) {
+    const operation = useActionOperation(receipt.address, {
+        machineId: receipt.machineId, actionId: 'machines.setup.apply', lifetime: receipt.lifetime,
+    });
+    const state = operation?.snapshot.state;
+    return renderRow(state !== 'failed' && state !== 'cancelled');
+}
 
 /**
  * What a Crew works best with. It never blocks saving or starting. Whether an account is connected is read from the
@@ -35,7 +54,7 @@ export function CrewSetupNeeds({ needs, scope, title, description, connect = fal
     /** A saved Crew: only what this reader really misses, each with its own way to set it up. */
     missing?: Readonly<{
         readiness: CrewNeedReadinessByKind;
-        installing: ReadonlySet<string>;
+        installing: ReadonlyMap<string, CrewSoftwareInstall>;
         retryAccounts: () => void;
         onSetUp: (kind: 'software' | 'mcpServers', key: string) => void;
     }>;
@@ -63,8 +82,8 @@ export function CrewSetupNeeds({ needs, scope, title, description, connect = fal
         ? <SectionActionButton testID={`${testID}.later`} title={t('crews.setUpLater')} onPress={onLater} /> : undefined}>
         {rows.map(({ key, kind, icon, need, service, connected }) => {
             const offer = connect && connected === false;
-            const installing = kind === 'software' && missing?.installing.has(need.key);
-            const row = <Item key={key} testID={`${testID}.${key}`} mode="info" showChevron={false}
+            const receipt = kind === 'software' ? missing?.installing.get(need.key) : undefined;
+            const renderRow = (installing: boolean) => <Item key={key} testID={`${testID}.${key}`} mode="info" showChevron={false}
                 title={need.name} subtitle={botTemplateNeedLine(need)} subtitleLines={0}
                 icon={'serviceId' in need ? <ConnectedServiceMark legacyServiceId={need.serviceId} service={service} size="card" />
                     : <Icon name={icon} />}
@@ -79,6 +98,8 @@ export function CrewSetupNeeds({ needs, scope, title, description, connect = fal
                     }} /> : missing && kind !== 'connectedAccounts' && !installing ? <RoundButton testID={`${testID}.${key}.setUp`}
                         size="small" display="secondary" title={t('machineAgents.setUp')}
                         accessibilityLabel={`${t('machineAgents.setUp')}: ${need.name}`} onPress={() => missing.onSetUp(kind, need.key)} /> : undefined} />;
+            if (receipt) return <CrewSoftwareInstallRow key={key} receipt={receipt} renderRow={renderRow} />;
+            const row = renderRow(false);
             return settled?.key === key ? <React.Fragment key={key}>{row}<ServiceAccountSettled account={settled.completion.account}
                 completion={settled.completion} agentIds={agentIds} onDismiss={() => setSettled(null)} /></React.Fragment> : row;
         })}
