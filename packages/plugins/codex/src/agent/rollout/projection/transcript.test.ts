@@ -5,7 +5,7 @@ import { projectCodexRolloutRecord, type CodexRolloutAction } from './actions.js
 import { projectCodexNativeHistoryItem } from '../../runtime/appServer/projection/historyItems.js';
 
 describe('mapCodexRolloutLineToExternalMessages', () => {
-  it('retains the native user media projection when recovering from a rollout', () => {
+  it('keeps user media labels in the external transcript without carrying media bytes', () => {
     const text = 'Review the diagram';
     const url = 'https://example.invalid/diagram.png';
     const line = { type: 'response_item', payload: { type: 'message', role: 'user',
@@ -17,7 +17,10 @@ describe('mapCodexRolloutLineToExternalMessages', () => {
 
     const items = mapCodexRolloutLineToExternalMessages({ fileRelPath: 'sessions/rollout-test.jsonl',
       lineStartOffsetBytes: 10, lineValue: line, actions: rollout.actions });
-    expect(items).toMatchObject([{ raw: { role: 'user', meta: { nativeContent } } }]);
+    expect(items.map(item => item.raw)).toEqual([{
+      role: 'user', content: { type: 'text', text: expect.stringContaining(text) },
+    }]);
+    expect(JSON.stringify(items)).toContain('preview unavailable');
   });
 
   it('preserves stable external transcript rows for rollout actions', () => {

@@ -177,13 +177,13 @@ describe('pageCodexNativeTranscript', () => {
     { type: 'localAudio', path: '/repo/audio.wav' },
     { type: 'mention', name: 'README', path: '/repo/README.md' },
     { type: 'skill', name: 'review', path: '/repo/SKILL.md' },
-  ])('retains native $type user content through external history', async part => {
+  ])('keeps visible native $type user content in external history', async part => {
     const content = [{ type: 'text', text: 'Inspect this', text_elements: [] }, part];
     const page = await pageCodexNativeTranscript({ client: nativeClient([{ id: 'mixed', type: 'userMessage', content }]),
       home: '/codex-home', remoteSessionId: 'thread-1', direction: 'older', maxItems: 50, maxBytes: 512 * 1024 });
     expect(page.items).toHaveLength(1);
-    expect(page.items[0]?.raw).toMatchObject({ role: 'user', meta: { nativeContent: content } });
-    expect(JSON.stringify(page.items[0]?.raw.content)).not.toContain('cHJpdmF0ZQ==');
+    expect(page.items[0]?.raw).toEqual({ role: 'user', content: { type: 'text', text: expect.stringContaining('Inspect this') } });
+    expect(JSON.stringify(page.items[0]?.raw)).not.toContain('cHJpdmF0ZQ==');
   });
 
   it.each(['native', 'rollout'] as const)('pages marker quotations and media in %s history', async reader => {
@@ -227,7 +227,7 @@ describe('pageCodexNativeTranscript', () => {
       expect(newest.nextCursor).toBeTruthy();
       const older = await page(newest.nextCursor!);
       expect(older.items.map(item => item.raw)).toMatchObject([
-        { role: 'user', content: { text: expect.stringContaining(quoted) }, meta: { nativeContent } },
+        { role: 'user', content: { text: expect.stringContaining(quoted) } },
       ]);
       // A rollout page may stop before scanning the session metadata at the head.
       if (older.hasMore) {

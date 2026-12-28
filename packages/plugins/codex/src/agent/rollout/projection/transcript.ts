@@ -91,7 +91,6 @@ export function mapCodexProjectedEventsToExternalMessages(params: Readonly<{
         raw: {
           role: 'user',
           content: { type: 'text', text: action.text },
-          ...(action.nativeContent ? { meta: { nativeContent: action.nativeContent } } : {}),
         },
       });
       continue;
