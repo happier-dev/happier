@@ -666,7 +666,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const { doneOpen, collapsedGroups, chooseDoneExpanded } = useTriageTaskGroupDisclosure(taskAudience !== undefined);
   const releasedClaimVersions = React.useMemo(() => sessionActivity.releasedClaims.size === 0 ? undefined
     : Object.fromEntries(Array.from(sessionActivity.releasedClaims, ([key, claim]) => [key, claim.version])), [sessionActivity.releasedClaims]);
-  const windowLens = readTriageWindowLensV1(surface, undefined, releasedClaimVersions);
+  const settledSortSources = window.snapshot.configuredSourcesReady ? window.snapshot.configuredSources : undefined;
+  const windowLens = React.useMemo(
+    () => readTriageWindowLensV1(surface, undefined, releasedClaimVersions, settledSortSources),
+    [surface, releasedClaimVersions, settledSortSources],
+  );
   useTriageWindowLensBinding(window.setLens, windowLens);
   const completedSinceMs = windowLens.tasks?.completedSinceMs;
   // Agents membership needs relationship truth even when no live Session has answered.
@@ -974,13 +978,13 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     }
     if (optimistic && !unchanged) {
       if (action.kind !== 'searchChanged') {
-        window.setLens(readTriageWindowLensV1(next, undefined, releasedClaimVersions));
+        window.setLens(readTriageWindowLensV1(next, undefined, releasedClaimVersions, settledSortSources));
       }
       dispatch(action);
     }
     return submitRoute({ subPath: preflight.subPath, state: unchanged ? surface : next },
       lens, optimistic || unchanged ? null : action, routeOptions);
-  }, [reduceSurface, releasedClaimVersions, route, routeRefused, submitRoute, surface, window.setLens]);
+  }, [reduceSurface, releasedClaimVersions, route, routeRefused, settledSortSources, submitRoute, surface, window.setLens]);
 
   const applyLensEdit = React.useCallback((
     action: TriageSurfaceActionV1,
