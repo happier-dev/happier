@@ -224,6 +224,7 @@ import {
 } from '@/api/session/sessionClient';
 import { createMutableApiSessionClientFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import { hostSubagentStore } from '@/session/subagents/hostSubagentStore';
 import type { RuntimeActivitySnapshotTail } from '@/api/session/sessionClientPort';
 import type { RegisteredSessionStateFieldMutationV1 } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
@@ -9096,6 +9097,31 @@ describe('runHostSessionRuntime', () => {
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
     expect(writeRuntimeOverrides).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { name: 'keeps the saved permission when nobody names one', saved: 'read-only', requested: undefined, expected: 'read-only' },
+    { name: 'takes the permission a person names now', saved: 'read-only', requested: 'yolo', expected: 'yolo' },
+    { name: 'starts a Session without a saved permission on the local default', saved: undefined, requested: undefined, expected: 'default' },
+  ] as const)('opens an existing Session: $name', async ({ saved, requested, expected }) => {
+    const harness = createHarness();
+    harness.opts.existingSessionId = 'session-1';
+    if (requested) harness.opts.permissionMode = requested;
+    const { permissionMode: _mode, permissionModeUpdatedAt: _at, ...unset } = createTestMetadata({ path: '/tmp/workspace' });
+    const current = { ...unset, ...(saved ? { permissionMode: saved, permissionModeUpdatedAt: 1_000 } : {}) } as Metadata;
+    const initialize = harness.deps.initializeBackendRunSessionFn;
+    let stored: Metadata | null = null;
+    harness.deps.initializeBackendRunSessionFn = async (options: any) => {
+      stored = mergeSessionMetadataForStartup({
+        current, next: options.metadata, nowMs: Date.now(), mode: 'attach',
+        permissionModeOverride: options.startupMetadataOverrides.permissionModeOverride,
+      });
+      return await initialize(options);
+    };
+
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+
+    expect(stored).toMatchObject({ permissionMode: expected });
   });
 
   it('uses default ready sender and runs lifecycle hooks', async () => {

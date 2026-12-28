@@ -1731,7 +1731,10 @@ async function runHostedSessionRuntime(
       terminalAgentLabel: config.policyAgentId,
       startupMetadataOverrides: createStartupMetadataOverrides({
         permissionMode: startupSeed.permissionMode,
-        permissionModeUpdatedAt: startupSeed.permissionModeUpdatedAt,
+        // Nobody chose this computer's default now, so it never outdates the permission an existing Session saved.
+        permissionModeUpdatedAt: runtimeOpts.existingSessionId
+          && (startupSeed.permissionModeSource === 'account_default' || startupSeed.permissionModeSource === 'fallback')
+          ? 0 : startupSeed.permissionModeUpdatedAt,
         modelSelection: startupSeed.modelSelection ?? undefined,
       }),
       onSessionSwap: async (newSession) => {
