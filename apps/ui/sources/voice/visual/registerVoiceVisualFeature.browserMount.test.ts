@@ -131,7 +131,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         try {
             const observation = await feature.prepareSharedSpokenTurn('what-is-on-this-page', 'Happier Voice', attempt.signal);
             if (observation?.status !== 'sent') throw new Error(`Expected the picture, got ${JSON.stringify(observation)}`);
-            expect(observation.result.images).toEqual([{ kind: 'image', mimeType: 'image/png', bytes: new Uint8Array(bytes) }]);
+            expect(observation.result.images).toEqual([{ kind: 'image', mimeType: 'image/png', bytes: new Uint8Array(bytes), captureId: expect.any(String) }]);
             expect(observation.result.source.isCurrent?.()).toBe(true);
             navigate();
             expect(readView()?.navigationGeneration).toBe(navigationGeneration + 1);
@@ -362,9 +362,8 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         try {
             const source = feature.readSharedObservation('Browser');
             if (!source) throw new Error('Expected shared Browser observation');
-            await source.readImage(attempt.signal);
-            expect(machineRpc).toHaveBeenCalledOnce();
-            machineRpc.mockClear();
+            // An open draft without marks is the page the person sees: its own pixels go, not a fresh look.
+            await expect(source.readImage(attempt.signal)).resolves.toMatchObject({ kind: 'image', bytes: new Uint8Array([9]) });
             await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: {
                 id: 'secret', kind: 'blur', rect: { x: 0, y: 0, width: 1, height: 1 }, size: 's',
             } }] });

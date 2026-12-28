@@ -43,6 +43,11 @@ export function readComputerPictureConcealment(document: ImageMarksDocumentV1): 
     return document.crop ? 'crop' : null;
 }
 
+/** A picture nobody has marked yet. */
+export function unmarkedPicture<Picture extends HeldPicture>(picture: Picture): PictureMarks & { picture: Picture } {
+    return { picture, person: { v: 1, image: picture.image, marks: [] }, voice: { v: 1, image: picture.image, marks: [] } };
+}
+
 /** Holds transient marks on the actual presented picture. Coordinates come from the viewer and provider codec. */
 export function createVoicePictureMarks<Picture extends HeldPicture = HeldPicture>(selectionSignal: AbortSignal) {
     type Current = PictureMarks & { picture: Picture };
@@ -58,11 +63,7 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
     return {
         present(picture: Picture | null) {
             if (selectionSignal.aborted || (picture && current?.picture.id === picture.id)) return;
-            publish(picture && {
-                picture,
-                person: { v: 1, image: picture.image, marks: [] },
-                voice: { v: 1, image: picture.image, marks: [] },
-            });
+            publish(picture && unmarkedPicture(picture));
         },
         read: () => current,
         subscribe(listener: () => void) {
@@ -78,7 +79,7 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
 }
 
 export function executeComputerAnnotation(
-    marks: ReturnType<typeof createVoicePictureMarks> | undefined, request: MediaAnnotationActionRequestV1,
+    marks: Pick<ReturnType<typeof createVoicePictureMarks>, 'read' | 'update'> | undefined, request: MediaAnnotationActionRequestV1,
 ): MediaAnnotationReadResultV1 | MediaAnnotationApplyResultV1 {
     const current = marks?.read();
     if (!current || request.input.target.kind !== 'capture' || request.input.target.captureRef !== current.picture.id) {

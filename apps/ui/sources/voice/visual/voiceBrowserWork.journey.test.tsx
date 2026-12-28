@@ -378,12 +378,16 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const operations = [{ kind: 'mark.add' as const, mark: {
             id: 'arrow', kind: 'arrow' as const, from: { x: 0, y: 0 }, to: { x: 1000, y: 1000 }, color: 'blue' as const, size: 'm' as const,
         } }];
-        const draw = async (captureRef: string) => {
+        const apply = async (captureRef: string, change: Readonly<Record<string, unknown>>) => {
             let result: Awaited<ReturnType<typeof draft.call>> | undefined;
-            await act(async () => { result = await draft.call('media.annotation.apply', { target: target(captureRef), operations }); });
+            await act(async () => { result = await draft.call('media.annotation.apply', { target: target(captureRef), ...change }); });
             return result;
         };
+        const draw = (captureRef: string, id = 'arrow') => apply(captureRef,
+            { operations: operations.map(operation => ({ ...operation, mark: { ...operation.mark, id } })) });
         const stage = () => shared.findByTestId('browser-annotator-stage');
+        const shownMarks = () => shared.tree.root.findAll(node => node.props.session?.guidance && node.props.annotator)[0]
+            ?.props.session.guidance.marks.map((mark: { id: string }) => mark.id);
         const first = await getPicture();
         expect(stage()).toBeNull();
         expect(await draft.call('media.annotation.read', { target: target(first) })).toMatchObject({
@@ -418,9 +422,24 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         let newest!: string;
         await act(async () => { newest = await getPicture(); });
         expect(newest).not.toBe(second);
+        // An ordinary next sentence leaves the marks. Voice draws only on the picture it saw last, and that replaces them.
+        expect(shownMarks()).toEqual(['arrow']);
+        expect(await draw(second, 'late')).toMatchObject({ ok: false });
+        expect(shownMarks()).toEqual(['arrow']);
+        expect(await draw(newest, 'other-button')).toMatchObject({ ok: true });
+        expect(shownMarks()).toEqual(['other-button']);
+        // "Take the arrow away" is said over a newer picture.
+        const cleared = await act(getPicture);
+        expect(shownMarks()).toEqual(['other-button']);
+        expect(await apply(cleared, { reset: true })).toMatchObject({ ok: true });
         expect(stage()).toBeNull();
-        expect(await draw(second)).toMatchObject({ ok: false });
-        expect(await draw(newest)).toMatchObject({ ok: true });
+        // The person leaves old marks while Voice is still answering about the newer picture.
+        expect(await draw(cleared)).toMatchObject({ ok: true });
+        const answering = await act(getPicture);
+        await shared.pressByTestIdAsync('browser-annotator-close');
+        expect(stage()).toBeNull();
+        expect(await draw(answering)).toMatchObject({ ok: true });
+        newest = answering;
         await shared.pressByTestIdAsync('browser-annotator-close');
         expect(stage()).toBeNull();
         expect(await draw(newest)).toMatchObject({ ok: false });
