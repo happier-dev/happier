@@ -60,6 +60,11 @@ const StoredRequesterCustodyCredentialsSchema = z.strictObject({
   rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
 }).check(z.refine(credentials => !credentials.rotatedContent || !credentials.encryption));
 
+// A due schedule wraps the Run key for its owner. An interactive start carries the owner's self envelope.
+const HeldWorkflowRunBirthSchema = z.strictObject({ ...WorkflowRunBirthV1Schema.shape,
+  dataEncryptionKey: z.string().check(z.refine(value => (readEncryptedDataKeyEnvelopeV1Base64Tag(value) ?? 0) !== 0)),
+});
+
 export const CustodySchema = z.strictObject({
   v: z.literal(1),
   sessionId: z.string().check(z.minLength(1)),
@@ -85,8 +90,7 @@ export const CustodySchema = z.strictObject({
   /** An encrypted guest's saved Off and Ask choices as their App sent them; this installation can't read their Settings. */
   actionChoices: z.optional(RequesterActionChoicesV1Schema),
   /** One Run's key as an encrypted guest's device sealed it for this installation, or as this installation made it for their due schedule. */
-  workflowRunBirth: z.optional(z.strictObject({ ...WorkflowRunBirthV1Schema.shape,
-    dataEncryptionKey: z.string().check(z.refine(value => (readEncryptedDataKeyEnvelopeV1Base64Tag(value) ?? 0) !== 0)) })),
+  workflowRunBirth: z.optional(HeldWorkflowRunBirthSchema),
   /** An encrypted guest's schedule: the Workflow as their device sealed it for this installation. Opened only when a Run is due. */
   armedWorkflow: z.optional(z.string().check(z.minLength(1))),
   credentials: StoredRequesterCustodyCredentialsSchema,
@@ -134,7 +138,7 @@ export async function encodeRequesterCustodyForDisk(value: z.output<typeof Custo
 const SealedWorkflowRunCustodySchema = z.looseObject({ sessionId: z.string(), attribution: RequesterWorkAttributionV1Schema,
   workflowRunBirth: z.string() });
 const OpenedWorkflowRunBirthSchema = z.strictObject({ sessionId: z.string(), attribution: RequesterWorkAttributionV1Schema,
-  birth: WorkflowRunBirthV1Schema });
+  birth: HeldWorkflowRunBirthSchema });
 
 const RequesterCredentialCustodyStoredReadSchema = createStoredReadSchema(z.union([
   CustodySchema, WorkspaceSyncManagedTargetCustodySchema,

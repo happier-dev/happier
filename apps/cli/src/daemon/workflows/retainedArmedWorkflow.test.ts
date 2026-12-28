@@ -87,6 +87,9 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
       decodeBase64(first.runKey))).toBe(true);
     // Before its first saved snapshot the Run already has its own record; the same Run opens with the same key and seal.
     await retainWorkflowRequesterCredentials({ happyHomeDir, scopeId: runId, attribution, credentials: first.held, machineAdmission: admission, fromRunClaim: true });
+    const claimed = await acquireWorkflowRequesterCredentials({ ...attribution, happyHomeDir, scopeId: runId, serverHttpBaseUrl: origin });
+    await claimed?.release();
+    expect(claimed?.credentials.heldWorkflowRun).toEqual(first.held.heldWorkflowRun);
     const again = await start();
     if (!('held' in again)) throw new Error('The same Run did not open again');
     expect(again.held.heldWorkflowRun).toEqual(first.held.heldWorkflowRun);
