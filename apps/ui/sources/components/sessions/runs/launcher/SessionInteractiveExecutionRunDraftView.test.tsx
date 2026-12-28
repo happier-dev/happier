@@ -2163,6 +2163,24 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }
     });
 
+    it('retains a branch base only while Review Start stays in the same checkout', async () => {
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, intent: 'review',
+            sheet: { onFooterChange: vi.fn(), onCancel: vi.fn() },
+            initialActionInput: { target: { kind: 'detached' }, changeType: 'committed', base: { kind: 'branch', baseBranch: 'unique-base' },
+                reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        const base = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'review-start-branch-base-select')?.props.selectedId;
+        await waitFor(() => expect(base()).toBe('unique-base'));
+        async function chooseFolder(path: string) {
+            await screen.pressByTestIdAsync('agent-input-path-chip');
+            await act(async () => screen.findByType(PathSelectionList).props.onCommit(path));
+        }
+        await chooseFolder('/repo');
+        expect(base()).toBe('unique-base');
+        await chooseFolder('/different-checkout');
+        expect(composer().workspace?.cwd).toBe('/different-checkout');
+        expect(base()).toBeNull();
+    });
+
     it('A2: retains comparison-bound placement on a detached Start', async () => {
         let footer: React.ReactNode = null;
         const onFooterChange = vi.fn((next: React.ReactNode) => { footer = next; });

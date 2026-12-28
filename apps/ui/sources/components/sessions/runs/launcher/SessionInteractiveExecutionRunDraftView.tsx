@@ -1285,8 +1285,15 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     }] : [], { unbound: 'local' });
     const saveMountedReviewAsWorkflow = useEventCallback(() => { void reviewDraftCommands.invoke('review.start.save_as_workflow'); });
     const chooseContextualWorkspace = React.useCallback((target: WorkflowAuthoringTarget) => {
-        if (isWorkflowProjectTarget(target)) setChosenWorkspace({ machineId: target.machineId, cwd: target.directory });
-    }, []);
+        if (!isWorkflowProjectTarget(target) || (workspace?.machineId === target.machineId && workspace.cwd === target.directory)) return;
+        setChosenWorkspace({ machineId: target.machineId, cwd: target.directory });
+        if (intent === 'review') setActionInput(previous => {
+            const base = previous.base;
+            return base && typeof base === 'object' && 'kind' in base && base.kind === 'branch'
+                ? { ...previous, base: { kind: 'branch', baseBranch: '' } }
+                : previous;
+        });
+    }, [intent, setActionInput, workspace?.machineId, workspace?.cwd]);
     const contextualSource = React.useMemo<ContextualStartSource>(() => ({
         enabled: accountLifetime !== null,
         busy: !editable,
