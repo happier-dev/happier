@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { access, mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
@@ -578,6 +578,32 @@ describe('Devcontainer native roles', () => {
     expect(await provider.inspect(resource)).toMatchObject({ power: 'running', size });
   });
 
+  it('inspects, resizes, stops and deletes the retained container after its checkout moves', async () => {
+    const { provider, tools } = native({ deleteAbsent: true });
+    const nativeRun = tools.exec.run;
+    tools.exec.run = async (request, options) => {
+      // The host Exec boundary resolves an explicit cwd before launching Docker.
+      if (typeof request.cwd === 'string') {
+        try { await access(request.cwd); }
+        catch { throw new PluginError({ code: 'plugin_exec_cwd_unavailable' }); }
+      }
+      return nativeRun(request, options);
+    };
+    const acquired = await provider.acquire(launch, 'managed-a');
+    if (acquired.kind !== 'bound') throw new Error('Expected a retained container');
+    const retained = acquired.resource.value;
+    const moved = `${configurationRoot}-moved`;
+    await rename(configurationRoot, moved);
+    try {
+      expect(await provider.inspect(retained)).toMatchObject({ availability: 'present', power: 'running' });
+      expect(await provider.resize(retained, { cpuCores: 1 })).toEqual({ kind: 'confirmed' });
+      expect(await provider.inspect(retained)).toMatchObject({ size: { cpuCores: 1 } });
+      expect(await provider.power(retained, 'stop')).toEqual({ kind: 'confirmed' });
+      expect(await provider.destroy(retained)).toEqual({ kind: 'confirmed' });
+      expect(await provider.inspect(retained)).toMatchObject({ availability: 'absent' });
+    } finally { await rename(moved, configurationRoot); }
+  });
+
   it('reports disk as unsupported without updating the container', async () => {
     const { provider, requests } = native();
     expect(await provider.resize(resource, { diskBytes: 30 * 1024 ** 3 }))
@@ -1001,7 +1027,8 @@ Error: Command failed: ${command}
       .toEqual({ PATH: 'controlled-native-path', HAPPIER_DEVCONTAINER_TEST_LOCAL_ENV: 'reviewed-local-value', DOCKER_CONTEXT: 'reviewed-docker-context' });
     expect(requests.filter(request => request.args?.[0] === 'up').map(request => request.env?.COMPOSE_PROJECT_NAME))
       .toEqual(['happier6d616e616765642d61', 'happier6d616e616765642d61', 'happier6d616e616765642d61']);
-    expect(requests.map(request => request.cwd)).toEqual(requests.map(() => launch.workspaceFolder));
+    const reviewedCommands = requests.filter(request => ['read-configuration', 'up', 'exec'].includes(request.args?.[0] ?? ''));
+    for (const request of reviewedCommands) expect(request.cwd).toBe(launch.workspaceFolder);
   });
 
   it.each(['rebuild', 'start'] as const)('refuses changed reviewed configuration before the %s lifecycle effect', async intent => {

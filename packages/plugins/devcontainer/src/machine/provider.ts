@@ -154,12 +154,13 @@ export function createDevcontainerProvider(input: Readonly<{
       probeBridge: probe => childExec(current.resource, current.resource.containerId, probe, undefined, false, current.resource.managedMachineId),
     } : undefined);
   }
-  async function inspectContainer(containerId: string, launch: Pick<DevcontainerLaunch, 'workspaceFolder'> | undefined, managedMachineId: string) {
-    const inspected = await run(input.docker, ['inspect', '--type', 'container', containerId], undefined, false, managedMachineId, launch?.workspaceFolder);
+  // Exact Docker operations use the retained id or labels even if the checkout moves.
+  async function inspectContainer(containerId: string, managedMachineId: string) {
+    const inspected = await run(input.docker, ['inspect', '--type', 'container', containerId], undefined, false, managedMachineId);
     if (!isSuccessfulProcessResult(inspected)) {
       // Inspect failure alone is not absence. A successful complete exact-id
       // inventory is the native witness; transport errors remain unavailable.
-      const ids = output(await run(input.docker, ['ps', '--all', '--no-trunc', '--filter', `id=${containerId}`, '--format', '{{.ID}}'], undefined, false, managedMachineId, launch?.workspaceFolder))
+      const ids = output(await run(input.docker, ['ps', '--all', '--no-trunc', '--filter', `id=${containerId}`, '--format', '{{.ID}}'], undefined, false, managedMachineId))
         .trim().split(/\r?\n/u).filter(Boolean);
       if (ids.length === 0) return null;
       fail('native_observation_unavailable');
@@ -226,7 +227,7 @@ export function createDevcontainerProvider(input: Readonly<{
   }
   async function exact(raw: DevcontainerResource) {
     const resource = DevcontainerResourceSchema.parse(raw);
-    const native = await inspectContainer(resource.containerId, resource, resource.managedMachineId);
+    const native = await inspectContainer(resource.containerId, resource.managedMachineId);
     if (!native) fail('native_resource_absent');
     assertLabels(native, resource, resource.managedMachineId);
     // Compare observations through the same declared writer as the retained
@@ -279,7 +280,7 @@ export function createDevcontainerProvider(input: Readonly<{
   ) {
     const checkReady = Boolean(imageSource(launch)) && !options?.skipReadyCheck;
     const [inspectOutcome, readyOutcome, namespaceOutcome] = await Promise.allSettled([
-      inspectContainer(containerId, launch, managedMachineId),
+      inspectContainer(containerId, managedMachineId),
       checkReady
         ? childExec(launch, containerId, ['sh', '-c', 'test -f "$1"', 'sh', readyPath(managedMachineId)], undefined, false, managedMachineId)
         : Promise.resolve(undefined),
@@ -316,7 +317,7 @@ export function createDevcontainerProvider(input: Readonly<{
   async function inventory(launch: DevcontainerLaunch | undefined, managedMachineId: string) {
     return output(await run(input.docker, ['ps', '--all', '--no-trunc',
       ...Object.entries(nativeLabels(launch, managedMachineId)).flatMap(([key, value]) => ['--filter', `label=${key}=${value}`]),
-      '--format', '{{.ID}}'], undefined, false, managedMachineId, launch?.workspaceFolder))
+      '--format', '{{.ID}}'], undefined, false, managedMachineId))
       .trim().split(/\r?\n/u).filter(Boolean);
   }
   async function resolveDestroyResource(operation: DevcontainerNativeOperation) {
@@ -327,18 +328,18 @@ export function createDevcontainerProvider(input: Readonly<{
     if (ids.length === 0) return null;
     if (ids.length !== 1 || !/^[a-f0-9]{64}$/u.test(ids[0]!)) fail('resource_mismatch');
     const containerId = ids[0]!;
-    const native = await inspectContainer(containerId, launch, managedMachineId);
+    const native = await inspectContainer(containerId, managedMachineId);
     if (!native) return null;
     assertLabels(native, launch, managedMachineId);
-    return { workspaceFolder: launch?.workspaceFolder, managedMachineId, containerId };
+    return { managedMachineId, containerId };
   }
-  async function confirmDestroy(resource: Pick<DevcontainerResource, 'workspaceFolder' | 'managedMachineId' | 'containerId'>) {
+  async function confirmDestroy(resource: Pick<DevcontainerResource, 'managedMachineId' | 'containerId'>) {
     // No --volumes, Compose down, source cleanup or image deletion. Volumes
     // and source bytes are outside this exact container deletion.
     let removal: PluginProcessResult | undefined;
-    try { removal = await run(input.docker, ['rm', '--force', resource.containerId], undefined, false, resource.managedMachineId, resource.workspaceFolder); }
+    try { removal = await run(input.docker, ['rm', '--force', resource.containerId], undefined, false, resource.managedMachineId); }
     catch { /* A missing removal reply still permits the exact absence observation. */ }
-    return { absent: await inspectContainer(resource.containerId, resource, resource.managedMachineId) === null, removal };
+    return { absent: await inspectContainer(resource.containerId, resource.managedMachineId) === null, removal };
   }
   async function realize(launch: DevcontainerLaunch, managedMachineId: string, recoveryReference = launch.configPath ?? managedMachineId, guestHome?: MachineProvisionerGuestHomeV1) {
     const homeOnControllerHost = isMachineProvisionerGuestHomeOnControllerHost(guestHome);
@@ -515,7 +516,7 @@ export function createDevcontainerProvider(input: Readonly<{
         // The CLI's remove-existing flag selects by labels (or Compose
         // project/service), so deletion uses the retained exact Docker id.
         // No --volumes: bind sources and external volumes retain their owners.
-        if (!isSuccessfulProcessResult(await run(input.docker, ['rm', '--force', resource.containerId], undefined, false, resource.managedMachineId, resource.workspaceFolder))) {
+        if (!isSuccessfulProcessResult(await run(input.docker, ['rm', '--force', resource.containerId], undefined, false, resource.managedMachineId))) {
           return { kind: 'unknown' as const, recovery: { reference: resource.containerId, reason: 'native_rebuild_unknown' } };
         }
         return (await realize(replacementLaunch, resource.managedMachineId, resource.containerId, guestHome)).outcome;
@@ -563,7 +564,7 @@ export function createDevcontainerProvider(input: Readonly<{
         const result = await run(input.docker, ['update',
           ...(size.cpuCores === undefined ? [] : ['--cpus', String(size.cpuCores)]),
           ...(size.memoryBytes === undefined ? [] : ['--memory', String(size.memoryBytes)]), resource.containerId],
-        undefined, false, resource.managedMachineId, resource.workspaceFolder);
+        undefined, false, resource.managedMachineId);
         return isSuccessfulProcessResult(result) ? { kind: 'confirmed' } : { kind: 'unknown', code: 'container_resize_failed', nativeCause: commandFailure(result, 'update') };
       } catch (error) { return { kind: issued ? 'unknown' : 'refused', code: code(error) }; }
     },
@@ -575,7 +576,7 @@ export function createDevcontainerProvider(input: Readonly<{
         if (intent === 'start' && !imageSource(resource)) await assertDevcontainerEffectReview(nativeInput, resource, resource.reviewedEffectDigest);
         issued = true;
         const result = intent === 'stop'
-          ? await run(input.docker, ['stop', resource.containerId], undefined, false, resource.managedMachineId, resource.workspaceFolder)
+          ? await run(input.docker, ['stop', resource.containerId], undefined, false, resource.managedMachineId)
           : imageSource(resource) ? await run(input.docker, ['start', resource.containerId], undefined, false, resource.managedMachineId, resource.workspaceFolder)
             : await run(cli(), ['up', ...managedFlags(resource, resource.managedMachineId), '--expect-existing-container'], undefined, false, resource.managedMachineId, resource.workspaceFolder);
         if (!isSuccessfulProcessResult(result)) return { kind: 'unknown' as const, code: 'native_power_unknown' };
