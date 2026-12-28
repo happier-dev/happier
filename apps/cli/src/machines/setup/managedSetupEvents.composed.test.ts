@@ -1,24 +1,41 @@
-import { expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterEach, expect, it, vi } from 'vitest';
+import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
-import { manifest } from '../../../../../packages/plugins/machine-services/src/manifest';
+import { manifest, plugin } from '../../../../../packages/plugins/machine-services/src/manifest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { UpdateBodySchema } from '@happier-dev/protocol/updates';
 import { projectAccountEntitiesInvalidationForHost } from '@/daemon/events/accountEntityInvalidation';
+import { readManagedMachineRead } from '../managed/readManagedMachine';
 
-it('bridges retained managed setup settlement through the ordinary Event runner without replaying or disclosing setup', async () => {
+afterEach(() => vi.restoreAllMocks());
+
+it.each(['enrolled flat', 'unenrolled opaque'] as const)(
+    'bridges retained managed setup settlement through the ordinary Event runner (%s)', async shape => {
+    const opaque = shape === 'unenrolled opaque';
     expect(manifest.contributes?.events?.some(event => event.id === 'managed-machine-setup-failed')).toBe(true);
     const { createManagedSetupEventSourceAdapter } = await import('../../../../../packages/plugins/machine-services/src/managedSetupEvents');
     let machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'home', custodianAccountId: 'owner',
-        launch: { provider: { pluginId: 'fixture.setup', localId: 'machine' }, schemaVersion: 1, name: 'private', choices: {} },
-        preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, allocation: 'bound',
-        resource: { contributionRef: { pluginId: 'fixture.setup', localId: 'machine' }, schemaVersion: 1, value: { id: 'native' } },
-        creationState: 'active', enrolledMachineId: 'guest',
+        preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' },
+        ...(!opaque && {
+            launch: { provider: { pluginId: 'fixture.setup', localId: 'machine' }, schemaVersion: 1, name: 'private', choices: {} },
+            resource: { contributionRef: { pluginId: 'fixture.setup', localId: 'machine' }, schemaVersion: 1, value: { id: 'native' } },
+            enrolledMachineId: 'guest',
+        }),
+        allocation: 'bound', creationState: 'active',
         desired: 'start', desiredWhen: 'now', intentRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-        machineSetup: { setup: { scripts: [{ body: 'private script' }] }, state: 'failed',
+        machineSetup: { ...(!opaque && { setup: { scripts: [{ body: 'private script' }] } }), state: 'failed',
             operation: { operationId: 'operation' }, errorCode: 'setup_failed', settledAtMs: 30 } });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        expect(url).toBe('https://home.test/v1/machines/managed/actions/get');
+        expect(body).toEqual({ homeId: 'home', managedId: 'managed' });
+        return { status: 200, data: opaque ? { machine,
+            presetContent: { content: { t: 'plain', v: { private: 'preset' } }, recipientEnvelope: null } } : machine };
+    });
     const materialization = { pluginId: manifest.id, machineId: 'observer', materializationId: 'installed' };
     let definition: PluginCheckpointedEventSourceDefinitionV1 = { automationId: '11111111-1111-4111-8111-111111111111',
         triggerId: 'setup-trigger', triggerRevision: 1, sourceSelectorId: '22222222-2222-4222-8222-222222222222',
@@ -37,7 +54,10 @@ it('bridges retained managed setup settlement through the ordinary Event runner 
     const execute = vi.fn(async (id: string, input: Record<string, unknown>) => {
         if (id === 'automation.event.sources.list') return { kind: 'page', revision: '1', definitions: [definition], nextCursor: null };
         if (id === 'automation.event.source.status.report') return { kind: 'reported' };
-        if (id === 'machines.managed.get') return machine;
+        if (id === 'machines.managed.get') {
+            return readManagedMachineRead({ homeId: String(input.homeId), managedId: String(input.managedId),
+                credentials: { token: 'fixture-owner', encryption: null }, serverHttpBaseUrl: 'https://home.test' });
+        }
         if (id === 'automation.event.admit') {
             admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
             return { results: safe ? [{ kind: 'admitted', checkpointSafe: true, runId: 'run' }] : [] };
@@ -53,13 +73,24 @@ it('bridges retained managed setup settlement through the ordinary Event runner 
                 return { dispose() { group.delete(listener); } };
             },
         } } } } as unknown as BackgroundServiceContext;
+    const kit = await createPluginTestkit({ manifest, module: plugin, services: context.services });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(20);
+    try {
+        const { sourceInstanceId, sourceConfig, sourceContractVersion } = PluginEventAutomationSetupResultV1Schema.parse(
+            await kit.invokeAction('managed-machine-setup-failed/setup', { v: 1, homeId: 'home', managedId: 'managed' }));
+        definition = { ...definition, sourceInstanceId, sourceConfig, sourceContractVersion };
+    } finally {
+        clock.mockRestore();
+        await kit.dispose();
+    }
+    execute.mockClear();
     const adapter = createManagedSetupEventSourceAdapter(context.services.events.host, () => 40);
     adapter.subscribeWake?.(async () => {});
     const cycle = (source = adapter) => runCheckpointedPluginEventObserverV1({ context, source, mode: 'once', now: () => 40 });
     await cycle(); safe = true; await cycle();
     expect(admissions).toHaveLength(2);
     expect(admissions[0]).toEqual(admissions[1]);
-    expect(admissions[0].payload).toEqual({ homeId: 'home', managedId: 'managed', machineId: 'guest',
+    expect(admissions[0].payload).toEqual({ homeId: 'home', managedId: 'managed', ...(opaque ? {} : { machineId: 'guest' }),
         operationId: 'operation', state: 'failed', errorCode: 'setup_failed', observedAt: 30 });
     await cycle(); expect(admissions).toHaveLength(2);
     expect(execute.mock.calls.filter(([id]) => id === 'machines.managed.get')).toHaveLength(1);

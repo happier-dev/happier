@@ -10,13 +10,14 @@ const timestamp = defineProtocolNumber({ integer: true, minimum: 0 });
 const setupFields = { v: defineProtocolLiteral(1), homeId: id, managedId: id };
 const setup = defineProtocolObject(setupFields, { policy: 'closed' });
 const source = defineProtocolObject({ ...setupFields, observingSince: timestamp }, { policy: 'closed' });
-const payload = defineProtocolObject({ homeId: id, managedId: id, machineId: id, operationId: id,
+const payload = defineProtocolObject({ homeId: id, managedId: id, machineId: id.optional(), operationId: id,
     state: defineProtocolLiteral('failed'), errorCode: id.nullable(), observedAt: timestamp }, { policy: 'closed' });
 const eventId = 'managed-machine-setup-failed';
 async function readMachine(context: PluginInvocationContext, config: { homeId: string; managedId: string }) {
     const result = await context.services.actions.execute('machines.managed.get', { homeId: config.homeId, managedId: config.managedId }, { signal: context.signal });
-    if (!('id' in result)) throw new PluginError({ code: 'target_unavailable', message: 'The managed Machine is unavailable.' });
-    return result;
+    const machine = 'machine' in result ? result.machine : result;
+    if (!('id' in machine)) throw new PluginError({ code: 'target_unavailable', message: 'The managed Machine is unavailable.' });
+    return machine;
 }
 export const managedSetupEventActions = { [`${eventId}/setup`]: {
     title: { key: 'plugins.machineServices.text.chooseManagedMachine', fallback: 'Choose managed Machine' }, execution: { target: 'daemon' as const }, scopes: ['global', 'machine'] as const,
@@ -45,11 +46,12 @@ export function createManagedSetupEventSourceAdapter(host: BackgroundServiceCont
         async read(context, config) {
             const machine = await readMachine(context, config);
             const result = machine.machineSetup;
-            if (machine.id !== config.managedId || machine.homeId !== config.homeId || !machine.enrolledMachineId
+            if (machine.id !== config.managedId || machine.homeId !== config.homeId
                 || result?.state !== 'failed' || !result.operation || result.settledAtMs === undefined || result.settledAtMs < config.observingSince) return null;
             return { occurredAt: result.settledAtMs, occurrenceId: computeCanonicalDomainSeparatedDigest('happier.managed.setup.failed.v1',
                 [machine.homeId, machine.id, result.operation.operationId]), payload: payload.parse({ homeId: machine.homeId,
-                    managedId: machine.id, machineId: machine.enrolledMachineId, operationId: result.operation.operationId,
+                    managedId: machine.id, ...(machine.enrolledMachineId ? { machineId: machine.enrolledMachineId } : {}),
+                    operationId: result.operation.operationId,
                     state: 'failed', errorCode: result.errorCode ?? null, observedAt: result.settledAtMs }) };
         },
     });

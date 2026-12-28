@@ -1147,9 +1147,10 @@ upstream fact. The tracker stamps only changed observations in its existing row
 CAS, retaining a monotonic observation time even within one clock tick.
 Unchanged observations keep their identity. These finite sources share the
 existing checkpointed runner; ordinary Event admission owns replay deduplication.
-An enrollment start excludes older settlements; older rows without a retained
-clock do not fabricate historical Events. Sources consume the latest retained
-fact, not a transition history, and do not claim to recover overwritten facts.
+The setup source excludes settlements before observation begins. It reads both
+public managed Machine projections and includes the enrolled guest ID when
+available. Sources consume the latest retained fact, require its recorded
+observation time and cannot recover overwritten facts.
 
 The daemon forwards committed Account entity ids through the content-free
 `@happier/account/entities-invalidated` Host hint. Each source selects its row and
