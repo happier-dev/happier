@@ -532,7 +532,7 @@ describe('Account Service settings continuation composition', () => {
         for (const home of homes) {
             await adoptHomeProfile({ descriptor: home.connectionDescriptor, source: 'account-directory' });
             await TokenStorage.setCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.homeServerIdentityId }, { token: fixture.token });
-            onTestFinished(() => TokenStorage.removeCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.homeServerIdentityId }));
+            onTestFinished(async () => { await TokenStorage.removeCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.homeServerIdentityId }); });
         }
 
         const writes: string[] = [];

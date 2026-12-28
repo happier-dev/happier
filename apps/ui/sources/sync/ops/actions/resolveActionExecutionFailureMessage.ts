@@ -404,7 +404,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'handoff_guest_unsupported') return t('sessionHandoff.failure.guestAgent');
     const transition = SessionModelTransitionResultV1Schema.safeParse(record.details);
     const refusedByAgent = transition.success && !transition.data.ok && transition.data.status === code
-        ? presentModelChangeRefusedByAgent(transition.data.status, transition.data.failureCause, transition.data.requestedSelection.modelId)
+        ? presentModelChangeRefusedByAgent(transition.data.status, transition.data.failureCause, transition.data.requestedSelection?.modelId)
         : null;
     if (refusedByAgent) return refusedByAgent;
     if (transition.success && !transition.data.ok && transition.data.status === code
