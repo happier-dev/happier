@@ -23,6 +23,7 @@ import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForId
 import { HappyError } from '@/utils/errors/errors';
 import { StaleServerGenerationError } from '@/sync/http/client';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import { readAwarenessPresence } from '@/sync/domains/session/attention/runtimePresentation';
 
@@ -311,7 +312,6 @@ export async function listSessionsForVoiceTool(params: Readonly<{
         active: row.active,
         presence: row.presence,
         updatedAt,
-        title: row.title ?? row.id,
         locationLabel: normalizeNonEmptyString(row.locationLabel),
         serverId: row.serverId,
         serverName: normalizeNonEmptyString(row.serverName),
@@ -335,18 +335,18 @@ export async function listSessionsForVoiceTool(params: Readonly<{
         return { ...projectMountedSessionSummary(row, s.serverId, s.presence),
           ...(s.serverName ? { serverName: s.serverName } : {}), ...(preview ? { lastMessagePreview: preview } : {}) };
       }
-      // The session `title` is the session summary text, so it is gated by `shareSessionSummary`.
-      // Location labels are repo/workspace path tails, so they are gated by `shareFilePaths`.
+      const row = readSessionListRowForServerId(state.sessionListRowsByServerId, s.serverId, s.id);
+      const title = privacy.shareSessionSummary
+        ? readSessionDisplayTitleField(row).value ?? row?.metadata?.name
+        : null;
       const out: { id: string; active: boolean; presence: string | null; updatedAt: number; title?: string; locationLabel?: string; serverId?: string; serverName?: string; lastMessagePreview?: { role: string; text: string; createdAt: number | null } } & ReturnType<typeof projectSessionSummaryIdentityV1> = {
         id: s.id,
         active: s.active,
         presence: s.presence,
         updatedAt: s.updatedAt,
-        ...projectSessionSummaryIdentityV1(readSessionListRowForServerId(state.sessionListRowsByServerId, s.serverId ?? '', s.id)?.metadata),
+        ...projectSessionSummaryIdentityV1(row?.metadata),
+        ...(title ? { title } : {}),
       };
-      if (privacy.shareSessionSummary && typeof s.title === 'string' && s.title.trim().length > 0) {
-        out.title = s.title;
-      }
       if (privacy.shareFilePaths && typeof s.locationLabel === 'string' && s.locationLabel.trim().length > 0) {
         out.locationLabel = s.locationLabel;
       }

@@ -4,6 +4,9 @@ import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
 import { deriveVoiceSetupFacts, readVoiceSetupTryTurn } from './voiceSetupFacts';
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
 
+import { selectVoiceTranscriptEntriesForConversationSession } from '@/voice/transcript/voiceTranscriptSelectors';
+import { buildVoiceTranscriptNoteMeta } from '@/voice/transcript/voiceTranscriptNoteMeta';
+
 const ready: VoiceRoleReadiness = {
     role: 'realtime_conversation', providerId: 'test.service', status: 'ready', code: 'ready',
     reasonKey: 'voice.readiness.ready', recoveryAction: 'none',
@@ -94,6 +97,22 @@ describe('Voice setup try turn', () => {
     // The input owner's recorded shape for a direct-Session spoken turn (live QA 2026-11-23, Account F).
     const spokenMeta = { happierProvenanceV1: { v: 1, kind: 'voice' } };
     const typedMeta = { sentFrom: 'web' };
+
+    it('shows only the reply in Try while keeping continuation notes in the transcript', () => {
+        const thought: Message = { ...reply, id: 'thought', createdAt: 15, text: 'Thinking', isThinking: true };
+        const note: Message = { ...reply, id: 'note', createdAt: 30, text: 'Continued here', meta: buildVoiceTranscriptNoteMeta() };
+        const project = (messages: Message[]) => selectVoiceTranscriptEntriesForConversationSession(
+            { sessionMessages: { conversation: { messages } } }, 'conversation');
+        const read = (messages: Message[], projected: boolean) => readVoiceSetupTryTurn({
+            messages: projected ? [] : messages, pending: [], since: 0,
+            transcriptEntries: projected ? project(messages) : [],
+        });
+        expect(project([user, thought, reply, note]).map(({ kind }) => kind)).toEqual(['user', 'assistant', 'note']);
+        for (const projected of [false, true]) {
+            expect(read([user, thought], projected)).toEqual({ said: user.text, reply: null });
+            expect(read([user, thought, reply, note], projected)).toEqual({ said: user.text, reply: reply.text });
+        }
+    });
 
     it('orders live and written turns together so a new queued utterance clears the previous live reply', () => {
         const transcriptEntries = [

@@ -540,9 +540,12 @@ export function sessionFollowRemove(address: SessionAddress, execute?: PersonalF
 export async function replaceSessionVoiceInclusions(
     serverId: string,
     sessionIds: readonly string[],
+    options?: Readonly<{ expectedAccountId?: string; signal?: AbortSignal }>,
 ): Promise<SessionFollowApiResult<Readonly<{ changed: boolean; sessionIds: string[] }>>> {
     return await withCurrentFollowRequest({
         serverId,
+        expectedAccountId: options?.expectedAccountId,
+        signal: options?.signal,
         operation: async ({ context, signal, isCurrent }) => {
             const send = createServerRequestForResolvedServerScope({
                 context,

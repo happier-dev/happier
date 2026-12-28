@@ -3257,8 +3257,8 @@ describe('createActionExecutor (inventory/discovery)', () => {
     const executor = createActionExecutor({
       ...createDeps(),
       pathsListRecent: async () => ({ items: [
-        { path: '/repo ', label: 'Selected Repo' },
-        { path: '/repo', label: 'Sibling Repo' },
+        { machineId: 'm1', path: '/repo ', label: 'Selected Repo' },
+        { machineId: 'm1', path: '/repo', label: 'Sibling Repo' },
         { label: 'Private workspace' },
         { path: ' ', label: 'Invalid path' },
       ] }),

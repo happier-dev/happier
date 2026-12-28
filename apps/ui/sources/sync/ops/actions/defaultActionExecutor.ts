@@ -6481,6 +6481,7 @@ function deferActionPort<T>(create: () => T): () => T {
     sessionTargetTrackedSet: async (targets) => await setTrackedSessionIds({
         ...('sessionAddresses' in targets ? { sessionAddresses: targets.sessionAddresses } : { sessionIds: targets.sessionIds }),
         serverId: targets.context.serverId,
+        signal: targets.context.signal,
         corpus: await acquireAdmittedSessionReferenceCorpusOptions(storage.getState(), { signal: targets.context.signal }) ?? undefined,
     }),
     sessionList: listSessionsForVoiceTool,

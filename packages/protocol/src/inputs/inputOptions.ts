@@ -1188,9 +1188,13 @@ export async function resolveInputOptions(params: Readonly<{
     });
     const failure = params.readFailure(result);
     if (failure) return failure;
-    const pathOptions = normalizeResolvedOptions(result).flatMap((option) => {
-      const intent = SessionDirectoryIntentV1Schema.safeParse({ kind: 'path', path: option.value });
-      return intent.success ? [{ ...option, value: JSON.stringify(intent.data) }] : [];
+    const pathRows = readRecordListProperty(result, 'items');
+    const pathOptions = pathRows.flatMap((item) => {
+      const intent = SessionDirectoryIntentV1Schema.safeParse({ kind: 'path', path: item.path });
+      if (!intent.success) return [];
+      const value = JSON.stringify(intent.data);
+      const label = typeof item.label === 'string' ? item.label : String(item.path);
+      return [{ value, label }];
     });
     return { ok: true, result: [
       { value: JSON.stringify(SessionDirectoryIntentV1Schema.parse({ kind: 'managed' })), label: 'No folder' },
