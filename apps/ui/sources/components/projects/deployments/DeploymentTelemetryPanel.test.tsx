@@ -440,15 +440,22 @@ describe('Environment Telemetry tabs', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('opens the Trace an Environment log line belongs to and returns to the same Logs', async () => {
+  it.each(['correlated', 'ambiguous', 'uncorrelated single route'] as const)('opens an Environment log trace with %s request evidence', async (evidence) => {
     const request = { id: 'req-checkout', worktree: 'environment:production', kind: 'span', source: 'otlp', at: Date.now(),
       traceId: 'trace-checkout', spanId: 'root', spanKind: 2, serviceName: 'api', endpointMethod: 'POST', endpointRoute: '/checkout' };
-    const logs = [{ id: 'api-error', worktree: 'environment:production', kind: 'log', source: 'otlp', at: Date.now(), serviceName: 'api',
-      severityNumber: 17, traceId: request.traceId, bodyPrefix: 'checkout failed', bodyPrefixTruncated: false }];
+    const downstream = { ...request, id: 'req-stock', spanId: 'stock', parentSpanId: 'root', at: request.at + 2,
+      serviceName: 'stock', endpointRoute: '/reserve' };
+    const child = { ...request, id: 'checkout-child', spanId: 'child', parentSpanId: 'root', spanKind: 1, at: request.at + 1,
+      endpointMethod: null, endpointRoute: null };
+    const log = { id: 'api-error', worktree: 'environment:production', kind: 'log', source: 'otlp', at: request.at + 1, serviceName: 'api',
+      severityNumber: 17, traceId: request.traceId, spanId: evidence === 'correlated' ? child.spanId : null,
+      bodyPrefix: 'checkout failed', bodyPrefixTruncated: false };
     const { invoke, calls } = collector(call => {
-      if (call.actionId.endsWith('/capture/logs/list')) return { ok: true, source, items: logs };
+      if (call.actionId.endsWith('/capture/logs/list')) return { ok: true, source, items: [log] };
       if (call.actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1) return { ok: true, source, traceId: request.traceId,
-        summaries: [request], repeatedQueries: [], slowChildSpans: [], logCorrelations: [] };
+        summaries: evidence === 'uncorrelated single route' ? [log, request] : [downstream, child, log, request],
+        repeatedQueries: [], slowChildSpans: [], logCorrelations: [{ logId: log.id, traceId: log.traceId, spanId: log.spanId,
+          spanObservationId: evidence === 'correlated' ? child.id : null }] };
       return answers(call);
     });
     const screen = await renderScreen(panel(invoke, setUpDetail(), { initialTelemetryTab: 'logs' }));
@@ -458,8 +465,17 @@ describe('Environment Telemetry tabs', () => {
       await settle();
       expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1).map(call => call.input))
         .toEqual([expect.objectContaining({ source, traceId: request.traceId })]);
-      expect(screen.findByTestId('project-deployments.telemetry.request')).not.toBeNull();
-      expect(screen.getTextContent()).toContain('POST /checkout');
+      const title = screen.findByTestId('project-deployments.telemetry.request')!
+        .findAll(node => node.props.variant === 'title')
+        .flatMap(node => [node.props.children]).filter(child => typeof child === 'string');
+      const check = screen.findByTestId('project-deployments.telemetry.request.add-check');
+      if (evidence === 'correlated') {
+        expect(title).toContain('POST /checkout');
+        expect(check).not.toBeNull();
+      } else {
+        expect(title).toContain('api');
+        expect(check).toBeNull();
+      }
       await screen.pressByTestIdAsync('project-deployments.telemetry.request.back');
       await settle();
       expect(screen.findByTestId('project-deployments.telemetry.request')).toBeNull();

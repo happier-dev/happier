@@ -22,6 +22,7 @@ import {
   CapturedRequestWaterfall,
   captureSummaryFailed,
   countCapturedQueryExecutions,
+  resolveCapturedLogRequest,
   requestLabelOf,
   type CaptureEndpointAction,
   type CaptureListDetail,
@@ -993,11 +994,6 @@ type RequestRead =
   | Readonly<{ kind: 'ready'; trace: Awaited<ReturnType<TelemetryCaptureReads['trace']>>; queryCount: number }>
   | Readonly<{ kind: 'unavailable'; code: string; reason?: string; failure?: ReturnType<typeof telemetryCaptureFailure> }>;
 
-/** The HTTP request a trace holds, when it holds one: the server span with its route. */
-function requestOfTrace(summaries: readonly DatabaseCaptureSummaryV1[]): DatabaseCaptureSummaryV1 | undefined {
-  return summaries.find(summary => summary.kind === 'span' && summary.endpointMethod && summary.endpointRoute);
-}
-
 /** A trace row's request (lab p7AddNow-trace): what it was, where its time went, its waterfall and its logs. */
 export function TelemetryRequestDetail(props: Readonly<{
   reads: TelemetryCaptureReads;
@@ -1046,19 +1042,20 @@ export function TelemetryRequestDetail(props: Readonly<{
     return () => controller.abort();
   }, [reads, active, traceId, attempt]);
   const readBody = React.useCallback((id: string) => active ? reads.logBody(id) : Promise.reject(new Error('telemetry_unavailable')), [active, reads]);
-  // A log line has no route of its own: the request its trace holds names and describes the detail once it is read.
-  const request = (props.request.kind === 'log' && read.kind === 'ready' ? requestOfTrace(read.trace.summaries) : undefined) ?? props.request;
-  const { serviceName, endpointMethod, endpointRoute } = request;
+  const request = React.useMemo(() => props.request.kind !== 'log' ? props.request
+    : read.kind === 'ready' ? resolveCapturedLogRequest(props.request, read.trace.summaries) : undefined, [props.request, read]);
+  const summary = request ?? props.request;
+  const { serviceName, endpointMethod, endpointRoute } = request ?? {};
   const queries = read.kind === 'ready' ? read.queryCount : null;
-  const findings = active && read.kind === 'ready'
+  const findings = active && request && read.kind === 'ready'
     ? read.trace.findings?.filter(candidate => candidate.verification.observationKey === request.id)
     : undefined;
-  const status = request.httpStatusCode === null || request.httpStatusCode === undefined ? null : String(request.httpStatusCode);
+  const status = summary.httpStatusCode == null ? null : String(summary.httpStatusCode);
   const facts = [
-    request.serviceName ?? null,
+    summary.serviceName ?? null,
     status,
-    request.durationMs === null || request.durationMs === undefined ? null : formatHappierDuration(request.durationMs, locale),
-    formatWithCachedDateTimeFormatter(request.at, locale, REQUEST_TIME_FORMAT_OPTIONS),
+    summary.durationMs == null ? null : formatHappierDuration(summary.durationMs, locale),
+    formatWithCachedDateTimeFormatter(summary.at, locale, REQUEST_TIME_FORMAT_OPTIONS),
   ].filter((part): part is string => part !== null && part.length > 0);
   return (
     <HappierColumnEdgeContext.Provider value={columnEdgePx + detailInsetPx}>
@@ -1073,14 +1070,14 @@ export function TelemetryRequestDetail(props: Readonly<{
             request"; tracep: title, then facts). */}
         <View style={styles.titleLine}>
           <View style={styles.identity}>
-            <Text variant="title" style={styles.requestTitle} numberOfLines={2}>{request.kind === 'log'
-              ? request.serviceName ?? t('deploymentTelemetry.tabs.traces') : requestLabelOf(request)}</Text>
+            <Text variant="title" style={styles.requestTitle} numberOfLines={2}>{request
+              ? requestLabelOf(request) : summary.serviceName ?? t('deploymentTelemetry.tabs.traces')}</Text>
             <Text variant="meta" style={styles.facts}>
               {[...facts, ...(queries === null ? [] : [t('deploymentTelemetry.request.queries', { count: queries })])].map((part, index) => (
                 <React.Fragment key={index}>
                   {index === 0 ? null : ' · '}
                   {/* Only the failing status speaks; the rest of the line stays quiet (lab p7AddNow-trace "500"). */}
-                  {part === status && captureSummaryFailed(request) ? <Text variant="meta" style={styles.failedStatus}>{part}</Text> : part}
+                  {part === status && captureSummaryFailed(summary) ? <Text variant="meta" style={styles.failedStatus}>{part}</Text> : part}
                 </React.Fragment>
               ))}
             </Text>
@@ -1101,10 +1098,11 @@ export function TelemetryRequestDetail(props: Readonly<{
           action={{ label: t('common.retry'), onPress: () => setAttempt(value => value + 1) }} />
       ) : (
         <>
-          {findings?.map(finding => <TraceFindingRow key={finding.evidenceIdentity}
+          {request && findings?.map(finding => <TraceFindingRow key={finding.evidenceIdentity}
             finding={finding} requestLabel={requestLabelOf(request)} traceId={traceId} reads={reads} lifetime={lifetime} checkout={props.checkout} environment={props.environment} />)}
           <CapturedRequestWaterfall trace={read.trace} locale={locale} title={t('deploymentTelemetry.request.waterfall')} showSlowest />
-          <CapturedRequestLogs trace={read.trace} locale={locale} readBody={readBody} />
+          <CapturedRequestLogs trace={read.trace} locale={locale} readBody={readBody}
+            title={request ? undefined : t('deploymentTelemetry.tabs.logs')} />
         </>
       )}
     </View>

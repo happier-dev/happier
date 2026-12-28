@@ -1,19 +1,13 @@
 import type { DatabaseCaptureLogCorrelationV1 } from '@happier-dev/database-protocol';
 import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
 import type { createCaptureStore, CaptureListInput, CaptureSummary, CaptureEndpointListInput, CaptureEndpointSummary as StoredEndpointSummary } from './store/capture.js';
-import { analyzeRequestQueries, captureDatabaseExecutionEvidence, type DatabaseExecutionEvidence, type RequestSpanEvidence } from './analysis/requests.js';
+import { analyzeRequestQueries, captureDatabaseExecutionEvidence, readSpanEvidence, type DatabaseExecutionEvidence, type RequestSpanEvidence } from './analysis/requests.js';
 export type { CaptureEndpointCursor } from './store/capture.js';
 export type CaptureEndpointSummary = StoredEndpointSummary & Readonly<{ errorRate: number | null }>;
 
 /** A ratio over the observed request window, not a whole-service failure estimate. */
 export function observedEndpointErrorRate(input: Pick<StoredEndpointSummary, 'requestCount' | 'errorCount'>): number | null {
     return input.requestCount === 0 ? null : input.errorCount / input.requestCount;
-}
-
-function readSpanEvidence(summary: Pick<CaptureSummary, 'traceId' | 'spanId' | 'spanKind' | 'parentSpanId'>): RequestSpanEvidence | undefined {
-    if (!summary.traceId || !summary.spanId || summary.spanKind == null) return undefined;
-    return { traceId: summary.traceId, spanId: summary.spanId, kind: summary.spanKind,
-        ...(summary.parentSpanId ? { parentSpanId: summary.parentSpanId } : {}) };
 }
 
 function evidence(summaries: readonly CaptureSummary[]): { spans: RequestSpanEvidence[]; queries: DatabaseExecutionEvidence[] } {

@@ -235,11 +235,13 @@ export function CapturedRequestLogs({
   trace,
   locale,
   readBody,
+  title,
   testIDPrefix = 'telemetry.request',
 }: Readonly<{
   trace: CapturedTraceV1;
   locale: string;
   readBody: CapturedLogBodyReader;
+  title?: string;
   testIDPrefix?: string;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
@@ -253,7 +255,7 @@ export function CapturedRequestLogs({
   if (logs.length === 0) return null;
   return (
     <ItemGroup
-      title={text('plugins.telemetry.exceptions.requestLogs', 'Logs from this request')}
+      title={title ?? text('plugins.telemetry.exceptions.requestLogs', 'Logs from this request')}
       description={text(
         logs.length === 1 ? 'plugins.telemetry.exceptions.requestLogs.one' : 'plugins.telemetry.exceptions.requestLogs.many',
         logs.length === 1 ? '1 line' : '{count} lines',

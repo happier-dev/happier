@@ -9,6 +9,12 @@ export interface RequestSpanEvidence {
     route?: string;
 }
 
+export function readSpanEvidence(summary: Pick<DatabaseCaptureSummaryV1, 'traceId' | 'spanId' | 'spanKind' | 'parentSpanId'>): RequestSpanEvidence | undefined {
+    if (!summary.traceId || !summary.spanId || summary.spanKind == null) return undefined;
+    return { traceId: summary.traceId, spanId: summary.spanId, kind: summary.spanKind,
+        ...(summary.parentSpanId ? { parentSpanId: summary.parentSpanId } : {}) };
+}
+
 export interface DatabaseExecutionEvidence {
     observationId: string;
     source: 'wire' | 'otlp';
@@ -100,23 +106,23 @@ export function correlateDatabaseExecutions(executions: readonly DatabaseExecuti
     return observations.filter(observation => !paired.has(observation));
 }
 
-function requestResolver(spans: readonly RequestSpanEvidence[]) {
-    const byTrace = new Map<string, Map<string, RequestSpanEvidence>>();
+function requestResolver<Span extends RequestSpanEvidence>(spans: readonly Span[]) {
+    const byTrace = new Map<string, Map<string, Span>>();
     for (const span of spans) {
         let trace = byTrace.get(span.traceId);
         if (!trace) { trace = new Map(); byTrace.set(span.traceId, trace); }
         trace.set(span.spanId, span);
     }
-    const resolved = new Map<RequestSpanEvidence, RequestSpanEvidence | undefined>();
-    return (execution: DatabaseExecutionEvidence): RequestSpanEvidence | undefined => {
+    const resolved = new Map<Span, Span | undefined>();
+    return (execution: Pick<DatabaseExecutionEvidence, 'traceId' | 'spanId' | 'parentSpanId'>): Span | undefined => {
         if (!execution.traceId) return undefined;
         const trace = byTrace.get(execution.traceId);
         if (!trace) return undefined;
         let current = (execution.spanId ? trace.get(execution.spanId) : undefined)
             ?? (execution.parentSpanId ? trace.get(execution.parentSpanId) : undefined);
-        const path: RequestSpanEvidence[] = [];
-        const seen = new Set<RequestSpanEvidence>();
-        let root: RequestSpanEvidence | undefined;
+        const path: Span[] = [];
+        const seen = new Set<Span>();
+        let root: Span | undefined;
         while (current && !seen.has(current)) {
             if (resolved.has(current)) { root = resolved.get(current); break; }
             seen.add(current);
@@ -127,6 +133,17 @@ function requestResolver(spans: readonly RequestSpanEvidence[]) {
         for (const item of path) resolved.set(item, root);
         return root;
     };
+}
+
+/** A log identifies a request through its span ancestry. A trace can hold several requests. */
+export function resolveCapturedLogRequest(log: DatabaseCaptureSummaryV1, summaries: readonly DatabaseCaptureSummaryV1[]): DatabaseCaptureSummaryV1 | undefined {
+    if (!log.traceId || !log.spanId) return undefined;
+    const spans = summaries.flatMap(summary => {
+        const span = summary.kind === 'log' ? undefined : readSpanEvidence(summary);
+        return span ? [{ ...span, summary }] : [];
+    });
+    const request = requestResolver(spans)({ traceId: log.traceId, spanId: log.spanId })?.summary;
+    return request?.endpointMethod && request.endpointRoute ? request : undefined;
 }
 
 /** Shared request attribution for repeated-query evidence and endpoint database contribution. */
