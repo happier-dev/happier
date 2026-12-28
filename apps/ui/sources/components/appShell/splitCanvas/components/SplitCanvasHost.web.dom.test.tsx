@@ -17,6 +17,10 @@ import type { WorkspaceNavigationContextValue } from '../../workspace/WorkspaceN
 import { resolveWorkspaceEntityDrop, WORKSPACE_ENTITY_KINDS } from '../../workspace/workspaceEntityDrop';
 import { presentPaneDropAdmission } from '../presentation/paneDropPresentation';
 import { SplitCanvasHost, type SplitCanvasHostControls } from './SplitCanvasHost';
+import { KeyboardShortcutProvider } from '@/keyboard';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { createSplitCanvasState, splitCanvasReduce } from '../model/splitCanvasReducer';
+import type { SplitCanvasLeafNode } from '../model/splitCanvasTypes';
 
 // RNW supplies the real DOM hosts and drag delivery. Theme/native OS facilities are boundaries.
 vi.mock('react-native', () => vi.importActual('react-native-web'));
@@ -96,6 +100,68 @@ async function harness(width = 1400) {
         begin: () => event('dragstart', 20, 380), move: (x: number, y = 380) => event('dragover', x, y),
         drop: (x: number, y = 380) => event('drop', x, y) };
 }
+
+describe('keyboard ownership across retained Details', () => {
+    it.each(['registry', 'fallback'] as const)('gives the outer canvas Maximize while Details is hidden via %s', async (delivery) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        scratch.push(async () => { await act(async () => root.unmount()); container.remove(); });
+        const leaf = (id: string): SplitCanvasLeafNode<string> => ({ kind: 'leaf', id, leafKind: 'test', payload: id });
+        const outerStart = createSplitCanvasState({ root: leaf('outer'), focusedLeafId: 'outer' });
+        const innerStart = createSplitCanvasState({
+            root: { kind: 'split', id: 'details', axis: 'row', ratio: 0.5, first: leaf('left'), second: leaf('right') },
+            focusedLeafId: 'left',
+        });
+        const renderLeaf = () => null;
+        function Canvases({ overlayOpen }: { overlayOpen: boolean }) {
+            const [outer, dispatchOuter] = React.useReducer(splitCanvasReduce<string>, outerStart);
+            const [inner, dispatchInner] = React.useReducer(splitCanvasReduce<string>, innerStart);
+            return <>
+                <SplitCanvasHost keyboardEnabled={delivery === 'registry' || !overlayOpen} state={outer} dispatch={dispatchOuter} renderLeaf={renderLeaf} />
+                <output data-testid="outer-maximized">{outer.maximizedLeafId}</output>
+                <RetainedPanelSurface isActive={overlayOpen} testID="details-overlay">
+                    <SplitCanvasHost state={inner} dispatch={dispatchInner} renderLeaf={renderLeaf} />
+                    <output data-testid="inner-maximized">{inner.maximizedLeafId}</output>
+                    <output data-testid="inner-focused">{inner.focusedLeafId}</output>
+                </RetainedPanelSurface>
+            </>;
+        }
+        const render = async (overlayOpen: boolean) => {
+            const canvases = <Canvases overlayOpen={overlayOpen} />;
+            await act(async () => root.render(delivery === 'registry'
+                ? <KeyboardShortcutProvider handlers={{}}>{canvases}</KeyboardShortcutProvider> : canvases));
+        };
+        const key = (init: KeyboardEventInit) => act(async () => {
+            window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+        });
+        const find = (id: string) => container.querySelector(`[data-testid="${id}"]`);
+        const maximize = { key: 'm', code: 'KeyM', altKey: true };
+
+        await render(false);
+        await render(true);
+        const overlay = find('details-overlay');
+        await key(maximize);
+        expect(find('inner-maximized')?.textContent).toBe('left');
+        expect(find('outer-maximized')?.textContent).toBe('');
+
+        await render(false);
+        expect(find('details-overlay')).toBe(overlay);
+        await key(maximize);
+        expect(find('outer-maximized')?.textContent).toBe('outer');
+        expect(find('inner-maximized')?.textContent).toBe('left');
+
+        await render(true);
+        await key(maximize);
+        await key(delivery === 'registry'
+            ? { key: 'L', code: 'KeyL', ctrlKey: true, altKey: true, shiftKey: true }
+            : { key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true, altKey: true });
+        expect(find('inner-maximized')?.textContent).toBe('');
+        expect(find('inner-focused')?.textContent).toBe('right');
+        expect(find('outer-maximized')?.textContent).toBe('outer');
+    });
+});
 
 describe('pane DOM carry through workspace owners', () => {
     it('presents an addressed tab when a hidden webview has layout but has not delivered onLayout', async () => {

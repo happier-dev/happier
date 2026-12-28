@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useKeyboardShortcutHandlers, type KeyboardShortcutHandlers } from '@/keyboard';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { findAdjacentSplitCanvasLeafId } from '../model/splitCanvasSelectors';
 import type {
     SplitCanvasAction,
@@ -146,7 +147,8 @@ export function useSplitCanvasKeyboard<TLeafPayload>(input: SplitCanvasKeyboardI
         }
         return handlers;
     }, [input.enabled, input.onSplit, input.state.focusedLeafId, input.state.maximizedLeafId]);
-    const providerOwnsKeyboard = useKeyboardShortcutHandlers(registryHandlers);
+    const presentation = useLayoutPresentationSignal();
+    const providerOwnsKeyboard = useKeyboardShortcutHandlers(registryHandlers, presentation);
 
     React.useEffect(() => {
         if (!input.enabled) return;
@@ -205,9 +207,10 @@ export function useSplitCanvasKeyboard<TLeafPayload>(input: SplitCanvasKeyboardI
             }
         };
 
-        maybeWindow.addEventListener('keydown', onKeyDown);
-        return () => {
-            maybeWindow.removeEventListener('keydown', onKeyDown);
-        };
-    }, [input.enabled, providerOwnsKeyboard]);
+        return followSignal(presentation, active => {
+            if (!active) return;
+            maybeWindow.addEventListener('keydown', onKeyDown);
+            return () => maybeWindow.removeEventListener('keydown', onKeyDown);
+        });
+    }, [input.enabled, presentation, providerOwnsKeyboard]);
 }
