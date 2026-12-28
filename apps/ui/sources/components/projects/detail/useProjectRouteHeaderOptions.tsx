@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useNavigation } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { ownChromeHeaderRight } from '@/components/navigation/ownChromeHeaderItems';
 import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -88,7 +89,7 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
                 <Icon name="arrow-left" size={24} color={theme.colors.chrome.header.foreground} />
             </HappierPressable>
         ),
-        headerRight: () => {
+        ...ownChromeHeaderRight(() => {
             const launchers: ProjectHeaderActionsProps = {
                 testIdPrefix: params.testIdPrefix,
                 showWorktreesButton: params.showWorktreesButton,
@@ -101,7 +102,7 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
                 onOpenTerminal: barHoldsTools ? undefined : params.onOpenTerminal,
             };
             return phoneHead ? phoneHead(launchers) : <ProjectHeaderActions {...launchers} />;
-        },
+        }),
         } : {}),
     }), [
         phoneBar,

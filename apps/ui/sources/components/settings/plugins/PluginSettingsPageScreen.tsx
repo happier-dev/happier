@@ -8,6 +8,7 @@ import { Stack, useLocalSearchParams, useRouter } from '@/components/appShell/wo
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { usePluginPageCatalogState } from '@/components/appShell/plugins/usePluginPageCatalogState';
 import { createPluginPageLocationOwner } from '@/components/plugins/pages/pluginPageLocation';
+import { ownChromeHeaderRight } from '@/components/navigation/ownChromeHeaderItems';
 import { PluginSettingsPageHost } from '@/components/plugins/surfaces';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
@@ -111,7 +112,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     // Machine chip do not fit one bar.
     const headerOptions = React.useMemo(() => ({ title: identityTitle ?? undefined,
         headerTitle: leavesLargeTitle ? '' : identityTitle ?? t('pluginSurfaces.appPage.title'),
-        headerRight: () => executionChip }), [identityTitle, executionChip, leavesLargeTitle]);
+        ...ownChromeHeaderRight(() => executionChip) }), [identityTitle, executionChip, leavesLargeTitle]);
     const renderPage = (body: React.ReactNode) => <PluginMachineExecutionOriginPickerProvider
         key={props.pluginId} picker={pagePicker} visible={isFocused}>
         <PageNavigationContextActionsProvider actions={executionChip}>
