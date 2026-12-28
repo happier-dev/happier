@@ -42,7 +42,7 @@ function decodeUserStatus(body: Uint8Array) {
     const hideDailyQuota = planInfo?.hideDailyQuota === true;
     const daily = hideDailyQuota ? [] : readLimit('daily', plan.dailyQuotaRemainingPercent, plan.dailyQuotaResetAtUnix);
     // Devin Max can report its one visible quota in the daily field.
-    const weekly = hideDailyQuota && plan.weeklyQuotaRemainingPercent === undefined && plan.dailyQuotaRemainingPercent !== undefined
+    const weekly = hideDailyQuota && plan.weeklyQuotaRemainingPercent === undefined
       ? readLimit('weekly', plan.dailyQuotaRemainingPercent, plan.weeklyQuotaResetAtUnix ?? plan.dailyQuotaResetAtUnix)
       : readLimit('weekly', plan.weeklyQuotaRemainingPercent, plan.weeklyQuotaResetAtUnix);
     return {
