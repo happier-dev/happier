@@ -298,19 +298,25 @@ const SUPPORT_STORE = 'daemon-support-store';
 async function prepareDaemonPluginUi({ treeDir, treesRoot, env, signal }) {
   const locators = join(treeDir, DAEMON_PLUGIN_UI_LOCATORS);
   if (!existsSync(locators)) return;
+  await prepareSourceCliPluginUiInOwnProcess({ repoDir: treeDir, compilerDir: treeDir, treesRoot, locators, env, signal });
+}
+
+/** The compiler checks today's manifests with the Protocol it loads. A Stack's supervisor runs for days and would
+ * keep the one of its start, so this always gets a process of its own. With `locators` it prepares the plugins
+ * named there, otherwise those whose inputs changed. */
+export async function prepareSourceCliPluginUiInOwnProcess({ repoDir, compilerDir, treesRoot, locators, env, signal }) {
   const code = `const { withSourcePluginUiInputCache } = await import(${JSON.stringify(new URL('./source_revision_install.mjs', import.meta.url).href)});
-const compiler = await import(${JSON.stringify(pathToFileURL(join(treeDir, 'apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs')).href)});
-const { BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES } = await import(${JSON.stringify(pathToFileURL(locators).href)});
+const compiler = await import(${JSON.stringify(pathToFileURL(join(compilerDir, 'apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs')).href)});
+const selection = ${locators ? `{ workspaceNames: (await import(${JSON.stringify(pathToFileURL(locators).href)}))
+  .BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES.map(name => name.slice('@happier-dev/'.length)) }` : '{ changedOnly: true }'};
 await withSourcePluginUiInputCache(${JSON.stringify(treesRoot)}, inputCacheDir =>
-  compiler.prepareSourceCliPluginUiArtifacts({ repoRoot: ${JSON.stringify(treeDir)},
-  workspaceNames: BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES.map(name => name.slice('@happier-dev/'.length)),
-  inputCacheDir }));`;
+  compiler.prepareSourceCliPluginUiArtifacts({ repoRoot: ${JSON.stringify(repoDir)}, ...selection, inputCacheDir }));`;
   const buildEnv = process.platform === 'linux' ? env : {
     // The compiler used 1.9 cores on average over 54 runs (2026-11-21).
     ...env, GOMAXPROCS: '3',
   };
-  const args = sourceBuildNodeArgs({ repoDir: treeDir, scriptPath: '--input-type=module', args: ['-e', code] });
-  await run(process.execPath, args, { cwd: treeDir, env: buildEnv, signal,
+  const args = sourceBuildNodeArgs({ repoDir: compilerDir, scriptPath: '--input-type=module', args: ['-e', code] });
+  await run(process.execPath, args, { cwd: compilerDir, env: buildEnv, signal,
     stdio: ['ignore', 'inherit', 'inherit'], captureFailureDiagnostic: true, terminateGroupOnExit: true });
 }
 

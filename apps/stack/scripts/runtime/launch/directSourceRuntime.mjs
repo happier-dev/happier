@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:f
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   IROH_NATIVE_ROOT, PROCESS_CUSTODY_ROOT, isDaemonNativeBuildInput, sourceRuntimeCargoTarget, sourceRuntimeIrohInputDigest,
@@ -123,11 +123,11 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
   }
   if (existsSync(join(repoDir, 'packages/plugins'))) {
     try {
-      const [{ prepareSourceCliPluginUiArtifacts }, { sourceRevisionTreesRoot, withSourcePluginUiInputCache }] = await Promise.all([
-        import('../../../../cli/scripts/prepareSourcePluginUiArtifacts.mjs'), import('../../build/source_revision_install.mjs'),
+      const [{ prepareSourceCliPluginUiInOwnProcess }, { sourceRevisionTreesRoot }] = await Promise.all([
+        import('../../build/source_revision_tree.mjs'), import('../../build/source_revision_install.mjs'),
       ]);
-      await withSourcePluginUiInputCache(sourceRevisionTreesRoot(stackBaseDir), inputCacheDir =>
-        prepareSourceCliPluginUiArtifacts({ repoRoot: repoDir, inputCacheDir, changedOnly: true }));
+      await prepareSourceCliPluginUiInOwnProcess({ repoDir, compilerDir: fileURLToPath(new URL('../../../../../', import.meta.url)),
+        treesRoot: sourceRevisionTreesRoot(stackBaseDir), env, signal });
     } catch (error) {
       // The publisher reports individual plugin failures. Its own failure is
       // optional too: a Computer still has to accept ordinary Sessions.

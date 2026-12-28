@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
 import fs, { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
@@ -258,12 +258,17 @@ test('direct daemon launch publishes screens, admits screen-only refreshes and s
       }
       return next(url, context);
     } });
-    const { resolveStackRuntimeLaunchContext } = await import(${JSON.stringify(new URL('./resolveStackRuntimeLaunchContext.mjs', import.meta.url).href)});
-    await resolveStackRuntimeLaunchContext({ env: ${JSON.stringify(env)}, purpose: 'daemon-start' });
+    const { prepareSourceCliPluginUiArtifacts } = await import(${JSON.stringify(new URL('../../../../cli/scripts/prepareSourcePluginUiArtifacts.mjs', import.meta.url).href)});
+    await prepareSourceCliPluginUiArtifacts({ repoRoot: ${JSON.stringify(fixture.root)}, changedOnly: true });
   `], { encoding: 'utf8' });
   assert.doesNotMatch(freshProcessStart(), /apps[/]ui[/]scripts[/].*PluginUiArtifacts/, 'an unchanged process loads neither compiler nor publisher');
   assert.equal((await stat(fixture.path(output))).ino, firstInode);
 
+  // The work of that process, called here so that its files and lines can be watched.
+  const { prepareSourceCliPluginUiArtifacts } = await import('../../../../cli/scripts/prepareSourcePluginUiArtifacts.mjs');
+  const { sourceRevisionTreesRoot, withSourcePluginUiInputCache } = await import('../../build/source_revision_install.mjs');
+  const prepare = () => withSourcePluginUiInputCache(sourceRevisionTreesRoot(stackBaseDir), inputCacheDir =>
+    prepareSourceCliPluginUiArtifacts({ repoRoot: fixture.root, inputCacheDir, changedOnly: true }));
   const visits = [];
   let duringCheck;
   const diagnostics = t.mock.method(console, 'error', (...args) => {
@@ -281,14 +286,14 @@ test('direct daemon launch publishes screens, admits screen-only refreshes and s
   };
 
   await touchSource();
-  await start();
+  await prepare();
   assert.deepEqual(visits.splice(0), [[1, 0, 1]], 'unchanged bytes with a newer ctime are checked once');
-  await start();
+  await prepare();
   assert.deepEqual(visits.splice(0), [], 'an accepted date-only change is remembered');
 
   await touchSource();
   duringCheck = () => writeFileSync(fixture.path(neighbor), 'export const label = "screen-second";');
-  await start();
+  await prepare();
   duringCheck = undefined;
   assert.deepEqual(visits.splice(0), [[1, 0, 1]]);
   const readPublishedFile = fs.readFile;
@@ -298,7 +303,7 @@ test('direct daemon launch publishes screens, admits screen-only refreshes and s
   });
   syncBuiltinESMExports();
   try {
-    await start();
+    await prepare();
   } finally {
     guard.mock.restore();
     syncBuiltinESMExports();
@@ -312,13 +317,32 @@ test('direct daemon launch publishes screens, admits screen-only refreshes and s
   assert.equal((await stat(fixture.path(otherOutput))).ino, otherInode);
   assert.match(await readFile(fixture.path(otherOutput), 'utf8'), /other-screen/);
 
+  // The Stack's supervisor runs for days. What it once loaded of Protocol must not judge today's manifests.
+  await write(neighbor, 'export const label = "screen-third";');
+  const oldSupervisor = spawnSync(process.execPath, [
+    '--conditions=happier-source', '--import', sourceLoader.href, '--input-type=module', '-e', `
+    import { registerHooks } from 'node:module';
+    registerHooks({ load(url, context, next) {
+      if (!/packages[/]protocol[/]src[/]plugins[/]manifest[/]v2[.]ts$/.test(url)) return next(url, context);
+      return { format: 'module', shortCircuit: true, source: 'export * from ' + JSON.stringify(url + '?current') + ';'
+        + 'const refuse = () => { throw new Error("refused by an old generation"); };'
+        + 'export const PluginManifestV2Schema = { parse: refuse, safeParse: refuse };' };
+    } });
+    const { resolveStackRuntimeLaunchContext } = await import(${JSON.stringify(new URL('./resolveStackRuntimeLaunchContext.mjs', import.meta.url).href)});
+    await resolveStackRuntimeLaunchContext({ env: ${JSON.stringify(env)}, purpose: 'daemon-start' });
+  `], { encoding: 'utf8' });
+  assert.equal(oldSupervisor.status, 0, oldSupervisor.stderr);
+  assert.doesNotMatch(oldSupervisor.stderr, /plugin_ui_artifact_invalid|old generation/);
+  assert.match(await readFile(fixture.path(output), 'utf8'), /screen-third/);
+
   await write(current, 'export function renderSurface() {');
   const beforeFailure = (await stat(record)).mtimeMs;
+  await prepare();
   const broken = await start();
   assert.equal(broken.cliLaunchSpec.entrypoint, fixture.path('apps/cli/src/index.ts'));
   assert.ok(diagnostics.mock.calls.some(call => call.arguments.join(' ').includes('happier.example')));
   assert.equal((await stat(record)).mtimeMs, beforeFailure, 'a failed plugin retains its previous check time');
-  assert.match(await readFile(fixture.path(output), 'utf8'), /screen-second/);
+  assert.match(await readFile(fixture.path(output), 'utf8'), /screen-third/);
 });
 
 test('a direct daemon prepares missing and stale native custody before launch', { skip: process.platform !== 'linux' }, async t => {
