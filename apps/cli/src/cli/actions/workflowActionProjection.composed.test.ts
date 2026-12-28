@@ -44,6 +44,29 @@ it('keeps project routing outside Action input across Workflow commands', () => 
   }
 });
 
+it('documents the selected Session Home and resolves the starter for that Home', async () => {
+  const command = findCompiledActionCliCommand(['workflow', 'starters', 'resolve']);
+  if (!command) throw new Error('Missing compiled Workflow starter resolve command');
+  const executor = createActionExecutor({});
+  const session = { sessionId: 'session-b', machineId: 'machine-b' };
+  const resolve = async (target: typeof session & { serverId?: string }) => {
+    const parsed = parseActionCliCommandInput(command, [...command.path, '--key', 'notify-when-session-blocked',
+      '--session-json', JSON.stringify(target)]);
+    if (!parsed.ok) throw new Error('Invalid Workflow starter CLI input');
+    const bound = composeActionCliInput({ parsed, canonicalSchema: command.spec.inputSchema,
+      callerSchema: command.callerSchema, context: { actionId: command.actionId, invocationId: 'cli-test' } });
+    if (!bound.ok) throw new Error('Invalid Workflow starter CLI binding');
+    return executor.execute(command.actionId, bound.input, { surface: 'cli', serverId: 'home-a' });
+  };
+
+  await expect(resolve(session)).resolves.toMatchObject({ ok: true, result: { status: 'requires_session' } });
+  await expect(resolve({ ...session, serverId: 'home-b' })).resolves.toMatchObject({ ok: true, result: {
+    status: 'ready', example: { trigger: { subject: { kind: 'session', serverId: 'home-b', sessionId: 'session-b' } } },
+  } });
+  expect(buildActionCliHelpModel(command).options.find(row => row.label.startsWith('--session-json'))?.description)
+    .toContain('serverId');
+});
+
 it('admits the exact saved Event selector from the friendly Workflow trigger list flags', async () => {
   const { findCompiledActionCliCommandAsync } = await import('./compiledCommands');
   const command = await findCompiledActionCliCommandAsync(['workflow', 'trigger', 'list']);

@@ -167,7 +167,7 @@ function createCoordinator(native: Awaited<ReturnType<typeof createPendingNative
     authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }) };
 }
 
-function createClassifierTransport(decision: 'answer' | 'abstain' | 'error' | 'timeout') {
+function createClassifierTransport(decision: 'answer' | 'empty_answer' | 'missing_answer' | 'abstain' | 'error' | 'timeout') {
   let localInputId = '';
   let sink: ExecutionRunWorkflowObservationSink | null = null;
   const observing = createDeferred<void>();
@@ -196,8 +196,11 @@ function createClassifierTransport(decision: 'answer' | 'abstain' | 'error' | 't
           intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, permissionMode: 'default', retentionPolicy: 'resumable',
           runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1,
           inputTurns: { occurrenceId: 'classifier-occurrence', last: { turnId: 'classifier-turn', inputIds: [localInputId],
-            state: 'completed', result: { kind: 'json', value: { decision, reason: 'Reviewed',
-              answers: [{ question: questionId, values: [yesId] }] } } } } } };
+            state: 'completed', result: { kind: 'json', value: {
+              decision: decision === 'abstain' ? 'abstain' : 'answer', reason: 'Reviewed',
+              ...(decision === 'answer' ? { answers: [{ question: questionId, values: [yesId] }] }
+                : decision === 'empty_answer' ? { answers: [] } : {}),
+            } } } } } };
       },
     }),
   });
@@ -209,7 +212,7 @@ function createClassifierTransport(decision: 'answer' | 'abstain' | 'error' | 't
 
 describe('D3 native request producer → Workflow → registered permission owner', () => {
   describe.each(['plain', 'e2ee'] as const)('%s stored Session content', mode => {
-  it.each(['answer', 'abstain', 'error', 'timeout'] as const)('keeps the native waiter and human fallback correct for %s', async decision => {
+  it.each(['answer', 'empty_answer', 'missing_answer', 'abstain', 'error', 'timeout'] as const)('keeps the native waiter and human fallback correct for %s', async decision => {
     const native = await createPendingNativeRequest('user_action', mode);
     try {
       const classifier = createClassifierTransport(decision);
@@ -226,7 +229,7 @@ describe('D3 native request producer → Workflow → registered permission owne
       if (decision === 'error') await expect(running).resolves.toMatchObject({ state: 'interrupted' });
       else await expect(running).resolves.toMatchObject(decision === 'answer' ? { state: 'succeeded' }
         : decision === 'abstain' ? { state: 'skipped', reason: 'abstain' }
-        : { state: 'interrupted', reason: 'workflow_step_timeout' });
+        : { state: 'interrupted', reason: decision === 'timeout' ? 'workflow_step_timeout' : 'invalid_result_contract' });
       if (decision !== 'answer') {
         expect(native.session.getAgentStateSnapshot()?.requests?.['native-request']).toBeDefined();
         expect(native.session.getAgentStateSnapshot()?.completedRequests?.['native-request']).toBeUndefined();

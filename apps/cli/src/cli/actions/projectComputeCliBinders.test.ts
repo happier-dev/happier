@@ -89,6 +89,15 @@ describe('Project compute CLI binders', () => {
     }
   });
 
+  it('binds accepted exit codes from the named Project script command', () => {
+    const argv = ['project', 'script', 'run', 'inspect', '--workspace-json', JSON.stringify(workspace)];
+    expect(composeCommand([...argv, '--success-exit-codes-json', '[0, 1]'])).toMatchObject({
+      ok: true, input: { selection: { kind: 'named', name: 'inspect' }, successExitCodes: [0, 1] },
+    });
+    expect(composeCommand([...argv, '--success-exit-codes-json', '[256]'])).toMatchObject({ ok: false });
+    expect(composeCommand(argv)).not.toHaveProperty('input.successExitCodes');
+  });
+
   it('preserves backwards-compatible `--selection-json` and `--choice-json` flags on projects.script.run and rejects duplicates', () => {
     const legacy = composeCommand([
       'project', 'script', 'run',

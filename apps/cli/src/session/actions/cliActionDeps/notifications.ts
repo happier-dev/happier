@@ -258,7 +258,7 @@ function createCliNotificationActionDepsForHost(
         filename: attachment.filename, mime: attachment.mime, bytes: decodeBase64(attachment.bytesBase64),
       }));
       const channels = input.channelDestinations?.map(selection => selection.channelId) ?? input.channels;
-      let missingDestination = false;
+      const suppressed: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const notReached: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const reached: NonNullable<NotificationsNotifyMeResultV1['reached']> = [];
       const counts = await dispatchActivityNotificationAsync({
@@ -270,9 +270,7 @@ function createCliNotificationActionDepsForHost(
         ...(params.resolvePluginNotifications ? { pluginNotifications: params.resolvePluginNotifications() } : {}),
         ...(channels ? { channels } : {}),
         ...(input.channelDestinations ? { channelDestinations: input.channelDestinations } : {}),
-        onChannelSuppressed: (_channelId, reason) => {
-          if (reason === 'destination_required') missingDestination = true;
-        },
+        onChannelSuppressed: (channelId, reason) => { suppressed.push({ channelId, reason }); },
         onChannelNotReached: (channelId, reason) => { notReached.push({ channelId, reason }); },
         onDestinationReached: destination => { reached.push(destination); },
         event: { topic: 'notify_me', message: input.message,
@@ -282,9 +280,12 @@ function createCliNotificationActionDepsForHost(
           ...(input.open ? { open: input.open } : {}),
           ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
       });
+      const unavailable = counts.deliveredChannels === 0 && (counts.attemptedChannels > 0 || notReached.length > 0
+        || (channels?.length && suppressed.some(channel => channel.reason === 'destination_required')));
+      if (counts.deliveredChannels === 0) notReached.push(...suppressed);
       const delivery = { ...counts, ...(notReached.length > 0 ? { notReached } : {}),
         ...(channels && reached.length > 0 ? { reached } : {}) };
-      if (delivery.deliveredChannels === 0 && (delivery.attemptedChannels > 0 || notReached.length > 0 || (channels?.length && missingDestination))) {
+      if (unavailable) {
         return { ok: false, errorCode: 'notification_delivery_unavailable',
           error: 'No notification destination confirmed delivery. Check your notification destinations and their configuration.',
           details: delivery };

@@ -188,6 +188,12 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
           type: 'object',
           required: ['decision', 'reason'],
           additionalProperties: false,
+          // An affirmative result must supply a nonempty answer list.
+          not: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { decision: { const: 'answer' }, reason: {}, answers: { type: 'array', maxItems: 0 } },
+          },
           properties: {
             decision: { type: 'string', enum: ['answer', 'abstain'] },
             reason: { type: 'string' },
@@ -219,11 +225,6 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
         summary: result('triage', ['reason'], { kind: 'outer', levels: 1 }),
       }],
       otherwise: [{
-        kind: 'finish', id: 'finish-no-answer', name: 'Abstained for human decision', outcome: 'abstain',
-        onlyWhen: { kind: 'not', condition: {
-          kind: 'exists', value: result('triage', ['answers', 0], { kind: 'outer', levels: 1 }),
-        } },
-      }, {
         kind: 'action', id: 'submit-answer', name: 'Answer within approval profile bounds', actionId: 'session.user_action.answer',
         input: {
           sessionId: input('sourceSessionId'),

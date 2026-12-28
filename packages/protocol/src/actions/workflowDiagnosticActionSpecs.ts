@@ -72,7 +72,7 @@ export const WORKFLOW_DIAGNOSTIC_ACTION_SPECS: readonly WorkflowDiagnosticAction
   inputSchema: WorkflowStartersResolveInputV1Schema, outputSchema: WorkflowStartersResolveResultV1Schema,
   inputHints: { description: 'Preview an unsaved Workflow starter with the chosen Session and time zone.', fields: [{ path: 'key', title: 'Starter key', widget: 'text', required: true },
     { path: 'session', title: 'Selected Session and Machine', widget: 'json',
-      description: 'For a Session-bound starter supply {sessionId, machineId} for the selected Session. Use its actual Happier Machine id, or the exact id from machines.list; host names, dev-target names and server profile ids are not Machine ids. Omit session for templates that do not require a Session.' },
+      description: 'For a Session-bound starter supply {sessionId, machineId} for the selected Session. Session lifecycle starters also require serverId, the portable Home id of that Session. Use the actual Happier Machine id for machineId (for example, from machines.list). Omit session for templates that do not require a Session.' },
     { path: 'timezone', title: 'Timezone', widget: 'text' }] },
   cli: { commands: [{ path: ['workflow', 'starters', 'resolve'], visibility: 'canonical' }] },
 }] as const satisfies readonly PreNormalizedActionSpec[]);

@@ -198,6 +198,7 @@ const ProjectScriptRunCliInputV1Schema = lazyZodSchema(() => z.strictObject({
   wait: z.optional(z.boolean()),
   expectedEffectDigest: z.optional(nonempty),
   memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
+  successExitCodes: z.optional(CommandSuccessExitCodesV1Schema),
 }).check(
   z.refine(input => input.name === undefined || input.selection === undefined, {
     path: ['selection'], message: 'Provide either a script <name> or --selection-json, not both.',
@@ -231,6 +232,7 @@ function bindProjectScriptRunCliInput(raw: unknown): Record<string, unknown> {
   else if (typeof input.pool === 'string') result.choice = { kind: 'workers', destination: { kind: 'pool', poolId: input.pool, selection: 'automatic' } };
   if (input.expectedEffectDigest !== undefined) result.expectedEffectDigest = input.expectedEffectDigest;
   if (input.memoryDemand !== undefined) result.memoryDemand = input.memoryDemand;
+  if (input.successExitCodes !== undefined) result.successExitCodes = input.successExitCodes;
   return result;
 }
 function bindProjectComputeExecCliInput(raw: unknown, context: ActionCliBindContext): Record<string, unknown> {
@@ -484,6 +486,7 @@ function row<const Id extends ProjectActionIdV1>(id: Id) {
               { path: 'choice', title: 'Execution placement', widget: 'json' },
               { path: 'expectedEffectDigest', title: 'Reviewed Script effect', widget: 'text' },
               { path: 'memoryDemand', title: 'Memory demand', widget: 'json' },
+              { path: 'successExitCodes', title: 'Accepted exit codes', widget: 'json' },
             ],
           },
           commands: [{ path: ['project', 'script', 'run'], positionals: ['name'], visibility: 'canonical' as const }],

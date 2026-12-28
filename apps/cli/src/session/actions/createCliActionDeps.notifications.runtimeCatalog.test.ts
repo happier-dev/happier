@@ -6,11 +6,14 @@ import {
   createActionExecutor, createWorkflowAccountRunActionOwner,
   normalizeActionsSettingsV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1, validateWorkflowDefinition,
-  FeaturesResponseSchema, type ActionExecutorDeps,
+  FeaturesResponseSchema, getWorkflowStarterExamplesV1, type ActionExecutorDeps,
 } from '@happier-dev/protocol';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
 import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createStablePluginNotificationsOwner } from '@/plugins/runtime/invocation/services/notifications';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 
 const boundary = vi.hoisted(() => ({ send: vi.fn(), get: vi.fn(), request: vi.fn() }));
@@ -687,6 +690,108 @@ describe('CLI Notify me host composition', () => {
       externalActionTarget: { kind: 'machine', machineId: 'another-machine' } }))
       .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     expect(boundary.send).toHaveBeenCalledTimes(1);
+  });
+
+  const missingPluginDestination = () => createStablePluginNotificationsOwner({
+    categories: [],
+    channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.delivery',
+      definition: { id: 'alerts', kind: 'plugin', title: 'Alerts', configurable: true, defaultEnabled: true,
+        metadata: { destinationSetup: { pluginId: 'acme.delivery', localId: 'setup' } } } }],
+    activateChannel: async () => { throw new Error('Cannot send without a destination'); },
+    readChannel: () => null,
+  });
+
+  it('keeps blocked-Session Runs successful without a destination and during quiet hours', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 0, 1, 1, 30));
+    try {
+      const settings = accountSettingsParse({ attentionDeliveryPolicyV1: {
+        v: 1, quietHours: { enabled: true, timezone: 'UTC', windows: [{ startLocalTime: '00:00', endLocalTime: '01:00' }] },
+        events: { notify_me: { quietHoursBehavior: 'suppress' } },
+      } });
+      const pluginNotifications = missingPluginDestination();
+      const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'notify-when-session-blocked')!;
+      const definition = validateWorkflowDefinition(starter.definition).normalizedDefinition!;
+      const authorization = { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } as const;
+      const origin = { kind: 'direct', originSessionId: 'session-1' } as const;
+      const executionTarget = { kind: 'session' } as const;
+      const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+      const run = (runId: string, deliverySettings = settings) => {
+        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account', runId },
+          acceptedSnapshot: { definition, authoredDefinition: definition, startedBy: 'user',
+            materializedLeaves: [], frozenChildren: {}, metadata: null, workDepth: 0,
+            source: { kind: 'saved', definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: null },
+            inputs: {}, machineId: workspace.machineId, executionTarget,
+            workspaceTarget: { project: workspace }, origin, authorization },
+        }));
+        const runOwner = createWorkflowAccountRunActionOwner({
+          resolveAccountId: async () => 'account',
+          storage: createWorkflowRunStorageTestkit({ accountId: 'account', runId, machineId: workspace.machineId, origin, acceptedEnvelope }),
+          definitions: { get: async () => { throw new Error('Unexpected definition read'); } },
+          resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+          normalizeAbsolutePath: directory => directory.startsWith('/') ? directory : null,
+          randomBytes: () => { throw new Error('Unexpected key generation'); },
+        });
+        const executor = createActionExecutor(createCliActionDeps({
+          ...hostParams(deliverySettings, async args => {
+            if (args.actionId !== 'workflow.run.get') throw new Error('Unexpected Workflow operation');
+            try { return await runOwner.execute(args); }
+            catch (error) { return normalizeWorkflowActionThrownError(error); }
+          }),
+          resolvePluginNotifications: () => pluginNotifications,
+        }));
+        return createTestWorkflowCoordinator({
+          store: createInMemoryWorkflowCoordinatorStore(),
+          executeStep: async () => { throw new Error('Unexpected agent step'); },
+          resolveWorkspace: async () => ({ ok: true, workspace }),
+          action: { executor, buildContext: async execution => buildWorkflowActionContext(execution),
+            observeRun: async () => { throw new Error('Unexpected child Run'); } },
+        }).run({ runId, definition, inputs: {}, executionTarget, origin, authorization });
+      };
+
+      const noDestination = await run('2ea24cbe-24ac-4ae3-a9c0-276881f41631', accountSettingsParse({
+        attentionDeliveryPolicyV1: { v: 1, channels: { expo_push: { enabled: false } } },
+      }));
+      expect(boundary.send).not.toHaveBeenCalled();
+      expect(noDestination).toMatchObject({ state: 'succeeded', finalOutput: { attemptedChannels: 0, deliveredChannels: 0,
+        notReached: expect.arrayContaining([{ channelId: 'acme.delivery/alerts', reason: 'destination_required' }]),
+      } });
+      const activeSettings = getActiveAccountSettingsSnapshot()!;
+      setActiveAccountSettingsSnapshot({ ...activeSettings, settings, settingsVersion: activeSettings.settingsVersion + 1 });
+      clock.mockReturnValue(Date.UTC(2026, 0, 1, 0, 30));
+      const suppressed = await run('114abf13-ccf1-4101-9c23-1d095d89c459');
+      expect(boundary.send).not.toHaveBeenCalled();
+      clock.mockReturnValue(Date.UTC(2026, 0, 1, 1, 30));
+      await expect(run('e1723d04-db71-4272-98c4-f287ff580e68')).resolves.toMatchObject({
+        state: 'succeeded', finalOutput: { attemptedChannels: 1, deliveredChannels: 1 },
+      });
+      expect(boundary.send).toHaveBeenCalledTimes(1);
+      expect(suppressed).toMatchObject({ state: 'succeeded', finalOutput: { attemptedChannels: 0, deliveredChannels: 0,
+        notReached: expect.arrayContaining([
+          { channelId: 'builtin:expo_push', reason: 'quiet_hours' },
+          { channelId: 'acme.delivery/alerts', reason: 'quiet_hours' },
+        ]),
+      } });
+    } finally { clock.mockRestore(); }
+  });
+
+  it('reports an unconfigured default channel and fails when that channel is selected', async () => {
+    const executor = createActionExecutor(createCliActionDeps({
+      ...hostParams(accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1, channels: { expo_push: { enabled: false } } } })),
+      resolvePluginNotifications: missingPluginDestination,
+    }));
+    await expect(executor.execute('notifications.notify_me', { message: 'ready' },
+      { surface: 'agent', actionRequestId: 'notification-without-destination' })).resolves.toMatchObject({
+      ok: true, result: { attemptedChannels: 0, deliveredChannels: 0,
+        notReached: expect.arrayContaining([{ channelId: 'acme.delivery/alerts', reason: 'destination_required' }]),
+      },
+    });
+    await expect(executor.execute('notifications.notify_me', { message: 'ready', channels: ['acme.delivery/alerts'] },
+      { surface: 'agent', actionRequestId: 'notification-with-explicit-channel' })).resolves.toMatchObject({
+      ok: false, errorCode: 'notification_delivery_unavailable',
+      details: { notReached: expect.arrayContaining([{ channelId: 'acme.delivery/alerts', reason: 'destination_required' }]) },
+    });
+    expect(boundary.send).not.toHaveBeenCalled();
   });
 
   it('lists configured channels and names a channel removed since authoring as not reached', async () => {
