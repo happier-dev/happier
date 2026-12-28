@@ -60,7 +60,7 @@ function removePlainSignature(text: string) {
 
 function shapePlain(text: string, options: EmailContentOptions, forwarded: boolean) {
   const normalized = text.replace(/\r\n?/g, '\n');
-  const marker = forwardMarker.exec(normalized);
+  const marker = forwarded ? forwardMarker.exec(normalized) : null;
   const lines = normalized.split('\n');
   const outlookIndex = forwarded ? outlookHeaderIndex(lines) : -1;
   const forwardStart = marker?.index ?? (outlookIndex < 0 ? null : lines.slice(0, outlookIndex).join('\n').length + (outlookIndex > 0 ? 1 : 0));
@@ -145,9 +145,17 @@ function markdownFromHtml(html: string) {
   return converter.turndown(html);
 }
 
-export function shapeEmailBody(body: { html: string | null; text: string; subject: string }, options: EmailContentOptions) {
+function hasPlainForwardMarker(text: string) {
+  const marker = forwardMarker.exec(text);
+  if (!marker) return false;
+  const beforeMarker = text.slice(0, marker.index).split(/\r\n?|\n/);
+  return !beforeMarker.some((line) => /^\s*>/.test(line) || replyLine.test(line)) && outlookHeaderIndex(beforeMarker) < 0;
+}
+
+export function shapeEmailBody(body: { html: string | null; text: string; subject: string; isReply: boolean }, options: EmailContentOptions) {
+  const explicitForward = forwardedSubject.test(body.subject);
   if (body.html === null) {
-    const forwarded = forwardedSubject.test(body.subject) || forwardMarker.test(body.text);
+    const forwarded = explicitForward || (!body.isReply && hasPlainForwardMarker(body.text));
     return { text: shapePlain(body.text, options, forwarded), forwarded, signatureOnlyCids: new Set<string>() };
   }
 
@@ -187,11 +195,16 @@ export function shapeEmailBody(body: { html: string | null; text: string; subjec
     if (width !== null && height !== null && width <= 1 && height <= 1) image.remove();
   });
 
-  const forwarded = forwardedSubject.test(body.subject) || forwardMarker.test($.root().text());
+  let forwarded = explicitForward;
+  if (!forwarded && !body.isReply && forwardMarker.test($.root().text())) {
+    const candidate = $('body').clone();
+    candidate.find('blockquote').remove();
+    forwarded = forwardMarker.test(candidate.text());
+  }
   if (forwarded) {
     $(historySelector).each((_index, element) => {
       const quote = $(element);
-      if (forwardedSubject.test(body.subject) || forwardMarker.test(quote.text())) {
+      if (explicitForward || forwardMarker.test(quote.text())) {
         quote.attr('data-email-forwarded', 'true');
         if (quote.is('#divRplyFwdMsg, #appendonsend')) quote.nextAll().attr('data-email-forwarded', 'true');
       }

@@ -144,7 +144,12 @@ async function shapeEmailParts(parsed: Awaited<ReturnType<typeof readEmailParts>
     ...options,
     knownThread: typeof options.knownThread === 'function' ? options.knownThread(identity) : options.knownThread,
   };
-  const shaped = shapeEmailBody({ html: typeof mail.html === 'string' ? mail.html : null, text: mail.text ?? '', subject: mail.subject ?? '' }, contentOptions);
+  const shaped = shapeEmailBody({
+    html: typeof mail.html === 'string' ? mail.html : null,
+    text: mail.text ?? '',
+    subject: mail.subject ?? '',
+    isReply: identity.inReplyTo !== null || identity.references.length > 0,
+  }, contentOptions);
   const attachments: ParsedEmail['attachments'] = [];
   let text = shaped.text;
   let forwarded = shaped.forwarded;

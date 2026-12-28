@@ -182,7 +182,8 @@ There are three content options on the connection:
 | `stripSignatures` | Defaults to `true`; removes detected signatures and images used only in them. Real attachments remain. |
 | `bodyFormat` | `markdown` (default) preserves links, lists and tables; `text` supplies plain text. |
 
-Forwards retain their discussion and carry forwarded provenance. Raw HTML does
+Forwards retain their discussion and carry forwarded provenance. A reply
+quoting an earlier forward follows the quoted-history setting. Raw HTML does
 not become Agent input: hidden content, scripts, styles and tracking pixels are
 removed during shaping. A forwarded `.eml` contributes its discussion inline
 and exposes its files; calendar invites are attachments.

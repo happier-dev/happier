@@ -4,6 +4,7 @@ import { marked } from 'marked';
 import { describe, expect, it } from 'vitest';
 import { readConversationAttachmentIdV1 } from '@happier-dev/channels-protocol/v1';
 
+import { projectEmailObservation } from './observation.js';
 import { emailThreadKey, parseEmail } from './parse.js';
 
 function message(body: string, headers = 'Content-Type: text/plain; charset=utf-8', subject = 'Question') {
@@ -89,6 +90,33 @@ describe('parseEmail content at the raw MIME boundary', () => {
     expect((await parseEmail(own)).text).toBe('NEW');
     const quoted = message('> OLD \n> -- \n> SIGNATURE\nANSWER', 'Content-Type: text/plain; format=flowed');
     expect((await parseEmail(quoted, { quotedHistory: 'never', stripSignatures: false })).text).toBe('> OLD\n> --\n> SIGNATURE\nANSWER');
+  });
+
+  it.each([
+    ['text/plain', 'New answer\nOn Monday Alice wrote:\n> ---------- Forwarded message ---------\n> Earlier lead', ''],
+    ['text/html', '<p>New answer</p><div class="gmail_quote">On Monday Alice wrote:<blockquote>---------- Forwarded message ---------<p>Earlier lead</p></blockquote></div>', ''],
+    ['text/html', '<p>New answer</p><div id="divRplyFwdMsg">From: Alice<br>Sent: Monday</div><div>---------- Forwarded message ---------<p>Earlier lead</p></div>', 'In-Reply-To: <earlier@example.test>\r\n'],
+  ])('projects only the new %s answer when the earlier message was a forward (%s)', async (mediaType, body, threadHeader) => {
+    const raw = message(body, `${threadHeader}Content-Type: ${mediaType}; charset=utf-8`, 'Re: Fwd: Lead');
+    for (const quotedHistory of ['always', 'never'] as const) {
+      const mail = await parseEmail(raw, { quotedHistory });
+      const { entry } = projectEmailObservation({ mail, mailbox: 'team@example.test',
+        trust: { trusted: true, markersMissing: false }, receivedAtMs: 1,
+        fallbackMessageId: 'unused', transport: { kind: 'poll' } });
+      expect(entry.observation).toMatchObject({
+        kind: 'fullText', observation: { message: { contentProvenance: 'original' } },
+      });
+      if (quotedHistory === 'always') expect(mail.text).toBe('New answer');
+      else expect(mail.text).toContain('Earlier lead');
+    }
+  });
+
+  it('retains a deliberate HTML forward whose subject was edited', async () => {
+    const raw = message('<p>Please intake</p><div class="gmail_quote">---------- Forwarded message ---------<p>LEAD</p><blockquote>EARLIER LEAD</blockquote></div>',
+      'Content-Type: text/html; charset=utf-8');
+    const parsed = await parseEmail(raw, { quotedHistory: 'always' });
+    expect(parsed.forwarded).toBe(true);
+    expect(parsed.text).toContain('EARLIER LEAD');
   });
 
   it('retains forwarded discussion and its signature under aggressive history stripping', async () => {
