@@ -15,7 +15,8 @@ import { readManagedBootstrapReasonV1, isManagedHomeOwnedControlV1, type Managed
 import { readManagedAcquireSessionStartV1, type ManagedAcquireStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { SessionAgentUpdateNoticeV1, SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { approveManagedMachineEnrollment } from '@happier-dev/protocol/machines/managed/installationResponse';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -534,6 +535,25 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
                 if (outcome.kind === 'failed') {
                     const code = homeDomainFailureCode(outcome.failure);
                     const failure = result.ok ? undefined : result;
+                    if (actionId === 'machines.managed.acquire' && acquisition.selection.kind === 'one-off'
+                        && controller && !input.agentStart && !input.acquireOnly && current()
+                        && isActionOutcomeUnknownErrorCodeV1(code)) {
+                        const { machineId } = controller;
+                        const { requestId } = acquisition;
+                        // Recover the existing receipt. A missing read leaves the original failure in place.
+                        const lookup = await execute(ACTION_OPERATION_LIST_ACTION_ID_V1, {
+                            serverId: input.scope.serverId, machineId, requestIdentity: { actionId, requestId },
+                        }, context).catch(() => null);
+                        const page = lookup?.ok ? ActionOperationListV1ResponseSchema.safeParse(lookup.result) : null;
+                        const operation = page?.success ? page.data.items.find(item =>
+                            item.actionId === actionId && item.requestId === requestId
+                            && item.scope.accountId === input.scope.accountId && item.scope.machineId === machineId) : undefined;
+                        if (current() && operation?.domainRef?.kind === 'managedMachine') {
+                            return { kind: 'accepted' as const, value: {
+                                managedId: operation.domainRef.id, operation: { operationId: operation.operationId },
+                            } };
+                        }
+                    }
                     return { kind: 'failed' as const, code, failure, diagnosticDetail: describeManagedActionFailureDiagnostic(code,
                         failure?.details, failure?.requestId ?? acquisition.requestId, failure?.failureCause) };
                 }

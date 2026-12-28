@@ -465,7 +465,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         'machines.setup.adminAccess.set': ['ui'], 'machines.agentIsolation.set': ['ui'],
         'machines.managed.acquire': ['ui', 'agent'],
         'machines.managed.bootstrap.respond': ['ui'], 'machines.managed.cancel': ['ui'],
-        'machines.managed.get': ['ui'], 'action.operations.get': ['ui'], 'action.operations.cancel': ['ui'],
+        'machines.managed.get': ['ui'], 'action.operations.get': ['ui'], 'action.operations.list': ['ui'], 'action.operations.cancel': ['ui'],
         // The Agent-policy case permits the compute recipe's ordinary role seed.
         'machines.roles.set': ['agent'],
     }, actions: Object.fromEntries(['machines.managed.references.get', 'machines.setup.apply', 'machines.managed.setup.skip']
@@ -553,7 +553,8 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                         };
                     }
                 }
-                return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+                return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown',
+                    failureCause: { phase: 'external_action.http.execute', errorClass: 'TypeError', errorCode: null, httpStatus: null } };
             }
             if (request.actionId === 'machines.managed.get') {
                 if ('creationRequestId' in request.input) {
@@ -657,6 +658,18 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         },
         actionOperationAction: async request => {
             actions.push(request);
+            if (request.actionId === 'action.operations.list') {
+                expect(request.input).toMatchObject({
+                    serverId: 'server', machineId: 'controller',
+                    requestIdentity: { actionId: 'machines.managed.acquire', requestId: acceptedAcquireRequestId },
+                });
+                return { nextCursor: null, items: input.losesAcquireResponse === 'accepted' ? [{
+                    version: 1, operationId: 'install', revision: 1, actionId: 'machines.managed.acquire',
+                    requestId: acceptedAcquireRequestId, state: 'running', scope: { accountId: 'account', machineId: 'controller' },
+                    title: 'Install', createdAt: 1, startedAt: 1, cancellation: 'supported',
+                    domainRef: { kind: 'managedMachine', id: machine.id },
+                }] : [] };
+            }
             if ('operationId' in request.input && request.input.operationId === 'delete') {
                 expect(request.input).toMatchObject({ waitForTerminal: true });
                 const ends = firstDeleteEnds;
@@ -840,6 +853,23 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
 }
 
 describe('ordinary managed creation continuation', () => {
+    it('continues Start before Send after losing the accepted response without another acquire', async () => {
+        const boundary = transport({ losesAcquireResponse: 'accepted' });
+        expect(await boundary.run()).toMatchObject({ kind: 'enrolled', machine: { id: 'paid', enrolledMachineId: 'guest' } });
+        expect(boundary.getAcquisition()).toMatchObject({ requestId: initial.requestId, managedId: 'paid', operation: { operationId: 'install' } });
+        expect(boundary.actions.map(value => value.actionId)).toEqual([
+            'machines.managed.acquire', 'action.operations.list', 'action.operations.get', 'machines.managed.get',
+        ]);
+    });
+
+    it('keeps the original transport failure when the controller has no matching acquire', async () => {
+        const boundary = transport({ losesAcquireResponse: 'absent' });
+        expect(await boundary.run()).toMatchObject({ kind: 'failed', code: 'outcome_unknown',
+            failureCause: { phase: 'external_action.http.execute', errorClass: 'TypeError' } });
+        expect(boundary.getAcquisition()).toEqual(initial);
+        expect(boundary.actions.map(value => value.actionId)).toEqual(['machines.managed.acquire', 'action.operations.list']);
+    });
+
     it.each(['machines.managed.acquire', 'machines.managed.get'])('retains the typed owner cause from %s in creation progress', async actionId => {
         const failureCause = { phase: actionId, errorClass: 'ManagedMachineControllerError' as const,
             errorCode: 'credential_scope_denied', httpStatus: null };
