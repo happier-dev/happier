@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ImageAnnotationSource } from '@/components/ui/media/annotation/types';
 
 import type { RecordingAuthoring } from './useRecordingAuthoring';
@@ -19,7 +20,8 @@ export function RecordingFrameSessionLeaf(props: Readonly<{
     onCommitError: (failed: boolean) => void;
     onToolChosen: () => void;
 }>) {
-    const { onCommitError, onSession, onToolChosen, previous } = props;
+    const { onCommitError, onSession, previous } = props;
+    const onToolChosen = useEventCallback(props.onToolChosen);
     const handle = useRecordingFrameAnnotator({
         authoring: props.authoring,
         sourceTimeMs: props.sourceTimeMs,

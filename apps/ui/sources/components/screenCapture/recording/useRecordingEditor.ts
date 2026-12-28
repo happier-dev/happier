@@ -20,7 +20,7 @@ import { useRecordingAuthoring, type RecordingAuthoring, type RecordingAuthoring
 
 /** How the editor reaches the movie: the mounted player, and one finite decoder for frames it must not disturb. */
 export type RecordingMediaAccess = Readonly<{
-    renderPlayer: (onControls: (controls: MediaPlayerVideoControls | null) => void) => React.ReactNode;
+    renderPlayer: (onControls: (controls: MediaPlayerVideoControls | null) => void, initialTimeSeconds: number) => React.ReactNode;
     withFrames: <Result>(operation: (controls: MediaPlayerVideoControls) => Promise<Result>, signal?: AbortSignal) => Promise<Result>;
 }>;
 
@@ -219,6 +219,7 @@ export function useRecordingEditor(input: Readonly<{
         retry,
         authoring,
         clock,
+        initialTimeMs: firstFrameTime.current,
         playing,
         togglePlaying,
         scrub,

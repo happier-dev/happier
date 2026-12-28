@@ -9,9 +9,10 @@ import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { NativeCaptureResult } from '@/desktop/capture/nativeCapture';
 import { useRecordingMedia } from './useRecordingMedia';
 import { useRecordingEditor } from './useRecordingEditor';
+import { useRecordingSurface } from './useRecordingSurface';
 import { createRecordingDocument, reduceRecordingDocument } from './recordingDocument';
 
-const boundary = vi.hoisted(() => ({ read: vi.fn() }));
+const boundary = vi.hoisted(() => ({ read: vi.fn(), playTimes: [] as number[] }));
 vi.mock('@/desktop/capture/nativeCapture', () => ({ readCaptureSource: boundary.read }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -20,7 +21,7 @@ vi.mock('expo-video', async () => {
     const React = await import('react');
     return {
         useVideoPlayer: (uri: string) => React.useMemo(() => ({ status: 'readyToPlay', uri,
-            play() {}, pause() {}, addListener: () => ({ remove() {} }), currentTime: 0,
+            play() { boundary.playTimes.push(this.currentTime); }, pause() {}, addListener: () => ({ remove() {} }), currentTime: 0,
         }), [uri]),
         VideoView: React.forwardRef((props: Record<string, unknown>, ref) => {
             const video = React.useMemo(() => document.createElement('video'), []);
@@ -30,6 +31,7 @@ vi.mock('expo-video', async () => {
     };
 });
 beforeEach(() => {
+    boundary.playTimes.length = 0;
     vi.stubGlobal('URL', class extends URL {
         static createObjectURL = vi.fn<typeof URL.createObjectURL>();
         static revokeObjectURL = vi.fn();
@@ -39,6 +41,7 @@ afterEach(async () => { await standardCleanup(); vi.restoreAllMocks(); vi.unstub
 
 describe('recording media source', () => {
     it.each([
+        { position: 'saved trim', startMs: 2000, hidden: false },
         { position: 'beyond EOF', startMs: 4071, hidden: false },
         { position: 'held final sample', startMs: 2990, hidden: false },
         { position: 'hidden held final sample', startMs: 2990, hidden: true },
@@ -104,7 +107,8 @@ describe('recording media source', () => {
         let editor: ReturnType<typeof useRecordingEditor> | undefined;
         function Loaded({ media }: { media: NonNullable<ReturnType<typeof useRecordingMedia>['media']> }) {
             editor = useRecordingEditor({ document: documentState, commitDocument: commit, media, scale: 1 });
-            return editor.frameSource ? media.renderPlayer(editor.setControls) : null;
+            const surface = useRecordingSurface(editor, { media, aspectRatio: 4 / 3, appName: null, agentName: null, byteSize: 400 });
+            return editor.frameSource ? <>{surface.renderPicture()}{surface.frameSession}</> : null;
         }
         function Capture() {
             source = useRecordingMedia(capture, null);
@@ -131,6 +135,21 @@ describe('recording media source', () => {
             expect(editor!.effective).toEqual(documentState);
             expect(commit).not.toHaveBeenCalled();
             expect(boundary.read).toHaveBeenCalledTimes(2);
+            if (startMs === 2000) {
+                expect(editor!.frame?.sourceTimeMs).toBe(startMs);
+                const playbackFrames: FrameRequestCallback[] = [];
+                vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { playbackFrames.push(callback); return playbackFrames.length; });
+                await act(async () => { editor!.togglePlaying(); });
+                expect(boundary.playTimes).toEqual([2]);
+                await act(async () => { playbackFrames.shift()?.(16); });
+                expect(editor!.clock.read()).toBe(2000);
+                await act(async () => { editor!.togglePlaying(); });
+                vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { queueMicrotask(() => callback(0)); return 1; });
+                await act(async () => { editor!.seek(2500); });
+                vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { playbackFrames.push(callback); return playbackFrames.length; });
+                await act(async () => { editor!.togglePlaying(); });
+                expect(boundary.playTimes).toEqual([2, 2.5]);
+            }
         } finally { await rm(folder, { recursive: true, force: true }); }
     });
 

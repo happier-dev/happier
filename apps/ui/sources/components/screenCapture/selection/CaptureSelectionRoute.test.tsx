@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { createDeferred } from '@/dev/testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -103,6 +104,53 @@ it('switches through the native operation and paints the pushed mode on every di
     expect(selectedMode(first, 'recording')).toBe(true);
     expect(selectedMode(second, 'recording')).toBe(true);
     expect(invoke.mock.calls.filter(([command]) => command === 'desktop_capture_selection_facts')).toHaveLength(2);
+});
+
+it.each(['window', 'region'] as const)('rearms a %s after a refused commit and ignores a replaced operation', async (kind) => {
+    const terminal = { windowId: 2, processId: 9, frame: { x: 700, y: 70, width: 700, height: 600 },
+        appName: 'Terminal', title: null, zOrder: 0 };
+    const first = createDeferred<void>();
+    const stale = createDeferred<void>();
+    const current = createDeferred<void>();
+    const commits = [first, stale, current];
+    let index = 0;
+    const invoke = vi.fn(async (command: string) => {
+        if (command === 'desktop_capture_read_state') return selecting;
+        if (command === 'desktop_capture_selection_facts') return { display: display(1), windows: [terminal] };
+        if (command === 'desktop_capture_shortcuts') return { bindings: [] };
+        if (command === 'desktop_capture_hit_test') return null;
+        if (command === 'desktop_capture_commit') return commits[index++]!.promise;
+        if (command === 'desktop_capture_cancel') return { status: 'cancelled' };
+        return true;
+    });
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+    host.displayId = '1';
+    const screen = await renderScreen(<CaptureSelectionRoute />);
+    screens.push(screen);
+    await flushHookEffects();
+    const layer = () => screen.findHostByTestId('capture-selection-layer')!;
+    const press = async (...keys: string[]) => {
+        for (const key of keys) await act(async () => { layer().props.onKeyDown(new KeyboardEvent('keydown', { key })); });
+    };
+    const choose = () => kind === 'window' ? press('Tab', 'Enter') : press('r', 'Enter', 'ArrowRight', 'ArrowDown', 'Enter');
+    const cancel = async () => { await act(async () => { layer().props.onContextMenu(new MouseEvent('contextmenu')); }); };
+    await choose();
+    expect(index).toBe(1);
+    await act(async () => { first.reject('file_io'); });
+    expect(screen.tree.root.findAllByProps({ role: 'alert' }).length).toBeGreaterThan(0);
+    await choose();
+    expect(index).toBe(2);
+
+    await act(async () => { for (const listener of host.listeners) listener({ payload: { ...selecting, operationRef: 8 } }); });
+    await choose();
+    expect(index).toBe(3);
+    await act(async () => { stale.reject('file_io'); });
+    expect(screen.tree.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+    await cancel();
+    expect(invoke.mock.calls.filter(([command]) => command === 'desktop_capture_cancel')).toHaveLength(0);
+    await act(async () => { current.reject('file_io'); });
+    await cancel();
+    expect(invoke.mock.calls.filter(([command]) => command === 'desktop_capture_cancel')).toHaveLength(1);
 });
 
 it('starts under a stationary native pointer and shows the active rebound chord', async () => {

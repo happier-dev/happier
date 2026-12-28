@@ -19,7 +19,7 @@ export type CapturePillState = (
     | Readonly<{ kind: 'started' }>
     | Readonly<{ kind: 'sent'; session: string; detail: string }>
     | Readonly<{ kind: 'added'; session: string; imageNumber: number }>
-    | Readonly<{ kind: 'failed'; session: string; cause: string; operation?: CaptureDelivery | 'discard'; phase?: 'preparation' | 'delivery' }>
+    | Readonly<{ kind: 'failed'; session: string; cause: string; operation?: CaptureDelivery | 'discard'; phase?: 'preparation' | 'delivery'; staged?: true }>
     | Readonly<{ kind: 'discarded'; title?: string }>
 ) & Readonly<{ cleanupWarning?: string }>;
 

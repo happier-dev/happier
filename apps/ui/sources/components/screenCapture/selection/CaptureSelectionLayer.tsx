@@ -26,7 +26,7 @@ export type CaptureSelectionLayerProps = Readonly<{
     /** The bound capture shortcut, as shown in the hint. */
     shortcutLabel?: string;
     initialPointer?: SelectionPoint;
-    onCommit: (commit: CaptureSelectionCommit) => void;
+    onCommit: (commit: CaptureSelectionCommit) => void | Promise<unknown>;
     onCancel: () => void;
     testID?: string;
 }>;

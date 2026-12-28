@@ -8,7 +8,7 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { HappyError } from '@/utils/errors/errors';
 import { leafFolderName } from '@/utils/path/pathUtils';
 import { resolveCaptureDefaultSelection } from '@/components/screenCapture/main/resolveCaptureDefaultTarget';
-import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { executeNativeScreenCaptureAction } from './screenCaptureNativeActions';
 import { executeScreenCaptureCopy } from './screenCaptureCopyAction';
 import { executeInteractiveScreenCapture } from './screenCaptureAgentActions';
@@ -251,10 +251,12 @@ export function createNativeScreenCaptureAction(options: Readonly<{
                 } else {
                     const selection = resolveCaptureDefaultSelection();
                     const { address } = selection;
-                    const scope = address && selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), address.serverId);
-                    if (scope && address) {
-                        targetSession = { ...address, accountId: scope.accountId };
-                        defaultReason = selection.defaultReason;
+                    if (address) {
+                        const resolution = await resolveServerCredentialAccountScope(address.serverId);
+                        if (resolution.kind === 'bound') {
+                            targetSession = { ...address, accountId: resolution.scope.accountId };
+                            defaultReason = selection.defaultReason;
+                        }
                     }
                 }
             }

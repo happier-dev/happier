@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -13,6 +13,8 @@ import { readCaptureSessionChooser } from './readCaptureSessionChooser';
 import { openCaptureNewSession } from './openCaptureNewSession';
 import { clearPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { rememberCaptureSessionPick } from './resolveCaptureDefaultTarget';
+import { createNativeScreenCaptureAction } from '@/sync/ops/actions/screenCaptureActions';
+import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 
 const original = storage.getState();
 const homes = createHomeGovernanceHarness();
@@ -44,6 +46,33 @@ describe('readCaptureSessionChooserTarget', () => {
         await expect(readCaptureSessionChooserTarget({ targetSession: { serverId: 'home-a', sessionId: 'same' } }))
             .resolves.toMatchObject({ address: { serverId: 'home-a', sessionId: 'same' }, row: { label: 'Home A' } });
     });
+    it('opens the remembered Session on its own bound Home while another Home stays active', async () => {
+        const active = await homes.addHome({ name: 'Active', serverUrl: 'https://capture-active.test', accountId: 'alice' });
+        const bound = await homes.addHome({ name: 'Bound', serverUrl: 'https://capture-bound.test', accountId: 'bob', active: false });
+        const unbound = await homes.addHome({ name: 'Unbound', serverUrl: 'https://capture-unbound.test', accountId: null, active: false });
+        const membership = Object.fromEntries([active, bound, unbound].map(serverId => [serverId, ['same']]));
+        const rows = Object.fromEntries([active, bound, unbound].map(serverId => [
+            serverId, { same: createSessionListRenderableSessionFixture({ id: 'same' }) },
+        ]));
+        storage.setState({ sessionListRowsByServerId: rows, ordinarySessionListMembershipByServerId: membership });
+        setFocusedSessionId('same', active);
+        const opened: unknown[] = [];
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Record<string, unknown>) => {
+            if (command === 'desktop_capture_read_state') return { status: 'idle' };
+            if (command === 'desktop_capture_open') { opened.push(args?.targetSession); return { status: 'idle' }; }
+            throw new Error(command);
+        } });
+        const open = createNativeScreenCaptureAction();
+        try {
+            for (const serverId of [bound, unbound]) {
+                rememberCaptureSessionPick({ serverId, sessionId: 'same' });
+                await open({ actionId: 'screenCapture.open', input: { captureRef: 'capture' }, context: { surface: 'ui' } });
+            }
+            expect(opened).toEqual([{ serverId: bound, accountId: 'bob', sessionId: 'same' }, null]);
+            expect(getActiveServerId()).toBe(active);
+        } finally { vi.unstubAllGlobals(); }
+    });
+
     it('loads the two Capture request entries with mini schemas and preserves their strict input admission', async () => {
         await expect(readCaptureSessionChooser({ kind: 'target', targetSession: { serverId: ' home-b ', sessionId: ' same ' } }))
             .resolves.toMatchObject({ address: { serverId: 'home-b', sessionId: 'same' }, row: { label: 'Home B' } });

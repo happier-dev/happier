@@ -6,6 +6,7 @@ import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { t } from '@/text';
+import { NativeCaptureError } from '@/desktop/capture/nativeCapture';
 
 import {
     classifySelectionRelease,
@@ -18,7 +19,7 @@ import {
     type SelectionSize,
 } from './captureSelectionGeometry';
 import { CaptureSelectionHint } from './CaptureSelectionHint';
-import type { CaptureSelectionLayerProps, CaptureSelectionWindow } from './CaptureSelectionLayer';
+import type { CaptureSelectionCommit, CaptureSelectionLayerProps, CaptureSelectionWindow } from './CaptureSelectionLayer';
 
 /** Interaction geometry the motion spec decides once (MIS §1 Labels and Hint pill). */
 const LABEL_EDGE_PT = 8;
@@ -82,6 +83,7 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
     const lastLabelShapeRef = React.useRef<string | null>(null);
     const hasLabelResizeObserverRef = React.useRef(false);
     const [dragging, setDragging] = React.useState(false);
+    const [commitError, setCommitError] = React.useState<string>();
     const [hintEdge, setHintEdge] = React.useState<'top' | 'bottom'>('top');
     const [keyboardStage, setKeyboardStage] = React.useState<'position' | 'region' | undefined>();
 
@@ -207,7 +209,7 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
 
     React.useLayoutEffect(() => {
         hintRectRef.current = null;
-    }, [dragging, keyboardStage, props.mode, props.shortcutLabel, hintTop, display.width, display.height]);
+    }, [commitError, dragging, keyboardStage, props.mode, props.shortcutLabel, hintTop, display.width, display.height]);
 
     React.useLayoutEffect(() => {
         const label = labelRef.current;
@@ -272,11 +274,32 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
         },
     });
 
+    const resetTrace = () => {
+        gesture.current = { phase: 'trace' };
+        if (lineRef.current) lineRef.current.style.opacity = '0';
+        setKeyboardStage(undefined);
+        setDragging(false);
+        updateHintEdge(null);
+        traceWindow(null);
+    };
+
+    const submit = async (selection: CaptureSelectionCommit) => {
+        const submitted = { phase: 'done' } as const;
+        gesture.current = submitted;
+        setCommitError(undefined);
+        try {
+            await onCommit(selection);
+        } catch (error) {
+            if (gesture.current !== submitted) return;
+            resetTrace();
+            setCommitError(error instanceof NativeCaptureError ? error.code : t('common.error'));
+        }
+    };
+
     const commitWindow = (window: CaptureSelectionWindow) => {
-        gesture.current = { phase: 'done' };
         retargets(true);
         place(cutRef.current, window.frame);
-        onCommit({ kind: 'window', window });
+        void submit({ kind: 'window', window });
     };
 
     const readRootBounds = () => {
@@ -404,18 +427,11 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
         void current.hit.then(under => {
             if (gesture.current !== resolving) return;
             if (current.phase === 'drag' && classifySelectionRelease(area, motionTokens.gesture.slopPx) === 'drag') {
-                gesture.current = { phase: 'done' };
                 // Native owns clamp/normalization and the drag-start provenance.
-                onCommit({ kind: 'rect', rect: { x: current.start.x, y: current.start.y,
+                void submit({ kind: 'rect', rect: { x: current.start.x, y: current.start.y,
                     width: end.x-current.start.x, height: end.y-current.start.y }, under });
             } else if (under) { commitWindow(under); }
-            else {
-                gesture.current = { phase: 'trace' };
-                if (lineRef.current) lineRef.current.style.opacity = '0';
-                setDragging(false);
-                updateHintEdge(null);
-                traceWindow(null);
-            }
+            else { resetTrace(); }
         });
     };
 
@@ -455,10 +471,9 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
                     gesture.current = resolving;
                     void current.hit.then(under => {
                         if (gesture.current !== resolving) return;
-                        gesture.current = { phase: 'done' };
                         // As for a pointer drag, preserve the first corner so
                         // native text provenance is not moved by normalization.
-                        onCommit({ kind: 'rect', rect: { x: current.start.x, y: current.start.y,
+                        void submit({ kind: 'rect', rect: { x: current.start.x, y: current.start.y,
                             width: current.point.x-current.start.x, height: current.point.y-current.start.y }, under });
                     });
                 }
@@ -564,6 +579,7 @@ function SelectionSurface(props: CaptureSelectionLayerProps) {
                     shortcutLabel={props.shortcutLabel}
                     dragging={dragging}
                     keyboardStage={keyboardStage}
+                    commitError={commitError}
                     onCancel={leave}
                 />
             </div>

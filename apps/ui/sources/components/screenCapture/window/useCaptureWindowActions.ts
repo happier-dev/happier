@@ -5,6 +5,7 @@ import {
     executeDesktopWindowActionWithResult,
     type DesktopWindowActionResult,
 } from '@/utils/platform/desktopWindowActionBridge';
+import { readCaptureDeliveryDetails } from './captureDeliveryOutcome';
 
 type Delivery = ReturnType<typeof ScreenCaptureDeliveryInputSchema.parse>;
 type NewSession = Readonly<{ captureRef: string; note?: string }>;
@@ -35,11 +36,8 @@ export function useCaptureWindowActions(signal?: AbortSignal) {
             ...(retry ? { intent: 'retry' as const } : {}),
         }, { signal }));
         if (signal?.aborted) return result;
-        const details = result.details;
-        const staged = Boolean(details && typeof details === 'object' && 'captureStaged' in details && details.captureStaged === true);
-        const delivered = details && typeof details === 'object' && 'delivered' in details ? details.delivered : null;
-        const alreadyApplied = delivered !== null && typeof delivered === 'object';
-        failedOperation.current = action !== 'discard' && !result.ok && !alreadyApplied ? { action, input, staged } : null;
+        const { staged, delivered } = readCaptureDeliveryDetails(result.details);
+        failedOperation.current = action !== 'discard' && !result.ok && !delivered ? { action, input, staged } : null;
         setState({ status: 'settled', result });
         return result;
     };

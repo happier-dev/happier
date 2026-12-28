@@ -76,7 +76,7 @@ export type CaptureWindowChooser = Readonly<{
 }>;
 export type CaptureDeliveryOutcome =
     | Readonly<{ ok: true; pill: CapturePillState }>
-    | Readonly<{ ok: false; cause: string; phase?: 'preparation' | 'delivery' }>;
+    | Readonly<{ ok: false; cause: string; phase?: 'preparation' | 'delivery'; staged?: true }>;
 export type CaptureWindowCaption = Readonly<{
     icon: IconName;
     /** The fact that leads, a step stronger than the rest. */
@@ -256,11 +256,19 @@ export function CaptureWindowScreen(props: Readonly<{
         void run.then(() => {
             if (props.signal?.aborted) return;
             setPhase(current => current === 'opening' ? 'open' : current);
-            props.onSurfaceRect?.(frame.window, radius);
         });
         // The window opens once per capture; a new capture mounts a new screen.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [frame]);
+
+    const restingRect = React.useRef<CaptureRect | null>(null);
+    React.useLayoutEffect(() => {
+        if (phase !== 'open' || !frame) { restingRect.current = null; return; }
+        const { window } = frame;
+        if (restingRect.current?.width === window.width && restingRect.current.height === window.height) return;
+        restingRect.current = window;
+        props.onSurfaceRect?.(window, radius);
+    }, [frame, phase, props.onSurfaceRect, radius]);
 
     // Each resting state stands in the layout; the fills of the motion that reached it let go.
     React.useLayoutEffect(() => {
@@ -273,7 +281,7 @@ export function CaptureWindowScreen(props: Readonly<{
         const settled = await outcome;
         if (props.signal?.aborted) return;
         setPill(settled.ok ? settled.pill : { kind: 'failed', session: target.title, cause: settled.cause,
-            operation: delivery, phase: settled.phase ?? 'delivery' });
+            operation: delivery, phase: settled.phase ?? 'delivery', ...(settled.staged ? { staged: true } : {}) });
     };
 
     const deliver = (delivery: CaptureDelivery) => {
@@ -338,7 +346,6 @@ export function CaptureWindowScreen(props: Readonly<{
             setPill(null);
             setPillRect(null);
             setPhase('open');
-            props.onSurfaceRect?.(frame.window, radius);
         });
     };
 
@@ -632,7 +639,8 @@ export function CaptureWindowScreen(props: Readonly<{
                         thumbnailUri={props.thumbnailUri}
                         onOpen={props.onOpenSession}
                         onRetry={retry}
-                        onEdit={pill.kind === 'failed' && pill.operation === 'discard' ? undoDiscard : reopen}
+                        onEdit={pill.kind === 'failed' && pill.operation === 'discard' ? undoDiscard
+                            : pill.kind === 'failed' && pill.staged ? props.onOpenSession : reopen}
                         onUndo={undoDiscard}
                     />
                 ) : null}

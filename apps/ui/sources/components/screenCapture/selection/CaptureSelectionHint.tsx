@@ -21,6 +21,7 @@ export const CaptureSelectionHint = React.memo(function CaptureSelectionHint(pro
     dragging: boolean;
     keyboardStage?: 'position' | 'region';
     onCancel: () => void;
+    commitError?: string;
 }>) {
     const { theme } = useUnistyles();
     const pillBackdrop = React.useMemo(() => createBackdropWebStyle({
@@ -46,9 +47,13 @@ export const CaptureSelectionHint = React.memo(function CaptureSelectionHint(pro
                 onSelectTab={props.onModeChange}
                 testIDPrefix="capture-selection-mode"
             />
-            <WordCrossFade wordKey={instruction}>
-                <Text variant="body" numberOfLines={1} style={styles.ink}>{instruction}</Text>
-            </WordCrossFade>
+            {props.commitError ? (
+                <Text role="alert" variant="body" style={styles.ink}>{t('screenCapture.failed.title')} · {props.commitError}</Text>
+            ) : (
+                <WordCrossFade wordKey={instruction}>
+                    <Text variant="body" numberOfLines={1} style={styles.ink}>{instruction}</Text>
+                </WordCrossFade>
+            )}
             <HappierPressable accessibilityRole="button" accessibilityLabel={t('common.cancel')} onPress={props.onCancel}>
                 <View style={styles.cancel}>
                     <KeyHint label="esc" />

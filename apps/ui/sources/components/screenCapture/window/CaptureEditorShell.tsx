@@ -276,7 +276,7 @@ export function CaptureEditorShell(props: Readonly<{
             }}
             sendIncludesDraftText={sessionTarget?.hasDraftText === true}
             unreachable={sessionTarget?.machineReachability === 'unreachable' && row ? { machineName: row.machineName ?? row.subtitle, lastSeen: null } : null}
-            renderWindowText={capture.source ? (surface) => (
+            renderWindowText={capture.source || capture.windowTextRef ? (surface) => (
                 <CaptureWindowTextChip
                     view={textView}
                     onToggle={() => text.setIncluded(!text.disclosure.included)}
