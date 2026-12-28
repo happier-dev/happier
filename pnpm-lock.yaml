@@ -274,6 +274,7 @@ patchedDependencies:
   metro@0.88.1: 4c2cd726674dc261ca2158c77918180c276ea0b6c3177bec85614daec214c7d2
   monaco-editor@0.58.0: b8e0e8ae74a4593c644a92d521d7dedf0f136718c8e010b828706d34cec8f2db
   mysql2@3.26.1: 3287d4ec7afc8a560e296195cfa620d78b2866dce9649d9eaa2a550e14e0fc02
+  pkgroll@2.27.1: 70bf7a048cdf06b6b4f8ccabcc2a6ac3c587661ad47930a22aba3af0e0963c68
   powershell-utils@0.2.1: dcc39e0d15eb6086ea123a1e168b13cbd0a93a13c3c906e6d95e0ca48fcc176d
   react-dom@19.3.0: a06fdbcd9f1feaf754a85900638a541821b92d874dfa61de9709267fb19e4ad6
   react-native-audio-api@0.8.4: 0ff47c646059256885d12b499a96086e9b583689c7f6d0c8adbba02039f635de
@@ -998,7 +999,7 @@ importers:
         version: 7.71.0(@aws-sdk/credential-provider-node@3.972.72)(@smithy/signature-v4@5.6.10)(google-auth-library@10.9.1(supports-color@8.1.1))(undici@6.27.0)(ws@8.21.1)(zod@4.6.7)
       pkgroll:
         specifier: ^2.27.0
-        version: 2.27.1(typescript@5.9.3)(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
+        version: 2.27.1(patch_hash=70bf7a048cdf06b6b4f8ccabcc2a6ac3c587661ad47930a22aba3af0e0963c68)(typescript@5.9.3)(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
       release-it:
         specifier: 21.2.0
         version: 21.2.0(@types/node@22.20.5)(supports-color@8.1.1)
@@ -5349,7 +5350,7 @@ importers:
         version: 22.20.5
       pkgroll:
         specifier: ^2.12.2
-        version: 2.27.1(typescript@5.9.3)(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
+        version: 2.27.1(patch_hash=70bf7a048cdf06b6b4f8ccabcc2a6ac3c587661ad47930a22aba3af0e0963c68)(typescript@5.9.3)(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(patch_hash=009c9c16fd6d883c18ec72deb4d6257b62d27c1fb5f96f61407592fc6b64a276)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
@@ -31089,7 +31090,7 @@ snapshots:
     dependencies:
       find-up: 3.0.0
 
-  pkgroll@2.27.1(typescript@5.9.3)(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0)):
+  pkgroll@2.27.1(patch_hash=70bf7a048cdf06b6b4f8ccabcc2a6ac3c587661ad47930a22aba3af0e0963c68)(typescript@5.9.3)(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0)):
     dependencies:
       '@rollup/plugin-alias': 6.0.0(rollup@4.68.3)
       '@rollup/plugin-commonjs': 29.0.3(rollup@4.68.3)

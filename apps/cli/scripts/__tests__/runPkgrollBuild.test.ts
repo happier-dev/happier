@@ -161,6 +161,42 @@ async function runPhysicalPackageAlias(aliasKind: 'directory' | 'file') {
 }
 
 describe('runPkgrollBuild', () => {
+  it('loads indirect runtime side effects without hoisting a bare import into either entry', async () => {
+    const dir = createTempDirSync('happier-cli-pkgroll-entry-imports-');
+    const outputDir = 'dist.staging.entry-imports';
+    const dependencyDir = join(dir, 'node_modules', 'fixture-runtime');
+    try {
+      mkdirSync(join(dir, 'src'), { recursive: true });
+      mkdirSync(dependencyDir, { recursive: true });
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({
+        name: 'entry-imports-fixture', version: '0.0.0', type: 'module',
+        exports: { '.': './dist/index.mjs', './second': './dist/second.mjs' },
+        dependencies: { 'fixture-runtime': '1.0.0' },
+      }));
+      writeFileSync(join(dependencyDir, 'package.json'), JSON.stringify({
+        name: 'fixture-runtime', version: '1.0.0', type: 'module', exports: './index.js',
+      }));
+      writeFileSync(join(dependencyDir, 'index.js'),
+        "Reflect.set(globalThis, 'fixtureStartup', 'ready'); export const suffix = '!';\n");
+      writeFileSync(join(dir, 'src', 'shared.ts'),
+        "import { suffix } from 'fixture-runtime'; export const startup = Reflect.get(globalThis, 'fixtureStartup') + suffix;\n");
+      writeFileSync(join(dir, 'src', 'index.ts'), "export { startup as first } from './shared';\n");
+      writeFileSync(join(dir, 'src', 'second.ts'), "export { startup as second } from './shared';\n");
+
+      await runPkgrollBuild({ packageJsonPath: join(dir, 'package.json'), outputDir });
+      for (const [entry, name] of [['index', 'first'], ['second', 'second']] as const) {
+        const path = join(dir, outputDir, `${entry}.mjs`);
+        const result = execFileSync(process.execPath, ['--input-type=module', '-e',
+          `const built = await import(${JSON.stringify(pathToFileURL(path).href)}); process.stdout.write(built.${name});`,
+        ], { encoding: 'utf8' });
+        expect(result).toBe('ready!');
+        expect(readFileSync(path, 'utf8')).not.toMatch(/^\s*import\s*['"]fixture-runtime['"]/m);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('leaves the managed embeddings runtime out of the CLI bundle', async () => {
     const dir = createTempDirSync('happier-cli-pkgroll-managed-embeddings-');
     const outputDir = 'dist.staging.embeddings';
