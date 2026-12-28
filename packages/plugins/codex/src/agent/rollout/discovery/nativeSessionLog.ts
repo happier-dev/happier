@@ -17,6 +17,7 @@ import { findCodexRolloutFileById } from './sessionFileSearch.js';
 async function findCodexNativeSessionLogPath(params: Readonly<{
   vendorResumeId: string;
   codexHome: string;
+  includeCompressed: boolean;
 }>): Promise<string | null> {
   for (const sessionsRoot of [
     resolveCodexMaterializedSessionsRoot(params.codexHome),
@@ -25,10 +26,8 @@ async function findCodexNativeSessionLogPath(params: Readonly<{
     const found = await findCodexRolloutFileById({
       sessionsRoot,
       vendorResumeId: params.vendorResumeId,
-      includeCompressed: false,
+      includeCompressed: params.includeCompressed,
     });
-    // Diagnostics and prefix-based handoff consume raw JSONL. Codex owns
-    // decompression; expose the log after native resume materializes it.
     if (found) return found;
   }
   return null;
@@ -47,7 +46,8 @@ export async function resolveCodexNativeTranscriptPathCandidate(
   const codexHome = runtimeDescriptor?.homePath;
   if (!vendorResumeId || !codexHome) return null;
 
-  const path = await findCodexNativeSessionLogPath({ vendorResumeId, codexHome });
+  // Diagnostics and prefix-based handoff need the raw JSONL.
+  const path = await findCodexNativeSessionLogPath({ vendorResumeId, codexHome, includeCompressed: false });
   return path ? { path, containmentRoot: codexHome } : null;
 }
 
@@ -83,7 +83,9 @@ export async function resolveCodexNativeSessionLogPath(input: Readonly<{
   const vendorResumeId = readExactCodexVendorResumeId(input.vendorResumeId);
   if (!vendorResumeId) return null;
   const codexHome = resolveConfiguredCodexHomePath(input.env ?? process.env);
-  const path = await findCodexNativeSessionLogPath({ vendorResumeId, codexHome });
+  const path = await findCodexNativeSessionLogPath({
+    vendorResumeId, codexHome, includeCompressed: input.expectedWorkingDirectory !== undefined,
+  });
   if (!path || input.expectedWorkingDirectory === undefined) return path;
 
   const metadata = await readCodexSessionMetaFromRollout(path);

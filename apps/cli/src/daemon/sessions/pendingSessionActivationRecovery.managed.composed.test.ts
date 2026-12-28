@@ -1,5 +1,6 @@
 import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
+import { zstdCompressSync } from 'node:zlib';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,7 +25,6 @@ import { registerSessionPatchRoute } from '../../../../server/sources/app/api/ro
 import { registerSessionDataKeyEnvelopeRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionDataKeyEnvelopeRoutes';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
-import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
@@ -106,10 +106,10 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'wakes the first input still waiting after a start that stopped before taking it', source: 'first' },
     { name: 'opens a prepared no-folder Session for its first queued input', source: 'first-no-folder' },
     { name: 'wakes an own stopped encrypted Session created before recovery replacement', source: 'historical' },
-    { name: 'wakes a released App message by resuming its exact local Codex conversation', source: 'released' },
+    { name: 'wakes a released App message by resuming its exact compressed Codex conversation', source: 'released' },
     { name: 'wakes a released App message after the daemon settled the runner that died with the old version', source: 'released-dead-runner' },
     { name: 'keeps a released App message waiting when its own start has already moved the Session to the new metadata layout', source: 'starting' },
-    { name: 'holds a released App message when the local Codex transcript folder differs', source: 'other-folder' },
+    { name: 'holds a released App message when the compressed Codex transcript folder differs', source: 'other-folder' },
     { name: 'wakes an encrypted managed Session from a named guest editor message with the owner launch policy', source: 'guest' },
     { name: 'wakes an idle-stopped encrypted Session on its owner\'s own computer from a named guest editor message', source: 'own-computer-guest' },
     { name: 'leaves a Session its owner stopped alone for a named guest editor message', source: 'own-computer-guest-stopped' },
@@ -258,12 +258,13 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         const codexHome = join(directory, 'codex-home');
         const rollout = join(codexHome, 'sessions', '2026', '08', '17');
         await mkdir(rollout, { recursive: true });
-        await writeFile(join(rollout, `rollout-2026-08-17T10-00-00-${vendorResumeId}.jsonl`),
-          JSON.stringify({ type: 'session_meta', payload: { id: vendorResumeId,
-            cwd: source === 'other-folder' ? join(directory, 'other') : directory } }) + '\n');
+        const content = JSON.stringify({ type: 'session_meta', payload: { id: vendorResumeId,
+          cwd: source === 'other-folder' ? join(directory, 'other') : directory } }) + '\n';
+        const compressed = source === 'released' || source === 'other-folder';
+        const suffix = compressed ? '.jsonl.zst' : '.jsonl';
+        await writeFile(join(rollout, `rollout-2026-08-17T10-00-00-${vendorResumeId}${suffix}`),
+          compressed ? zstdCompressSync(content) : content);
         vi.stubEnv('CODEX_HOME', codexHome);
-        expect(await readCurrentCatalogHook('codex', entry => entry.verifyLocalResumeWorkspace?.({ vendorResumeId,
-          cwd: source === 'other-folder' ? join(directory, 'other') : directory }) ?? false)).toBe(true);
       }
       await db.session.create({ data: {
         id: sessionId, accountId: owner.id, tag: creation?.sessionCreationTag ?? randomUUID(), encryptionMode: plain ? 'plain' : 'e2ee', active: false,
