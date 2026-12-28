@@ -6,7 +6,7 @@ import { seoCollectorAnalyticsReadRef } from '@happier-dev/seo-protocol/v1';
 import { collectPages, openSeoDatabase, readJsonPage } from './database.js';
 import { readCloudDeploySearchEvidence, readDeploySearchEvidence } from './gsc.js';
 import { gscAccountRef } from './gscContract.js';
-import { countCloudCrawlPages, openCloudDiff, readDeployChanges } from './history.js';
+import { countCloudCrawlPages, readCloudDeployChanges, readDeployChanges } from './history.js';
 import { readCloudLabHistory } from './cwvHistory.js';
 import { cloudCrawlHeaders, previousSuccessfulCloudCrawl } from './crawlRepository.js';
 import { readSite, saveSiteLearningArtifact, text, type Site } from './sites.js';
@@ -210,7 +210,7 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, r
 /** A scheduled Home review uses only the site's admitted retained Cloud evidence. */
 export async function readCloudDeployLearningDocument(input: Readonly<{
     siteId: string; gscProperty?: string; invokedAtMs: number; signal: AbortSignal;
-    history: Parameters<typeof openCloudDiff>[2];
+    history: Parameters<typeof readCloudDeployChanges>[2];
     conversions?: Readonly<{ event: string; readTrend: ConversionTrendReader }>;
 }>) {
     const { siteId, gscProperty, invokedAtMs, signal, history, conversions } = input;
@@ -229,21 +229,10 @@ export async function readCloudDeployLearningDocument(input: Readonly<{
     }
     const rowCountByCrawlId = await countCloudCrawlPages(history, siteId, countTargets, signal);
     const deployEvidence: DeployEvidence[] = await Promise.all(eligible.map(async ({ row }) => {
-        const diff = await openCloudDiff(siteId, row.id, history, signal, crawls, rowCountByCrawlId);
-        let after = '';
-        const urls = new Set<string>();
-        do {
-            signal.throwIfAborted();
-            const page = await diff.readPage(after);
-            for (const { url, code, current } of page.changes) {
-                if (code !== 'ttfb_changed' && (!current?.canonicalUrl || current.canonicalUrl === url)) urls.add(url);
-            }
-            after = page.nextCursor ?? '';
-        } while (after);
-        const previousId = diff.header.previousId;
-        const previous = previousId ? crawlById.get(previousId)?.row : undefined;
+        const changed = await readCloudDeployChanges(siteId, row.id, history, signal, crawls, rowCountByCrawlId);
+        const previous = changed.previousId ? crawlById.get(changed.previousId)?.row : undefined;
         return { deploy: { id: row.id, deploymentId: row.deployment_id!, observedAt: row.deployment_observed_at! },
-            changed: { previousId, urls: [...urls] }, previous };
+            changed, previous };
     }));
     const changedUrls = new Set<string>();
     const comparedDeployments = new Set<string>();

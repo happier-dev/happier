@@ -1522,6 +1522,47 @@ it('writes editable deploy takeaways and preserves missing evidence as insuffici
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('eligible') });
 });
 
+it('uses retained body and title changes in Machine and scheduled Cloud deploy learning', async () => {
+    const { readCloudDeployLearningDocument } = await import('./deployLearning.js');
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const pages = ['/', '/body-edit', '/title-edit', '/unchanged'];
+    let changed = false;
+    const request: HttpService['request'] = async ({ url }) => {
+        const { pathname } = new URL(url);
+        if (pathname === '/robots.txt') return webResponse(url, '');
+        if (pathname === '/sitemap.xml') return webResponse(url, '<urlset>' + pages.map(path =>
+            '<url><loc>' + fixtureOrigin + path + '</loc></url>').join('') + '</urlset>');
+        if (pathname === '/llms.txt') return webResponse(url, '', 404);
+        const title = changed && pathname === '/title-edit' ? 'New title' : 'Original title';
+        const body = changed && pathname === '/body-edit' ? 'Updated body paragraphs' : 'Original body paragraphs';
+        return webResponse(url, '<html><title>' + title + '</title><main>' + body + '</main></html>');
+    };
+    const { cloud, placementService, rows } = movableHistoryFixture();
+    const { site, action, artifacts, mountedAction } = await hostFixture(fixtureOrigin, { request, growthPlacementService: placementService });
+    const now = Date.now();
+    const day = 86_400_000;
+    await action('crawls/run', { siteId: site.id, deploymentId: 'baseline', deploymentObservedAt: now - 40 * day });
+    changed = true;
+    const crawl = await action('crawls/run', {
+        siteId: site.id, deploymentId: 'eligible', deploymentObservedAt: now - 21 * day,
+    }) as { crawlId: string };
+    await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({ changedPages: 2 });
+    expect(artifacts[0]).toMatchObject({ body: expect.stringContaining(fixtureOrigin + '/body-edit') });
+    const publicDiff = await action('crawls/diff', { siteId: site.id, crawlId: crawl.crawlId }) as {
+        changes: Array<{ url: string; code: string }>;
+    };
+    expect(publicDiff.changes.filter(change => change.code !== 'ttfb_changed').map(({ url, code }) => ({ url, code })))
+        .toEqual([{ url: fixtureOrigin + '/title-edit', code: 'title_changed' }]);
+
+    await expect(mountedAction(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud })).resolves.toMatchObject({ placement: cloud });
+    expect(rows.some(row => row.kind === 'seoHistory')).toBe(true);
+    const report = await readCloudDeployLearningDocument({ siteId: site.id, history: placementService, invokedAtMs: now,
+        signal: new AbortController().signal });
+    expect(report).toMatchObject({ changedPages: 2, markdown: expect.stringContaining(fixtureOrigin + '/body-edit') });
+    expect(report!.markdown).toContain(fixtureOrigin + '/title-edit');
+    expect(report!.markdown).not.toContain(fixtureOrigin + '/unchanged');
+});
+
 it.each(['hosted', 'local collector', 'remote collector'] as const)('compares the %s site goal before and after a deployment in its takeaways', async source => {
     const web = await siteFixture();
     const { site, action, artifacts, services, host } = await hostFixture(web.baseUrl, {
@@ -2105,6 +2146,98 @@ describe('crawler network boundaries and sitemap limits', () => {
         return `<urlset>${paths.map(path => `<url><loc>${fixtureOrigin}${path}</loc></url>`).join('')}</urlset>`;
     }
 
+    it.each(['plain', 'gzip', 'decoded', 'corrupt', 'oversized'] as const)(
+        'reads sitemap files delivered as %s on Machine and Cloud', async format => {
+            const { gzipSync } = await import('node:zlib');
+            vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+            const xml = urlset(['/unlinked']);
+            const body = format === 'gzip' ? gzipSync(xml)
+                : format === 'corrupt' ? Buffer.from([0x1f, 0x8b, 0, 0])
+                : format === 'oversized' ? gzipSync(xml + ' '.repeat(32 * 1024 * 1024)) : Buffer.from(xml);
+            const complete = format !== 'corrupt' && format !== 'oversized';
+            const child = format === 'plain' ? '/child.xml' : '/child.xml.gz';
+            const request: HttpService['request'] = async ({ url }) => {
+                const { pathname } = new URL(url);
+                if (pathname === '/robots.txt') return webResponse(url, '');
+                if (pathname === '/sitemap.xml') return webResponse(url, sitemapIndex([child]));
+                if (pathname === child) return { ...webResponse(url, '', 200, format === 'decoded'
+                    ? { 'content-encoding': 'gzip' } : {}), body };
+                return pathname === '/llms.txt' ? webResponse(url, '', 404) : webResponse(url, '<html>Page</html>');
+            };
+            const { site, action } = await hostFixture(fixtureOrigin, { request });
+            const expected = { sitemapStatus: complete ? 'present' : 'inconclusive' };
+            await expect(action('crawls/run', { siteId: site.id })).resolves.toMatchObject({
+                state: 'succeeded', pagesTotal: complete ? 2 : 1,
+            });
+            await expect(action('crawls/list', { siteId: site.id })).resolves.toMatchObject({ items: [expected] });
+            const cloud = await crawlHosted({ baseUrl: fixtureOrigin, maxPages: 4, reservedPages: 4,
+                signal: new AbortController().signal });
+            expect(cloud).toMatchObject({ state: 'succeeded', ...expected });
+            expect(cloud.pages.map(page => page.url)).toEqual(complete ? [fixtureOrigin + '/', fixtureOrigin + '/unlinked'] : [fixtureOrigin + '/']);
+        },
+    );
+
+    it('raises no alarm when a sitemap longer than the page limit lists its pages in another order', async () => {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        let paths = ['/', '/first', '/second'];
+        const request: HttpService['request'] = async ({ url }) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/sitemap.xml') return webResponse(url, urlset(paths));
+            if (pathname === '/robots.txt') return webResponse(url, '');
+            return pathname === '/llms.txt' ? webResponse(url, '', 404) : webResponse(url, '<html>Page</html>');
+        };
+        const { site, action, notifications } = await hostFixture(fixtureOrigin, { request, sitemapPageLimit: 2 });
+        await action('crawls/run', { siteId: site.id });
+        paths = ['/first', '/second', '/'];
+        const result = await action('crawls/run', { siteId: site.id, deploymentId: 'reordered' }) as { crawlId: string };
+        await expect(action('crawls/diff', { siteId: site.id, crawlId: result.crawlId })).resolves.toMatchObject({
+            changes: expect.arrayContaining([expect.objectContaining({ url: fixtureOrigin + '/',
+                code: 'dropped_from_sitemap', severity: 'Info' })]),
+        });
+        expect(notifications).toHaveLength(0);
+        const audit = await action(SEO_ACTION_IDS.audit, { siteId: site.id }) as { findings: { code: string }[] };
+        expect(audit.findings.map(finding => finding.code)).not.toContain('sitemap_inconclusive');
+    });
+
+    it.each(['skipped child', 'removed', 'page budget'] as const)(
+        'classifies a sitemap membership change with %s', async mode => {
+            vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+            let current = false;
+            const documents: Record<string, string> = {
+                '/pages.xml': urlset(['/kept', '/other']),
+                '/level-1.xml': sitemapIndex(['/level-2.xml']),
+                '/level-2.xml': sitemapIndex(['/level-3.xml']),
+                '/level-3.xml': sitemapIndex(['/level-4.xml']),
+                '/level-4.xml': urlset(['/']),
+            };
+            const completeSitemap = documents['/pages.xml']!;
+            const request: HttpService['request'] = async ({ url }) => {
+                const { pathname } = new URL(url);
+                if (pathname === '/robots.txt') return webResponse(url, '');
+                if (pathname === '/sitemap.xml') return webResponse(url, !current ? urlset(['/', '/kept', '/other'])
+                    : mode === 'skipped child' ? sitemapIndex(['/pages.xml', '/level-1.xml']) : completeSitemap);
+                if (documents[pathname]) return webResponse(url, documents[pathname]);
+                return pathname === '/llms.txt' ? webResponse(url, '', 404) : webResponse(url, '<html>Page</html>');
+            };
+            const { site, action, notifications } = await hostFixture(fixtureOrigin, { request });
+            await action('crawls/run', { siteId: site.id });
+            current = true;
+            if (mode === 'page budget') {
+                await expect(crawlHosted({ baseUrl: fixtureOrigin, maxPages: 5, reservedPages: 1,
+                    signal: new AbortController().signal })).resolves.toMatchObject({
+                    truncated: true, sitemapStatus: 'present', pages: [{ url: fixtureOrigin + '/' }],
+                });
+                return;
+            }
+            const result = await action('crawls/run', { siteId: site.id, deploymentId: 'updated' }) as { crawlId: string };
+            await expect(action('crawls/diff', { siteId: site.id, crawlId: result.crawlId })).resolves.toMatchObject({
+                changes: expect.arrayContaining([expect.objectContaining({ url: fixtureOrigin + '/',
+                    code: 'dropped_from_sitemap', severity: mode === 'removed' ? 'Critical' : 'Info' })]),
+            });
+            expect(notifications).toHaveLength(mode === 'removed' ? 1 : 0);
+        },
+    );
+
     it('diagnoses observed links after reload without probing unobserved targets', async () => {
         const lookup = vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
         const documents: Record<string, string> = {
@@ -2194,6 +2327,111 @@ describe('crawler network boundaries and sitemap limits', () => {
         });
         expect(purchase).toHaveBeenCalledOnce();
         expect(request).toHaveBeenCalledTimes(requests);
+    });
+
+    it('saves large language alternate evidence and only audits observed reciprocity', async () => {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        const root = fixtureOrigin + '/';
+        const translated = fixtureOrigin + '/translated';
+        const unreturned = fixtureOrigin + '/unreturned';
+        const alternate = (href: string, language = 'fr') => '<link rel="alternate" hreflang="' + language + '" href="' + href + '">';
+        let title = 'Original';
+        const request: HttpService['request'] = async ({ url }) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/robots.txt') return webResponse(url, '');
+            if (pathname === '/sitemap.xml') return webResponse(url, urlset(['/', '/translated', '/unreturned']));
+            if (pathname === '/') return webResponse(url, '<html>' + alternate(translated) + alternate(unreturned, 'es') + '</html>');
+            if (pathname === '/translated') {
+                const links = Array.from({ length: 179 }, (_, index) =>
+                    alternate('https://translations.example.test/' + 'section/'.repeat(12) + index)).join('');
+                return webResponse(url, '<html><title>' + title + '</title>' + links + alternate(root, 'en') + '</html>');
+            }
+            return pathname === '/llms.txt' ? webResponse(url, '', 404) : webResponse(url, '<html>Page</html>');
+        };
+        const { site, action, sqlite } = await hostFixture(fixtureOrigin, { request });
+        const execute = sqlite.db.execute.bind(sqlite.db);
+        vi.spyOn(sqlite.db, 'execute').mockImplementation(async (statement, values = [], options) => {
+            if (statement.startsWith('INSERT INTO crawl_pages')) {
+                const bytes = Buffer.byteLength(statement) + values.reduce<number>((sum, value) =>
+                    sum + (typeof value === 'string' ? Buffer.byteLength(value) : typeof value === 'number' ? 8 : 1), 0);
+                expect(bytes, 'SQLite statement and bound values must fit the plugin Database input limit')
+                    .toBeLessThanOrEqual(limits.maximumInputBytes);
+            }
+            return execute(statement, values, options);
+        });
+        await expect(action('crawls/run', { siteId: site.id })).resolves.toMatchObject({ state: 'succeeded', pagesTotal: 3 });
+        title = 'Updated';
+        const crawl = await action('crawls/run', { siteId: site.id }) as { crawlId: string };
+        const changes: Array<{ code: string; url: string }> = [];
+        let after: string | null = '';
+        do {
+            const diff = await action('crawls/diff', { siteId: site.id, crawlId: crawl.crawlId, ...(after ? { after } : {}) }) as {
+                changes: typeof changes; nextCursor: string | null;
+            };
+            changes.push(...diff.changes);
+            after = diff.nextCursor;
+        } while (after !== null);
+        expect(changes).toContainEqual(expect.objectContaining({ code: 'title_changed', url: translated }));
+        const audit = await action('audit/run', { siteId: site.id, crawlId: crawl.crawlId }) as {
+            findings: Array<{ code: string; urls: string[] }>;
+        };
+        expect(audit.findings.filter(finding => finding.code === 'hreflang_not_reciprocal').map(finding => finding.urls))
+            .toEqual([[root, unreturned]]);
+    });
+
+    it('honors noindex in either robots tag order and in the response header', async () => {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        const routes = ['/first', '/second', '/header'];
+        const meta = (directives: string[]) => directives.map(value =>
+            '<meta name="robots" content="' + value + '">').join('');
+        let excluded = false;
+        const request: HttpService['request'] = async ({ url }) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/robots.txt') return webResponse(url, '');
+            if (pathname === '/sitemap.xml') return webResponse(url, urlset(['/', ...routes]));
+            if (pathname === '/llms.txt') return webResponse(url, '', 404);
+            const tags = !excluded ? [] : pathname === '/first' ? ['index', 'noindex']
+                : pathname === '/second' ? ['noindex', 'index'] : [];
+            return webResponse(url, '<html>' + meta(tags) + '<main>Page</main></html>', 200,
+                excluded && pathname === '/header' ? { 'x-robots-tag': 'noindex' } : {});
+        };
+        const { site, action } = await hostFixture(fixtureOrigin, { request });
+        await action('crawls/run', { siteId: site.id });
+        excluded = true;
+        const crawl = await action('crawls/run', { siteId: site.id }) as { crawlId: string };
+        const input = { siteId: site.id, crawlId: crawl.crawlId };
+        const audit = await action('audit/run', input) as { findings: Array<{ code: string; urls: string[] }> };
+        const diff = await action('crawls/diff', input) as { changes: Array<{ code: string; url: string }> };
+        const expected = routes.map(route => fixtureOrigin + route).sort();
+        expect.soft(audit.findings.filter(finding => finding.code === 'noindex').flatMap(finding => finding.urls).sort()).toEqual(expected);
+        expect(diff.changes.filter(change => change.code === 'became_noindex').map(change => change.url).sort()).toEqual(expected);
+    });
+
+    it.each([false, true])('starts the audit graph at the observed homepage (redirect: %s)', async redirect => {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        const apex = 'https://example.test';
+        const servingUrl = (redirect ? apex : 'https://www.example.test') + '/';
+        const homepage = 'https://www.example.test/';
+        const guide = homepage + 'guide';
+        const request: HttpService['request'] = async ({ url }) => {
+            const { pathname, hostname } = new URL(url);
+            if (pathname === '/robots.txt') return webResponse(url, '');
+            if (pathname === '/llms.txt') return webResponse(url, '', 404);
+            if (redirect && hostname === 'example.test') {
+                return webResponse(url, '', 301, { location: new URL(pathname, homepage).href });
+            }
+            if (pathname === '/sitemap.xml') return webResponse(url, '<urlset>' + [homepage, guide].map(page =>
+                '<url><loc>' + page + '</loc></url>').join('') + '</urlset>');
+            return webResponse(url, pathname === '/' ? '<html><a href="/guide">Guide</a></html>' : '<html>Guide</html>');
+        };
+        const { site, action } = await hostFixture(servingUrl, { request });
+        const crawl = await action('crawls/run', { siteId: site.id }) as { crawlId: string };
+        const audit = await action('audit/run', { siteId: site.id, crawlId: crawl.crawlId }) as { findings: Array<{ code: string }> };
+        expect.soft(audit).toMatchObject({ crawl: { servingUrl, sitemapStatus: 'present' },
+            analysis: { pages: expect.arrayContaining([{ url: homepage, depth: 0, inlinks: 0, pageRank: expect.any(Number) },
+                { url: guide, depth: 1, inlinks: 1, pageRank: expect.any(Number) }]) },
+        });
+        expect(audit.findings.map(finding => finding.code)).not.toContain('orphan_page');
     });
 
     it('reports observed chains in crawl order and diagnoses deep HTML checks after reload', async () => {

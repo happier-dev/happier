@@ -38,7 +38,7 @@ export async function publicCrawlConnection(
 
 export const isCrawlRedirect = (status: number) => [301, 302, 303, 307, 308].includes(status);
 // Preserve the finite HTTP body's 32 MiB buffering limit for untrusted sites.
-const MAX_PAGE_BYTES = 32 * 1024 * 1024;
+export const MAX_PAGE_BYTES = 32 * 1024 * 1024;
 type PageRequest = Pick<Parameters<HttpService['request']>[0], 'headers' | 'responseBody'>;
 type TimedPageResponse = Awaited<ReturnType<HttpService['request']>> & { ttfbMs: number };
 

@@ -1,12 +1,13 @@
 import timers from 'node:timers/promises';
-import { aborted } from 'node:util';
+import { aborted, promisify } from 'node:util';
+import { gunzip } from 'node:zlib';
 import { load } from 'cheerio';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { parsePage } from './html.js';
 import { CRAWLER_AGENT, parseRobots } from './robots.js';
 import { httpUrl, type Site } from './sites.js';
-import { isCrawlRedirect, publicCrawlConnection, requestPinnedPage, createCrawlLookup, type CrawlLookup } from './crawlTransport.js';
+import { isCrawlRedirect, MAX_PAGE_BYTES, publicCrawlConnection, requestPinnedPage, createCrawlLookup, type CrawlLookup } from './crawlTransport.js';
 
 type ParsedPage = ReturnType<typeof parsePage>;
 type PageAnalysis = Omit<ParsedPage['analysis'], 'edges'> & Partial<Pick<ParsedPage['analysis'], 'edges'>> & { edgesTruncated?: true };
@@ -16,10 +17,12 @@ const emptyPage: PageMetadata = { title: null, metaDescription: null, canonicalU
 export type Page = PageMetadata & {
     url: string; statusCode: number | null; fetchError: string | null; redirectUrl: string | null;
     inSitemap: boolean; canonicalStatus: number | null; ttfbMs: number | null; fetchedAt: number;
+    analysis?: PageAnalysis & { hreflangTruncated?: true };
 };
 
 type DocumentStatus = 'present' | 'absent' | 'inconclusive';
 const decoder = new TextDecoder();
+const gunzipSitemap = promisify(gunzip);
 const validPage = (status: number | null) => status !== null && status >= 200 && status < 300;
 const htmlBody = (body: string) => /^\s*<(?:!doctype\s+html|html\b|head\b|body\b|title\b|script\b|meta\b|div\b|h1\b)/i.test(body);
 export { noindex } from './robots.js';
@@ -79,7 +82,7 @@ export async function crawlSite(
         return false;
     }
 
-    async function request(url: string) {
+    async function request(url: string, format?: 'text' | 'xml') {
         const target = new URL(url);
         let deadline: AbortSignal | undefined;
         try {
@@ -113,8 +116,13 @@ export async function crawlSite(
                     await timers.setTimeout(retryDelay(headers, attempt), undefined, { signal });
                     continue;
                 }
+                let body = response.body;
+                if (format === 'xml' && validPage(response.status) && body[0] === 0x1f && body[1] === 0x8b) {
+                    body = await gunzipSitemap(body, { maxOutputLength: MAX_PAGE_BYTES });
+                    signal.throwIfAborted();
+                }
                 statuses.set(url, response.status);
-                return { status: response.status, headers, body: decoder.decode(response.body), ttfbMs: response.ttfbMs };
+                return { status: response.status, headers, body: decoder.decode(body), ttfbMs: response.ttfbMs };
             }
         } catch (error) {
             signal.throwIfAborted();
@@ -129,7 +137,7 @@ export async function crawlSite(
         while (mayFetch(url) && !seen.has(url.href)) {
             if (options.takeRequest?.() === false) break;
             seen.add(url.href);
-            const response = await request(url.href);
+            const response = await request(url.href, format);
             if ('error' in response || response.status === 429 || response.status >= 500) break;
             if (isCrawlRedirect(response.status)) {
                 const target = httpUrl(response.headers.get('location') ?? '', url.href);
@@ -213,6 +221,7 @@ export async function crawlSite(
             }
             if (depth > MAX_SITEMAP_DEPTH || sitemapUrls.size === MAX_SITEMAP_FILES) {
                 truncated = true;
+                sitemapStatus = 'inconclusive';
                 return;
             }
             sitemapUrls.set(url.href, depth);
@@ -241,6 +250,7 @@ export async function crawlSite(
                     if (!mayFetch(target)) { truncated = true; continue; }
                     if (sitemapPages.size === sitemapPageLimit) {
                         truncated = true;
+                        sitemapStatus = 'inconclusive';
                         break sitemapDiscovery;
                     }
                     sitemapPages.add(target.href);

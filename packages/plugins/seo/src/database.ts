@@ -154,6 +154,17 @@ export function insertCrawl(tx: DaemonDatabaseTransaction, values: Record<string
     return tx.execute(`INSERT INTO crawls (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`, Object.values(values));
 }
 
+function insertSeoValuesStatement(target: string, values: readonly unknown[], conflict: string) {
+    return `INSERT INTO ${target} VALUES (${values.map(() => '?').join(',')}) ${conflict}`;
+}
+
+export function seoRowFitsInsert(target: string, values: readonly (string | number | null)[]) {
+    const bytes = values.reduce<number>((total, value) =>
+        total + (typeof value === 'string' ? Buffer.byteLength(value) : typeof value === 'number' ? 8 : 1),
+    Buffer.byteLength(insertSeoValuesStatement(target, values, '')));
+    return bytes <= PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumInputBytes;
+}
+
 export async function insertSeoRows(
     tx: DaemonDatabaseTransaction, target: string, rows: Iterable<readonly (string | number | null)[]>,
     signal: AbortSignal, conflict = '',
@@ -183,7 +194,7 @@ export async function insertSeoRows(
         }
         if (rowBytes + 2 > budget) {
             // JSON escaping can exceed the batch budget when the original bindings still fit.
-            await tx.execute(`${insert} VALUES (${row.map(() => '?').join(',')}) ${conflict}`, row, { signal });
+            await tx.execute(insertSeoValuesStatement(target, row, conflict), row, { signal });
         } else {
             bytes += rowBytes + Number(rowsInBatch.length > 0);
             rowsInBatch.push(encoded);

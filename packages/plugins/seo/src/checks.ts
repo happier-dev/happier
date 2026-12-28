@@ -63,8 +63,10 @@ export function checkCrawlGraph(input: {
         }
         return url;
     };
+    const landingRoot = landing(root);
+    const graphRoot = byUrl.has(landingRoot) ? landingRoot : root;
     const canonicals = new Map<string, string>();
-    const alternates = new Map(pages.filter(page => page.analysis).map(page => [
+    const alternates = new Map(pages.filter(page => page.analysis && !page.analysis.hreflangTruncated).map(page => [
         page.url, new Set(page.analysis!.hreflang.map(link => landing(link.url))),
     ]));
     const duplicates = new Map<string, string[]>();
@@ -74,7 +76,7 @@ export function checkCrawlGraph(input: {
         const { url, analysis, canonicalUrl } = page;
         if (canonicalUrl && canonicalUrl !== url) canonicals.set(url, canonicalUrl);
         if (!analysis) continue;
-        if (links && complete && sitemapComplete && page.inSitemap && url !== root && !targetsWithInbound.has(url)) {
+        if (links && complete && sitemapComplete && page.inSitemap && url !== graphRoot && !targetsWithInbound.has(url)) {
             report('orphan_page', 'No other crawled page links to this sitemap page.', [url]);
         }
         if (analysis.canonicals.length > 1) {
@@ -146,7 +148,7 @@ export function checkCrawlGraph(input: {
             report('redirect_chain', 'The crawl observed multiple redirect hops.', [source, firstHop, secondHop]);
         }
     }
-    return { findings, graphCoverage: {
+    return { root: graphRoot, findings, graphCoverage: {
         status: links && complete && unobservedTargets === 0 ? 'observed' as const : 'incomplete' as const,
         unobservedTargets,
     } };

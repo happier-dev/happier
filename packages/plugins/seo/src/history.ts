@@ -110,7 +110,7 @@ function diffChanges(
     const incompleteSitemap = header.previousSitemap === 'present' && header.currentSitemap !== 'present';
     return classifyPageChange(previous, current).map((change): Change => {
         const downgraded = (change.code === 'page_missing' && (header.truncated || incompleteSitemap))
-            || (change.code === 'dropped_from_sitemap' && incompleteSitemap);
+            || (change.code === 'dropped_from_sitemap' && header.currentSitemap !== 'present');
         return downgraded ? { ...change, severity: 'Info' } : change;
     });
 }
@@ -175,16 +175,19 @@ function projectCloudDiffPages(
     previousPage: Awaited<ReturnType<typeof readCloudCrawlPage>>,
 ) {
     if (!canCompare(header)) return projectDiffPage(header, { items: [], hasMore: false });
+    const page = cloudResultPage(pairDiffRows(currentPage.items, previousPage.items), '');
+    return projectDiffPage(header, { ...page, hasMore: page.hasMore || currentPage.hasMore || previousPage.hasMore });
+}
+
+function pairDiffRows(currentPages: readonly PageRow[], previousPages: readonly PageRow[]) {
     const rows = new Map<string, DiffRow>();
-    for (const current of currentPage.items) rows.set(current.url, { url: current.url, current, previous: null });
-    for (const previous of previousPage.items) {
+    for (const current of currentPages) rows.set(current.url, { url: current.url, current, previous: null });
+    for (const previous of previousPages) {
         const row = rows.get(previous.url);
         if (row) row.previous = previous;
         else rows.set(previous.url, { url: previous.url, current: null, previous });
     }
-    const ordered = [...rows.keys()].sort().map(url => rows.get(url)!);
-    const page = cloudResultPage(ordered, '');
-    return projectDiffPage(header, { ...page, hasMore: page.hasMore || currentPage.hasMore || previousPage.hasMore });
+    return [...rows.keys()].sort().map(url => rows.get(url)!);
 }
 
 export async function countCloudCrawlPages(
@@ -202,40 +205,24 @@ export async function countCloudCrawlPages(
     return new Map(entries);
 }
 
-export async function openCloudDiff(
+export async function readCloudDeployChanges(
     siteId: string, crawlId: string, service: CloudDiffReader, signal: AbortSignal,
-    retainedCrawls?: Awaited<ReturnType<typeof cloudCrawlHeaders>>,
-    rowCountByCrawlId?: ReadonlyMap<string, number>,
+    crawls: Awaited<ReturnType<typeof cloudCrawlHeaders>>,
+    rowCountByCrawlId: ReadonlyMap<string, number>,
 ) {
-    const crawls = retainedCrawls ?? await cloudCrawlHeaders(service, siteId, signal);
     const selection = crawls.find(({ row }) => row.id === crawlId);
     if (!selection) throw new PluginError({ code: 'seo_crawl_not_found' });
     const previous = previousSuccessfulCloudCrawl(crawls, crawlId, selection.row.started_at);
-    const [currentCount, previousCount] = await Promise.all([
-        rowCountByCrawlId?.has(selection.row.id)
-            ? rowCountByCrawlId.get(selection.row.id)!
-            : service.countSiteRows(siteId, selection.native ? 'crawlPage' : 'seoHistory',
-                selection.native ? crawlMemberPrefix(selection.row.id) : transferPrefix('crawl_pages', selection.row.id), { signal }),
-        previous
-            ? (rowCountByCrawlId?.has(previous.row.id)
-                ? rowCountByCrawlId.get(previous.row.id)!
-                : service.countSiteRows(siteId, previous.native ? 'crawlPage' : 'seoHistory',
-                    previous.native ? crawlMemberPrefix(previous.row.id) : transferPrefix('crawl_pages', previous.row.id), { signal }))
-            : 0,
+    if (!previous) return { previousId: null, urls: [] };
+    const previousId = previous.row.id;
+    const header = buildCloudDiffHeader(selection.row, previous.row,
+        rowCountByCrawlId.get(crawlId) ?? 0, rowCountByCrawlId.get(previousId) ?? 0);
+    if (!canCompare(header)) return { previousId, urls: [] };
+    const [currentPages, previousPages] = await Promise.all([
+        readCloudCrawlPageRows(service, siteId, selection, signal),
+        readCloudCrawlPageRows(service, siteId, previous, signal),
     ]);
-    const header = buildCloudDiffHeader(selection.row, previous?.row, currentCount, previousCount);
-    return {
-        header,
-        async readPage(after: string) {
-            if (!previous || !canCompare(header)) return projectDiffPage(header, { items: [], hasMore: false });
-            const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
-            const [currentPage, previousPage] = await Promise.all([
-                readCloudCrawlPage(service, siteId, selection, signal, after, limit),
-                readCloudCrawlPage(service, siteId, previous, signal, after, limit),
-            ]);
-            return projectCloudDiffPages(header, currentPage, previousPage);
-        },
-    };
+    return { previousId, urls: deployChanges(header, pairDiffRows(currentPages, previousPages)) };
 }
 
 export async function diffCloudCrawl(siteId: string, crawlId: string,
@@ -374,15 +361,19 @@ export async function getDeployCrawl(siteId: string, deployId: string, revision:
 export async function readDeployChanges(siteId: string, crawlId: string, db: DaemonDatabase, signal: AbortSignal) {
     const header = await readDiffHeader(siteId, crawlId, db, signal);
     const previousId = header.previousId;
-    if (!previousId || header.currentState !== 'succeeded' || header.currentPruned || header.previousPruned) return { previousId, urls: [] };
+    if (!previousId || !canCompare(header)) return { previousId, urls: [] };
     const rows = await collectPages<DiffRow>(last => readJsonPage(db, DIFF_PAGE_SQL,
         [previousId, crawlId, last?.url ?? '', crawlId, previousId, last?.url ?? ''], 'url', signal));
-    return { previousId, urls: indexableDeployChanges(rows.map(row => ({
+    return { previousId, urls: deployChanges(header, rows) };
+}
+
+function deployChanges(header: DiffHeader, rows: readonly DiffRow[]) {
+    return indexableDeployChanges(rows.map(row => ({
         before: row.previous && readPage(row.previous), after: row.current && readPage(row.current),
     })), {
         complete: !header.truncated && !header.previousTruncated
             && header.currentSitemap === 'present' && header.previousSitemap === 'present',
-    }) };
+    });
 }
 
 /** Both placements submit the same confirmed additions, changes and removals. */
