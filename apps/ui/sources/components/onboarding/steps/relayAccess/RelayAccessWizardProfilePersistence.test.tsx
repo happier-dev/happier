@@ -315,6 +315,55 @@ describe('relay access wizard detail steps', () => {
         expect(onRequestAdvance).toHaveBeenCalledTimes(1);
     });
 
+    it('stays on the edited configuration after a refusal and advances once after retry', async () => {
+        const { SYSTEM_TASK_PROTOCOL_VERSION: protocolVersion } = await import('@happier-dev/protocol/system/tasks/spec');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const definition = (await import('./relayAccessConfigStepCatalog')).relayAccessConfigStepCatalog.lan;
+        const harness = await createRunnerHarness();
+        let primary: WizardPrimaryState = null;
+        const onRequestAdvance = vi.fn();
+        const screen = await renderScreen(<RelayAccessConfigFieldsStep
+            definition={definition} runner={harness.runner} upstreamUrl="http://127.0.0.1:3005"
+            serverProfileId={candidateProfileId} onWizardPrimaryChange={state => { primary = state; }}
+            onRequestAdvance={onRequestAdvance}
+        />);
+        const configured = (url: string) => ({
+            configured: true, providerId: 'lan',
+            selection: createBuiltinRelayAccessSelection('lan', { url }),
+            status: { state: 'enabled', shareUrl: url, details: null },
+        });
+
+        const initial = 'task_1:relay.access.status.v1';
+        const updatedUrl = 'https://updated.example.test';
+        await harness.deliverResult(initial, { protocolVersion, taskId: initial, ok: true, data: configured('https://previous.example.test') });
+        await renderer.act(async () => {
+            screen.findByTestId('relay-access-lan-url')?.props.onChangeText(updatedUrl);
+        });
+        expect((primary as WizardPrimaryState)?.disabled).toBe(false);
+        await renderer.act(async () => { await primary?.onPress(); });
+
+        const refused = 'task_2:relay.access.configure.v1';
+        const refusal = 'The configuration could not be applied.';
+        await harness.deliverResult(refused, {
+            protocolVersion, taskId: refused, ok: false,
+            error: { code: 'configuration_refused', message: refusal },
+        });
+        expect(screen.findAllByType(SurfaceStateCard).some(card => card.props.reason === refusal)).toBe(true);
+        expect(onRequestAdvance).not.toHaveBeenCalled();
+        expect((primary as WizardPrimaryState)?.disabled).toBe(false);
+        expect(screen.findByTestId('relay-access-lan-url')?.props.value).toBe(updatedUrl);
+
+        await renderer.act(async () => { await primary?.onPress(); });
+        const retried = 'task_3:relay.access.configure.v1';
+        await harness.deliverResult(retried, { protocolVersion, taskId: retried, ok: true, data: configured(updatedUrl) });
+        expect(onRequestAdvance).toHaveBeenCalledTimes(1);
+        await waitForTestEvent(
+            subscribeServerProfiles,
+            () => getServerProfileById(candidateProfileId),
+            profile => profile?.shareableServerUrl === updatedUrl,
+        );
+    });
+
     it('advances after saving the LAN relay access URL', async () => {
         const { SYSTEM_TASK_PROTOCOL_VERSION} = await import('@happier-dev/protocol/system/tasks/spec');
         const definition = (await import('./relayAccessConfigStepCatalog')).relayAccessConfigStepCatalog.lan;

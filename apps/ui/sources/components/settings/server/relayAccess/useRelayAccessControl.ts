@@ -101,6 +101,7 @@ export type RelayAccessControl = Readonly<{
     cancelTask: (taskId: string) => Promise<void>;
     activeTaskSnapshot: SystemTaskRunState | null;
     actionSnapshot: SystemTaskRunState | null;
+    settledAction: Readonly<{ taskId: string; configuredSnapshot: RelayAccessTaskSnapshot | null }> | null;
     configure: (payload: Readonly<{ config: RelayAccessConfig }>) => Promise<string | null>;
     disable: () => Promise<string | null>;
     isBusy: boolean;
@@ -133,6 +134,8 @@ export function useRelayAccessControl(options: RelayAccessControlOptions = {}): 
 
     const statusSnapshot = useSystemTaskSnapshot(runner, statusTaskId);
     const actionSnapshot = useSystemTaskSnapshot(runner, actionTaskId);
+    const actionResult = actionSnapshot?.result ?? null;
+    const actionRelaySnapshot = React.useMemo(() => readRelayAccessSnapshot(actionResult), [actionResult]);
 
     const startTask = React.useCallback(async (kind: 'relay.access.status.v1' | RelayAccessActionKind, params?: Readonly<{
         config?: RelayAccessConfig;
@@ -267,15 +270,14 @@ export function useRelayAccessControl(options: RelayAccessControlOptions = {}): 
             }
         }
 
-        const inlineSnapshot = readRelayAccessSnapshot(actionSnapshot.result);
-        if (inlineSnapshot) {
-            setLastSnapshot(inlineSnapshot);
-            const failure = readRelayAccessFailure(inlineSnapshot);
+        if (actionRelaySnapshot) {
+            setLastSnapshot(actionRelaySnapshot);
+            const failure = readRelayAccessFailure(actionRelaySnapshot);
             setLastErrorMessage(failure?.message ?? null);
             if (failure?.retryable === false) return;
         }
         void refreshStatus().catch(() => {});
-    }, [actionSnapshot, refreshStatus]);
+    }, [actionRelaySnapshot, actionSnapshot, refreshStatus]);
 
     const activeTaskSnapshot = React.useMemo<SystemTaskRunState | null>(() => {
         const snapshot = actionSnapshot?.result ? null : actionSnapshot ?? (statusSnapshot?.result ? null : statusSnapshot);
@@ -298,6 +300,12 @@ export function useRelayAccessControl(options: RelayAccessControlOptions = {}): 
         }, [cancelRuntimeTask]),
         activeTaskSnapshot,
         actionSnapshot,
+        settledAction: actionSnapshot?.result ? {
+            taskId: actionSnapshot.taskId,
+            configuredSnapshot: actionRelaySnapshot?.configured && actionRelaySnapshot.status.state !== 'error'
+                ? actionRelaySnapshot
+                : null,
+        } : null,
         configure: React.useCallback(async (payload: Readonly<{ config: RelayAccessConfig }>) => {
             return await runAction('relay.access.configure.v1', payload);
         }, [runAction]),

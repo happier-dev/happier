@@ -62,6 +62,7 @@ export const RelayAccessConfigFieldsStep = React.memo(function RelayAccessConfig
         isBusy,
         isUnavailable,
         lastErrorMessage,
+        settledAction,
         snapshot,
     } = useLocalRelayAccessControl({
         runner: props.runner,
@@ -89,7 +90,6 @@ export const RelayAccessConfigFieldsStep = React.memo(function RelayAccessConfig
     );
 
     useRelayAccessWizardConfigStep({
-        providerId: props.definition.providerId,
         upstreamUrl: props.upstreamUrl,
         serverProfileId: props.serverProfileId,
         onWizardPrimaryChange: props.onWizardPrimaryChange,
@@ -100,8 +100,7 @@ export const RelayAccessConfigFieldsStep = React.memo(function RelayAccessConfig
             configure,
             isBusy,
             isUnavailable,
-            lastErrorMessage,
-            activeTaskSnapshot,
+            settledAction,
             snapshot,
         },
         createConfig: async () => await props.definition.createConfig({ normalizedDraft, credentialRefs }),
