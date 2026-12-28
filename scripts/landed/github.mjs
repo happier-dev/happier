@@ -2,12 +2,13 @@
 // Hands the results of finished GitHub test runs to the check of what landed, which takes the green files off its list.
 //   node scripts/landed/github.mjs DIR RUN...      DIR is the folder the check writes to; needs `gh`, signed in
 // Vitest's lines only: a file counts when the log names it as finished, so a job that was cut off gives what it got to.
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
-const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8', maxBuffer: 2 ** 30, stdio: ['ignore', 'pipe', 'inherit'] });
+const run = async (command, ...args) => (await promisify(execFile)(command, args, { maxBuffer: 2 ** 30 })).stdout;
 
 /** The files a job's log names as finished. `packages` has the folder of each package by its name: some jobs run several. */
 export function resultsOf(log, packages) {
@@ -25,16 +26,25 @@ export function resultsOf(log, packages) {
   return { green: [...green].filter(file => !red.has(file)), red: [...red] };
 }
 
-function main([folder, ...runs]) {
-  const repo = run('gh', 'repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner').trim();
+// Not through `gh api`: its versions differ in whether they print a log with colours.
+let token;
+async function logOf(repo, job) {
+  token ??= run('gh', 'auth', 'token');
+  const answer = await fetch(`https://api.github.com/repos/${repo}/actions/jobs/${job}/logs`, { headers: { authorization: `Bearer ${(await token).trim()}` } });
+  if (!answer.ok) throw new Error(`the log of job ${job}: ${answer.status}`);
+  return answer.text();
+}
+
+async function main([folder, ...runs]) {
+  const repo = (await run('gh', 'repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner')).trim();
   const target = join(folder, 'landed-github.json');
   const all = existsSync(target) ? JSON.parse(readFileSync(target, 'utf8')) : [];
   for (const id of runs) {
-    const sha = run('gh', 'api', `repos/${repo}/actions/runs/${id}`, '--jq', '.head_sha').trim();
-    const manifests = run('git', 'ls-tree', '-r', '--name-only', sha, 'apps', 'packages').split('\n').filter(path => /^(?:apps|packages(?:\/plugins)?)\/[^/]+\/package\.json$/u.test(path));
-    const packages = new Map(manifests.map(path => [JSON.parse(run('git', 'show', `${sha}:${path}`)).name, dirname(path)]));
-    const jobs = run('gh', 'api', '--paginate', `repos/${repo}/actions/runs/${id}/jobs?per_page=100`, '--jq', '.jobs[] | select(.status == "completed" and .conclusion != "skipped") | .id').split('\n').filter(Boolean);
-    const results = jobs.map(job => resultsOf(run('gh', 'api', `repos/${repo}/actions/jobs/${job}/logs`), packages));
+    const sha = (await run('gh', 'api', `repos/${repo}/actions/runs/${id}`, '--jq', '.head_sha')).trim();
+    const names = await run('git', 'grep', '-E', '^ {2,4}"name": "', sha, '--', ':(glob)apps/*/package.json', ':(glob)packages/*/package.json', ':(glob)packages/plugins/*/package.json');
+    const packages = new Map([...names.matchAll(/^[^:]+:([^:]+): +"name": "([^"]+)"/gmu)].map(([, path, name]) => [name, dirname(path)]));
+    const jobs = (await run('gh', 'api', '--paginate', `repos/${repo}/actions/runs/${id}/jobs?per_page=100`, '--jq', '.jobs[] | select(.status == "completed" and .conclusion != "skipped") | .id')).split('\n').filter(Boolean);
+    const results = await Promise.all(jobs.map(async job => resultsOf(await logOf(repo, job), packages)));
     const red = [...new Set(results.flatMap(one => one.red))];
     const green = [...new Set(results.flatMap(one => one.green))].filter(file => !red.includes(file));
     all.push([sha, { green, red }]);
@@ -43,4 +53,4 @@ function main([folder, ...runs]) {
   writeFileSync(`${target}.new`, JSON.stringify(all));
   renameSync(`${target}.new`, target);
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main(process.argv.slice(2));
