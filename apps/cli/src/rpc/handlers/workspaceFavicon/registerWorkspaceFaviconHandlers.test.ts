@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { chmodSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -13,6 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import { listMachineBrowseDirectory } from '@/rpc/handlers/machineFileBrowser/listMachineBrowseDirectory';
 import { registerWorkspaceFaviconHandlers } from './registerWorkspaceFaviconHandlers';
+import { registerOwnerFilesystemRpcHandlers } from '../fileSystem.testkit';
 
 type Handler = (payload: unknown) => unknown | Promise<unknown>;
 
@@ -36,6 +38,58 @@ describe('registerWorkspaceFaviconHandlers', () => {
       rmSync(dir, { force: true, recursive: true });
     }
   });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each(['unavailable first', 'unavailable last', 'both unavailable'] as const)(
+    'checks independent authorized roots for browsing and favicons (%s)',
+    async (scenario) => {
+      const fixture = mkdtempSync(join(tmpdir(), 'happier-workspace-favicon-roots-'));
+      tempDirs.push(fixture);
+      const checkout = join(fixture, 'checkout');
+      const inaccessibleParent = join(fixture, 'inaccessible');
+      const unreadable = join(inaccessibleParent, 'one');
+      const alsoUnreadable = join(inaccessibleParent, 'two');
+      mkdirSync(checkout);
+      writeFileSync(join(checkout, 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" />');
+      mkdirSync(unreadable, { recursive: true });
+      mkdirSync(alsoUnreadable);
+      const roots = scenario === 'unavailable first' ? [unreadable, checkout]
+        : scenario === 'unavailable last' ? [checkout, unreadable]
+        : [unreadable, alsoUnreadable];
+      const accessPolicy = { kind: 'restrictedRoots', roots } as const;
+      const { handlers, registrar } = createRegistrar();
+      registerOwnerFilesystemRpcHandlers(registrar, checkout, { accessPolicy });
+      registerWorkspaceFaviconHandlers(registrar, { defaultDirectory: checkout, accessPolicy });
+      const browse = handlers.get(RPC_METHODS.LIST_DIRECTORY);
+      const favicon = handlers.get(RPC_METHODS.WORKSPACE_FAVICON_RESOLVE);
+      if (!browse || !favicon) throw new Error('Expected filesystem handlers');
+      chmodSync(inaccessibleParent, 0o000);
+      const { outcomes, ownFailure } = await (async () => {
+        try {
+          return {
+            outcomes: await Promise.allSettled([browse({ path: checkout }), favicon({ workspacePath: checkout })]),
+            ownFailure: await Promise.allSettled([browse({ path: unreadable }), favicon({ workspacePath: unreadable })]),
+          };
+        } finally {
+          chmodSync(inaccessibleParent, 0o700);
+        }
+      })();
+      if (scenario === 'both unavailable') {
+        expect(outcomes).toMatchObject([
+          { status: 'fulfilled', value: { success: false, errorCode: 'access_denied' } },
+          { status: 'fulfilled', value: { success: false, errorCode: 'INVALID_WORKSPACE_PATH' } },
+        ]);
+      } else {
+        expect(outcomes).toMatchObject([
+          { status: 'fulfilled', value: { success: true, entries: [expect.objectContaining({ name: 'favicon.svg' })] } },
+          { status: 'fulfilled', value: { success: true, found: true, relativePath: 'favicon.svg' } },
+        ]);
+      }
+      expect(ownFailure).toMatchObject([
+        { status: 'fulfilled', value: { success: false, errorCode: 'access_denied' } },
+        { status: 'fulfilled', value: { success: false, errorCode: 'INVALID_WORKSPACE_PATH' } },
+      ]);
+    },
+  );
 
   it('resolves the first supported favicon candidate inside the workspace', async () => {
     const root = mkdtempSync(join(tmpdir(), 'happier-workspace-favicon-'));
