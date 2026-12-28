@@ -203,6 +203,8 @@ export function serializeMachineRow(
     };
 }
 
+export const MACHINE_HOST_FACTS_HTTP_PROJECTION = 'application/json;happier-machine-projection=host-facts';
+
 /** Finite host selection consumes admitted identity, access and presence, never private bodies or wrapping keys. */
 export function serializeMachineHostFacts(
     row: Pick<MachineSerializationRow, 'id' | 'managedResource' | 'managedWakeAvailability' | 'kind' | 'active' | 'lastActiveAt' | 'revokedAt' | 'replacedByMachineId'>,

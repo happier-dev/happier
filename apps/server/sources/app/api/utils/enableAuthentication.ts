@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { MACHINE_HOST_FACTS_HTTP_PROJECTION } from "@/app/machines/machineSerialization";
 import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
@@ -400,6 +401,7 @@ export function enableAuthentication(app: Fastify) {
                 effectActionId,
                 encodedTarget,
                 ...signed,
+                ...(request.headers.accept === MACHINE_HOST_FACTS_HTTP_PROJECTION ? { machineHostFacts: true as const } : {}),
                 ...(otherComputerSignIn ? { otherComputerSignIn } : {}),
                 deploymentPreviewArtifactAdmission: readScalarHeader(request.headers[DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1]) ?? undefined,
                 ...(readScalarHeader(request.headers[APPROVED_ASK_REPLAY_VERIFY_HEADER_V1]) === '1' ? { approvedAskReplay: true as const } : {}),

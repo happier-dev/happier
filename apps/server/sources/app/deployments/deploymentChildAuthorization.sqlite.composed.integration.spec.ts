@@ -10737,9 +10737,10 @@ describe('deployment children retain their controller Action authority', () => {
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
             { input: mode === 'e2ee' ? native : input, deploymentNativeAdmission: native });
         await withAuthenticatedTestApp(machinesRoutes, async app => {
-            const readMachine = (machineId: string) => {
+            const readMachine = (machineId: string, accept?: string) => {
                 const path = `/v1/machines/${machineId}`;
                 return app.inject({ method: 'GET', url: path, headers: { ...currentAccountStoredContentCompatibilityHeaders,
+                    ...(accept ? { accept } : {}),
                     [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
                     [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
                     [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
@@ -10750,10 +10751,18 @@ describe('deployment children retain their controller Action authority', () => {
             };
             const response = await readMachine(edge.id);
             expect(response.statusCode, 'persisted edge installation lookup').toBe(200);
-            expect(response.json()).toMatchObject({ machine: { id: edge.id, installationId: edge.installationId } });
+            const { machine } = response.json();
+            expect(machine).toMatchObject({ id: edge.id, installationId: edge.installationId });
+            expect(machine).not.toHaveProperty('metadata');
+            expect(machine).not.toHaveProperty('daemonState');
+            expect(machine).not.toHaveProperty('dataEncryptionKey');
             const unrelated = await readMachine(f.builder.id);
             expect(unrelated.statusCode, 'unrelated installation lookup').toBe(401);
             expect(unrelated.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+            const watcher = await readMachine(f.builder.id, 'application/json;happier-machine-projection=host-facts');
+            expect(watcher.statusCode, watcher.body).toBe(200);
+            expect(watcher.json().machine).toMatchObject({ id: f.builder.id });
+            expect(watcher.json().machine).not.toHaveProperty('installationId');
         }, { authentication: 'real' });
     });
 

@@ -23,7 +23,7 @@ export type DomainHttpPurpose = Readonly<{ kind: 'transition'; input: Deployment
 
 /** The installed controller may submit only the existing Domain owner's typed operations. */
 export function readExternalActionDeploymentDomainPurpose(binding: ExternalActionExecutionAuthorizationBindingV1,
-    effectActionId: string, proof: Readonly<{ method: string; path: string; body: unknown; routeInput?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>,
+    effectActionId: string, proof: Readonly<{ method: string; path: string; body: unknown; machineHostFacts?: true; routeInput?: unknown; reviewedChild?: ReviewedActionChildHttpProofV1 }>,
     readArtifactId: () => string | null,
 ): DomainHttpPurpose | null {
     // A reviewed Domain child is admitted only on an exact entry of its root's signed plan.
@@ -48,7 +48,7 @@ export function readExternalActionDeploymentDomainPurpose(binding: ExternalActio
     if (admitted?.certificateRenewal !== undefined) return null;
     const method = proof.method.toUpperCase();
     const healthEnrollment = admitted && isDeploymentDomainAddActionIdV1(effectActionId);
-    if (healthEnrollment && method === 'GET' && proof.body === undefined) {
+    if (healthEnrollment && proof.machineHostFacts === true && method === 'GET' && proof.body === undefined) {
         const match = /^\/v1\/machines\/([^/?#]+)$/.exec(proof.path);
         if (!match) return null;
         try {

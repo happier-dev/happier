@@ -61,6 +61,7 @@ import {
     serializeExternalActionMachineBootstrapRow,
     serializeMachineRow,
     serializeAccessibleMachineRow,
+    MACHINE_HOST_FACTS_HTTP_PROJECTION,
     serializeMachineHostFacts,
     type MachineSerializationRow,
 } from "@/app/machines/machineSerialization";
@@ -132,7 +133,7 @@ function readMachineProjection(request: FastifyRequest): 'hostFacts' | undefined
     if (request.externalActionExecutionAuthorized === true
         && binding?.actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1
         && binding.presetPreparationAdmission) return 'hostFacts';
-    return request.headers.accept === 'application/json;happier-machine-projection=host-facts' ? 'hostFacts' : undefined;
+    return request.headers.accept === MACHINE_HOST_FACTS_HTTP_PROJECTION ? 'hostFacts' : undefined;
 }
 
 type MachineReadProjection = 'hostFacts' | 'hostFactsWithInstallation' | 'actionBootstrap' | 'preparedBirth';

@@ -1876,6 +1876,7 @@ type ExternalActionExecutionRequestProof = Readonly<{
     method: string;
     path: string;
     body: unknown;
+    machineHostFacts?: true;
     deploymentChildExecution?: DeploymentChildExecutionProofV1;
     otherComputerSignIn?: Readonly<{ accountId: string; machineId: string }>;
     reviewedChild?: ReviewedActionChildHttpProofV1;
