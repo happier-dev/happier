@@ -16,6 +16,8 @@ export function describeManagedAcquisitionRefusal(code: string, details?: unknow
         case SESSION_MANAGED_TARGET_BUSY_CODE: return t('sessionInfo.managedTargetBusy');
         case 'permission_denied': return t('session.startFailure.cause.permission_denied');
         case 'controller_unavailable': return t('managedMachines.controller.requiredUnnamed');
+        // The provider account it was made with was removed or connected again under another identity.
+        case 'plugin_connected_account_binding_unavailable':
         case 'credential_unavailable': return t('session.startFailure.cause.credential_unavailable');
         // The Home's way to the provider account did not answer.
         case 'broker_operation_unavailable':

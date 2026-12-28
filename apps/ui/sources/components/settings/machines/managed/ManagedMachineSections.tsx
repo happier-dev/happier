@@ -240,9 +240,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const [pending, setPending] = React.useState<ManagedSectionActionId | null>(null);
     const pendingRef = React.useRef(false);
     const submittedDeleteApprovalIdRef = React.useRef<string | null>(null);
-    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; placement?: 'recovery' | 'check'; mayRunAtProvider?: boolean; missesConnection?: boolean }> | null>(null);
+    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; placement?: 'recovery' | 'check' | 'start' | 'receipt'; mayRunAtProvider?: boolean; missesConnection?: boolean }> | null>(null);
     const error = failure?.diagnostic ?? null;
-    const setError = React.useCallback((diagnostic: string | null, reason?: string, placement?: 'recovery' | 'check', mayRunAtProvider?: boolean, missesConnection?: boolean) =>
+    const setError = React.useCallback((diagnostic: string | null, reason?: string, placement?: 'recovery' | 'check' | 'start' | 'receipt', mayRunAtProvider?: boolean, missesConnection?: boolean) =>
         setFailure(diagnostic === null ? null : { diagnostic, reason, placement, mayRunAtProvider, missesConnection }), []);
     const [resizeReview, setResizeReview] = React.useState<Readonly<{
         snapshot: ManagedMachineFullV1;
@@ -457,12 +457,14 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             if (!binding.isCurrent() || interest.signal.aborted) return;
             // Nothing failed: Home leaves this sign-in to the person, and the question below asks them.
             if (code === 'present_user_required' && input && typeof input === 'object' && 'unattended' in input && input.unattended) { release(); return; }
+            const stopping = actionId === 'machines.managed.power.set' && ['stop', 'suspend'].includes(String((input as { intent?: unknown }).intent));
             const placement = actionId === 'machines.setup.apply' || actionId === 'machines.managed.setup.skip'
                 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 ? 'recovery'
                 : actionId === 'machines.managed.inspect' && !(input && typeof input === 'object' && 'includeGuestDiagnostics' in input && input.includeGuestDiagnostics)
-                    ? 'check' : undefined;
-            const stoppingOrDeleting = actionId === MANAGED_DELETE_ACTION_ID_V1
-                || actionId === 'machines.managed.power.set' && ['stop', 'suspend'].includes(String((input as { intent?: unknown }).intent));
+                    ? 'check'
+                    : actionId === MANAGED_DELETE_ACTION_ID_V1 ? 'receipt'
+                        : actionId === 'machines.managed.power.set' ? stopping ? 'receipt' : 'start' : undefined;
+            const stoppingOrDeleting = actionId === MANAGED_DELETE_ACTION_ID_V1 || stopping;
             setError(describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause),
                 (actionId === 'machines.managed.bootstrap.respond' ? describeMachineSignInRefusal(code) : null)
                     ?? (stoppingOrDeleting ? describeManagedProviderUnreachable(code) : undefined) ?? (code === 'computer_key_unavailable' ? describeManagedComputerKeyUnavailable(machine, providerName) : resolveActionExecutionFailureMessage({ ok: false, errorCode: code, details: failure?.details, failureCause: failure?.failureCause },
@@ -972,13 +974,15 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const reconnectAction = missesConnection && canMutate && props.binding?.accountId === machine.custodianAccountId
         && (recordedProfile || canReconnectDelete)
         ? { label: t('managedMachines.actions.reconnect'), onPress: () => connectProviderAccount(recordedProfile ? recordedAccount : undefined) } : undefined;
-    // A Setup, installation or Check now failure answers beside the control that was pressed; the others close the page.
+    // A failure answers beside the control that was pressed: Start stands on the state row or in the receipt, Stop and
+    // Delete in the receipt. The others close the page.
     const failureCard = removedInBanner ? null : error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
         ? t('managedRetention.conflict') : error === 'managed_binding_move_incomplete'
             ? t('managedController.moveIncomplete') : connectionRemoved ?? failure?.reason ?? t('common.requestFailed')} diagnosticCode={error}
         reason={failure?.mayRunAtProvider ? t('managedCleanup.consoleHelp') : missesConnection && !connectionRemoved ? connectionName : undefined} action={reconnectAction}
         testID="managed-machine.control-error" /> : missesConnection ? <SurfaceStateCard kind="error" size="line"
             title={connectionRemoved ?? connectionName ?? t('managedMachines.creation.signInEnded')} action={reconnectAction} testID="managed-machine.missing-connection" /> : null;
+    const failurePlace = !failure ? 'receipt' : failure.placement === 'start' ? offerStartOnRow ? 'check' : 'receipt' : failure.placement;
     // The Setup row stays while its Action runs. An outstanding approval leaves it disabled.
     const setupActionPending = approval.approvalPending ? undefined : pending === 'machines.setup.apply' ? 'retry' as const
         : pending === 'machines.managed.setup.skip' ? 'skip' as const : undefined;
@@ -1104,7 +1108,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         })(), { tag: 'ManagedMachineSections.resize' })} /> : null;
     const resizeResultView = resizeResult ? <ManagedMachineResizeResult output={resizeResult} /> : null;
     return <ManagedReceiptColumns receipt={pageReceipt} compact={compact} compactReceipt={includedHours ? 'first' : 'last'} testID="managed-machine.detail"
-        receiptFollowUp={<>{resizeReviewView}{resizeResultView}{deleteReviewView}</>}>
+        receiptFollowUp={<>{resizeReviewView}{resizeResultView}{deleteReviewView}{failurePlace === 'receipt' ? failureCard : null}</>}>
         {hoursGone ? <AttentionBanner testID="managed-machine.hours-gone" tone="warning"
             title={t(includedHours?.teamId ? 'cloudComputers.teamHoursGone' : 'cloudComputers.ownHoursGone')}
             description={machine.hostedLifecycle?.deleteAt == null ? t('cloudComputers.hoursGoneWhenStopped')
@@ -1158,7 +1162,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 // The press is the person's yes: the button names what it does, so no window asks a second time.
                 reinstall: () => fireAndForget(runConfirmed(recovery.actionId, recovery.input), { tag: 'ManagedMachineSections.retryInstall' }),
             } : {}) }} />
-        {failure?.placement === 'check' ? failureCard : null}
+        {failurePlace === 'check' ? failureCard : null}
         {/* Ended (lab m-life): the record says what went and what stays; nothing is left to check or read. */}
         {resourceConfirmedAbsent && managedConfirmedAbsenceState(machine).kind === 'absent' ? <ItemGroup testID="managed-machine.ended-record" surface="none"
             title={t('managedPower.endedRecordTitle')} description={workspaceComputer
@@ -1283,7 +1287,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             ? t('managedMachines.detail.cancelDescriptionBound') : t('managedMachines.detail.cancelDescription')}
             confirm={{ label: t('managedMachines.actions.cancelCreation'), testID: 'managed-machine.cancel', disabled: !canRecoverCreation,
                 loading: pending === 'machines.managed.cancel', onPress: cancelCreation }} /> : null}
-        {failure?.placement ? null : failureCard}
+        {failurePlace ? null : failureCard}
     </ManagedReceiptColumns>;
 }
 

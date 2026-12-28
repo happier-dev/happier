@@ -1520,6 +1520,13 @@ describe('managed Machine detail', () => {
             await press('managed-machine.delete-confirm');
         }
         const card = screen.tree.findAll(node => node.props?.testID === 'managed-machine.control-error' && node.props.title)[0];
+        // It answers beside the Delete that was pressed, never at the far end of the page.
+        const shownFailure = screen.findByTestId('managed-machine.control-error') ?? screen.findByTestId('managed-machine.missing-connection');
+        if (shownFailure) {
+            let place = shownFailure.parent;
+            while (place && place.props.testID !== 'managed-machine.detail.receipt-aside') place = place.parent;
+            expect(place).not.toBeNull();
+        }
         if (outage) {
             const message = t('session.providerEndpointFailure.unreachable');
             if (openedAgain) {
@@ -5866,7 +5873,7 @@ describe('managed Machine detail', () => {
             expect(screen.getTextContent().includes(t('managedCleanup.consoleHelp'))).toBe(saysProvider);
         } finally { await screen.unmount(); }
     });
-    it.each(['stop', 'start'] as const)('reviews power on the same stopped resource with desired %s in the saved Home before native dispatch', async desired => {
+    it.each([['stop'], ['start'], ['stop', 'refused']] as const)('reviews power on the same stopped resource with desired %s in the saved Home before native dispatch (%s)', async (desired, refused) => {
         const intent = desired === 'start' ? 'stop' : 'start';
         const realExecute = createFrontDoorActionExecute(createDefaultActionExecutor());
         const actionCompleted = createDeferred<Awaited<ReturnType<typeof realExecute>>>();
@@ -5917,6 +5924,8 @@ describe('managed Machine detail', () => {
             if (url.pathname === '/v1/actions/machines.managed.power.set') {
                 const request = readNativeControllerRequest(init);
                 nativeRequests.push(request);
+                if (refused) return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, requestId: request.requestId,
+                    actionId: 'machines.managed.power.set', execution: { ok: false, errorCode: 'provider_unavailable', error: 'provider_unavailable' } }));
                 return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, requestId: request.requestId,
                     actionId: 'machines.managed.power.set', execution: { ok: true,
                         result: { kind: 'approval_request_created', artifactId: 'controller-start-approval', actionId: 'machines.managed.power.set' } } }));
@@ -5945,6 +5954,16 @@ describe('managed Machine detail', () => {
         expect(nativeRequests, JSON.stringify({ outcome, actionDiagnostics })).toEqual([expect.objectContaining({ target: { kind: 'machine', machineId: 'controller' },
             input: { homeId: machine.homeId, managedId: machine.id, when: 'now', expectedRevision: 4, intent } })]);
         expect(artifacts.list()).toHaveLength(0);
+        if (refused) {
+            // Under the row whose Start was pressed, before the page's settings.
+            await waitForHomeGovernance(() => expect(screen.findByTestId('managed-machine.control-error')).not.toBeNull());
+            const words = screen.getTextContent();
+            const reason = words.indexOf(t('session.startFailure.cause.provider_unavailable'));
+            expect(reason).toBeGreaterThan(-1);
+            expect(reason).toBeLessThan(words.indexOf(t('managedRetention.keepIt')));
+            await screen.unmount();
+            return;
+        }
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.approval').length).toBeGreaterThan(0);
         expect(screen.tree.findAll(node => node.props?.testID === `managed-machine.${intent}` && node.props.disabled === true).length).toBeGreaterThan(0);
         expect(screen.tree.findByType(ManagedCreationProgress).props.machine.observation.power).toBe('stopped');
