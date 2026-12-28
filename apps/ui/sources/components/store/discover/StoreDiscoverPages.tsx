@@ -132,7 +132,7 @@ function useStoreNavigation() {
       openKind: (kind: string) =>
         go(kind === 'bot' ? '/plugins/bots' : buildPluginsHomeRoute('app', { view: 'kind', kind, project, machine })),
       openInstalled: () => go(buildPluginsHomeRoute('app', { view: 'installed', project, machine })),
-      openUpdates: () => go(buildPluginsHomeRoute('app', { view: 'updates', project, machine })),
+      openUpdates: () => go(buildPluginsHomeRoute('app', { view: 'updates', project })),
       openMine: () => go(buildPluginsHomeRoute('app', { view: 'mine' })),
       openDiscover: () =>
         go(buildPluginsHomeRoute('app', { view: 'discover', project, machine })),

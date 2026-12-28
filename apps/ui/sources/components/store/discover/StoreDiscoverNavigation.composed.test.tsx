@@ -361,6 +361,22 @@ const chipText = (screen: Awaited<ReturnType<typeof renderScreen>>, testID: stri
 
 it('puts Installed, Updates and every kind on the phone chip row, each one press to its page, with no Browse by kind', async () => {
   const { screen } = await renderDiscoverWithOneJob();
+  const { storage } = await import('@/sync/domains/state/storage');
+  const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { rememberMachineAdministrationTargetObservation } = await import('@/sync/domains/state/machineAdministrationUiState');
+  const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+  const scope = storage.getState().settingsScope!;
+  const { serverId, accountId } = scope;
+  await act(async () => {
+    storage.getState().applyMachines([
+      createHydratedPlainMachineFixture({ id: 'workstation', accountId, machine: { activeAt: Date.now() } }),
+      createHydratedPlainMachineFixture({ id: 'laptop', accountId, machine: { active: false, activeAt: 1 } }),
+    ], true, { sourceServerId: serverId, sourceAccountId: accountId });
+    storage.getState().markMachineListSettled(serverId);
+    rememberMachineAdministrationTargetObservation(scope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins, {
+      serverIdentityId: serverId, machineId: 'workstation',
+    });
+  });
   await waitForHomeGovernance(() => expect(screen.findAllHostsByTestId('store.discover.chips.installed').length).toBeGreaterThan(0));
   expect(screen.findAllHostsByTestId('store.discover.pinned.kinds.row')).toHaveLength(0);
   expect(screen.findAllByTestId('store.discover.kinds')).toHaveLength(0);
@@ -370,8 +386,10 @@ it('puts Installed, Updates and every kind on the phone chip row, each one press
     await act(async () => { nav.back(); });
     return top;
   };
-  expect((await opens('store.discover.chips.installed')).params.view).toBe('installed');
-  expect((await opens('store.discover.chips.updates')).params.view).toBe('updates');
+  expect((await opens('store.discover.chips.installed')).params).toMatchObject({
+    view: 'installed', machine: JSON.stringify({ serverId, machineId: 'workstation' }),
+  });
+  expect((await opens('store.discover.chips.updates')).params).toEqual({ view: 'updates' });
   expect((await opens('store.discover.chips.kind.software')).params).toMatchObject({ view: 'kind', kind: 'software' });
   expect((await opens('store.discover.chips.kind.bot')).pathname).toBe('/plugins/bots');
 });

@@ -828,8 +828,9 @@ nothing. A registry Agent update remains an explicitly approved
 `definitionId` and the jobs that started. A partial failure also reports each refused
 Machine's error code and any typed recovery instruction. Read the Agent definition
 from the Account catalog. Plugins retain their existing update policy.
-Store Updates binds that Action and its installed inventory to the Store's selected
-Machine through the shared Store Machine owner. Browser extension observations
+Store Updates opens with Account-wide inventory. An explicit Machine in the
+Updates link scopes the inventory and the check to that Machine through the shared
+Store Machine owner. Browser extension observations
 keep their Machine, profile and extension identity. Current browser extensions
 remain visible with their installed version and do not contribute to the update
 badge; source failures remain typed, per-item unchecked results. When the
@@ -837,9 +838,9 @@ Machine refuses a check, the host keeps completed Account theme observations
 in the Action failure’s `details.partialUpdateCheck` and reports the Machine’s
 original error code.
 A selected Project filters the Updates list through the same inventory adapters
-as Store Installed. Browser extension inventory and copied document checks run in
-the all-Projects view. The badge includes copies and keeps its last settled count
-while a Project is selected.
+as Store Installed. Browser extension inventory runs outside Project scope.
+Copied document checks run in the Account-wide view. The badge includes copies
+and keeps its last settled Account count while a Project or Machine is selected.
 The Store's passive column/phone count projects the same held Updates review
 entries only after a complete check and complete inventory coverage. Before a
 check or after an unchecked/failed result, the count is unknown. Its transient

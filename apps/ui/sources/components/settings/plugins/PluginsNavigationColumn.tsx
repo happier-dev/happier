@@ -42,7 +42,7 @@ type StoreColumnView = 'discover' | 'installed' | 'updates' | 'mine' | ComposedK
 function storeColumnRoute(entry: StoreColumnView, project: QualifiedProjectKeyV1 | null, machine: QualifiedMachineV1 | null) {
     if (entry === 'discover') return buildPluginsHomeRoute('app', { view: 'discover', project, machine });
     if (entry === 'installed') return buildPluginsHomeRoute('app', { view: 'installed', project, machine });
-    if (entry === 'updates') return buildPluginsHomeRoute('app', { view: 'updates', project, machine });
+    if (entry === 'updates') return buildPluginsHomeRoute('app', { view: 'updates', project });
     if (entry === 'mine') return buildPluginsHomeRoute('app', { view: 'mine' });
     if (entry === 'plugin') return buildPluginsHomeRoute('app', { view: 'browse', project, machine });
     return buildPluginsHomeRoute('app', { view: 'kind', kind: entry, project, machine });

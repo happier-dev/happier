@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, createDeferred, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness,
     installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { BrowserExtensionsListResultV1Schema, BrowserExtensionMutationResultV1Schema,
@@ -185,17 +185,27 @@ async function renderExtensionUpdate(partial = false, selectedMachine = false) {
         return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId,
             execution: { ok: true, result: inventory } } };
     } });
+    if (selectedMachine) {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { publishStoreUpdatesCount } = await import('./storeUpdatesSummary');
+        publishStoreUpdatesCount(captureActiveServerAccountScopeLifetime()!, 3);
+    }
+    const { storeMachineRouteParams } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const navigation = { push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() };
     const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
-        <StoreMachineScopeContext.Provider value={selectedMachine ? { serverId: 'srv_store_updates', machineId } : undefined}>
+        {selectedMachine ? <DestinationInstanceHost tabId="updates" pathname="/plugins"
+            ref={{ kind: 'plugins', params: { view: 'updates', ...storeMachineRouteParams({ serverId: 'srv_store_updates', machineId }) } }}
+            focused visible navigation={navigation}>
             <StoreUpdatesScreen />
-        </StoreMachineScopeContext.Provider>
+        </DestinationInstanceHost> : <StoreUpdatesScreen />}
     </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
     const rowId = `store.updates.row.${serverAccountScopedResourceKey(storage.getState().settingsScope!, 'browserExtension', machineId, 'work', extensionId)}`;
     await vi.waitFor(() => expect(screen.findHostByTestId(partial ? 'store.updates.coverage.partial' : rowId)).not.toBeNull());
     return { screen, rowId, scope, machineId, extensionId, inventory, extension, inventoryTargets };
 }
 
-it('checks only the selected Store Machine and shows its current installed extension', async () => {
+it('checks only the linked Store Machine and preserves the Home badge', async () => {
     const { screen, rowId, scope, machineId, extensionId, inventory, inventoryTargets } = await renderExtensionUpdate(false, true);
     const targets: string[] = [];
     account.home.answer(scope.serverId, '/v1/actions/registries.updates.check', { select: body => {
@@ -213,6 +223,9 @@ it('checks only the selected Store Machine and shows its current installed exten
     expect([...new Set(inventoryTargets)]).toEqual([machineId]);
     await vi.waitFor(() => expect(screen.findHostByTestId(`${rowId}.review`)).toBeNull());
     expect(screen.findHostByTestId(rowId)).not.toBeNull();
+    const { useStoreUpdatesCount } = await import('./storeUpdatesSummary');
+    const badge = await renderHook(() => useStoreUpdatesCount(storage.getState().settingsScope));
+    expect(badge.getCurrent()).toBe(3);
 });
 
 it.each([false, true])('checks Account updates past a remembered computer (online: %s)', async online => {
@@ -226,7 +239,6 @@ it.each([false, true])('checks Account updates past a remembered computer (onlin
     const settingsScope = storage.getState().settingsScope;
     if (!settingsScope) throw new Error('Expected the mounted Account settings scope');
     const { useStoreActionTarget } = await import('@/components/settings/plugins/model/useStoreMachineScope');
-    const { renderHook } = await import('@/dev/testkit');
     writeMachineAdministrationTargetPreferenceToDevice(settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins,
         { serverIdentityId: settingsScope.serverId, machineId: 'remembered' });
     const target = await renderHook(() => useStoreActionTarget(undefined, true, settingsScope));

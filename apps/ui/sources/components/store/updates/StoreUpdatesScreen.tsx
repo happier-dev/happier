@@ -74,10 +74,11 @@ export function StoreUpdatesScreen(): React.ReactNode {
   );
   const { view, check, checkNow, execution, app, mcpServer, skill, agent, browserExtension, plugin, theme } =
     useInstalledUpdates(query, presented, externalActionTarget);
-  const homePresented = presented && projectKey === null;
+  const homeScope = projectKey === null && selectedMachine === null;
+  const homePresented = presented && homeScope;
   const copies = useStoreCopyUpdates(execution, JSON.stringify([scope, externalActionTarget]), homePresented && scope !== null);
   const checking = check.checking || copies.checking;
-  const copyCount = projectKey !== null ? 0
+  const copyCount = !homeScope ? 0
     : copies.loaded && !copies.checking && copies.answered === copies.tracked ? copies.entries.length : null;
   usePublishStoreUpdatesCount(homePresented, check.checking ? null : view.count, copyCount);
   const unchecked = view.unchecked + copies.unchecked;
