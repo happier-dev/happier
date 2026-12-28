@@ -589,7 +589,7 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
         expect(metadata).not.toHaveProperty('windowsRemoteSessionConsole');
     });
 
-    it('persists per-Machine host and tmux choices through the declared setting and clears both maps', async () => {
+    it('clears a Machine terminal override while retaining its separately saved tmux options', async () => {
         machineState.settings.sessionTerminalHost = 'tmux';
         const neighbor = { useTmux: false, sessionName: 'Neighbor session', isolated: true, tmpDir: '/tmp/neighbor-tmux' };
         machineState.settings.sessionTerminalHostByMachineId = { 'machine-2': 'zellij' };
@@ -620,9 +620,12 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
                 && typeof node.props?.onBlur === 'function')[0];
             await sessionName.props.onBlur();
         });
-        await vi.waitFor(() => expect(machineState.settings.sessionTmuxByMachineId).toMatchObject({
-            'machine-1': { useTmux: true, sessionName: 'Selected session' }, 'machine-2': neighbor,
+        await vi.waitFor(() => expect(machineState.settings.sessionTmuxOptionsByMachineId).toEqual({
+            'machine-1': { sessionName: 'Selected session' },
         }));
+        expect(machineState.settings.sessionTmuxByMachineId).toMatchObject({
+            'machine-1': { useTmux: true }, 'machine-2': neighbor,
+        });
         await act(async () => {
             override().props.onPress();
             await vi.waitFor(() => expect(machineState.settings.sessionTmuxByMachineId).not.toHaveProperty('machine-1'));
@@ -630,6 +633,7 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
         expect(machineState.settings.sessionTmuxByMachineId).not.toHaveProperty('machine-1');
         expect(machineState.settings.sessionTerminalHostByMachineId).toEqual({ 'machine-2': 'zellij' });
         expect(machineState.settings.sessionTmuxByMachineId).toEqual({ 'machine-2': neighbor });
+        expect(machineState.settings.sessionTmuxOptionsByMachineId).toEqual({ 'machine-1': { sessionName: 'Selected session' } });
         expect(machineState.settingsWrites).toHaveLength(3);
     });
 
