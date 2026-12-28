@@ -46,6 +46,8 @@ export function PluginUiPrivateMarkdownEditor(
         resetKey={`plugin-markdown:${seed.current.generation}`}
         value={value}
         onChange={emit}
+        // Plugin forms submit the controlled value immediately after an edit.
+        changeDebounceMs={0}
         language="markdown"
         readOnly={props.disabled}
         accessibilityLabel={props.accessibilityLabel}
