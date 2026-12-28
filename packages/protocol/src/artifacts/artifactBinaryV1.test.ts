@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1, ArtifactBlobStoredContentV1Schema, ArtifactBlobUploadInitV1Schema, ArtifactBodyEnvelopeV1Schema, ArtifactBodyEnvelopeV1StoredSchema } from './artifactBinaryV1';
+import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1, ArtifactBlobStoredContentV1Schema, ArtifactBlobUploadInitV1Schema, ArtifactBodyEnvelopeV1Schema, ArtifactBodyEnvelopeV1StoredSchema } from './artifactBinaryV1';
 import type { ActionCaller, ActionExecutorContext } from '../actions/executor/types.js';
 
 describe('Artifact author attribution', () => {
@@ -36,6 +36,15 @@ describe('Artifact write authority', () => {
     it('uses the person’s credential for active mounted content updates only', () => {
         expect(artifactWriteAuthorityCeilingFromActionContextV1(activeMount, true)).toBeUndefined();
         expect(artifactWriteAuthorityCeilingFromActionContextV1(activeMount)).toBe('account_automation');
+    });
+
+    it('keeps an Agent’s content save attributed to its originating Session', () => {
+        expect(artifactWriteAttributionFromActionContextV1({ ...activeMount, runtimeAccountId: 'account-one',
+            actionCaller: { ...activeMount.actionCaller, originSurface: 'agent',
+                initiatingCaller: { kind: 'session', sessionId: 'agent-session' } },
+            defaultSessionId: 'agent-session',
+        }, true)).toEqual({ authorityCeiling: 'account_automation',
+            savedBy: { kind: 'agent', accountId: 'account-one', sessionId: 'agent-session' } });
     });
 
     it('retains the automation ceiling outside the active person’s own mounted effect', () => {

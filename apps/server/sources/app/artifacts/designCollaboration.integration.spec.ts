@@ -674,7 +674,8 @@ describe("Design collaboration", () => {
             if (changed === 'title') {
                 expect(response.statusCode, response.body).toBe(200);
                 expect(response.json()).toMatchObject({
-                    docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: { headerVersion: 2, bodyVersion: 2 } },
+                    docEditProposalDispositionV1: { state: 'accepted', acceptedRevision: { headerVersion: 2, bodyVersion: 2 },
+                        decidedBy: { accountId: owner.id } },
                 });
             } else {
                 expect(response.statusCode, response.body).toBe(409);

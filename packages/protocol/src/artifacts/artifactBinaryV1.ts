@@ -63,20 +63,32 @@ export const ArtifactBodyEnvelopeV1StoredSchema = createStoredReadSchema(Artifac
 
 /** Host-admitted caller context, never caller-authored document metadata, supplies new attribution. */
 export function artifactSavedByFromActionContextV1(caller?: ActionExecutorContext): ArtifactSavedByV1 | undefined {
-  if (!caller) return undefined;
+  return artifactWriteAttributionFromActionContextV1(caller).savedBy;
+}
+
+/** Resolve write authority and provenance from the same admitted effect. */
+export function artifactWriteAttributionFromActionContextV1(caller?: ActionExecutorContext, contentUpdate = false): Readonly<{
+  authorityCeiling?: 'account_automation';
+  savedBy?: ArtifactSavedByV1;
+}> {
+  if (!caller) return {};
+  const authorityCeiling = artifactWriteAuthorityCeilingFromActionContextV1(caller, contentUpdate);
   // Approved replay runs on the deciding surface, but the admitted proposal remains its author.
   const origin = caller.approvedActionReplay?.origin;
   const accountId = origin?.accountId ?? caller.runtimeAccountId;
-  if (!accountId) return undefined;
+  if (!accountId) return { authorityCeiling };
   const author = origin?.caller ?? caller.actionCaller;
   const sessionId = author?.kind === 'session' ? author.sessionId : origin?.sessionId ?? caller.defaultSessionId;
   const surface = origin?.surface ?? caller.surface;
-  if (artifactWriteAuthorityCeilingFromActionContextV1(caller)) {
-    return ArtifactSavedByV1Schema.parse({ kind: 'agent', accountId, ...(sessionId ? { sessionId } : {}) });
+  if (authorityCeiling) {
+    return { authorityCeiling, savedBy: ArtifactSavedByV1Schema.parse({ kind: 'agent', accountId, ...(sessionId ? { sessionId } : {}) }) };
   }
-  if (caller.authority !== 'present_user' || author && author.kind !== 'host'
-    || surface !== 'ui' && surface !== 'cli' && surface !== 'voice') return undefined;
-  return ArtifactSavedByV1Schema.parse({ kind: 'person', accountId });
+  // An automation context with no ceiling is the admitted person’s mounted content update.
+  if (caller.authority === 'account_automation' || (caller.authority === 'present_user'
+    && (!author || author.kind === 'host') && (surface === 'ui' || surface === 'cli' || surface === 'voice'))) {
+    return { savedBy: ArtifactSavedByV1Schema.parse({ kind: 'person', accountId }) };
+  }
+  return {};
 }
 
 /** Preserve the admitted automation ceiling when the effect travels on an Account bearer. */

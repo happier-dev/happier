@@ -4,7 +4,7 @@ import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccount
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ARTIFACT_UPDATE_ACTION_ID_V1, isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
-import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { createArtifactPublicLinkActionsV1, createArtifactPublicLinkOwnerReviewActionsV1, createArtifactSignedInLinkJoinActionV1, updateArtifactPublicReviewSettingsV1,
     type ArtifactPublicLinkIssuedV1, type ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
@@ -418,7 +418,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     return result;
                 }
             }
-            const savedBy = artifactSavedByFromActionContextV1({ ...context, runtimeAccountId: account.accountId });
+            const attributionContext = { ...context, runtimeAccountId: account.accountId };
             switch (actionId) {
                 case 'artifact.export': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
@@ -488,7 +488,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     } else {
                         body = 'uploadPath' in args ? await readUpload(context, args, signal) : args.body;
                     }
-                    return await createDocument({ artifactId: args.artifactId, owner: args.owner, header: args.header, body, savedBy, signal });
+                    return await createDocument({ artifactId: args.artifactId, owner: args.owner, header: args.header, body, savedBy: artifactSavedByFromActionContextV1(attributionContext), signal });
                 }
                 case 'artifact.get': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
@@ -587,10 +587,11 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     } else {
                         body = 'uploadPath' in args ? await readUpload(context, args, signal) : 'body' in args ? args.body : undefined;
                     }
+                    const { savedBy, authorityCeiling } = artifactWriteAttributionFromActionContextV1(attributionContext, body !== undefined);
                     const result = await account.updateArtifactDocument({
                         artifactId: args.artifactId, expectedRevision: args.expectedRevision, header: args.header, body, savedBy, signal,
                         ...(crewMutation ? { crewMutation } : {}),
-                        authorityCeiling: artifactWriteAuthorityCeilingFromActionContextV1(context, body !== undefined),
+                        authorityCeiling,
                     }, admittedUpdateTarget);
                     if (result.ok) staged?.committed(result.revision);
                     return result.ok ? { artifactId: args.artifactId, revision: result.revision } : result;
@@ -629,7 +630,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
                     const source = await readWorkspaceFile(context, args.path, signal, args.workspace, args.entrypoint);
                     const content = prepareArtifactWorkspaceFileV1({ ...source, input: args });
-                    return await createDocument({ header: content.header, body: content.binary ?? content.body, source: content.source, savedBy, signal });
+                    return await createDocument({ header: content.header, body: content.binary ?? content.body, source: content.source, savedBy: artifactSavedByFromActionContextV1(attributionContext), signal });
                 }
                 case 'artifact.public_link.comments.list':
                 case 'artifact.public_link.comments.set_hidden':
@@ -657,7 +658,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     return await account.listArtifactRevisions(args, signal, context.artifactBinaryTransfer?.retained, context.deliverArtifactRevisionHead);
                 }
                 case 'artifact.revisions.restore':
-                    return await account.restoreArtifactRevision(ArtifactActionInputSchemasV1[actionId].parse(input), signal, savedBy);
+                    return await account.restoreArtifactRevision(ArtifactActionInputSchemasV1[actionId].parse(input), signal, artifactSavedByFromActionContextV1(attributionContext));
                 case 'artifact.revisions.trim':
                     return await account.trimArtifactRevisions(ArtifactActionInputSchemasV1[actionId].parse(input).artifactId, signal);
                 case STORAGE_INVENTORY_READ_ACTION_ID_V1:

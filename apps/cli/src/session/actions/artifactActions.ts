@@ -1,5 +1,5 @@
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactQuotaExceededV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { createHash } from 'node:crypto';
 import { readArtifactExportContentV1 } from '@happier-dev/protocol/artifacts/artifactExportV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -54,7 +54,6 @@ export function createCliArtifactActions(params: Readonly<{
   return async (args: ArtifactHostActionInvocationV1 & Readonly<{ context: ActionExecutorContext; signal?: AbortSignal;
     retainLockedArtifact?: (artifact: LockedArtifactDocumentV1) => void }>): Promise<unknown> => {
     const signal = args.signal ?? args.context.signal;
-    const savedBy = artifactSavedByFromActionContextV1(args.context);
     const resolveAuthorization = args.actionId === 'doc.edit.accept' || args.actionId === 'doc.edit.decline'
       || args.context.externalActionCredential || args.context.externalActionExecutionAuthorization
       ? params.authorizationHeaders : undefined;
@@ -140,6 +139,7 @@ export function createCliArtifactActions(params: Readonly<{
           } else {
             content = 'uploadPath' in input ? await readUpload(args.context, input, signal) : { body: input.body };
           }
+          const savedBy = artifactSavedByFromActionContextV1(args.context);
           return await params.store.create({ artifactId: input.artifactId, ...(input.owner ? { owner: input.owner } : {}), header: input.header, ...content, savedBy, ...(signal ? { signal } : {}),
             ...(effectAuthorization ? { authorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
         }
@@ -250,9 +250,10 @@ export function createCliArtifactActions(params: Readonly<{
           } else if ('body' in input) {
             content = { body: input.body };
           }
+          const { savedBy, authorityCeiling } = artifactWriteAttributionFromActionContextV1(args.context, content !== undefined);
           const result = await params.store.update({ artifactId: input.artifactId, header: input.header,
             expectedRevision: input.expectedRevision, ...content, savedBy, ...(signal ? { signal } : {}),
-            authorityCeiling: artifactWriteAuthorityCeilingFromActionContextV1(args.context, content !== undefined),
+            authorityCeiling,
             ...(args.crewMutation ? { crewMutation: args.crewMutation } : {}),
             ...((params.signedPluginArtifact || args.crewMutation) && readAuthorization
               ? { authorizationHeaders: request => readAuthorization(args.context,
@@ -296,6 +297,7 @@ export function createCliArtifactActions(params: Readonly<{
             return { ...projected, details };
           }
           if (!caller) return { ok: false, errorCode: 'artifact_source_unavailable', error: 'artifact_source_unavailable' };
+          const savedBy = artifactSavedByFromActionContextV1(args.context);
           return await publishArtifactFromWorkspaceFile({ store: params.store, caller, input, savedBy, ...(signal ? { signal } : {}) });
         }
         case 'artifact.revisions.list': {
@@ -309,6 +311,7 @@ export function createCliArtifactActions(params: Readonly<{
         }
         case 'artifact.revisions.restore': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          const savedBy = artifactSavedByFromActionContextV1(args.context);
           const result = await params.store.revisions.restore({ ...input, savedBy }, signal);
           return result.ok ? { artifactId: input.artifactId, revision: result.revision } : result;
         }

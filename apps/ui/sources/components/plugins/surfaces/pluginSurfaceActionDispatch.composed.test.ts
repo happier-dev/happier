@@ -16674,6 +16674,47 @@ describe('mounted Design browser Account placement', () => {
 
             expect(workBodies(editRequests.slice(writeIndex + 1)), 'The direct acknowledgement folds the scene without reopening it').toHaveLength(0);
             expect(workBodies(editRequests.slice(0, writeIndex)), 'One Design open and one Artifact admission feed the same write').toHaveLength(2);
+
+            // Serve the committed version to the real revision reader using the bytes persisted by the write.
+            homes.answer(serverId, `GET ${writePath}/revisions`, {
+                select: () => {
+                    const row = artifacts.read(created.artifactId)!;
+                    return { body: { retentionCount: 1, revisions: [{ bodyVersion: row.bodyVersion, body: row.body,
+                        createdAt: row.updatedAt, sizeBytes: Buffer.byteLength(row.body!), provenance: row.provenance }] } };
+                },
+            });
+            const assertSavedByMember = async (bodyVersion: number) => {
+                const { revisions } = await account.listArtifactRevisions({ artifactId: created.artifactId });
+                expect(revisions).toContainEqual(expect.objectContaining({ bodyVersion,
+                    provenance: { savedBy: { kind: 'person', accountId: memberId } } }));
+            };
+
+            const layer = [...element.querySelectorAll('[data-dce-placement]')]
+                .map(placement => placement.shadowRoot?.querySelector<HTMLElement>('[data-sc-layer]')).find(Boolean)!;
+            await domAct(async () => {
+                layer.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true, composed: true }));
+                expect(layer.getAttribute('contenteditable')).toBe('plaintext-only');
+                layer.textContent = 'Text typed by the member';
+                layer.dispatchEvent(new dom.window.FocusEvent('blur'));
+            });
+            await vi.waitFor(() => expect(edited.mock.results, status.join('\n')).toHaveLength(2));
+            expect(await settleComposed(edited.mock.results[1]!.value)).toMatchObject({
+                settled: 'fulfilled', result: { verdict: 'committed', revision: { bodyVersion: saved.revision.bodyVersion + 1 } },
+            });
+            const typed = await reopen();
+            expect(Object.values(typed.work.frames['frame-1']!.layerTree.nodes))
+                .toContainEqual({ kind: 'text', text: 'Text typed by the member' });
+            await assertSavedByMember(typed.revision.bodyVersion);
+
+            await domAct(async () => element.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')!.click());
+            await vi.waitFor(() => expect(edited.mock.results, status.join('\n')).toHaveLength(3));
+            expect(await settleComposed(edited.mock.results[2]!.value)).toMatchObject({
+                settled: 'fulfilled', result: { verdict: 'committed', revision: { bodyVersion: typed.revision.bodyVersion + 1 } },
+            });
+            const undone = await reopen();
+            expect(Object.values(undone.work.frames['frame-1']!.layerTree.nodes))
+                .toContainEqual({ kind: 'text', text: 'Text' });
+            await assertSavedByMember(undone.revision.bodyVersion);
         } finally {
             await domAct(async () => detach?.());
             view.abort();
